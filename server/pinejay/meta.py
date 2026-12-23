@@ -243,6 +243,8 @@ class Reader:
             for i in set(chunks[n]) - set(simple):
                 try:
                     out[i] = read_basic(paths[i])
+                    if not self.exe:  # 有 exiftool 却读不了的文件不标记，免得每轮都重读
+                        out[i]["Reader"] = "basic"
                 except OSError as exc:
                     out[i] = {"Error": f"{type(exc).__name__}: {exc.strerror}"}
 
@@ -256,17 +258,18 @@ class Reader:
         self._tools = []
 
 
+# 后来装上了 exiftool 时，之前用简单读法读的重读一遍，补全镜头和冷门格式。
 # 内容没变但修改时间变了时重读一次很便宜；反过来，只看内容可能漏掉采样范围之外的小改动
 SIG = "(f.content_id || ':' || CAST(f.mtime AS INTEGER))"
 PENDING = f"""SELECT p.id, d.path AS root, f.rel_path, f.ext, f.dir, f.mtime, {SIG} AS sig
               FROM photos p JOIN files f ON f.id=p.meta_file_id LEFT JOIN meta m ON m.photo_id=p.id {ONLINE}
-              WHERE f.content_id IS NOT NULL AND (m.sig IS NULL OR m.sig <> {SIG})
+              WHERE f.content_id IS NOT NULL AND (m.sig IS NULL OR m.sig <> {SIG} OR (m.reader='basic' AND :exiftool))
                 AND {retryable('meta')}"""
 
 
 def run(ctx, limit: int) -> int:
     todo = ctx.store.conn.execute(PENDING + " ORDER BY p.taken_at DESC, p.id DESC LIMIT :limit",
-                                  {"since": ctx.since, "limit": limit}).fetchall()
+                                  {"since": ctx.since, "limit": limit, "exiftool": bool(ctx.reader.exe)}).fetchall()
     if not todo:
         return 0
     records = ctx.reader.read([Path(r["root"], r["rel_path"]) for r in todo])
@@ -276,9 +279,9 @@ def run(ctx, limit: int) -> int:
                 record_error(c, it["id"], "meta", rec["Error"])
                 continue
             row = extract(rec, it["ext"], it["dir"], it["mtime"])
-            c.execute(f"INSERT OR REPLACE INTO meta(photo_id, sig, {', '.join(COLUMNS)}) "
-                      f"SELECT id, ?, {', '.join('?' * len(COLUMNS))} FROM photos WHERE id=?",
-                      [it["sig"], *(row[k] for k in COLUMNS), it["id"]])
+            c.execute(f"INSERT OR REPLACE INTO meta(photo_id, sig, reader, {', '.join(COLUMNS)}) "
+                      f"SELECT id, ?, ?, {', '.join('?' * len(COLUMNS))} FROM photos WHERE id=?",
+                      [it["sig"], rec.get("Reader", "exiftool"), *(row[k] for k in COLUMNS), it["id"]])
             # 先用相机时间让照片尽快排到大致正确的位置，时区和时钟校正由 clock 统一处理
             c.execute("UPDATE photos SET taken_at=?, taken_src=? WHERE id=? AND taken_src<>'manual'",
                       (row["auto_at"], row["auto_src"], it["id"]))

@@ -56,7 +56,7 @@ CREATE INDEX files_photo ON files(photo_id);
 CREATE INDEX files_content ON files(content_id);
 
 CREATE TABLE meta(
-  photo_id INTEGER PRIMARY KEY, sig TEXT NOT NULL,
+  photo_id INTEGER PRIMARY KEY, sig TEXT NOT NULL, reader TEXT NOT NULL,  -- exiftool / basic
   auto_at TEXT NOT NULL, auto_src TEXT NOT NULL,  -- 没有手动修正时应采用的时间
   camera_at TEXT, utc_at TEXT,                    -- 相机自己记的时间；换算出的世界时
   utc_offset TEXT, gps_time TEXT,
@@ -86,6 +86,10 @@ CREATE TABLE places(            -- 由 geo.refresh 汇总；source：gps / nearb
   gap_s INTEGER
 );
 CREATE INDEX places_coords ON places(lat, lon);
+
+CREATE TABLE texts(             -- 每张照片能被关键词搜到的全部文字，由 search.refresh_texts 汇总
+  photo_id INTEGER PRIMARY KEY, text TEXT NOT NULL
+);
 
 CREATE TABLE geo_days(          -- 模型对某一天的判断：agreed 两组相符 / unsure 判断不出 / error 出错
   day TEXT PRIMARY KEY, status TEXT NOT NULL, shots INTEGER NOT NULL, attempts INTEGER NOT NULL,

@@ -1,4 +1,5 @@
 import os
+import sys
 
 from pinejay import config, content, folders, preview, scan
 from pinejay.store import now
@@ -161,3 +162,33 @@ def test_result_is_dropped_if_folder_was_removed_while_scanning(library, monkeyp
     monkeypatch.setattr(scan, "walk", lambda *a: (original(*a), folders.remove(library.store, library.folder_id))[0])
     library.index()
     assert library.store.conn.execute("SELECT COUNT(*) FROM files").fetchone()[0] == 0
+
+
+def test_metadata_is_read_again_once_exiftool_is_available(library, tmp_path):
+    fake = tmp_path / "exiftool"
+    fake.write_text(f"#!{sys.executable}\n" + '''
+import json, sys
+paths = []
+for line in sys.stdin:
+    line = line.rstrip("\\n")
+    if line == "-execute":
+        print(json.dumps([{"SourceFile": p, "Model": "From exiftool", "DateTimeOriginal": "2020:02:02 02:02:02"} for p in paths]))
+        print("{ready}", flush=True)
+        paths = []
+    elif line == "False":
+        break
+    elif not line.startswith("-"):
+        paths.append(line)
+''')
+    fake.chmod(0o755)
+    make_photo(library.root / "a.jpg", seed=1)
+    library.index()
+    model = lambda: library.store.conn.execute("SELECT model, reader FROM meta").fetchone()
+    assert tuple(model()) == ("Cam-1", "basic")
+    with_config(library.store, exiftool=str(fake))
+    library.index()
+    assert tuple(model()) == ("From exiftool", "exiftool")
+    # 反过来，暂时找不到 exiftool 时不能把已经读全的换成简单结果
+    with_config(library.store, exiftool=None)
+    library.index()
+    assert tuple(model()) == ("From exiftool", "exiftool")

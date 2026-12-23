@@ -8,9 +8,9 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route
 
-from . import __version__, auth, clock, embed, folders, geo, places, search, settings, userdata, vision
+from . import __version__, auth, clock, embed, folders, geo, search, settings, userdata, vision
 from .errors import ApiError
-from .indexer import FILE_STEPS, derive
+from .indexer import FILE_STEPS
 
 MAX_IDS = 10_000
 
@@ -213,17 +213,13 @@ class Views:
                     userdata.set_field(store, pid, key, value)
                 if fields.get("taken_at"):
                     c.execute("UPDATE photos SET taken_at=?, taken_src='manual' WHERE id=?", (fields["taken_at"], pid))
-                if fields.get("place"):
-                    values = geo.manual_values(json.loads(fields["place"]), places.load(store.cfg.places_file))
-                    c.execute(f"INSERT OR REPLACE INTO places(photo_id, {', '.join(geo.VALUES)}) VALUES(?,{','.join('?' * len(geo.VALUES))})",
-                              (pid, *values))
-            if any(k in fields and fields[k] is None for k in ("taken_at", "place")):
-                # 撤销修正：重新推算，恢复自动得出的结果
-                if "taken_at" in fields and row["taken_src"] == "manual":
-                    with store.tx() as c:
-                        c.execute("""UPDATE photos SET (taken_at, taken_src)=(SELECT auto_at, auto_src FROM meta WHERE photo_id=photos.id)
-                                     WHERE id=? AND EXISTS (SELECT 1 FROM meta WHERE photo_id=photos.id)""", (pid,))
-                derive(store)
+                elif "taken_at" in fields and row["taken_src"] == "manual":
+                    # 撤销：换回自动得出的时间；还没读到拍摄参数的，稍后整理时会更新
+                    c.execute("""UPDATE photos SET (taken_at, taken_src)=(SELECT COALESCE(MAX(auto_at), photos.taken_at), COALESCE(MAX(auto_src), 'file')
+                                 FROM meta WHERE photo_id=photos.id) WHERE id=?""", (pid,))
+            if {"taken_at", "place"} & set(fields):
+                geo.refresh(store, only=pid)
+            search.refresh_texts(store, pid)
         return search.detail(store.conn, pid)
 
     def star(self, request, data):

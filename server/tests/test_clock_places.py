@@ -111,3 +111,15 @@ def test_day_is_guessed_by_model_and_marked_as_such(library, monkeypatch):
     geo.refresh(library.store)
     rows = {r["stem"]: r["source"] for r in library.store.conn.execute("SELECT p.stem, g.source FROM photos p JOIN places g ON g.photo_id=p.id")}
     assert rows == {str(i): "model" for i in range(4)}  # 截图不写推测的地点
+
+
+def test_single_refresh_agrees_with_full_refresh(trip):
+    settings.update(trip.store, {"camera_clock": "home"})
+    trip.index()
+    rows = lambda: [tuple(r) for r in trip.store.conn.execute("SELECT * FROM places ORDER BY photo_id")]
+    full = rows()
+    assert len(full) == 2
+    for pid, *_ in full:
+        trip.store.conn.execute("DELETE FROM places WHERE photo_id=?", (pid,))
+        geo.refresh(trip.store, only=pid)
+    assert rows() == full

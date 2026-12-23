@@ -105,7 +105,7 @@ def forget_files(c, file_ids: list[int]) -> None:
 
 def drop_photos(c, photo_ids: list[int]) -> None:
     ids = [(i,) for i in photo_ids]
-    for table, column in (("meta", "photo_id"), ("places", "photo_id"), ("errors", "photo_id"), ("photos", "id")):
+    for table, column in (("meta", "photo_id"), ("places", "photo_id"), ("texts", "photo_id"), ("errors", "photo_id"), ("photos", "id")):
         c.executemany(f"DELETE FROM {table} WHERE {column}=?", ids)
 
 

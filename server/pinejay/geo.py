@@ -80,18 +80,23 @@ def _named(coords: tuple, names, day) -> tuple:
     return day["country"], None, None, 1
 
 
-def refresh(store) -> dict:
-    """重新计算全部照片的地点，只写有变化的。不调用模型。"""
+def refresh(store, only: int | None = None) -> dict:
+    """重新计算照片的地点，只写有变化的。不调用模型。only 给出时只算这一张。"""
     with store.derive_lock:
         conn = store.conn
         names = places.load(store.cfg.places_file)
         manual = {i: json.loads(v) for i, v in userdata.corrections(conn, "place").items()}
         shots = conn.execute(
             f"""SELECT p.id, p.taken_at, p.taken_src, m.utc_at, m.gps_lat, m.gps_lon, v.content_id IS NOT NULL AS seen, {PRIVATE} AS private
-                FROM photos p LEFT JOIN meta m ON m.photo_id=p.id LEFT JOIN vision v ON v.content_id=p.content_id""").fetchall()
+                FROM photos p LEFT JOIN meta m ON m.photo_id=p.id LEFT JOIN vision v ON v.content_id=p.content_id
+                WHERE ?1 IS NULL OR p.id=?1""", (only,)).fetchall()
         days = {r["day"]: r for r in conn.execute("SELECT * FROM geo_days WHERE status='agreed'")}
-        anchors = sorted((_seconds(r["utc_at"]), r["id"], r["gps_lat"], r["gps_lon"]) for r in shots
-                         if r["utc_at"] and r["gps_lat"] is not None)
+        near_by, args = "", ()
+        if only is not None and shots and shots[0]["utc_at"]:
+            near_by = "AND utc_at BETWEEN strftime('%Y-%m-%dT%H:%M:%S', ?, '-3 hours') AND strftime('%Y-%m-%dT%H:%M:%S', ?, '+3 hours')"
+            args = (shots[0]["utc_at"],) * 2
+        anchors = sorted((_seconds(r["utc_at"]), r["photo_id"], r["gps_lat"], r["gps_lon"]) for r in conn.execute(
+            f"SELECT photo_id, utc_at, gps_lat, gps_lon FROM meta WHERE utc_at IS NOT NULL AND gps_lat IS NOT NULL {near_by}", args))
         times = [a[0] for a in anchors]
 
         wanted = {}
@@ -115,7 +120,8 @@ def refresh(store) -> dict:
             elif r["seen"] and day:
                 wanted[r["id"]] = ("model", *(day[k] for k in ("lat", "lon", *LEVELS)), 1, day["day"], None)
 
-        current = {r[0]: tuple(r[1:]) for r in conn.execute(f"SELECT photo_id, {', '.join(VALUES)} FROM places")}
+        current = {r[0]: tuple(r[1:]) for r in conn.execute(
+            f"SELECT photo_id, {', '.join(VALUES)} FROM places WHERE ?1 IS NULL OR photo_id=?1", (only,))}
         changed = [(i, *v) for i, v in wanted.items() if current.get(i) != v]
         gone = [(i,) for i in current if i not in wanted]
         if changed or gone:

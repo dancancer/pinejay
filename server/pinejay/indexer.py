@@ -9,7 +9,7 @@ import threading
 import time
 from datetime import datetime, timedelta
 
-from . import clock, content, embed, folders, geo, meta, preview, scan, settings, userdata, vision
+from . import clock, content, embed, folders, geo, meta, preview, scan, search, settings, userdata, vision
 from .store import now
 from .vision import ModelUnavailable
 
@@ -45,9 +45,10 @@ class Context:
 
 
 def derive(store) -> None:
-    """重新校正时间、确定地点。手动修正撤销后也用它恢复自动结果。"""
+    """重新校正时间、确定地点、更新搜索文字。手动修正撤销后也用它恢复自动结果。"""
     clock.run(store)
     geo.refresh(store)
+    search.refresh_texts(store)
 
 
 FILE_STEPS = (("identify", content.run), ("meta", meta.run), ("preview", preview.run))
@@ -254,6 +255,7 @@ class Indexer:
                 return 0
         if n:
             geo.refresh(self.store)
+            search.refresh_texts(self.store)
         return n
 
     @staticmethod

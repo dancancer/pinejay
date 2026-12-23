@@ -11,14 +11,14 @@ from .errors import ApiError
 from .store import split_tags
 
 FROM = """photos p LEFT JOIN meta m ON m.photo_id=p.id LEFT JOIN contents c ON c.id=p.content_id
-  LEFT JOIN vision v ON v.content_id=p.content_id LEFT JOIN places g ON g.photo_id=p.id"""
+  LEFT JOIN vision v ON v.content_id=p.content_id LEFT JOIN places g ON g.photo_id=p.id LEFT JOIN texts x ON x.photo_id=p.id"""
 CAMERA = "TRIM(COALESCE(m.make,'') || ' ' || COALESCE(m.model,''))"
 PLACE = "COALESCE(g.country,'') || ' ' || COALESCE(g.province,'') || ' ' || COALESCE(g.city,'')"
 DESCRIPTION = "COALESCE(p.description, v.description)"
 STARRED = "EXISTS (SELECT 1 FROM u.links l JOIN u.marks k ON k.id=l.mark_id WHERE l.photo_id=p.id AND k.starred_at IS NOT NULL)"
 AVAILABLE = "NOT EXISTS (SELECT 1 FROM folder_state fs WHERE fs.folder_id=p.folder_id AND fs.status='offline')"
 # 用户改写过描述后，模型原来那句不再参与搜索，标签仍然参与
-HAYSTACK = (f"(COALESCE(p.description,'') || ' ' || CASE WHEN p.description IS NULL THEN COALESCE(v.search_text,'') ELSE "
+SEARCHABLE = (f"(COALESCE(p.description,'') || ' ' || CASE WHEN p.description IS NULL THEN COALESCE(v.search_text,'') ELSE "
             f"REPLACE(COALESCE(v.search_text,''), COALESCE(v.description,''), '') END || ' ' || p.dir || ' ' || p.stem || ' ' || "
             f"{CAMERA} || ' ' || COALESCE(m.lens,'') || ' ' || {PLACE})")
 
@@ -98,10 +98,10 @@ def build_where(f: dict) -> tuple[str, list]:
         conds.append(sql)
         args.extend(values)
 
-    for term in f.get("q", "").split():
-        add(f"{HAYSTACK} LIKE ? ESCAPE '\\'", _like(term))
-    for term in f.get("exclude", "").split():
-        add(f"{HAYSTACK} NOT LIKE ? ESCAPE '\\'", _like(term))
+    for term in f.get("q", "").casefold().split():
+        add("instr(x.text, ?) > 0", term)
+    for term in f.get("exclude", "").casefold().split():
+        add("COALESCE(instr(x.text, ?), 0) = 0", term)
     for key in ("scene", "lighting", "traits", "color_mood", "people", "time_of_day", "weather"):
         items = f.get(key) or []
         if wrong := [i for i in items if i not in vocab.VOCAB[key]]:
@@ -204,6 +204,16 @@ def _fetch(conn, ids: list[int]) -> list[dict]:
     return [item(rows[i]) for i in ids if i in rows]
 
 
+def refresh_texts(store, photo_id: int | None = None) -> None:
+    """更新供关键词搜索的文字，只写有变化的。现查现拼十万张要近半秒，提前拼好只要几十毫秒。"""
+    where, args = ("WHERE p.id=?", (photo_id,)) if photo_id is not None else ("", ())
+    changed = [(r[0], text) for r in store.conn.execute(f"SELECT p.id, {SEARCHABLE}, x.text FROM {FROM} {where}", args)
+               if (text := r[1].casefold()) != r[2]]
+    if changed:
+        with store.tx() as c:
+            c.executemany("INSERT OR REPLACE INTO texts(photo_id, text) SELECT id, ?2 FROM photos WHERE id=?1", changed)
+
+
 def count(conn, f: dict) -> int:
     where, args = build_where(f)
     source = "photos p" if where == "1" else FROM
@@ -236,7 +246,7 @@ def page(conn, f: dict, sort: str, cursor: str | None, limit: int) -> dict:
     more, rows = len(rows) > limit, rows[:limit]
     out = {"photos": _fetch(conn, [r[-1] for r in rows]), "next_cursor": _encode([sort, *rows[-1]]) if more else None}
     if not cursor:
-        out["total"] = count(conn, f)
+        out["total"] = count(conn, f) if more else len(rows)
     return out
 
 
