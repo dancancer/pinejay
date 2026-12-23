@@ -293,3 +293,17 @@ def test_album_shows_a_photo_once_when_two_marks_meet(lib, client):
     lib.index()
     r = client.get("/api/v1/photos", params={"album_id": album, "sort": "album"}).json()
     assert r["total"] == len(r["photos"]) == 1
+
+
+def test_serves_the_built_interface(library, tmp_path):
+    from .conftest import client_for, with_config
+    dist = tmp_path / "dist"
+    (dist / "assets").mkdir(parents=True)
+    (dist / "index.html").write_text("<p>app</p>")
+    (dist / "assets/app-abc.js").write_text("1")
+    with_config(library.store, web_dir=dist)
+    with client_for(library.store) as c:
+        assert c.get("/").text == c.get("/albums/3").text == "<p>app</p>"  # 页面地址由界面自己处理
+        assert c.get("/albums/3").headers["cache-control"] == "no-cache"
+        assert "immutable" in c.get("/assets/app-abc.js").headers["cache-control"]
+        assert c.get("/assets/gone.js").status_code == 404 and c.get("/api/v1/gone").status_code == 404

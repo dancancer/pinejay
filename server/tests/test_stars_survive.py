@@ -216,3 +216,25 @@ def test_manual_corrections_survive_rebuild_and_can_be_undone(lib):
     userdata.set_field(lib.store, lib.id("a/one.jpg"), "taken_at", None)
     lib.index()
     assert row()[:2] == ("2024-05-01T10:00:00", "camera")
+
+
+def test_original_file_restored_over_an_edited_one(lib):
+    os.rename(lib.root / "a/one.jpg", lib.root / "b/one.jpg")
+    lib.index()
+    original = (lib.root / "b/one.jpg").read_bytes()
+    edit_metadata(lib.root / "b/one.jpg", 0, "2020-01-01T00:00:00")
+    lib.index()
+    assert lib.starred() == {"b/one.jpg"}
+    (lib.root / "b/one.jpg").write_bytes(original)
+    lib.index()
+    assert lib.starred() == {"b/one.jpg"}
+
+
+def test_original_restored_elsewhere_after_the_edited_copy_is_deleted(lib, tmp_path):
+    shutil.copy2(lib.root / "a/one.jpg", tmp_path / "old-backup.jpg")
+    edit_metadata(lib.root / "a/one.jpg", 0, "2020-01-01T00:00:00")
+    lib.index()
+    (lib.root / "a/one.jpg").unlink()
+    shutil.copy2(tmp_path / "old-backup.jpg", lib.root / "b/again.jpg")
+    lib.index()
+    assert lib.starred() == {"b/again.jpg"}

@@ -129,6 +129,11 @@ CREATE TABLE mark_files(        -- 认出这张照片的依据：内容指纹，
 );
 CREATE INDEX mark_files_fp ON mark_files(fingerprint);
 
+CREATE TABLE mark_history(      -- 这张照片以前的内容指纹：改过信息后又用备份还原时，凭它认回来
+  mark_id INTEGER NOT NULL REFERENCES marks(id) ON DELETE CASCADE, fingerprint TEXT NOT NULL,
+  PRIMARY KEY(mark_id, fingerprint)
+) WITHOUT ROWID;
+
 CREATE TABLE links(             -- 标记当前对应 library.db 里的哪张照片，由 userdata.relink 重算
   mark_id INTEGER PRIMARY KEY REFERENCES marks(id) ON DELETE CASCADE, photo_id INTEGER NOT NULL
 );

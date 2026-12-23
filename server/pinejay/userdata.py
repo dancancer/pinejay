@@ -34,7 +34,9 @@ def relink(store) -> dict:
                               FROM u.mark_files k JOIN files f ON f.folder_id=k.folder_id AND f.rel_path=k.rel_path
                               LEFT JOIN contents c ON c.id=f.content_id"""):
             at_place[r["mark_id"]].append(r)
-        for r in c.execute("""SELECT k.mark_id, f.photo_id, k.rel_path AS old_path, f.rel_path FROM u.mark_files k
+        for r in c.execute("""SELECT k.mark_id, f.photo_id, k.rel_path AS old_path, f.rel_path, k.old FROM
+                                (SELECT mark_id, rel_path, fingerprint, 0 AS old FROM u.mark_files
+                                 UNION ALL SELECT mark_id, '', fingerprint, 1 FROM u.mark_history) k
                               JOIN contents c ON c.fingerprint=k.fingerprint JOIN files f ON f.content_id=c.id"""):
             same_content[r["mark_id"]].append(r)
         current = dict(c.execute("SELECT mark_id, photo_id FROM u.links").fetchall())
@@ -54,9 +56,9 @@ def relink(store) -> dict:
         for mark_id in rest:
             files = recorded[mark_id]
             if copies := same_content[mark_id]:
-                # 有多份一样的照片时，优先选还没被别的标记占用的、文件名没变的
+                # 先认现在的内容，再认以前的；有多份一样的照片时，优先选还没被别的标记占用的、文件名没变的
                 name = lambda p: p.rsplit("/", 1)[-1]
-                best = min(copies, key=lambda r: (r["photo_id"] in taken, name(r["old_path"]) != name(r["rel_path"]), r["photo_id"]))
+                best = min(copies, key=lambda r: (r["old"], r["photo_id"] in taken, name(r["old_path"]) != name(r["rel_path"]), r["photo_id"]))
                 links[mark_id] = best["photo_id"]
                 taken.add(best["photo_id"])
                 # 原来的文件夹没连上，或原位置的文件还没算出指纹时，先借用这份内容相同的，不改记录，弄清楚后再对应回去
@@ -96,6 +98,8 @@ def _remember(c, mark_id: int, photo_id: int) -> None:
     known = {(f, p): fp for f, p, fp in old}
     new = {(f, p, fp or known.get((f, p))) for f, p, fp in new}
     if new and new != old:
+        c.execute("""INSERT OR IGNORE INTO u.mark_history SELECT mark_id, fingerprint FROM u.mark_files
+                     WHERE mark_id=? AND fingerprint IS NOT NULL""", (mark_id,))
         c.execute("DELETE FROM u.mark_files WHERE mark_id=?", (mark_id,))
         c.executemany("INSERT INTO u.mark_files(mark_id, folder_id, rel_path, fingerprint) VALUES(?,?,?,?)",
                       [(mark_id, *r) for r in new])
