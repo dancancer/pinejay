@@ -9,7 +9,7 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route
 
-from . import __version__, adjust, auth, clock, embed, folders, geo, people, search, settings, userdata, vision
+from . import __version__, adjust, auth, clock, copies, embed, folders, geo, people, search, settings, userdata, vision
 from .errors import ApiError
 from .indexer import FILE_STEPS
 
@@ -132,9 +132,10 @@ class Views:
 
     def library(self, request):
         conn, s = self.store.conn, settings.load(self.store.conn)
-        photos, first, last = conn.execute("SELECT COUNT(*), MIN(taken_at), MAX(taken_at) FROM photos").fetchone()
+        photos, first, last = conn.execute(f"SELECT COUNT(*), MIN(taken_at), MAX(taken_at) FROM photos p WHERE {copies.SHOWN}").fetchone()
         return {
             "version": __version__, "platform": sys.platform, "photos": photos, "first_taken_at": first, "last_taken_at": last,
+            "copies": conn.execute("SELECT COUNT(*) FROM photos WHERE copy_of IS NOT NULL").fetchone()[0],
             "starred": search.count(conn, {"starred": True}), "albums": conn.execute("SELECT COUNT(*) FROM u.albums").fetchone()[0],
             "features": {
                 "semantic_search": self._semantic_state(s), "vision": "ready" if s.vision_ready else "off",
@@ -160,6 +161,10 @@ class Views:
             similar = query_int(q, "similar_to", 0) if q.get("similar_to") else None
             return search.ranked_page(conn, f, self.ranker(conn, q.get("semantic"), similar), cursor, limit)
         return search.page(conn, f, q.get("sort") or "newest", cursor, limit)
+
+    def copies(self, request):
+        q, conn = request.query_params, self.store.conn
+        return copies.groups(conn, query_int(q, "offset", 0), query_int(q, "limit", 50), lambda ids: search._fetch(conn, ids))
 
     def ranker(self, conn, text: str | None, similar_to: int | None):
         s = settings.load(conn)
@@ -529,6 +534,7 @@ def routes(store, indexer, checker: auth.Auth) -> list[Route]:
         *table("/folders/{id:int}", PATCH=write(v.update_folder), DELETE=read(v.remove_folder)),
         *table("/scan", GET=read(v.scan_status), POST=write(v.start_scan)),
         *table("/scan/stop", POST=write(v.stop_scan)),
+        *table("/copies", GET=read(v.copies)),
         *table("/people", GET=read(v.people)),
         *table("/people/{id:int}", GET=read(v.person), PATCH=write(v.update_person)),
         *table("/people/{id:int}/merge", POST=write(v.merge_people)),

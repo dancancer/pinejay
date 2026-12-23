@@ -1,8 +1,9 @@
-import { Aperture, CalendarDays, ChevronLeft, ChevronRight, File, Info, MapPin, SlidersHorizontal, Star, UsersRound, X } from "lucide-react";
+import { Aperture, CalendarDays, ChevronLeft, ChevronRight, File, Info, MapPin, SlidersHorizontal, Star, UsersRound, X, Copy } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { t } from "./i18n";
 import { go } from "./lib/hooks";
+import { size } from "./lib/size";
 import type { PhotoSource } from "./lib/source";
 import type { AdjustField, Photo, PhotoDetail } from "./types";
 
@@ -112,7 +113,8 @@ function Details({ p, onChange }: { p: PhotoDetail; onChange(d: PhotoDetail): vo
     {p.people.length > 0 && <section><UsersRound size={18} /><div><p className="chips">{p.people.map(x => <button key={x.id} className="link" onClick={() => go(`/people/${x.id}`)}>{x.name ?? t.whoIsThis}</button>)}</p></div></section>}
     {c?.name && <section><Aperture size={18} /><div><p>{c.name}</p>{c.lens && <p className="soft">{c.lens}</p>}{shot && <p className="soft num shot">{shot}</p>}</div></section>}
     {main && <section><File size={18} /><div><p className="path">{main.rel_path.split("/").at(-1)}</p><p className="soft path">{[p.folder.path, p.folder.dir].filter(Boolean).join("/")}</p>
-      <p className="soft num">{[c?.width && c.height && `${c.width} × ${c.height}`, `${(main.size / 1e6).toFixed(1)} MB`].filter(Boolean).join("，")}</p></div></section>}
+      <p className="soft num">{[c?.width && c.height && `${c.width} × ${c.height}`, size(main.size)].filter(Boolean).join("，")}</p></div></section>}
+    {p.copies.length > 0 && <section><Copy size={18} /><div><p>{t.copiesAlso(p.copies.length)}</p>{p.copies.slice(0, 5).map(c => <p key={c.photo_id} className="soft path">{c.path}/{c.name}</p>)}</div></section>}
     {p.adjustment && <section><SlidersHorizontal size={18} /><div><p>{t.autoAdjust}</p>
       <p className="soft num">{p.adjustment.changes.map(x => `${t[`adj_${x.field}`]} ${amount(x.field, x.value)}`).join("，")}</p>
       <div className="seg" role="group" aria-label={t.autoAdjust}>{[false, true].map(original => <button key={String(original)} aria-pressed={p.adjustment!.keep_original === original} onClick={() => void keep(original)}>{original ? t.originalView : t.adjustedView}</button>)}</div>

@@ -1,4 +1,4 @@
-import type { Album, Facets, Filters, Folder, Library, MapPoint, MonthCount, Person, PhotoDetail, PhotoPage, Scan } from "./types";
+import type { Album, Facets, Filters, Folder, Library, MapPoint, MonthCount, CopyGroups, Person, PhotoDetail, PhotoPage, Scan } from "./types";
 
 export class ApiError extends Error {
   constructor(readonly code: string, message: string, readonly status: number, readonly details: Record<string, unknown> = {}) {
@@ -63,6 +63,7 @@ export const api = {
   addToAlbum: (id: number, photo_ids: number[]) => call<Album & { added: number }>("POST", `/albums/${id}/photos`, { photo_ids }),
   removeFromAlbum: (id: number, photo_ids: number[]) => call<unknown>("POST", `/albums/${id}/photos/remove`, { photo_ids }),
 
+  copies: (offset: number) => get<CopyGroups>(`/copies${query({ offset })}`),
   people: (hidden: boolean) => get<{ people: Person[] }>(`/people${query({ hidden })}`).then(r => r.people),
   person: (id: number) => get<Person>(`/people/${id}`),
   editPerson: (id: number, change: { name?: string | null; hidden?: boolean }) => call<Person>("PATCH", `/people/${id}`, change),

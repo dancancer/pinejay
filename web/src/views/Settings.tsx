@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { api, ApiError } from "../api";
 import { Ask, Dialog } from "../Dialog";
 import { t } from "../i18n";
-import { useAsync } from "../lib/hooks";
+import { go, useAsync } from "../lib/hooks";
 import type { Folder, Library } from "../types";
 
 declare global { interface Window { pinejayDesktop?: { chooseFolder(): Promise<string | null> } } }
@@ -77,6 +77,7 @@ export function Settings({ theme, setTheme, mode, library, changed, scanning }: 
       <label className="switch"><input type="checkbox" checked={!!settings?.people_enabled && faces !== "not_installed"} disabled={!settings || !faces || faces === "not_installed"} onChange={e => void run(api.saveSettings({ people_enabled: e.target.checked }).then(reread))} /><span><b>{t.peopleOnLabel}</b><span className="soft">{faces === "not_installed" ? t.semanticMissing : faces === "off" ? t.peopleIntroHint : t.peopleOnHint}</span></span></label></section>
     <section className="set"><h2>{t.autoAdjust}</h2>
       <label className="switch"><input type="checkbox" checked={!!settings?.auto_adjust && auto !== "not_installed"} disabled={!settings || !auto || auto === "not_installed"} onChange={e => void run(api.saveSettings({ auto_adjust: e.target.checked }).then(reread))} /><span><b>{t.autoAdjustOn}</b><span className="soft">{auto === "not_installed" ? t.autoAdjustMissing : t.autoAdjustHint}</span></span></label></section>
+    {!!library?.copies && <section className="set"><h2>{t.copies}</h2><p className="soft">{t.copiesAre(library.copies)} <button className="link" onClick={() => go("/copies")}>{t.copiesSee}</button></p></section>}
     <section className="set"><h2>{t.lookAndFeel}</h2><div className="seg" role="group" aria-label={t.lookAndFeel}>{(["auto", "light", "dark"] as const).map(v => <button key={v} aria-pressed={theme === v} onClick={() => setTheme(v)}>{t[`theme_${v}`]}</button>)}</div></section>
     {mode === "password" && <section className="set"><button className="btn" onClick={() => void api.signOut().finally(() => location.assign("/"))}>{t.signOut}</button></section>}
     {dialog}

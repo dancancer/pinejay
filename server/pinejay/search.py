@@ -8,7 +8,7 @@ from typing import NamedTuple
 
 from PIL import Image, ImageDraw, ImageFont
 
-from . import geo, people, settings, vocab
+from . import copies, geo, people, settings, vocab
 from .errors import ApiError
 from .store import split_tags
 
@@ -44,7 +44,7 @@ TEXT = ("q", "exclude", "camera", "lens", "dir", "date_from", "date_to", "month"
 LISTS = ("scene", "lighting", "traits", "color_mood", "people", "time_of_day", "weather", "formats", "place_source")
 INTS = ("person_id", "album_id", "folder_id", "iso_min", "iso_max", "min_aesthetic", "year")
 FLOATS = ("focal_min", "focal_max", "aperture_max", "shutter_min", "shutter_max")
-BOOLS = ("starred", "has_raw", "has_place", "hide_defects", "available")
+BOOLS = ("include_copies", "starred", "has_raw", "has_place", "hide_defects", "available")
 FILTERS = {*TEXT, *LISTS, *INTS, *FLOATS, *BOOLS}
 MAX_LIMIT = 500
 
@@ -101,7 +101,8 @@ def _date(name: str, text: str, length: int = 10) -> str:
 
 
 def build_where(f: dict) -> tuple[str, list]:
-    conds, args = ["1"], []
+    # 指定了文件夹时照实列出那里的全部照片
+    conds, args = ["1" if f.get("include_copies") or "folder_id" in f or "dir" in f else copies.SHOWN], []
 
     def add(sql, *values):
         conds.append(sql)
@@ -243,7 +244,7 @@ def refresh_texts(store, photo_id: int | None = None) -> None:
 
 def count(conn, f: dict) -> int:
     where, args = build_where(f)
-    source = "photos p" if where == "1" else FROM
+    source = "photos p" if where in ("1", copies.SHOWN) else FROM
     return conn.execute(f"SELECT COUNT(*) FROM {source} WHERE {where}", args).fetchone()[0]
 
 
@@ -301,7 +302,7 @@ def ranked_page(conn, f: dict, rank, cursor: str | None, limit: int) -> dict:
 def timeline(conn, f: dict) -> dict:
     """每个月有多少张，新的在前。界面据此画时间轴、预留滚动高度，再按月取照片。"""
     where, args = build_where(f)
-    source = "photos p" if where == "1" else FROM
+    source = "photos p" if where in ("1", copies.SHOWN) else FROM
     months = [{"month": r[0], "count": r[1]} for r in conn.execute(
         f"SELECT substr(p.taken_at,1,7), COUNT(*) FROM {source} WHERE {where} GROUP BY 1 ORDER BY 1 DESC", args)]
     return {"total": sum(m["count"] for m in months), "months": months}
@@ -339,24 +340,24 @@ def map_points(conn, f: dict, zoom: int, view: str | None) -> dict:
 def facets(conn) -> dict:
     """筛选项：有哪些相机、镜头、地点、格式、标签，各多少张。"""
     counts = lambda sql: [{"value": r[0], "count": r[1]} for r in conn.execute(sql) if r[0] not in (None, "")]
-    meta = "FROM photos p JOIN meta m ON m.photo_id=p.id GROUP BY 1 ORDER BY 2 DESC, 1"
+    meta = f"FROM photos p JOIN meta m ON m.photo_id=p.id WHERE {copies.SHOWN} GROUP BY 1 ORDER BY 2 DESC, 1"
     formats: dict[str, int] = {}
-    for combo, n in conn.execute("SELECT formats, COUNT(*) FROM photos GROUP BY 1"):
+    for combo, n in conn.execute(f"SELECT formats, COUNT(*) FROM photos p WHERE {copies.SHOWN} GROUP BY 1"):
         for ext in filter(None, combo.split(",")):
             formats[ext] = formats.get(ext, 0) + n
     tags: dict[str, dict] = {k: dict.fromkeys(values, 0) for k, values in vocab.VOCAB.items()}
     keys = [k for k in tags if k != "defects"]
-    for r in conn.execute(f"SELECT {', '.join('v.' + k for k in keys)} FROM photos p JOIN vision v ON v.content_id=p.content_id"):
+    for r in conn.execute(f"SELECT {', '.join('v.' + k for k in keys)} FROM photos p JOIN vision v ON v.content_id=p.content_id WHERE {copies.SHOWN}"):
         for k, value in zip(keys, r):
             for tag in split_tags(value):
                 if tag in tags[k]:
                     tags[k][tag] += 1
     return {
         "cameras": counts(f"SELECT {CAMERA}, COUNT(*) {meta}"), "lenses": counts(f"SELECT m.lens, COUNT(*) {meta}"),
-        "years": counts("SELECT CAST(substr(taken_at,1,4) AS INTEGER), COUNT(*) FROM photos GROUP BY 1 ORDER BY 1 DESC"),
+        "years": counts(f"SELECT CAST(substr(taken_at,1,4) AS INTEGER), COUNT(*) FROM photos p WHERE {copies.SHOWN} GROUP BY 1 ORDER BY 1 DESC"),
         "formats": [{"value": k, "count": n} for k, n in sorted(formats.items(), key=lambda x: (-x[1], x[0]))],
         "places": [{"country": r[0], "province": r[1], "city": r[2], "count": r[3]} for r in conn.execute(
-            "SELECT country, province, city, COUNT(*) FROM places WHERE country IS NOT NULL GROUP BY 1,2,3 ORDER BY 4 DESC")],
+            f"SELECT country, province, city, COUNT(*) FROM places g JOIN photos p ON p.id=g.photo_id WHERE country IS NOT NULL AND {copies.SHOWN} GROUP BY 1,2,3 ORDER BY 4 DESC")],
         "tags": {k: [{"value": t, "count": n} for t, n in tags[k].items()] for k in keys},
     }
 
@@ -407,6 +408,7 @@ def detail(conn, photo_id: int) -> dict:
     out["files"] = [dict(x) for x in conn.execute(
         """SELECT rel_path, kind, role, size FROM files WHERE photo_id=?
            ORDER BY role='derivative', kind<>'raw', rel_path""", (photo_id,))]
+    out["copies"] = copies.of(conn, photo_id)
     out["album_ids"] = [x[0] for x in conn.execute(
         "SELECT DISTINCT i.album_id FROM u.album_items i JOIN u.links l ON l.mark_id=i.mark_id WHERE l.photo_id=? ORDER BY 1", (photo_id,))]
     out["people"] = people.in_photo(conn, r["content_id"]) if settings.load(conn).people_enabled else []

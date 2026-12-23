@@ -8,6 +8,7 @@ import { go, setParams, useAlbums, useAsync, useLocation, useScan, useSource } f
 import type { Album, Facets, Filters, Photo, Scan } from "./types";
 import { Viewer } from "./Viewer";
 import { Albums } from "./views/Albums";
+import { Copies } from "./views/Copies";
 import { People, PersonTitle } from "./views/People";
 import { Settings, SignIn, Welcome, type Theme } from "./views/Settings";
 import { Wall } from "./Wall";
@@ -50,7 +51,7 @@ function Main({ mode, theme, now, setTheme }: { mode: string } & ReturnType<type
   const photo = Number(q.get("photo") ?? 0);
   if (folders && !folders.length && path !== "/settings") return <Welcome onDone={() => { changed(); go("/"); }} />;
 
-  const open = path === "/" ? "photos" : path.startsWith("/albums") ? "albums" : path.startsWith("/people") ? "people" : path.slice(1);
+  const open = path === "/" ? "photos" : path.startsWith("/albums") ? "albums" : path.startsWith("/people") ? "people" : path === "/copies" ? "settings" : path.slice(1);
   const area = q.get("area");
   const wall = path === "/" || path === "/starred" || albumId > 0 || personId > 0 || path === "/search" && !!text;
   return <div className="app">
@@ -65,6 +66,7 @@ function Main({ mode, theme, now, setTheme }: { mode: string } & ReturnType<type
       <TopBar key={text} text={text} filterable={wall} />
       <Guard key={path}>{path === "/map" ? <Suspense><MapView theme={now} area={area} setArea={a => setParams({ area: a, photo: null })}>{area && <PhotoLibrary key={area} filters={{ bbox: area }} byMonth={false} sort="newest" {...{ photo, albums, reloadAlbums, scan }} title={<h1>{t.here}</h1>} empty={["", ""]} />}</MapView></Suspense>
         : path === "/settings" ? <div className="scroll" data-scroll><Settings {...{ theme, setTheme, mode, library, changed }} scanning={!!scan?.running} /></div>
+        : path === "/copies" ? <div className="scroll" data-scroll><Copies /></div>
         : path === "/people" ? <div className="scroll" data-scroll><People {...{ library, scan, changed }} /></div>
         : path === "/albums" ? <div className="scroll" data-scroll><AlbumsPage albums={albums} reload={reloadAlbums} /></div>
         : <div className="scroll" data-scroll><PhotoPage key={path} {...{ path, q, albumId, personId, text, smart, byPicture, photo, albums, reloadAlbums, scan }} /></div>}</Guard>
