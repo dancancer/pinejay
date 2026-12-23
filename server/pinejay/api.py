@@ -2,6 +2,7 @@
 import json
 import re
 import sys
+import threading
 
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
@@ -71,6 +72,7 @@ class Views:
         self.store, self.indexer, self.auth = store, indexer, checker
         self.vectors = embed.VectorIndex()
         self._embedder: embed.Embedder | None = None
+        self._embedder_lock = threading.Lock()
 
     # ---------- 会话 ----------
 
@@ -170,9 +172,10 @@ class Views:
             if query is None:
                 raise ApiError("photo_not_ready", "这张照片还没有处理完，请稍后再试", 409)
             return lambda found: self.vectors.rank(conn, s.semantic_model, query, [x for x in found if x[0] != similar_to])
-        if self._embedder is None or self._embedder.name != s.semantic_model:
-            self._embedder = embed.Embedder(s.semantic_model, threads=4)
-        query = self._embedder.text(text)
+        with self._embedder_lock:  # 同时来几个查询时，模型只载入一份
+            if self._embedder is None or self._embedder.name != s.semantic_model:
+                self._embedder = embed.Embedder(s.semantic_model, threads=4)
+            query = self._embedder.text(text)
         return lambda found: self.vectors.rank(conn, s.semantic_model, query, found)
 
     def timeline(self, request):

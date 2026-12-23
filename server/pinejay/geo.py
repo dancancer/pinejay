@@ -86,10 +86,11 @@ def refresh(store, only: int | None = None) -> dict:
         conn = store.conn
         names = places.load(store.cfg.places_file)
         manual = {i: json.loads(v) for i, v in userdata.corrections(conn, "place").items()}
+        where, one = ("WHERE p.id=?", (only,)) if only is not None else ("", ())
         shots = conn.execute(
             f"""SELECT p.id, p.taken_at, p.taken_src, m.utc_at, m.gps_lat, m.gps_lon, v.content_id IS NOT NULL AS seen, {PRIVATE} AS private
                 FROM photos p LEFT JOIN meta m ON m.photo_id=p.id LEFT JOIN vision v ON v.content_id=p.content_id
-                WHERE ?1 IS NULL OR p.id=?1""", (only,)).fetchall()
+                {where}""", one).fetchall()
         days = {r["day"]: r for r in conn.execute("SELECT * FROM geo_days WHERE status='agreed'")}
         near_by, args = "", ()
         if only is not None and shots and shots[0]["utc_at"]:
@@ -121,7 +122,7 @@ def refresh(store, only: int | None = None) -> dict:
                 wanted[r["id"]] = ("model", *(day[k] for k in ("lat", "lon", *LEVELS)), 1, day["day"], None)
 
         current = {r[0]: tuple(r[1:]) for r in conn.execute(
-            f"SELECT photo_id, {', '.join(VALUES)} FROM places WHERE ?1 IS NULL OR photo_id=?1", (only,))}
+            f"SELECT photo_id, {', '.join(VALUES)} FROM places p {where.replace('p.id', 'p.photo_id')}", one)}
         changed = [(i, *v) for i, v in wanted.items() if current.get(i) != v]
         gone = [(i,) for i in current if i not in wanted]
         if changed or gone:

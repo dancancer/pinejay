@@ -83,6 +83,6 @@ def test_full_run_works_on_a_read_only_folder(library):
     try:
         everything(library)
     finally:
-        os.chmod(library.root, 0o755)
-        os.chmod(library.root / "a", 0o755)
+        for d in (library.root, library.root / "a"):
+            os.chmod(d, before[str(d)][0])
     assert snapshot(library.root) == before

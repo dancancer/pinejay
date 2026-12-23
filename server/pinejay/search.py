@@ -211,7 +211,8 @@ def refresh_texts(store, photo_id: int | None = None) -> None:
                if (text := r[1].casefold()) != r[2]]
     if changed:
         with store.tx() as c:
-            c.executemany("INSERT OR REPLACE INTO texts(photo_id, text) SELECT id, ?2 FROM photos WHERE id=?1", changed)
+            c.executemany("INSERT OR REPLACE INTO texts(photo_id, text) SELECT id, ? FROM photos WHERE id=?",
+                          [(text, pid) for pid, text in changed])
 
 
 def count(conn, f: dict) -> int:

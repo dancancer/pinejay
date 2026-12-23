@@ -62,7 +62,7 @@ def test_moved_photo_is_not_listed_as_newly_added(library):
 
 
 def test_analysis_and_preview_follow_the_picture(library, monkeypatch):
-    path = make_photo(library.root / "a/x.jpg", seed=3)
+    make_photo(library.root / "a/x.jpg", seed=3)
     library.index()
     c = library.store.conn
     c.execute("INSERT INTO vision(content_id, model, prompt_ver, created_at, description) SELECT content_id, 'm', 'p1', ?, '旧描述' FROM photos", (now(),))

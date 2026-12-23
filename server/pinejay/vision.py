@@ -3,7 +3,6 @@ import base64
 import io
 import json
 import logging
-import time
 import urllib.error
 import urllib.request
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait

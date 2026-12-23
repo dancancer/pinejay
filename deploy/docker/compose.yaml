@@ -1,0 +1,32 @@
+# 用法见 docs/development.md。先把 .env.example 复制成 .env 并填写。
+name: pinejay
+services:
+  pinejay:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    image: pinejay:dev
+    restart: unless-stopped
+    ports:
+      - "${PINEJAY_PUBLISH_PORT:-8686}:8686"
+    # 用能读照片、能写数据目录的用户运行
+    user: "${PUID:-1000}:${PGID:-1000}"
+    environment:
+      PINEJAY_PASSWORD: ${PINEJAY_PASSWORD:?请在 .env 里设置登录密码}
+      # 首次启动时自动添加的照片文件夹（容器内路径，多个用冒号分隔）；以后在界面里增减
+      PINEJAY_FOLDERS: /photos
+      # 用自己的域名访问时填在这里，多个用逗号分隔；直接用 IP 或 .local 名称访问不用填
+      PINEJAY_ALLOWED_HOSTS: ${PINEJAY_ALLOWED_HOSTS:-}
+      # 没有时区信息的照片按这个时区理解
+      TZ: ${TZ:-UTC}
+    volumes:
+      # 照片只读挂载：即使程序出错也改不了原片
+      - ${PHOTOS_DIR:?请在 .env 里设置照片目录}:/photos:ro
+      # 放在本机磁盘上，不要放网络共享：SQLite 在网络盘上的文件锁不可靠
+      - ${DATA_DIR:-./data}:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    stop_grace_period: 20s
