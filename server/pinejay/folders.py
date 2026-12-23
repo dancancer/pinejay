@@ -1,0 +1,124 @@
+"""照片文件夹的添加、修改和移除。这里只记路径，从不改动文件夹里的任何东西。"""
+import json
+import os
+from pathlib import Path
+
+from .errors import ApiError
+from .store import now
+
+
+def rows(conn, include_removed: bool = False) -> list[dict]:
+    where = "" if include_removed else "WHERE f.removed_at IS NULL"
+    return [dict(r, exclude=json.loads(r["exclude"])) for r in conn.execute(f"SELECT f.* FROM u.folders f {where} ORDER BY f.id")]
+
+
+def paths(conn) -> dict[int, Path]:
+    return {f["id"]: Path(f["path"]) for f in rows(conn)}
+
+
+def listing(conn) -> list[dict]:
+    counts = dict(conn.execute("SELECT folder_id, COUNT(*) FROM photos GROUP BY 1").fetchall())
+    states = {r["folder_id"]: r for r in conn.execute("SELECT * FROM folder_state")}
+    out = []
+    for f in rows(conn):
+        s = states.get(f["id"])
+        out.append({"id": f["id"], "path": f["path"], "name": f["name"], "exclude": f["exclude"],
+                    "added_at": f["added_at"], "photos": counts.get(f["id"], 0),
+                    "status": s["status"] if s else "pending", "message": s["message"] if s else None,
+                    "scanned_at": s["scanned_at"] if s else None})
+    return out
+
+
+def _check(store, raw: str, own_id: int | None = None) -> Path:
+    if not isinstance(raw, str) or not raw.strip():
+        raise ApiError("invalid_request", "缺少文件夹路径")
+    path = Path(raw).expanduser()
+    if not path.is_absolute():
+        raise ApiError("invalid_request", "文件夹路径要写完整路径")
+    path = path.resolve()
+    if not path.is_dir():
+        raise ApiError("folder_not_found", "找不到这个文件夹", details={"path": str(path)})
+    data = store.cfg.data_dir
+    # 数据目录放在照片文件夹里，就等于往原片目录写东西；反过来则会把预览图当成照片
+    if data == path or path in data.parents or data in path.parents:
+        raise ApiError("folder_contains_data", "这个文件夹里有 Pinejay 自己的数据，不能作为照片文件夹",
+                       details={"data_dir": str(data)})
+    for f in rows(store.conn):
+        other = Path(f["path"])
+        if f["id"] != own_id and (other == path or other in path.parents or path in other.parents):
+            raise ApiError("folder_overlaps", "与已添加的照片文件夹重叠", 409, {"folder_id": f["id"], "path": f["path"]})
+    return path
+
+
+def _excludes(value) -> str:
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        raise ApiError("invalid_request", "exclude 应为相对路径的列表")
+    out = []
+    for v in value:
+        parts = [p for p in v.replace("\\", "/").split("/") if p]
+        if ".." in parts:
+            raise ApiError("invalid_request", "exclude 只能写文件夹里面的相对路径")
+        if parts:
+            out.append("/".join(parts))
+    return json.dumps(sorted(set(out)), ensure_ascii=False)
+
+
+def add(store, raw_path: str, name: str | None = None, exclude=()) -> int:
+    path = _check(store, raw_path)
+    title = (name or "").strip() or path.name or str(path)
+    excluded = _excludes(list(exclude or []))
+    with store.tx() as c:
+        c.execute("""INSERT INTO u.folders(path, name, exclude, added_at) VALUES(?,?,?,?)
+                     ON CONFLICT(path) DO UPDATE SET name=excluded.name, exclude=excluded.exclude, removed_at=NULL""",
+                  (str(path), title, excluded, now()))
+        return c.execute("SELECT id FROM u.folders WHERE path=?", (str(path),)).fetchone()[0]
+
+
+def update(store, folder_id: int, changes: dict) -> None:
+    if folder_id not in paths(store.conn):
+        raise ApiError("not_found", "没有这个照片文件夹", 404)
+    fields = {}
+    if "path" in changes:
+        # 换了盘符或挂载位置时只改路径，编号不变，星标和相册不受影响
+        fields["path"] = str(_check(store, changes["path"], own_id=folder_id))
+    if "name" in changes:
+        fields["name"] = str(changes["name"] or "").strip()
+        if not fields["name"]:
+            raise ApiError("invalid_request", "名称不能为空")
+    if "exclude" in changes:
+        fields["exclude"] = _excludes(changes["exclude"])
+    if unknown := set(changes) - {"path", "name", "exclude"}:
+        raise ApiError("invalid_request", f"不支持修改 {sorted(unknown)[0]}")
+    with store.tx() as c:
+        if "path" in fields:
+            # 以前移除过的文件夹还占着这个路径，让出来
+            c.execute("UPDATE u.folders SET path=path||'#'||id WHERE path=? AND removed_at IS NOT NULL", (fields["path"],))
+        for key, value in fields.items():
+            c.execute(f"UPDATE u.folders SET {key}=? WHERE id=?", (value, folder_id))
+
+
+def remove(store, folder_id: int) -> None:
+    """从 Pinejay 里移除，不碰磁盘上的照片。星标和相册留在 user.db，重新添加后接回。"""
+    from . import scan
+    if folder_id not in paths(store.conn):
+        raise ApiError("not_found", "没有这个照片文件夹", 404)
+    with store.tx() as c:
+        c.execute("UPDATE u.folders SET removed_at=? WHERE id=?", (now(), folder_id))
+        scan.forget_files(c, [r[0] for r in c.execute("SELECT id FROM files WHERE folder_id=?", (folder_id,))])
+        scan.drop_photos(c, [r[0] for r in c.execute("SELECT id FROM photos WHERE folder_id=?", (folder_id,))])
+        c.execute("DELETE FROM folder_state WHERE folder_id=?", (folder_id,))
+
+
+def browse(store, raw: str | None) -> dict:
+    """列出服务端某个目录下的子目录，供 NAS 版在网页上选照片文件夹。只给目录名，不列文件。"""
+    path = Path(raw).expanduser() if raw else Path.home()
+    if not path.is_absolute():
+        raise ApiError("invalid_request", "路径要写完整路径")
+    path = path.resolve()
+    try:
+        with os.scandir(path) as it:
+            names = sorted((e.name for e in it if not e.name.startswith((".", "@", "#")) and e.is_dir()), key=str.casefold)
+    except OSError as exc:
+        raise ApiError("folder_not_found", "打不开这个文件夹", details={"path": str(path)}) from exc
+    return {"path": str(path), "parent": str(path.parent) if path.parent != path else None,
+            "folders": [{"name": n, "path": str(path / n)} for n in names]}

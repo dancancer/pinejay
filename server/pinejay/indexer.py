@@ -1,0 +1,266 @@
+"""后台整理照片。
+
+两条线并行：
+- files：扫描 → 指纹 → 星标对应 → 拍摄参数 → 预览。按批交替进行、新照片优先，第一次整理几万张时也能马上开始浏览。
+- insight：图像向量 → 视觉模型描述 → 地点。可能要跑几天，单独一条线，不耽误发现新照片。
+"""
+import logging
+import threading
+import time
+from datetime import datetime, timedelta
+
+from . import clock, content, embed, folders, geo, meta, preview, scan, settings, userdata, vision
+from .store import now
+from .vision import ModelUnavailable
+
+log = logging.getLogger(__name__)
+
+BATCH = 200
+INSIGHT_BATCH = 32
+DERIVE_EVERY = 60      # 整理期间每隔这么多秒统一校正一次时间和地点
+MODEL_RETRY = 120      # 模型连不上时，过这么多秒再试
+
+
+class Context:
+    """各步骤共用的东西。since 是本轮开始时间，本轮失败过的照片不在同一轮里反复重试。"""
+
+    def __init__(self, store, stop: threading.Event):
+        self.store, self.cfg, self._stop = store, store.cfg, stop
+        self.since = datetime.now().astimezone().isoformat()
+        self.reader = meta.Reader(store.cfg.exiftool)
+        self.pool = preview.Pool(store.cfg.workers)
+        self._embedder = None
+
+    def stopped(self) -> bool:
+        return self._stop.is_set()
+
+    def embedder(self, name: str):
+        if self._embedder is None or self._embedder.name != name:
+            self._embedder = embed.Embedder(name, threads=max(1, self.cfg.workers))
+        return self._embedder
+
+    def close(self) -> None:
+        self.reader.close()
+        self.pool.close()
+
+
+def derive(store) -> None:
+    """重新校正时间、确定地点。手动修正撤销后也用它恢复自动结果。"""
+    clock.run(store)
+    geo.refresh(store)
+
+
+FILE_STEPS = (("identify", content.run), ("meta", meta.run), ("preview", preview.run))
+
+
+def index_once(store, accept_missing=(), stop: threading.Event | None = None, report=lambda **kw: None) -> dict:
+    """完整跑一轮 files 线。命令行和测试直接用它。"""
+    ctx = Context(store, stop or threading.Event())
+    result = {"folders": {}, "stopped": False}
+    try:
+        # user.db 刚从备份恢复、library.db 刚重建时，先按位置把星标接上，不用等整轮做完
+        userdata.relink(store)
+        changed = False
+        for f in folders.rows(store.conn):
+            if ctx.stopped():
+                break
+            report(stage="scan", folder_id=f["id"])
+            r = scan.run(store, f, accept_missing=f["id"] in accept_missing)
+            result["folders"][f["id"]] = r
+            changed |= bool(r["added"] or r["changed"] or r["removed"])
+        if changed:
+            userdata.relink(store)
+        derived_at, worked = time.monotonic(), changed
+        while not ctx.stopped():
+            n = 0
+            for name, step in FILE_STEPS:
+                if ctx.stopped():
+                    break
+                report(stage=name)
+                n += step(ctx, BATCH)
+            if not n:
+                break
+            worked = True
+            if time.monotonic() - derived_at > DERIVE_EVERY:
+                userdata.relink(store)
+                derive(store)
+                derived_at = time.monotonic()
+        report(stage="finish")
+        if worked:
+            userdata.relink(store)
+        # 改了时区设置或时钟规则时没有文件变化，也要重算；没有可改的几乎不花时间
+        derive(store)
+        result["stopped"] = ctx.stopped()
+    finally:
+        ctx.close()
+    return result
+
+
+class Lane:
+    """一个后台线程，等到有事或到点就做一轮。"""
+
+    def __init__(self, name: str, body):
+        self.wake, self.stop = threading.Event(), threading.Event()
+        self.thread = threading.Thread(target=body, name=name, daemon=True)
+
+
+class Indexer:
+    def __init__(self, store):
+        self.store = store
+        self.closing = threading.Event()
+        self.files = Lane("pinejay-files", self._files_loop)
+        self.insight = Lane("pinejay-insight", self._insight_loop)
+        self._lock = threading.Lock()
+        self._state = {"files": {"stage": None}, "insight": {"stage": None}}
+        self._accept: set[int] = set()
+        self._last_at: datetime | None = None
+        self._last: dict | None = None
+        self._waiting: str | None = None   # 模型连不上的原因
+        self._counts: tuple | None = None
+
+    def start(self) -> None:
+        self.files.wake.set()
+        self.files.thread.start()
+        self.insight.thread.start()
+
+    def close(self, timeout: float = 5) -> bool:
+        """返回是否都停干净了；等模型回复的请求可能还卡着，由调用方决定是否强行退出。"""
+        self.closing.set()
+        for lane in (self.files, self.insight):
+            lane.stop.set()
+            lane.wake.set()
+        deadline = time.monotonic() + timeout
+        for lane in (self.files, self.insight):
+            if lane.thread.is_alive():
+                lane.thread.join(max(0.0, deadline - time.monotonic()))
+        return not (self.files.thread.is_alive() or self.insight.thread.is_alive())
+
+    # ---------- 给接口用 ----------
+
+    def trigger(self, accept_missing=()) -> None:
+        with self._lock:
+            self._accept |= set(accept_missing)
+        self.files.stop.clear()
+        self.files.wake.set()
+
+    def halt(self) -> None:
+        """停下这一轮；已处理的保留，下次从剩下的继续。"""
+        self.files.wake.clear()
+        self.files.stop.set()
+
+    def settings_changed(self, keys) -> None:
+        self._waiting = None
+        self._counts = None
+        if {"home_timezone", "camera_clock", "scan_interval_minutes"} & set(keys):
+            self.files.wake.set()  # 重算时间；扫描没有变化时很快
+        self.insight.wake.set()
+
+    def _due(self, minutes: int) -> datetime | None:
+        return self._last_at + timedelta(minutes=minutes) if minutes and self._last_at else None
+
+    def _report(self, lane: str, **kw) -> None:
+        with self._lock:
+            started = self._state[lane].get("started_at") or now()
+            self._state[lane] = {"started_at": started, **kw} if kw.get("stage") else {"stage": None}
+
+    def status(self) -> dict:
+        conn = self.store.conn
+        with self._lock:
+            files, insight, last, waiting = dict(self._state["files"]), dict(self._state["insight"]), self._last, self._waiting
+        s = settings.load(conn)
+        due = self._due(s.scan_interval_minutes)
+        return {
+            "running": files["stage"] is not None, "stage": files["stage"], "folder_id": files.get("folder_id"),
+            "started_at": files.get("started_at"), "last_finished": last,
+            "next_scan_at": due.isoformat(timespec="seconds") if due else None,
+            "progress": self._progress(conn, s),
+            "insight": {"running": insight["stage"] is not None, "stage": insight["stage"], "paused": s.analysis_paused, "waiting_for_model": waiting},
+        }
+
+    def _progress(self, conn, s) -> dict:
+        # 通读全库要几十毫秒，界面又会不停轮询，结果留两秒
+        cached = self._counts
+        if cached and time.monotonic() - cached[0] < 2:
+            return cached[1]
+        total, identified, ready = conn.execute(
+            """SELECT COUNT(*), COALESCE(SUM(p.content_id IS NOT NULL),0), COALESCE(SUM(c.preview_edge IS NOT NULL),0)
+               FROM photos p LEFT JOIN contents c ON c.id=p.content_id""").fetchone()
+        with_meta = conn.execute("SELECT COUNT(*) FROM meta").fetchone()[0]
+        failed = dict(conn.execute("SELECT stage, COUNT(*) FROM errors GROUP BY stage").fetchall())
+        seen = lambda table: conn.execute(f"SELECT COUNT(*) FROM photos p JOIN {table} t ON t.content_id=p.content_id").fetchone()[0]
+        step = lambda name, done, enabled=True: {"done": done, "total": total, "failed": failed.get(name, 0), "enabled": enabled}
+        out = {"photos": total, "identify": step("identify", identified), "meta": step("meta", with_meta), "preview": step("preview", ready),
+               "embed": step("embed", seen("embeddings"), s.semantic_enabled and embed.installed()),
+               "vision": step("vision", seen("vision"), s.vision_ready)}
+        self._counts = (time.monotonic(), out)
+        return out
+
+    # ---------- 后台循环 ----------
+
+    def _files_loop(self) -> None:
+        while not self.closing.is_set():
+            minutes = self._guard(lambda: settings.load(self.store.conn).scan_interval_minutes, 30)
+            due = self._due(minutes)
+            left = (due - datetime.now().astimezone()).total_seconds() if due else 3600
+            # 备份每天一次；最多隔一小时醒来看看，电脑睡眠跨天也不会漏
+            triggered = self.files.wake.wait(max(0.1, min(3600, left)))
+            if self.closing.is_set():
+                return
+            self._guard(lambda: userdata.backup_if_due(self.store.cfg))
+            if not triggered and (due is None or datetime.now().astimezone() < due):
+                continue
+            self.files.wake.clear()
+            self.files.stop.clear()
+            if self.closing.is_set():
+                return
+            with self._lock:
+                accept, self._accept = self._accept, set()
+            result = self._guard(lambda: index_once(self.store, accept, self.files.stop, lambda **kw: self._report("files", **kw)))
+            self._last_at = datetime.now().astimezone()
+            self._last = {"at": now(), "ok": result is not None, "stopped": bool(result and result["stopped"]),
+                          **{k: sum(f[k] for f in result["folders"].values()) if result else 0 for k in ("added", "changed", "removed")}}
+            self._report("files", stage=None)
+            self.insight.wake.set()
+
+    def _insight_loop(self) -> None:
+        ctx = None
+        while not self.closing.is_set():
+            if ctx is None:
+                ctx = self._guard(lambda: Context(self.store, self.insight.stop))
+            busy = ctx is not None and self._guard(lambda: self._insight_round(ctx), 0)
+            self._report("insight", stage=None)
+            if not busy:
+                ctx = None  # 一轮做完，下一轮重新计失败次数，也把模型占的内存还回去
+                self.insight.wake.wait(MODEL_RETRY)
+                self.insight.wake.clear()
+
+    def _insight_round(self, ctx) -> int:
+        s = settings.load(self.store.conn)
+        if s.analysis_paused:
+            return 0
+        n = 0
+        for name, step, size in (("embed", embed.run, INSIGHT_BATCH), ("vision", vision.run, INSIGHT_BATCH), ("geo", geo.run, 1)):
+            if ctx.stopped():
+                return 0
+            if (name == "embed" and not s.semantic_enabled) or (name != "embed" and not s.vision_ready):
+                continue
+            self._report("insight", stage=name)
+            try:
+                n += step(ctx, size)
+                if name == "vision":
+                    self._waiting = None
+            except ModelUnavailable as exc:
+                self._waiting = str(exc)[:300]
+                return 0
+        if n:
+            geo.refresh(self.store)
+        return n
+
+    @staticmethod
+    def _guard(fn, default=None):
+        """后台线程不能因为一次意外就停掉，记日志后继续。"""
+        try:
+            return fn()
+        except Exception:
+            log.exception("后台整理出错")
+            return default

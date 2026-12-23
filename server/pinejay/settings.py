@@ -1,0 +1,130 @@
+"""用户能在界面里改的设置，存在 user.db。"""
+import ipaddress
+import json
+from dataclasses import asdict, dataclass, field, fields
+from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from .errors import ApiError
+
+KEY = "settings"
+
+
+@dataclass
+class Settings:
+    # 每隔多少分钟自动看一次有没有新照片，0 表示只手动
+    scan_interval_minutes: int = 30
+    # 家里的时区，如 Asia/Shanghai；空表示用这台机器的时区
+    home_timezone: str = ""
+    # local：相机的钟点就是当地时间；home：相机一直是家里的时间，外出时按手机照片换算
+    camera_clock: str = "local"
+    # 暂停看图（向量、描述、地点判断），不影响扫描和预览
+    analysis_paused: bool = False
+    # 用一句话找图、找相似。模型名或本地目录；开启后首次使用会下载模型
+    semantic_enabled: bool = False
+    semantic_model: str = "OFA-Sys/chinese-clip-vit-base-patch16"
+    # 视觉模型：任何兼容 OpenAI 接口的服务
+    vision_enabled: bool = False
+    vision_base_url: str = ""
+    vision_model: str = ""
+    vision_api_key: str = ""
+    vision_concurrency: int = 2
+    vision_timeout: float = 300.0
+    vision_extra_body: dict = field(default_factory=dict)
+    # 模型不在本机或局域网时，要用户明确同意把照片发给它；记下同意的是哪个主机，换了主机要重新同意
+    vision_upload_host: str = ""
+    # 没有 GPS 的照片，让视觉模型按一天的画面推测地点
+    guess_places: bool = False
+
+    @property
+    def vision_host(self) -> str:
+        return (urlsplit(self.vision_base_url).hostname or "").lower()
+
+    @property
+    def vision_remote(self) -> bool:
+        """照片会不会离开家里的网络。拿不准的一律按会。"""
+        host = self.vision_host
+        try:
+            ip = ipaddress.ip_address(host)
+            return not (ip.is_private or ip.is_loopback)
+        except ValueError:
+            return bool(host) and not (host == "localhost" or host.endswith((".local", ".lan", ".home.arpa", ".localhost")))
+
+    @property
+    def vision_ready(self) -> bool:
+        return (self.vision_enabled and bool(self.vision_base_url and self.vision_model)
+                and (not self.vision_remote or self.vision_upload_host == self.vision_host))
+
+
+FIELDS = {f.name: f for f in fields(Settings)}
+
+
+def load(conn) -> Settings:
+    row = conn.execute("SELECT value FROM u.kv WHERE key=?", (KEY,)).fetchone()
+    stored = json.loads(row[0]) if row else {}
+    return Settings(**{k: v for k, v in stored.items() if k in FIELDS})
+
+
+def _bad(key: str, why: str) -> ApiError:
+    return ApiError("invalid_setting", f"{key}：{why}", details={"setting": key})
+
+
+def _validate(key: str, value):
+    kind = type(getattr(Settings(), key))
+    if kind is float and isinstance(value, int) and not isinstance(value, bool):
+        value = float(value)
+    if type(value) is not kind:
+        raise _bad(key, f"类型应为 {kind.__name__}")
+    if kind is str:
+        value = value.strip()
+    limits = {"vision_concurrency": (1, 32), "vision_timeout": (5, 3600)}
+    if key in limits and not limits[key][0] <= value <= limits[key][1]:
+        raise _bad(key, f"应在 {limits[key][0]}~{limits[key][1]} 之间")
+    if key == "scan_interval_minutes" and value and not 5 <= value <= 10080:
+        raise _bad(key, "应为 0（关闭）或 5~10080")
+    if key == "camera_clock" and value not in ("local", "home"):
+        raise _bad(key, "应为 local 或 home")
+    if key == "home_timezone" and value:
+        try:
+            ZoneInfo(value)
+        except (ZoneInfoNotFoundError, ValueError, OSError):
+            raise _bad(key, "不认识这个时区") from None
+    if key == "vision_base_url":
+        value = value.rstrip("/")
+        if value and (urlsplit(value).scheme not in ("http", "https") or not urlsplit(value).hostname):
+            raise _bad(key, "应以 http:// 或 https:// 开头")
+    return value
+
+
+def update(store, changes: dict) -> Settings:
+    """changes 里除了设置项，还可以带 vision_upload_consent=true，表示同意把照片发给当前填写的外部模型。"""
+    changes = dict(changes)
+    consent = changes.pop("vision_upload_consent", None)
+    if unknown := set(changes) - (set(FIELDS) - {"vision_upload_host"}):
+        raise ApiError("invalid_setting", f"没有这个设置项：{sorted(unknown)[0]}", details={"setting": sorted(unknown)[0]})
+    with store.tx() as c:
+        s = load(c)
+        old_host = s.vision_host
+        for key, value in changes.items():
+            setattr(s, key, _validate(key, value))
+        if s.vision_host != old_host and "vision_api_key" not in changes:
+            s.vision_api_key = ""  # 原来的 Key 是给另一个服务的，不能带到新地址去
+        if consent is not None:
+            s.vision_upload_host = s.vision_host if consent is True else ""
+        if s.vision_enabled and not (s.vision_base_url and s.vision_model):
+            raise _bad("vision_enabled", "要先填写模型服务地址和模型名")
+        if s.vision_enabled and s.vision_remote and s.vision_upload_host != s.vision_host:
+            raise ApiError("upload_consent_required", "这个模型不在你的本地网络里，启用后照片会发送给它，需要先确认", 409,
+                           {"host": s.vision_host})
+        c.execute("INSERT OR REPLACE INTO u.kv(key, value) VALUES(?,?)", (KEY, json.dumps(asdict(s), ensure_ascii=False)))
+    return s
+
+
+def public(s: Settings) -> dict:
+    """给界面看的设置：不回传 API Key 原文。"""
+    out = asdict(s)
+    out["vision_api_key_set"] = bool(out.pop("vision_api_key"))
+    out.pop("vision_upload_host")
+    out["vision_remote"] = s.vision_remote
+    out["vision_upload_consent"] = bool(s.vision_host) and s.vision_upload_host == s.vision_host
+    return out

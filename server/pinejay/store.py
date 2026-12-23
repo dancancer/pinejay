@@ -1,0 +1,280 @@
+"""两个数据库的结构和连接。
+
+library.db：可以整个删掉重建的内容（文件清单、拍摄参数、预览登记、模型标注）。
+user.db：用户自己的东西（照片文件夹、星标、相册、手动修正、设置、登录信息），要备份，不能丢。
+
+每个连接都以 library.db 为主库，把 user.db 挂成 u，这样一条语句就能按星标或相册筛选。
+"""
+import logging
+import os
+import sqlite3
+import threading
+import uuid
+from contextlib import contextmanager
+from datetime import datetime
+
+log = logging.getLogger(__name__)
+
+LIBRARY_VERSION = 1
+USER_VERSION = 1
+
+LIBRARY_SCHEMA = """
+CREATE TABLE contents(          -- 一份文件内容；预览、标注和向量都挂在内容上，与文件放在哪、叫什么无关
+  id INTEGER PRIMARY KEY,
+  fingerprint TEXT NOT NULL UNIQUE,
+  added_at TEXT NOT NULL,
+  gone_at TEXT,                 -- 最近一次从某个位置消失的时间，见 userdata.relink
+  width INTEGER, height INTEGER, preview_edge INTEGER, preview_source TEXT, preview_sha TEXT
+);
+CREATE INDEX contents_sha ON contents(preview_sha);
+
+CREATE TABLE photos(            -- 一张照片 = 同一目录下同名主干的一组文件（如 RAW + JPEG）
+  id INTEGER PRIMARY KEY AUTOINCREMENT,  -- 编号不重复使用，免得旧网址、旧的对应关系指到别的照片上
+  folder_id INTEGER NOT NULL, dir TEXT NOT NULL, stem TEXT NOT NULL,
+  meta_file_id INTEGER, preview_file_id INTEGER,
+  content_id INTEGER,           -- 预览所用文件的内容
+  formats TEXT NOT NULL DEFAULT '', has_raw INTEGER NOT NULL DEFAULT 0,
+  added_at TEXT NOT NULL,
+  taken_at TEXT NOT NULL,       -- 展示和排序用的时间；读到拍摄参数前先用文件日期
+  taken_src TEXT NOT NULL,      -- camera / clock / zone / folder / file / manual
+  description TEXT,             -- 用户改写的描述，优先于模型给出的
+  UNIQUE(folder_id, dir, stem)
+);
+CREATE INDEX photos_taken ON photos(taken_at, id);
+CREATE INDEX photos_added ON photos(added_at, id);
+CREATE INDEX photos_content ON photos(content_id);
+
+CREATE TABLE files(
+  id INTEGER PRIMARY KEY,
+  folder_id INTEGER NOT NULL, rel_path TEXT NOT NULL,
+  dir TEXT NOT NULL, name TEXT NOT NULL, ext TEXT NOT NULL, kind TEXT NOT NULL,
+  size INTEGER NOT NULL, mtime REAL NOT NULL,
+  content_id INTEGER, photo_id INTEGER, role TEXT,
+  UNIQUE(folder_id, rel_path)
+);
+CREATE INDEX files_photo ON files(photo_id);
+CREATE INDEX files_content ON files(content_id);
+
+CREATE TABLE meta(
+  photo_id INTEGER PRIMARY KEY, sig TEXT NOT NULL,
+  auto_at TEXT NOT NULL, auto_src TEXT NOT NULL,  -- 没有手动修正时应采用的时间
+  camera_at TEXT, utc_at TEXT,                    -- 相机自己记的时间；换算出的世界时
+  utc_offset TEXT, gps_time TEXT,
+  make TEXT, model TEXT, lens TEXT,
+  focal_mm REAL, focal35_mm REAL, fnumber REAL, exposure_s REAL, iso INTEGER, ev_comp REAL,
+  width INTEGER, height INTEGER, orientation INTEGER,
+  gps_lat REAL, gps_lon REAL, gps_alt REAL,
+  sensor TEXT, picture_style TEXT, flash TEXT, white_balance TEXT, rating INTEGER
+);
+
+CREATE TABLE vision(
+  content_id INTEGER PRIMARY KEY,
+  model TEXT NOT NULL, prompt_ver TEXT NOT NULL, created_at TEXT NOT NULL,
+  description TEXT, keywords TEXT, subjects TEXT, scene TEXT, people TEXT,
+  faces_identifiable INTEGER, sensitive_text INTEGER, time_of_day TEXT, weather TEXT,
+  lighting TEXT, color_mood TEXT, colors TEXT, traits TEXT, defects TEXT, aesthetic INTEGER,
+  search_text TEXT, raw TEXT
+);
+
+CREATE TABLE embeddings(content_id INTEGER PRIMARY KEY, model TEXT NOT NULL, vec BLOB NOT NULL);
+
+CREATE TABLE places(            -- 由 geo.refresh 汇总；source：gps / nearby / model / manual
+  photo_id INTEGER PRIMARY KEY, source TEXT NOT NULL,
+  lat REAL, lon REAL, country TEXT, province TEXT, city TEXT,
+  name_inferred INTEGER NOT NULL DEFAULT 0,
+  ref TEXT,                     -- nearby：被借用的照片；model：判断的日期
+  gap_s INTEGER
+);
+CREATE INDEX places_coords ON places(lat, lon);
+
+CREATE TABLE geo_days(          -- 模型对某一天的判断：agreed 两组相符 / unsure 判断不出 / error 出错
+  day TEXT PRIMARY KEY, status TEXT NOT NULL, shots INTEGER NOT NULL, attempts INTEGER NOT NULL,
+  model TEXT NOT NULL, prompt_ver TEXT NOT NULL, created_at TEXT NOT NULL,
+  country TEXT, province TEXT, city TEXT, lat REAL, lon REAL, raw TEXT
+);
+
+CREATE TABLE errors(
+  photo_id INTEGER NOT NULL, stage TEXT NOT NULL, attempts INTEGER NOT NULL,
+  message TEXT, updated_at TEXT, PRIMARY KEY(photo_id, stage)
+);
+
+CREATE TABLE folder_state(      -- online / offline / suspicious（少了一大半文件，等用户确认）
+  folder_id INTEGER PRIMARY KEY, status TEXT NOT NULL, message TEXT, files INTEGER, scanned_at TEXT
+);
+
+CREATE TABLE state(key TEXT PRIMARY KEY, value TEXT);
+"""
+
+USER_SCHEMA = """
+CREATE TABLE folders(
+  id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
+  exclude TEXT NOT NULL DEFAULT '[]', added_at TEXT NOT NULL,
+  removed_at TEXT               -- 移除后保留记录：重新添加同一路径时沿用编号，原来的星标直接接回
+);
+
+CREATE TABLE marks(             -- 用户动过的照片：打过星、进过相册或改过信息
+  id INTEGER PRIMARY KEY, created_at TEXT NOT NULL,
+  starred_at TEXT, taken_at TEXT, place TEXT, description TEXT
+);
+CREATE INDEX marks_starred ON marks(starred_at) WHERE starred_at IS NOT NULL;
+
+CREATE TABLE mark_files(        -- 认出这张照片的依据：内容指纹，以及最后一次见到它的位置
+  mark_id INTEGER NOT NULL REFERENCES marks(id) ON DELETE CASCADE,
+  folder_id INTEGER NOT NULL, rel_path TEXT NOT NULL, fingerprint TEXT,
+  PRIMARY KEY(mark_id, folder_id, rel_path)
+);
+CREATE INDEX mark_files_fp ON mark_files(fingerprint);
+
+CREATE TABLE links(             -- 标记当前对应 library.db 里的哪张照片，由 userdata.relink 重算
+  mark_id INTEGER PRIMARY KEY REFERENCES marks(id) ON DELETE CASCADE, photo_id INTEGER NOT NULL
+);
+CREATE INDEX links_photo ON links(photo_id);
+
+CREATE TABLE albums(
+  id INTEGER PRIMARY KEY, title TEXT NOT NULL, position INTEGER NOT NULL,
+  cover_mark_id INTEGER REFERENCES marks(id) ON DELETE SET NULL,
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE TABLE album_items(
+  album_id INTEGER NOT NULL REFERENCES albums(id) ON DELETE CASCADE,
+  mark_id INTEGER NOT NULL REFERENCES marks(id) ON DELETE CASCADE,
+  position INTEGER NOT NULL, added_at TEXT NOT NULL, PRIMARY KEY(album_id, mark_id)
+);
+CREATE INDEX album_items_mark ON album_items(mark_id);
+
+CREATE TABLE sessions(          -- 只存令牌的摘要；name 非空的是给手机 App、AI 助手等长期使用的令牌
+  id INTEGER PRIMARY KEY, digest TEXT NOT NULL UNIQUE, name TEXT,
+  created_at TEXT NOT NULL, seen_at TEXT NOT NULL, expires_at TEXT
+);
+CREATE TABLE kv(key TEXT PRIMARY KEY, value TEXT);
+"""
+
+# 某一步失败达到这个次数后不再自动重试，要用户在界面上点重试
+MAX_ATTEMPTS = 3
+
+
+class IncompatibleDatabase(RuntimeError):
+    pass
+
+
+def now() -> str:
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def join_tags(values) -> str | None:
+    values = [v for v in values or [] if v]
+    return "|" + "|".join(values) + "|" if values else None
+
+
+def split_tags(value: str | None) -> list[str]:
+    return [v for v in (value or "").split("|") if v]
+
+
+def _prepare(path, schema: str, version: int) -> None:
+    conn = sqlite3.connect(path, timeout=30, isolation_level=None)
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("BEGIN IMMEDIATE")
+        found = conn.execute("PRAGMA user_version").fetchone()[0]
+        if found == 0:
+            for statement in _statements(schema):
+                conn.execute(statement)
+            conn.execute(f"PRAGMA user_version={version}")
+        elif found != version:
+            raise IncompatibleDatabase(f"{path.name} 是另一个版本的 Pinejay 建立的（版本 {found}，当前支持 {version}）")
+        conn.execute("COMMIT")
+    finally:
+        conn.close()
+    os.chmod(path, 0o600)
+
+
+def _statements(schema: str):
+    # executescript 会先提交已有事务，这里逐条执行，建表中途失败才能整体退回
+    pending = ""
+    for line in schema.splitlines():
+        pending += line + "\n"
+        if sqlite3.complete_statement(pending):
+            yield pending
+            pending = ""
+
+
+class Store:
+    def __init__(self, cfg):
+        self.cfg = cfg
+        cfg.data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        _prepare(cfg.library_db, LIBRARY_SCHEMA, LIBRARY_VERSION)
+        _prepare(cfg.user_db, USER_SCHEMA, USER_VERSION)
+        self._local = threading.local()
+        # 时间和地点的推算要通读全库再写回；与手动修正同时进行时会用旧结果盖掉新的，用这把锁排队
+        self.derive_lock = threading.RLock()
+        self._bind()
+
+    def _bind(self) -> None:
+        """links 里存的是 library.db 的照片编号；library.db 换了新的一份时，旧编号全部作废。"""
+        with self.tx() as c:
+            c.execute("INSERT OR IGNORE INTO main.state(key, value) VALUES('library_id', ?)", (uuid.uuid4().hex,))
+            library_id = c.execute("SELECT value FROM main.state WHERE key='library_id'").fetchone()[0]
+            bound = c.execute("SELECT value FROM u.kv WHERE key='library_id'").fetchone()
+            if bound is None or bound[0] != library_id:
+                c.execute("DELETE FROM u.links")
+                c.execute("INSERT OR REPLACE INTO u.kv(key, value) VALUES('library_id', ?)", (library_id,))
+
+    @property
+    def conn(self) -> sqlite3.Connection:
+        """每个线程各用一个连接，读不互相等待。"""
+        conn = getattr(self._local, "conn", None)
+        if conn is None:
+            conn = sqlite3.connect(self.cfg.library_db, timeout=30, isolation_level=None)
+            conn.execute("ATTACH DATABASE ? AS u", (str(self.cfg.user_db),))
+            conn.execute("PRAGMA foreign_keys=ON")
+            conn.execute("PRAGMA main.synchronous=NORMAL")
+            conn.execute("PRAGMA u.synchronous=FULL")
+            conn.execute("PRAGMA cache_size=-32000")
+            conn.row_factory = sqlite3.Row
+            self._local.conn = conn
+        return conn
+
+    @contextmanager
+    def tx(self):
+        """写事务。同一线程内可以嵌套，由最外层提交。"""
+        conn = self.conn
+        if conn.in_transaction:
+            yield conn
+            return
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            yield conn
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
+        conn.execute("COMMIT")
+
+    def close(self) -> None:
+        conn = getattr(self._local, "conn", None)
+        if conn is not None:
+            conn.close()
+            self._local.conn = None
+
+
+def record_error(conn, photo_id: int, stage: str, message: str) -> None:
+    # 处理期间照片可能已随文件夹一起移除，不给不存在的照片留记录
+    conn.execute(
+        """INSERT INTO errors(photo_id, stage, attempts, message, updated_at)
+           SELECT id, ?, 1, ?, ? FROM photos WHERE id=?
+           ON CONFLICT(photo_id, stage) DO UPDATE SET attempts=attempts+1, message=excluded.message,
+           updated_at=excluded.updated_at""",
+        (stage, str(message)[:2000], datetime.now().astimezone().isoformat(), photo_id))
+
+
+def clear_error(conn, photo_id: int, stage: str) -> None:
+    conn.execute("DELETE FROM errors WHERE photo_id=? AND stage=?", (photo_id, stage))
+
+
+def retryable(stage: str) -> str:
+    """WHERE 子句：排除失败次数已满的，以及本轮（:since 之后）刚失败过的。"""
+    return (f"NOT EXISTS (SELECT 1 FROM errors e WHERE e.photo_id=p.id AND e.stage='{stage}' "
+            f"AND (e.attempts >= {MAX_ATTEMPTS} OR e.updated_at >= :since))")
+
+
+# 只处理连得上的文件夹里的照片；d.path 是文件夹现在的位置
+ONLINE = "JOIN u.folders d ON d.id=p.folder_id JOIN folder_state fs ON fs.folder_id=p.folder_id AND fs.status<>'offline'"

@@ -1,0 +1,153 @@
+"""登录与令牌。
+
+两种方式：
+- token：没设密码时（桌面版），只能监听本机，每次启动生成一个随机令牌，由桌面外壳带着打开窗口。
+- password：设了密码（NAS 版），登录后发会话。密码加盐后用 scrypt 保存，会话和长期令牌只存摘要。
+"""
+import hashlib
+import hmac
+import ipaddress
+import secrets
+import threading
+import time
+from datetime import datetime, timedelta
+
+from .errors import ApiError
+from .store import now
+
+COOKIE = "pinejay_session"
+SESSION_DAYS = 30
+MIN_PASSWORD = 8
+
+SCRYPT_LOG_N, SCRYPT_R, SCRYPT_P = 15, 8, 1
+FREE_FAILURES = 5
+MAX_LOCK = 15 * 60
+
+
+def is_loopback(host: str) -> bool:
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _scrypt(password: str, salt: bytes, log_n: int, r: int, p: int) -> bytes:
+    return hashlib.scrypt(password.encode("utf-8"), salt=salt, n=2 ** log_n, r=r, p=p, maxmem=256 * 2 ** 20, dklen=32)
+
+
+def hash_password(password: str) -> str:
+    salt = secrets.token_bytes(16)
+    return f"scrypt${SCRYPT_LOG_N}${SCRYPT_R}${SCRYPT_P}${salt.hex()}${_scrypt(password, salt, SCRYPT_LOG_N, SCRYPT_R, SCRYPT_P).hex()}"
+
+
+def verify_password(password: str, stored: str) -> bool:
+    _, log_n, r, p, salt, digest = stored.split("$")
+    return hmac.compare_digest(_scrypt(password, bytes.fromhex(salt), int(log_n), int(r), int(p)).hex(), digest)
+
+
+def _digest(token: str) -> str:
+    # 令牌本身是 256 位随机数，不怕穷举，普通摘要就够
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def stored_password(conn) -> str | None:
+    row = conn.execute("SELECT value FROM u.kv WHERE key='password'").fetchone()
+    return row[0] if row else None
+
+
+def set_password(store, password: str) -> None:
+    """设置新密码，同时让所有已登录的浏览器退出、长期令牌作废。"""
+    if not isinstance(password, str) or len(password) < MIN_PASSWORD:
+        raise ApiError("weak_password", f"密码至少 {MIN_PASSWORD} 个字符", details={"min_length": MIN_PASSWORD})
+    if len(password) > 1024:
+        raise ApiError("invalid_request", "密码太长")
+    hashed = hash_password(password)
+    with store.tx() as c:
+        c.execute("INSERT OR REPLACE INTO u.kv(key, value) VALUES('password', ?)", (hashed,))
+        c.execute("DELETE FROM u.sessions")
+
+
+class Auth:
+    def __init__(self, store, token: str | None):
+        """token 非空时为令牌方式，否则为密码方式。"""
+        self.store, self.token = store, token
+        self._lock = threading.Lock()
+        self._failures: dict[str, tuple[int, float]] = {}  # 来源 -> (连续失败次数, 解锁时间)
+
+    @property
+    def mode(self) -> str:
+        return "token" if self.token else "password"
+
+    def check(self, token: str | None) -> dict | None:
+        """令牌有效时返回 {"id", "name"}。"""
+        if not token:
+            return None
+        if self.token and hmac.compare_digest(token.encode(), self.token.encode()):
+            return {"id": None, "name": None}
+        row = self.store.conn.execute("SELECT id, name, seen_at, expires_at FROM u.sessions WHERE digest=?", (_digest(token),)).fetchone()
+        if row is None:
+            return None
+        t = datetime.now().astimezone()
+        if row["expires_at"] and datetime.fromisoformat(row["expires_at"]) < t:
+            return None
+        # 常用的浏览器不必每月重新登录；一小时最多写一次库
+        if t - datetime.fromisoformat(row["seen_at"]) > timedelta(hours=1):
+            expires = (t + timedelta(days=SESSION_DAYS)).isoformat(timespec="seconds") if row["expires_at"] else None
+            with self.store.tx() as c:
+                c.execute("UPDATE u.sessions SET seen_at=?, expires_at=? WHERE id=?", (now(), expires, row["id"]))
+        return {"id": row["id"], "name": row["name"]}
+
+    @staticmethod
+    def _source(client: str) -> str:
+        try:
+            ip = ipaddress.ip_address(client)
+        except ValueError:
+            return client
+        # 一台机器能随意换用同一 /64 里的 IPv6 地址，按整段算
+        return str(ipaddress.ip_network(f"{ip}/64", strict=False)) if ip.version == 6 else str(ip)
+
+    def verify(self, password, client: str) -> None:
+        """核对密码，不对就抛错。连续失败会锁定该来源，时间逐次翻倍。"""
+        if not isinstance(password, str) or len(password) > 1024:
+            raise ApiError("invalid_request", "缺少密码")
+        stored = stored_password(self.store.conn)
+        if stored is None:
+            raise ApiError("not_found", "当前不是密码登录", 404)
+        source = self._source(client)
+        # 逐个核对：同时发来的一批尝试不能都赶在计数之前通过，也不会一起占满内存
+        with self._lock:
+            failures, until = self._failures.get(source, (0, 0.0))
+            left = until - time.monotonic()
+            if left > 0:
+                raise ApiError("too_many_attempts", "试错次数太多，请稍后再试", 429, {"retry_after": int(left) + 1},
+                               {"Retry-After": str(int(left) + 1)})
+            if verify_password(password, stored):
+                self._failures.pop(source, None)
+                return
+            failures += 1
+            wait = min(MAX_LOCK, 30 * 2 ** min(failures - FREE_FAILURES, 10)) if failures >= FREE_FAILURES else 0
+            if len(self._failures) > 10_000:
+                self._failures = {k: v for k, v in self._failures.items() if v[1] > time.monotonic()}
+            self._failures[source] = (failures, time.monotonic() + wait)
+        raise ApiError("wrong_password", "密码不对", 401)
+
+    def issue(self, name: str | None = None) -> str:
+        """发一个新令牌：name 为空是浏览器会话，会过期；非空是给 App 或 AI 助手的，用到撤销为止。"""
+        token = secrets.token_urlsafe(32)
+        t = datetime.now().astimezone()
+        expires = None if name else (t + timedelta(days=SESSION_DAYS)).isoformat(timespec="seconds")
+        with self.store.tx() as c:
+            c.execute("DELETE FROM u.sessions WHERE julianday(expires_at) < julianday('now')")
+            c.execute("INSERT INTO u.sessions(digest, name, created_at, seen_at, expires_at) VALUES(?,?,?,?,?)",
+                      (_digest(token), name, now(), now(), expires))
+        return token
+
+    def revoke(self, session_id: int) -> bool:
+        with self.store.tx() as c:
+            return c.execute("DELETE FROM u.sessions WHERE id=?", (session_id,)).rowcount > 0
+
+    def tokens(self) -> list[dict]:
+        return [dict(r) for r in self.store.conn.execute(
+            "SELECT id, name, created_at, seen_at FROM u.sessions WHERE name IS NOT NULL ORDER BY id")]

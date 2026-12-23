@@ -1,0 +1,394 @@
+"""照片的筛选、排序和翻页，网页接口和 MCP 共用。"""
+import base64
+import io
+import json
+import math
+
+from PIL import Image, ImageDraw, ImageFont
+
+from . import geo, vocab
+from .errors import ApiError
+from .store import split_tags
+
+FROM = """photos p LEFT JOIN meta m ON m.photo_id=p.id LEFT JOIN contents c ON c.id=p.content_id
+  LEFT JOIN vision v ON v.content_id=p.content_id LEFT JOIN places g ON g.photo_id=p.id"""
+CAMERA = "TRIM(COALESCE(m.make,'') || ' ' || COALESCE(m.model,''))"
+PLACE = "COALESCE(g.country,'') || ' ' || COALESCE(g.province,'') || ' ' || COALESCE(g.city,'')"
+DESCRIPTION = "COALESCE(p.description, v.description)"
+STARRED = "EXISTS (SELECT 1 FROM u.links l JOIN u.marks k ON k.id=l.mark_id WHERE l.photo_id=p.id AND k.starred_at IS NOT NULL)"
+AVAILABLE = "NOT EXISTS (SELECT 1 FROM folder_state fs WHERE fs.folder_id=p.folder_id AND fs.status='offline')"
+# 用户改写过描述后，模型原来那句不再参与搜索，标签仍然参与
+HAYSTACK = (f"(COALESCE(p.description,'') || ' ' || CASE WHEN p.description IS NULL THEN COALESCE(v.search_text,'') ELSE "
+            f"REPLACE(COALESCE(v.search_text,''), COALESCE(v.description,''), '') END || ' ' || p.dir || ' ' || p.stem || ' ' || "
+            f"{CAMERA} || ' ' || COALESCE(m.lens,'') || ' ' || {PLACE})")
+
+# 排序键都以照片编号收尾，同一秒的连拍也有固定次序，翻页不会重复或漏掉
+SORTS = {
+    "newest": (("p.taken_at", "p.id"), "DESC"),
+    "oldest": (("p.taken_at", "p.id"), "ASC"),
+    "added": (("p.added_at", "p.id"), "DESC"),
+    "best": (("COALESCE(v.aesthetic,0)", "p.taken_at", "p.id"), "DESC"),
+    "album": (("a.position", "p.id"), "ASC"),
+}
+
+TEXT = ("q", "exclude", "camera", "lens", "dir", "date_from", "date_to", "month", "added_since", "place", "bbox")
+LISTS = ("scene", "lighting", "traits", "color_mood", "people", "time_of_day", "weather", "formats", "place_source")
+INTS = ("album_id", "folder_id", "iso_min", "iso_max", "min_aesthetic", "year")
+FLOATS = ("focal_min", "focal_max", "aperture_max", "shutter_min", "shutter_max")
+BOOLS = ("starred", "has_raw", "has_place", "hide_defects", "available")
+FILTERS = {*TEXT, *LISTS, *INTS, *FLOATS, *BOOLS}
+MAX_LIMIT = 500
+
+
+def bad(name: str, why: str) -> ApiError:
+    return ApiError("invalid_parameter", f"{name}：{why}", details={"parameter": name})
+
+
+def parse_filters(query) -> dict:
+    """把网址参数转成筛选条件；不认识的参数直接报错，免得写错了名字还以为筛选生效。"""
+    out = {}
+    for key in dict.fromkeys(query.keys()):
+        if key not in FILTERS:
+            raise bad(key, "没有这个参数")
+        values = [v.strip() for v in query.getlist(key) if v.strip()]
+        if not values:
+            continue
+        if key in LISTS:
+            out[key] = values
+            continue
+        raw = values[-1]
+        try:
+            if key in BOOLS:
+                out[key] = {"true": True, "false": False, "1": True, "0": False}[raw]
+            else:
+                out[key] = int(raw) if key in INTS else float(raw) if key in FLOATS else raw
+        except (KeyError, ValueError):
+            raise bad(key, "值不对") from None
+        if key in INTS and abs(out[key]) >= 2 ** 63 or key in FLOATS and not math.isfinite(out[key]):
+            raise bad(key, "值超出范围")
+    return out
+
+
+def parse_bbox(text: str) -> tuple[float, float, float, float]:
+    """“南,西,北,东”。西大于东表示跨越 180° 经线。"""
+    try:
+        south, west, north, east = (float(x) for x in str(text).split(","))
+    except ValueError:
+        raise bad("bbox", "应为“南,西,北,东”四个数") from None
+    if not (-90 <= south <= north <= 90 and -180 <= west <= 180 and -180 <= east <= 180):
+        raise bad("bbox", "范围不对")
+    return south, west, north, east
+
+
+def _like(text: str) -> str:
+    return "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+
+
+def _date(name: str, text: str, length: int = 10) -> str:
+    try:
+        return f"{geo.datetime.fromisoformat((text + '-01')[:10]):%Y-%m-%d}"[:length]
+    except ValueError:
+        raise bad(name, "日期不对") from None
+
+
+def build_where(f: dict) -> tuple[str, list]:
+    conds, args = ["1"], []
+
+    def add(sql, *values):
+        conds.append(sql)
+        args.extend(values)
+
+    for term in f.get("q", "").split():
+        add(f"{HAYSTACK} LIKE ? ESCAPE '\\'", _like(term))
+    for term in f.get("exclude", "").split():
+        add(f"{HAYSTACK} NOT LIKE ? ESCAPE '\\'", _like(term))
+    for key in ("scene", "lighting", "traits", "color_mood", "people", "time_of_day", "weather"):
+        items = f.get(key) or []
+        if wrong := [i for i in items if i not in vocab.VOCAB[key]]:
+            raise bad(key, f"没有“{wrong[0]}”这个取值")
+        if key in ("people", "time_of_day", "weather"):  # 一张照片只有一个值，选了几个就是任一即可
+            if items:
+                add(f"v.{key} IN ({','.join('?' * len(items))})", *items)
+        else:                                            # 一张照片有多个标签，选了几个就要都有
+            for item in items:
+                add(f"v.{key} LIKE ?", f"%|{item}|%")
+    if f.get("hide_defects"):
+        add("v.defects IS NULL")
+    # 相机、镜头来自筛选列表，用整值匹配，避免选 X-T3 时带出 X-T30；模糊查找用 q
+    for key, column in (("camera", CAMERA), ("lens", "m.lens")):
+        if key in f:
+            add(f"{column} = ?", f[key])
+    if "dir" in f:
+        add("p.dir = ?", f["dir"].strip("/"))
+    if "folder_id" in f:
+        add("p.folder_id = ?", f["folder_id"])
+    for term in f.get("place", "").split():
+        add(f"({PLACE}) LIKE ? ESCAPE '\\'", _like(term))
+    if "bbox" in f:
+        south, west, north, east = parse_bbox(f["bbox"])
+        add("g.lat BETWEEN ? AND ?", south, north)
+        add("g.lon BETWEEN ? AND ?" if west <= east else "(g.lon >= ? OR g.lon <= ?)", west, east)
+    if sources := f.get("place_source"):
+        if wrong := [s for s in sources if s not in geo.SOURCES]:
+            raise bad("place_source", f"没有“{wrong[0]}”这个取值")
+        add(f"g.source IN ({','.join('?' * len(sources))})", *sources)
+    if "has_place" in f:
+        add("g.photo_id IS NOT NULL" if f["has_place"] else "g.photo_id IS NULL")
+    if formats := [x.lower().lstrip(".") for x in f.get("formats") or []]:
+        add("(" + " OR ".join("(',' || p.formats || ',') LIKE ? ESCAPE '\\'" for _ in formats) + ")", *(_like(f",{x},") for x in formats))
+    if "has_raw" in f:
+        add("p.has_raw = ?", int(f["has_raw"]))
+    if "starred" in f:
+        add(STARRED if f["starred"] else f"NOT {STARRED}")
+    if "available" in f:
+        add(AVAILABLE if f["available"] else f"NOT {AVAILABLE}")
+    if "album_id" in f:
+        add("p.id IN (SELECT l.photo_id FROM u.album_items i JOIN u.links l ON l.mark_id=i.mark_id WHERE i.album_id=?)", f["album_id"])
+    for key, sql in {"iso_min": "m.iso >= ?", "iso_max": "m.iso <= ?", "aperture_max": "m.fnumber <= ?",
+                     "focal_min": "COALESCE(m.focal35_mm, m.focal_mm) >= ?", "focal_max": "COALESCE(m.focal35_mm, m.focal_mm) <= ?",
+                     "shutter_min": "m.exposure_s >= ?", "shutter_max": "m.exposure_s <= ?", "min_aesthetic": "v.aesthetic >= ?"}.items():
+        if key in f:
+            add(sql, f[key])
+    if "year" in f:
+        add("p.taken_at >= ? AND p.taken_at < ?", f"{f['year']:04d}", f"{f['year'] + 1:04d}")
+    if "month" in f:
+        month = _date("month", f["month"], 7)
+        add("p.taken_at >= ? AND p.taken_at < ?", month, month + "~")
+    if "added_since" in f:
+        add("p.added_at >= ?", _date("added_since", f["added_since"]))
+    if "date_from" in f:
+        add("p.taken_at >= ?", _date("date_from", f["date_from"]))
+    if "date_to" in f:
+        add("p.taken_at < ?", _date("date_to", f["date_to"]) + "~")
+    return " AND ".join(conds), args
+
+
+def _encode(value) -> str:
+    return base64.urlsafe_b64encode(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()).decode().rstrip("=")
+
+
+def _decode(cursor: str, sort: str, size: int) -> list:
+    try:
+        value = json.loads(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
+        if value[0] == sort and len(value) == size + 1 and all(type(v) in (int, str, float) for v in value[1:]):
+            return value[1:]
+    except (ValueError, TypeError, KeyError, IndexError):
+        pass
+    raise ApiError("invalid_cursor", "翻页位置无效，请从头加载")
+
+
+ITEM = f"""SELECT p.id, p.taken_at, p.taken_src, p.added_at, p.formats, p.has_raw, c.fingerprint, c.preview_edge,
+  COALESCE(c.width, CASE WHEN m.orientation>=5 THEN m.height ELSE m.width END) AS w,
+  COALESCE(c.height, CASE WHEN m.orientation>=5 THEN m.width ELSE m.height END) AS h,
+  {STARRED} AS starred, {AVAILABLE} AS available, {DESCRIPTION} AS description, p.description IS NOT NULL AS described"""
+
+INFERRED_TIME = ("clock", "zone", "folder", "file")
+
+
+def taken(r) -> dict:
+    return {"at": r["taken_at"], "source": r["taken_src"], "inferred": r["taken_src"] in INFERRED_TIME}
+
+
+def item(r) -> dict:
+    """列表里的一张照片，只带排版和显示要用的。"""
+    ready = r["preview_edge"] is not None
+    # 网址里带内容指纹：内容不变就能一直缓存，照片被改过后网址跟着变
+    url = lambda size: f"/api/v1/photos/{r['id']}/{size}?v={r['fingerprint'][:12]}" if ready else None
+    return {"id": r["id"], "taken": taken(r), "width": r["w"], "height": r["h"], "starred": bool(r["starred"]),
+            "available": bool(r["available"]), "has_raw": bool(r["has_raw"]),
+            "description": r["description"], "thumb_url": url("thumb"), "preview_url": url("preview")}
+
+
+def _fetch(conn, ids: list[int]) -> list[dict]:
+    rows = {r["id"]: r for r in conn.execute(f"{ITEM} FROM {FROM} WHERE p.id IN ({','.join('?' * len(ids))})", ids)}
+    return [item(rows[i]) for i in ids if i in rows]
+
+
+def count(conn, f: dict) -> int:
+    where, args = build_where(f)
+    source = "photos p" if where == "1" else FROM
+    return conn.execute(f"SELECT COUNT(*) FROM {source} WHERE {where}", args).fetchone()[0]
+
+
+def page(conn, f: dict, sort: str, cursor: str | None, limit: int) -> dict:
+    """按排序键翻页（不用 OFFSET）：翻到第十万张和第一张一样快，中途有新照片入库也不会错位。"""
+    if sort not in SORTS:
+        raise bad("sort", "没有这种排序")
+    if sort == "album" and "album_id" not in f:
+        raise bad("sort", "按相册顺序排列时要指定 album_id")
+    if not 1 <= limit <= MAX_LIMIT:
+        raise bad("limit", f"应在 1~{MAX_LIMIT} 之间")
+    keys, direction = SORTS[sort]
+    where, args = build_where(f)
+    source, first = FROM, []
+    if sort == "album":
+        # 两份标记对应同一张照片时只出现一次
+        source += """ JOIN (SELECT l.photo_id, MIN(i.position) AS position FROM u.album_items i
+                      JOIN u.links l ON l.mark_id=i.mark_id WHERE i.album_id=? GROUP BY 1) a ON a.photo_id=p.id"""
+        first = [f["album_id"]]
+    after = []
+    if cursor:
+        after = _decode(cursor, sort, len(keys))
+        where += f" AND ({', '.join(keys)}) {'<' if direction == 'DESC' else '>'} ({','.join('?' * len(keys))})"
+    order = ", ".join(f"{k} {direction}" for k in keys)
+    rows = conn.execute(f"SELECT {', '.join(keys)} FROM {source} WHERE {where} ORDER BY {order} LIMIT ?",
+                        [*first, *args, *after, limit + 1]).fetchall()
+    more, rows = len(rows) > limit, rows[:limit]
+    out = {"photos": _fetch(conn, [r[-1] for r in rows]), "next_cursor": _encode([sort, *rows[-1]]) if more else None}
+    if not cursor:
+        out["total"] = count(conn, f)
+    return out
+
+
+def ranked_page(conn, f: dict, rank, cursor: str | None, limit: int) -> dict:
+    """按相似程度排序。rank([(photo_id, content_id)]) -> [(photo_id, 分数)]。"""
+    if not 1 <= limit <= MAX_LIMIT:
+        raise bad("limit", f"应在 1~{MAX_LIMIT} 之间")
+    offset = _decode(cursor, "relevance", 1)[0] if cursor else 0
+    if not isinstance(offset, int) or offset < 0:
+        raise ApiError("invalid_cursor", "翻页位置无效，请从头加载")
+    where, args = build_where(f)
+    candidates = [tuple(r) for r in conn.execute(f"SELECT p.id, p.content_id FROM {FROM} WHERE {where} AND p.content_id IS NOT NULL", args)]
+    ranked = rank(candidates)
+    scores = dict(ranked[offset:offset + limit])
+    photos = _fetch(conn, list(scores))
+    for p in photos:
+        p["score"] = round(scores[p["id"]], 4)
+    end = offset + limit
+    out = {"photos": photos, "next_cursor": _encode(["relevance", end]) if end < len(ranked) else None}
+    if not cursor:
+        out["total"] = len(ranked)
+    return out
+
+
+def timeline(conn, f: dict) -> dict:
+    """每个月有多少张，新的在前。界面据此画时间轴、预留滚动高度，再按月取照片。"""
+    where, args = build_where(f)
+    source = "photos p" if where == "1" else FROM
+    months = [{"month": r[0], "count": r[1]} for r in conn.execute(
+        f"SELECT substr(p.taken_at,1,7), COUNT(*) FROM {source} WHERE {where} GROUP BY 1 ORDER BY 1 DESC", args)]
+    return {"total": sum(m["count"] for m in months), "months": months}
+
+
+CLUSTER_PX = 56  # 地图上相距不到这么多像素的照片合成一个点
+
+
+def map_points(conn, f: dict, zoom: int, view: str | None) -> dict:
+    """地图当前范围内的照片，按屏幕上的格子聚合。推测的只有大致位置，单独成点。"""
+    south, west, north, east = parse_bbox(view) if view else (-90, -180, 90, 180)
+    where, args = build_where(f)
+    total = count(conn, f)
+    scale = 256 * 2 ** max(0, min(zoom, 19)) / CLUSTER_PX
+    cells: dict[tuple, list] = {}
+    placed = shown = 0
+    for pid, lat, lon, source in conn.execute(f"SELECT p.id, g.lat, g.lon, g.source FROM {FROM} WHERE {where} AND g.lat IS NOT NULL", args):
+        placed += 1
+        if not (south <= lat <= north and (west <= lon <= east if west <= east else lon >= west or lon <= east)):
+            continue
+        shown += 1
+        y = math.asinh(math.tan(math.radians(max(-85.0, min(85.0, lat)))))
+        key = (source == "model", int((lon + 180) / 360 * scale), int((1 - y / math.pi) / 2 * scale))
+        cell = cells.setdefault(key, [0, 0.0, 0.0, lat, lon, lat, lon, pid])
+        cell[0] += 1
+        cell[1] += lat
+        cell[2] += lon
+        cell[3:7] = min(cell[3], lat), min(cell[4], lon), max(cell[5], lat), max(cell[6], lon)
+    points = [{"count": n, "lat": round(a / n, 5), "lon": round(b / n, 5), "inferred": key[0], "photo_id": pid,
+               "bbox": ",".join(f"{v:.5f}" for v in (max(-90, s - 1e-5), max(-180, w - 1e-5), min(90, t + 1e-5), min(180, e + 1e-5)))}
+              for key, (n, a, b, s, w, t, e, pid) in cells.items()]
+    return {"total": total, "in_view": shown, "without_place": total - placed, "points": points}
+
+
+def facets(conn) -> dict:
+    """筛选项：有哪些相机、镜头、地点、格式、标签，各多少张。"""
+    counts = lambda sql: [{"value": r[0], "count": r[1]} for r in conn.execute(sql) if r[0] not in (None, "")]
+    meta = "FROM photos p JOIN meta m ON m.photo_id=p.id GROUP BY 1 ORDER BY 2 DESC, 1"
+    formats: dict[str, int] = {}
+    for combo, n in conn.execute("SELECT formats, COUNT(*) FROM photos GROUP BY 1"):
+        for ext in filter(None, combo.split(",")):
+            formats[ext] = formats.get(ext, 0) + n
+    tags: dict[str, dict] = {k: dict.fromkeys(values, 0) for k, values in vocab.VOCAB.items()}
+    keys = [k for k in tags if k != "defects"]
+    for r in conn.execute(f"SELECT {', '.join('v.' + k for k in keys)} FROM photos p JOIN vision v ON v.content_id=p.content_id"):
+        for k, value in zip(keys, r):
+            for tag in split_tags(value):
+                if tag in tags[k]:
+                    tags[k][tag] += 1
+    return {
+        "cameras": counts(f"SELECT {CAMERA}, COUNT(*) {meta}"), "lenses": counts(f"SELECT m.lens, COUNT(*) {meta}"),
+        "years": counts("SELECT CAST(substr(taken_at,1,4) AS INTEGER), COUNT(*) FROM photos GROUP BY 1 ORDER BY 1 DESC"),
+        "formats": [{"value": k, "count": n} for k, n in sorted(formats.items(), key=lambda x: (-x[1], x[0]))],
+        "places": [{"country": r[0], "province": r[1], "city": r[2], "count": r[3]} for r in conn.execute(
+            "SELECT country, province, city, COUNT(*) FROM places WHERE country IS NOT NULL GROUP BY 1,2,3 ORDER BY 4 DESC")],
+        "tags": {k: [{"value": t, "count": n} for t, n in tags[k].items()] for k in keys},
+    }
+
+
+def detail(conn, photo_id: int) -> dict:
+    r = conn.execute(f"""{ITEM}, p.dir, p.folder_id, m.camera_at, m.auto_at, m.auto_src, m.make, m.model, m.lens, m.focal_mm, m.focal35_mm, m.fnumber,
+        m.exposure_s, m.iso, m.ev_comp, m.flash, m.white_balance, m.picture_style, m.sensor, m.gps_alt, m.width AS mw, m.height AS mh,
+        g.source AS place_source, g.lat, g.lon, g.country, g.province, g.city, g.name_inferred, g.ref, g.gap_s,
+        v.model AS vision_model, v.keywords, v.subjects, v.scene, v.people, v.time_of_day, v.weather, v.lighting,
+        v.color_mood, v.colors, v.traits, v.defects, v.aesthetic, f.path AS folder_path
+        FROM {FROM} JOIN u.folders f ON f.id=p.folder_id WHERE p.id=?""", (photo_id,)).fetchone()
+    if r is None:
+        raise ApiError("not_found", f"没有编号 {photo_id} 的照片", 404, {"photo_id": photo_id})
+    out = item(r)
+    out["taken"].update(camera_at=r["camera_at"], automatic_at=r["auto_at"] or r["taken_at"])
+    out["added_at"] = r["added_at"]
+    out["place"] = None if r["place_source"] is None else {
+        "source": r["place_source"], "inferred": r["place_source"] in ("nearby", "model"), "name_inferred": bool(r["name_inferred"]),
+        "lat": r["lat"], "lon": r["lon"], "country": r["country"], "province": r["province"], "city": r["city"],
+        "from_photo_id": int(r["ref"]) if r["place_source"] == "nearby" else None,
+        "minutes_apart": round(r["gap_s"] / 60) if r["gap_s"] is not None else None}
+    out["description"] = None if r["description"] is None else {
+        "text": r["description"], "source": "manual" if r["described"] else "model", "inferred": not r["described"]}
+    out["camera"] = {"name": " ".join(x for x in (r["make"], r["model"]) if x) or None, "lens": r["lens"],
+                     **{k: r[k] for k in ("focal_mm", "focal35_mm", "fnumber", "exposure_s", "iso", "ev_comp", "flash",
+                                          "white_balance", "picture_style", "sensor")},
+                     "width": r["mw"], "height": r["mh"], "altitude_m": r["gps_alt"]}
+    out["tags"] = None if r["vision_model"] is None else {
+        "inferred": True, "model": r["vision_model"], "people": r["people"], "time_of_day": r["time_of_day"], "weather": r["weather"],
+        "aesthetic": r["aesthetic"], **{k: split_tags(r[k]) for k in ("keywords", "subjects", "scene", "lighting", "color_mood",
+                                                                     "colors", "traits", "defects")}}
+    out["folder"] = {"id": r["folder_id"], "path": r["folder_path"], "dir": r["dir"]}
+    out["files"] = [dict(x) for x in conn.execute(
+        """SELECT rel_path, kind, role, size FROM files WHERE photo_id=?
+           ORDER BY role='derivative', kind<>'raw', rel_path""", (photo_id,))]
+    out["album_ids"] = [x[0] for x in conn.execute(
+        "SELECT DISTINCT i.album_id FROM u.album_items i JOIN u.links l ON l.mark_id=i.mark_id WHERE l.photo_id=? ORDER BY 1", (photo_id,))]
+    out["problems"] = [dict(x) for x in conn.execute("SELECT stage, attempts, message FROM errors WHERE photo_id=?", (photo_id,))]
+    return out
+
+
+def image_file(conn, cfg, photo_id: int, size: str):
+    r = conn.execute("""SELECT c.id, c.fingerprint, c.preview_edge FROM photos p LEFT JOIN contents c ON c.id=p.content_id
+                        WHERE p.id=?""", (photo_id,)).fetchone()
+    if r is None:
+        raise ApiError("not_found", f"没有编号 {photo_id} 的照片", 404, {"photo_id": photo_id})
+    path = cfg.image_path(r["fingerprint"], size) if r["preview_edge"] is not None else None
+    return r["id"], r["fingerprint"], path
+
+
+def contact_sheet(conn, cfg, photo_ids: list[int], cell: int = 256) -> bytes:
+    """把多张小图拼成一张带编号的图，编号即照片编号。给 MCP 用。"""
+    photo_ids = photo_ids[:30]
+    cols = 4 if len(photo_ids) <= 8 else 6
+    sheet = Image.new("RGB", (cols * cell, max(1, math.ceil(len(photo_ids) / cols)) * cell), (24, 24, 24))
+    draw, font = ImageDraw.Draw(sheet), ImageFont.load_default(size=20)
+    for i, pid in enumerate(photo_ids):
+        x, y = (i % cols) * cell, (i // cols) * cell
+        try:
+            path = image_file(conn, cfg, pid, "thumb")[2]
+            if path is not None:
+                with Image.open(path) as im:
+                    im.thumbnail((cell - 6, cell - 6))
+                    sheet.paste(im, (x + (cell - im.width) // 2, y + (cell - im.height) // 2))
+        except (ApiError, OSError):
+            pass  # 缺图的格子只留编号
+        box = draw.textbbox((x + 4, y + 4), f"#{pid}", font=font)
+        draw.rectangle((box[0] - 3, box[1] - 2, box[2] + 3, box[3] + 2), fill=(0, 0, 0))
+        draw.text((x + 4, y + 4), f"#{pid}", fill=(255, 220, 0), font=font)
+    buf = io.BytesIO()
+    sheet.save(buf, "JPEG", quality=82)
+    return buf.getvalue()
