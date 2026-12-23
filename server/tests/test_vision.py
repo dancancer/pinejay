@@ -1,0 +1,146 @@
+import base64
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import numpy as np
+import pytest
+
+from pinejay import embed, settings, store as st, vision, vocab
+from pinejay.indexer import Context, Indexer
+
+from .conftest import make_photo
+
+GOOD = {"description": "窗台上的猫", "keywords": "猫,窗台", "scene": ["宠物"], "people": 0, "lighting": ["散射光"], "aesthetic": "4", "weather": "晴"}
+
+
+@pytest.fixture
+def model():
+    """假的 OpenAI 兼容服务。"""
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            server = self.server
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            server.requests.append((self.path, self.headers.get("Authorization"), body))
+            status, reply = server.answer(body)
+            self.send_response(status)
+            if status == 302:
+                self.send_header("Location", server.redirect)
+            self.end_headers()
+            self.wfile.write(json.dumps({"choices": [{"message": {"content": reply}}]}).encode())
+
+        def log_message(self, *a):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.requests, server.answer = [], lambda body: (200, json.dumps(GOOD, ensure_ascii=False))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield server
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.fixture
+def lib(library, model):
+    for i in range(4):
+        make_photo(library.root / f"{i}.jpg", seed=i, taken=f"2024-03-0{i + 1}T10:00:00")
+    library.index()
+    settings.update(library.store, {"vision_enabled": True, "vision_base_url": f"http://127.0.0.1:{model.server_port}/v1", "vision_model": "m",
+                                    "vision_api_key": "k", "vision_extra_body": {"extra": 1}})
+    return library
+
+
+def run(lib, limit=32):
+    return vision.run(Context(lib.store, threading.Event()), limit)
+
+
+def test_annotates_newest_first_and_sends_only_the_preview(lib, model):
+    assert run(lib, 1) == 1
+    assert lib.store.conn.execute("SELECT p.stem FROM photos p JOIN vision v ON v.content_id=p.content_id").fetchone()[0] == "3"
+    path, key, body = model.requests[0]
+    assert (path, key, body["extra"]) == ("/v1/chat/completions", "Bearer k", 1)
+    image = base64.b64decode(body["messages"][-1]["content"][0]["image_url"]["url"].split(",")[1])
+    assert image[:2] == b"\xff\xd8" and b"Exif" not in image  # 不把拍摄信息和坐标带出去
+    assert run(lib) == 3 and vision.pending_count(lib.store.conn) == 0
+    row = lib.store.conn.execute("SELECT description, scene, lighting, people, aesthetic FROM vision").fetchone()
+    assert tuple(row) == ("窗台上的猫", "|宠物|", "|柔光|", "0", 4)
+
+
+def test_bad_answer_fails_one_photo_and_outage_blames_none(lib, model):
+    model.answer = lambda body: (200, "抱歉，我无法识别")
+    assert run(lib, 1) == 1
+    assert lib.store.conn.execute("SELECT COUNT(*) FROM errors WHERE stage='vision'").fetchone()[0] == 1
+    model.answer = lambda body: (503, "")
+    with pytest.raises(vision.ModelUnavailable):
+        run(lib)
+    assert lib.store.conn.execute("SELECT COUNT(*) FROM errors WHERE stage='vision'").fetchone()[0] == 1
+
+
+def test_does_not_follow_redirects(lib, model):
+    model.redirect, model.answer = f"http://127.0.0.1:{model.server_port}/elsewhere", lambda body: (302, "")
+    run(lib, 1)
+    assert {r[0] for r in model.requests} == {"/v1/chat/completions"}
+
+
+def test_off_by_default_and_without_consent(library, model):
+    make_photo(library.root / "a.jpg")
+    library.index()
+    assert run(library) == 0
+    s = settings.Settings(vision_enabled=True, vision_model="m", vision_base_url="https://api.example.com/v1")
+    assert not s.vision_ready
+    for local in ("http://localhost:1", "http://192.168.0.2:1", "http://[::1]:1", "http://box.local/v1"):
+        assert not settings.Settings(vision_base_url=local).vision_remote, local
+    for remote in ("https://example.com", "http://8.8.8.8", "http://box.local.evil.com"):
+        assert settings.Settings(vision_base_url=remote).vision_remote, remote
+
+
+def test_background_worker_indexes_annotates_and_stops(lib, model):
+    make_photo(lib.root / "late.jpg", seed=77, taken="2025-01-01T00:00:00")
+    indexer = Indexer(lib.store)
+    indexer.start()
+    try:
+        for _ in range(100):
+            if lib.store.conn.execute("SELECT COUNT(*) FROM vision").fetchone()[0] == 5:
+                break
+            threading.Event().wait(0.1)
+        else:
+            pytest.fail(f"没有等到标注完成：{indexer.status()}")
+    finally:
+        assert indexer.close(10)
+    from pinejay import userdata
+    assert len(userdata.backups(lib.store.cfg)) == 1  # 启动时顺带做了当天的备份
+
+
+def test_json_repair():
+    text = '{\n  "description": "横幅上写着"欢迎"字样。",\n  "keywords": ["横幅"],\n}'
+    assert vocab.extract_json(text)["description"] == "横幅上写着”欢迎”字样。"
+    with pytest.raises(vocab.ParseError):
+        vocab.normalize(vocab.extract_json('{"scene": ["风光"]}'))
+
+
+def test_ranking_by_vectors(lib):
+    c, model_name = lib.store.conn, "x"
+    rows = c.execute("SELECT id, content_id FROM photos ORDER BY id").fetchall()
+    for n, r in enumerate(rows[:3]):
+        c.execute("INSERT INTO embeddings VALUES(?,?,?)", (r["content_id"], model_name, np.eye(3, dtype=np.float32)[n].tobytes()))
+    ranked = embed.VectorIndex().rank(c, model_name, np.array([0.1, 0.9, 0.5], dtype=np.float32), [tuple(r) for r in rows])
+    assert [i for i, _ in ranked] == [rows[1]["id"], rows[2]["id"], rows[0]["id"]]  # 没有向量的第 4 张不出现
+
+
+def test_semantic_search_pages_by_similarity(lib, client, monkeypatch):
+    from pinejay import api
+    c = lib.store.conn
+    settings.update(lib.store, {"semantic_enabled": True, "semantic_model": "x"})
+    rows = c.execute("SELECT id, content_id FROM photos ORDER BY id").fetchall()
+    for n, r in enumerate(rows):
+        c.execute("INSERT INTO embeddings VALUES(?,?,?)", (r["content_id"], "x", np.array([1, n], dtype=np.float32).tobytes()))
+    monkeypatch.setattr(embed, "installed", lambda: True)
+    monkeypatch.setattr(embed, "Embedder", type("E", (), {"__init__": lambda self, name, threads: setattr(self, "name", name),
+                                                          "text": lambda self, t: np.array([0, 1], dtype=np.float32)}))
+    assert api.embed.installed()
+    first = client.get("/api/v1/photos", params={"semantic": "猫", "limit": 3}).json()
+    second = client.get("/api/v1/photos", params={"semantic": "猫", "limit": 3, "cursor": first["next_cursor"]}).json()
+    assert [p["id"] for p in first["photos"] + second["photos"]] == [r["id"] for r in reversed(rows)] and first["total"] == 4
+    similar = client.get("/api/v1/photos", params={"similar_to": rows[0]["id"]}).json()
+    assert rows[0]["id"] not in [p["id"] for p in similar["photos"]] and similar["total"] == 3
+    assert st.split_tags("|a|b|") == ["a", "b"]

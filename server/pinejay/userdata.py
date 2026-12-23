@@ -267,6 +267,8 @@ def remove_from_album(store, album_id: int, photo_ids: list[int]) -> None:
         _require(c, album_id)
         c.executemany("""DELETE FROM u.album_items WHERE album_id=? AND mark_id IN
                          (SELECT mark_id FROM u.links WHERE photo_id=?)""", [(album_id, p) for p in photo_ids])
+        c.execute("""UPDATE u.albums SET cover_mark_id=NULL WHERE id=? AND cover_mark_id NOT IN
+                     (SELECT mark_id FROM u.album_items WHERE album_id=?)""", (album_id, album_id))
         _touch(c, album_id)
 
 
