@@ -1,12 +1,15 @@
-import { Aperture, CalendarDays, ChevronLeft, ChevronRight, File, Info, MapPin, Star, X } from "lucide-react";
+import { Aperture, CalendarDays, ChevronLeft, ChevronRight, File, Info, MapPin, SlidersHorizontal, Star, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { t } from "./i18n";
 import type { PhotoSource } from "./lib/source";
-import type { Photo, PhotoDetail } from "./types";
+import type { AdjustField, Photo, PhotoDetail } from "./types";
 
 const place = (p: PhotoDetail["place"]) => p && [...new Set([p.country, p.province, p.city].filter(Boolean))].join(" ");
 const shutter = (s: number) => s >= 0.4 ? `${+s.toFixed(1)}s` : `1/${Math.round(1 / s)}s`;
+
+const signed = (n: number) => (n > 0 ? "+" : "−") + Math.abs(n);
+const amount = (field: AdjustField, v: number) => field === "temperature" ? `${v}K` : field === "exposure" ? `${signed(v)} EV` : signed(field === "tint" ? v : Math.round(v * 100));
 
 interface Props { id: number; source: PhotoSource; onMove(id: number): void; onClose(): void; onStar(p: { id: number; starred: boolean }): void }
 
@@ -81,19 +84,20 @@ export function Viewer({ id, source, onMove, onClose, onStar }: Props) {
         <button className="ib" aria-label={t.info} title={`${t.info}  I`} aria-pressed={showInfo} onClick={() => setInfo(v => !v)}><Info /></button>
       </div>
       {shown?.preview_url
-        ? <img key={id} src={shown.preview_url} alt={listed?.description ?? p?.description?.text ?? ""} style={shown.thumb_url ? { backgroundImage: `url("${shown.thumb_url}")` } : undefined} width={shown.width ?? undefined} height={shown.height ?? undefined} draggable={false} />
+        ? <img key={shown.preview_url} src={shown.preview_url} alt={listed?.description ?? p?.description?.text ?? ""} style={shown.thumb_url ? { backgroundImage: `url("${shown.thumb_url}")` } : undefined} width={shown.width ?? undefined} height={shown.height ?? undefined} draggable={false} />
         : <p className="soft">{failed ? t.loadFailed : t.noPreview}</p>}
       <button className="ib turn left" aria-label={t.previous} disabled={!ends.prev} onClick={() => void move(-1)}><ChevronLeft size={30} /></button>
       <button className="ib turn right" aria-label={t.next} disabled={!ends.next} onClick={() => void move(1)}><ChevronRight size={30} /></button>
     </div>
-    {showInfo && <aside className="details" aria-label={t.info}>{p && <Details p={p} onChange={d => { setDetail(d); source.patch([d.id], { taken: d.taken }); }} />}</aside>}
+    {showInfo && <aside className="details" aria-label={t.info}>{p && <Details p={p} onChange={d => { setDetail(d); source.patch([d.id], { taken: d.taken, adjusted: d.adjusted, thumb_url: d.thumb_url, preview_url: d.preview_url, width: d.width, height: d.height }); }} />}</aside>}
   </div>;
 }
 
 function Details({ p, onChange }: { p: PhotoDetail; onChange(d: PhotoDetail): void }) {
-  const [editing, edit] = useState(false), [value, set] = useState(""), [error, fail] = useState("");
+  const [editing, edit] = useState(false), [value, set] = useState(""), [error, fail] = useState(""), [adjustError, failAdjust] = useState("");
   const d = new Date(p.taken.at), c = p.camera, where = place(p.place), noTime = p.taken.source === "folder";
   const save = async (taken_at: string | null) => { try { onChange(await api.edit(p.id, { taken_at })); edit(false); fail(""); } catch (e) { fail((e as Error).message); } };
+  const keep = async (keep_original: boolean) => { try { onChange(await api.edit(p.id, { keep_original })); failAdjust(""); } catch (e) { failAdjust((e as Error).message); } };
   const shot = c && [c.focal_mm && `${+c.focal_mm.toFixed(1)}mm`, c.fnumber && `f/${c.fnumber}`, c.exposure_s && shutter(c.exposure_s), c.iso && `ISO ${c.iso}`].filter(Boolean).join("   ");
   const main = p.files[0];
   return <>
@@ -107,6 +111,10 @@ function Details({ p, onChange }: { p: PhotoDetail; onChange(d: PhotoDetail): vo
     {c?.name && <section><Aperture size={18} /><div><p>{c.name}</p>{c.lens && <p className="soft">{c.lens}</p>}{shot && <p className="soft num shot">{shot}</p>}</div></section>}
     {main && <section><File size={18} /><div><p className="path">{main.rel_path.split("/").at(-1)}</p><p className="soft path">{[p.folder.path, p.folder.dir].filter(Boolean).join("/")}</p>
       <p className="soft num">{[c?.width && c.height && `${c.width} × ${c.height}`, `${(main.size / 1e6).toFixed(1)} MB`].filter(Boolean).join("，")}</p></div></section>}
+    {p.adjustment && <section><SlidersHorizontal size={18} /><div><p>{t.autoAdjust}</p>
+      <p className="soft num">{p.adjustment.changes.map(x => `${t[`adj_${x.field}`]} ${amount(x.field, x.value)}`).join("，")}</p>
+      <div className="seg" role="group" aria-label={t.autoAdjust}>{[false, true].map(original => <button key={String(original)} aria-pressed={p.adjustment!.keep_original === original} onClick={() => void keep(original)}>{original ? t.originalView : t.adjustedView}</button>)}</div>
+      {adjustError && <p className="err" role="alert">{adjustError}</p>}</div></section>}
     {!p.available && <p className="note">{t.offlinePhoto}</p>}
     {p.description && <section className="say"><h3>{t.scene}</h3><p>{p.description.text}</p>{p.description.inferred && <p className="soft small">{t.modelSaid}</p>}</section>}
   </>;

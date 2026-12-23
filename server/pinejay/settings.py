@@ -20,6 +20,8 @@ class Settings:
     camera_clock: str = "local"
     # 暂停看图（向量、描述、地点判断），不影响扫描和预览
     analysis_paused: bool = False
+    # 有 RAW 的照片入库后，用 RawLab 调到合理的基础状态；原片不动，每张都能换回去
+    auto_adjust: bool = False
     # 用一句话找图、找相似。模型名或本地目录；开启后首次使用会下载模型
     semantic_enabled: bool = False
     semantic_model: str = "OFA-Sys/chinese-clip-vit-base-patch16"

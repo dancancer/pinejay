@@ -75,7 +75,7 @@ App 用 `Authorization: Bearer 令牌`。浏览器用 Cookie，修改类请求�
   "photos": [{
     "id": 42, "taken": {"at": "2024-05-01T18:30:00", "source": "camera", "inferred": false},
     "width": 1600, "height": 1067, "starred": false, "available": true, "has_raw": true,
-    "description": "窗台上的猫", "place_name": "杭州", "place_inferred": false, "thumb_url": "/api/v1/photos/42/thumb?v=…", "preview_url": "/api/v1/photos/42/preview?v=…"
+    "description": "窗台上的猫", "place_name": "杭州", "place_inferred": false, "adjusted": false, "thumb_url": "/api/v1/photos/42/thumb?view=original&v=…", "preview_url": "/api/v1/photos/42/preview?view=original&v=…"
   }],
   "next_cursor": "…",
   "total": 1234
@@ -127,7 +127,7 @@ App 用 `Authorization: Bearer 令牌`。浏览器用 Cookie，修改类请求�
 
 ### `GET /photos/{id}`
 
-列表里的全部字段，另加 `added_at`、`place`、`camera`（机身、镜头、参数）、`tags`（模型给的标签，没有看过时为 `null`）、`folder`、`files`、`album_ids`、`problems`。与列表不同的是 `description` 为 `{"text", "source", "inferred"}` 或 `null`；`taken` 多出 `camera_at`（相机原始时间）和 `automatic_at`（撤销手动修改后会恢复成的时间）。
+列表里的全部字段，另加 `added_at`、`place`、`camera`（机身、镜头、参数）、`tags`（模型给的标签，没有看过时为 `null`）、`folder`、`files`、`album_ids`、`problems`。`adjustment` 是自动修图的改动：`{"keep_original", "changes": [{"field", "value"}]}`，没有修过、不需要修或开关关着时为 `null`。与列表不同的是 `description` 为 `{"text", "source", "inferred"}` 或 `null`；`taken` 多出 `camera_at`（相机原始时间）和 `automatic_at`（撤销手动修改后会恢复成的时间）。
 
 ### `PATCH /photos/{id}`
 
@@ -139,6 +139,7 @@ App 用 `Authorization: Bearer 令牌`。浏览器用 Cookie，修改类请求�
 | `taken_at` | 当地时间 `YYYY-MM-DDTHH:MM[:SS]` 或 `YYYY-MM-DD`；`null` 撤销修改 |
 | `place` | `{"lat", "lon"}` 和/或 `{"country", "province", "city"}`；`null` 撤销修改 |
 | `description` | 文字；`null` 或空撤销修改 |
+| `keep_original` | `true` 这张用原片，`false` 用自动修图的结果 |
 
 都只记在 Pinejay 里，不写进照片文件。
 
@@ -147,7 +148,7 @@ App 用 `Authorization: Bearer 令牌`。浏览器用 Cookie，修改类请求�
 | 方法与路径 | 说明 |
 | --- | --- |
 | `POST /photos/star` | `{"photo_ids": […], "starred": bool}`，最多 10000 张，要么全部生效要么都不生效 |
-| `GET /photos/{id}/thumb`、`/preview` | JPEG，长边 480 / 1600。带正确的 `v` 时可一直缓存；也支持 ETag |
+| `GET /photos/{id}/thumb`、`/preview` | JPEG，长边 480 / 1600。带正确的 `v` 时可一直缓存；也支持 ETag。`view=original` / `adjusted` 指定要原来的还是自动修过的，不带则给当前应显示的那张 |
 | `GET /photos/map` | 筛选参数另加 `zoom`（0~19）和 `view`（当前可见范围，格式同 `bbox`）。返回按屏幕距离合并的点：`count`、`lat`、`lon`、`inferred`、`photo_id`（代表照片）、`bbox`（传给 `GET /photos` 取这一处的照片） |
 | `GET /photos/facets` | 全库的相机、镜头、年份、格式、地点、标签及张数 |
 
@@ -194,7 +195,7 @@ App 用 `Authorization: Bearer 令牌`。浏览器用 Cookie，修改类请求�
 ```json
 {
   "running": true, "stage": "preview", "folder_id": null, "started_at": "…", "last_finished": null, "next_scan_at": null,
-  "progress": {"photos": 5000, "identify": {"done": 4200, "total": 5000, "failed": 0, "enabled": true}, "meta": {}, "preview": {}, "embed": {}, "vision": {}},
+  "progress": {"photos": 5000, "identify": {"done": 4200, "total": 5000, "failed": 0, "enabled": true}, "meta": {}, "preview": {}, "embed": {}, "vision": {}, "adjust": {}},
   "insight": {"running": false, "stage": null, "paused": false, "waiting_for_model": null}
 }
 ```
@@ -224,4 +225,4 @@ App 用 `Authorization: Bearer 令牌`。浏览器用 Cookie，修改类请求�
 | `POST /settings/vision/test` | 用已保存的设置连一次，返回服务上的模型名 |
 | `GET /clock-rules`、`PUT /clock-rules` | 相机时钟校正规则，格式见 `server/pinejay/clock.py` |
 | `GET /backups`、`POST /backups` | 用户数据的备份 |
-| `GET /library` | 总数、首末日期、版本，以及 `features`：`semantic_search`（`ready` / `off` / `not_installed`）、`vision`（`ready` / `off`）、`place_names`、`metadata_reader`（`exiftool` / `basic`） |
+| `GET /library` | 总数、首末日期、版本，以及 `features`：`semantic_search`（`ready` / `off` / `not_installed`）、`vision`（`ready` / `off`）、`auto_adjust`（`ready` / `off` / `not_installed`）、`place_names`、`metadata_reader`（`exiftool` / `basic`） |

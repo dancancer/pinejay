@@ -163,6 +163,15 @@ def set_field(store, photo_id: int, key: str, value: str | None) -> None:
             c.execute("UPDATE photos SET description=? WHERE id=?", (value, photo_id))
 
 
+def keep_original(store, photo_id: int, keep: bool) -> None:
+    """这张照片不用自动修图的结果；选择跟着照片走，重建资料库后仍然有效。"""
+    with store.tx() as c:
+        if keep:
+            ensure_marks(store, c, [photo_id])
+        c.execute("UPDATE u.marks SET keep_original=? WHERE id IN (SELECT mark_id FROM u.links WHERE photo_id=?)",
+                  (1 if keep else None, photo_id))
+
+
 def corrections(conn, key: str) -> dict[int, str]:
     assert key in ("taken_at", "place")
     return dict(conn.execute(f"""SELECT l.photo_id, k.{key} FROM u.marks k JOIN u.links l ON l.mark_id=k.id

@@ -143,7 +143,7 @@ function PhotoLibrary({ filters, byMonth, sort, title, empty, album, photo, albu
   useEffect(() => { if (!message) return; const h = setTimeout(() => say(""), 3500); return () => clearTimeout(h); }, [message]);
 
   // 整理期间每多出一批就原地刷新一次；看大图或正在选择时不打扰
-  const mark = scan ? `${scan.progress.photos}:${Math.floor((scan.progress.preview?.done ?? 0) / 200)}:${scan.running}` : "", seen = useRef("");
+  const mark = scan ? `${scan.progress.photos}:${Math.floor((scan.progress.preview?.done ?? 0) / 200)}:${Math.floor((scan.progress.adjust?.done ?? 0) / 50)}:${scan.insight.stage === "adjust"}:${scan.running}` : "", seen = useRef("");
   useEffect(() => {
     if (!mark || photo || picked.size) return;
     if (seen.current && seen.current !== mark) void source.refresh(new Set(source.sections.filter(s => s.photos.length).map(s => s.key)));

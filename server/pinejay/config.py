@@ -25,6 +25,8 @@ class Config:
     data_dir: Path
     web_dir: Path | None = None
     exiftool: str | None = None
+    # RawLab 的命令行程序，自动修图用；没有时界面上不提供这个功能
+    rawlab: str | None = None
     # 生成预览用的进程数；0 表示不开子进程，在当前线程里做（测试用）
     workers: int = field(default_factory=_default_workers)
     thumb_edge: int = 480
@@ -63,4 +65,5 @@ def load(data_dir: str | None = None, web_dir: str | None = None) -> Config:
         data_dir=Path(data_dir or env.get("PINEJAY_DATA_DIR") or default_data_dir()).expanduser().resolve(),
         web_dir=web_path if (web_path / "index.html").is_file() else None,
         exiftool=shutil.which(env.get("PINEJAY_EXIFTOOL") or "exiftool"),
+        rawlab=shutil.which(env.get("PINEJAY_RAWLAB") or "sony2fuji"),
         **extra)

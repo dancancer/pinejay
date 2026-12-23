@@ -15,8 +15,19 @@ from datetime import datetime
 
 log = logging.getLogger(__name__)
 
-LIBRARY_VERSION = 1
-USER_VERSION = 1
+LIBRARY_VERSION = 2
+USER_VERSION = 2
+
+ADJUSTMENTS = """
+CREATE TABLE adjustments(       -- 自动修图的结果，挂在 RAW 的内容上；changed=0 表示看过了、不需要调
+  content_id INTEGER PRIMARY KEY,
+  engine TEXT NOT NULL, created_at TEXT NOT NULL, changed INTEGER NOT NULL,
+  width INTEGER, height INTEGER, recipe TEXT NOT NULL, notes TEXT NOT NULL
+);
+"""
+# 从旧版本升上来要补的语句：键是升到的版本
+LIBRARY_UPGRADES = {2: ADJUSTMENTS}
+USER_UPGRADES = {2: "ALTER TABLE marks ADD COLUMN keep_original INTEGER;"}
 
 LIBRARY_SCHEMA = """
 CREATE TABLE contents(          -- 一份文件内容；预览、标注和向量都挂在内容上，与文件放在哪、叫什么无关
@@ -107,7 +118,7 @@ CREATE TABLE folder_state(      -- online / offline / suspicious（少了一大�
 );
 
 CREATE TABLE state(key TEXT PRIMARY KEY, value TEXT);
-"""
+""" + ADJUSTMENTS
 
 USER_SCHEMA = """
 CREATE TABLE folders(
@@ -118,7 +129,8 @@ CREATE TABLE folders(
 
 CREATE TABLE marks(             -- 用户动过的照片：打过星、进过相册或改过信息
   id INTEGER PRIMARY KEY, created_at TEXT NOT NULL,
-  starred_at TEXT, taken_at TEXT, place TEXT, description TEXT
+  starred_at TEXT, taken_at TEXT, place TEXT, description TEXT,
+  keep_original INTEGER         -- 1：这张不用自动修图的结果
 );
 CREATE INDEX marks_starred ON marks(starred_at) WHERE starred_at IS NOT NULL;
 
@@ -179,7 +191,7 @@ def split_tags(value: str | None) -> list[str]:
     return [v for v in (value or "").split("|") if v]
 
 
-def _prepare(path, schema: str, version: int) -> None:
+def _prepare(path, schema: str, version: int, upgrades: dict[int, str]) -> None:
     conn = sqlite3.connect(path, timeout=30, isolation_level=None)
     try:
         conn.execute("PRAGMA journal_mode=WAL")
@@ -189,7 +201,12 @@ def _prepare(path, schema: str, version: int) -> None:
             for statement in _statements(schema):
                 conn.execute(statement)
             conn.execute(f"PRAGMA user_version={version}")
-        elif found != version:
+        elif found < version:
+            for step in range(found + 1, version + 1):
+                for statement in _statements(upgrades[step]):
+                    conn.execute(statement)
+            conn.execute(f"PRAGMA user_version={version}")
+        elif found > version:
             raise IncompatibleDatabase(f"{path.name} 是另一个版本的 Pinejay 建立的（版本 {found}，当前支持 {version}）")
         conn.execute("COMMIT")
     finally:
@@ -211,8 +228,8 @@ class Store:
     def __init__(self, cfg):
         self.cfg = cfg
         cfg.data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-        _prepare(cfg.library_db, LIBRARY_SCHEMA, LIBRARY_VERSION)
-        _prepare(cfg.user_db, USER_SCHEMA, USER_VERSION)
+        _prepare(cfg.library_db, LIBRARY_SCHEMA, LIBRARY_VERSION, LIBRARY_UPGRADES)
+        _prepare(cfg.user_db, USER_SCHEMA, USER_VERSION, USER_UPGRADES)
         self._local = threading.local()
         # 时间和地点的推算要通读全库再写回；与手动修正同时进行时会用旧结果盖掉新的，用这把锁排队
         self.derive_lock = threading.RLock()
