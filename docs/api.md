@@ -107,6 +107,7 @@ App 用 `Authorization: Bearer 令牌`。浏览器用 Cookie，修改类请求�
 | `added_since` | 入库日期不早于 |
 | `starred` / `has_raw` / `has_place` / `available` / `hide_defects` | `true` 或 `false` |
 | `album_id` / `folder_id` / `dir` | 相册、照片文件夹、文件夹内的目录 |
+| `person_id` | 有这个人物的照片 |
 | `camera` / `lens` | 完整名称，取自 `facets` |
 | `iso_min` `iso_max` `aperture_max` `focal_min` `focal_max` `shutter_min` `shutter_max` | 等效焦距用毫米，快门用秒 |
 | `formats` | 扩展名，可重复，任一即可 |
@@ -127,7 +128,7 @@ App 用 `Authorization: Bearer 令牌`。浏览器用 Cookie，修改类请求�
 
 ### `GET /photos/{id}`
 
-列表里的全部字段，另加 `added_at`、`place`、`camera`（机身、镜头、参数）、`tags`（模型给的标签，没有看过时为 `null`）、`folder`、`files`、`album_ids`、`problems`。`adjustment` 是自动修图的改动：`{"keep_original", "changes": [{"field", "value"}]}`，没有修过、不需要修或开关关着时为 `null`。与列表不同的是 `description` 为 `{"text", "source", "inferred"}` 或 `null`；`taken` 多出 `camera_at`（相机原始时间）和 `automatic_at`（撤销手动修改后会恢复成的时间）。
+列表里的全部字段，另加 `added_at`、`place`、`camera`（机身、镜头、参数）、`tags`（模型给的标签，没有看过时为 `null`）、`folder`、`files`、`album_ids`、`problems`。`adjustment` 是自动修图的改动：`{"keep_original", "changes": [{"field", "value"}]}`，没有修过、不需要修或开关关着时为 `null`。`people` 是画面里认出的人物 `[{"id", "name"}]`，从左到右。与列表不同的是 `description` 为 `{"text", "source", "inferred"}` 或 `null`；`taken` 多出 `camera_at`（相机原始时间）和 `automatic_at`（撤销手动修改后会恢复成的时间）。
 
 ### `PATCH /photos/{id}`
 
@@ -142,6 +143,18 @@ App 用 `Authorization: Bearer 令牌`。浏览器用 Cookie，修改类请求�
 | `keep_original` | `true` 这张用原片，`false` 用自动修图的结果 |
 
 都只记在 Pinejay 里，不写进照片文件。
+
+### 人物
+
+自动把像同一个人的脸归成一组，至少三张清楚的照片才成组。设置里的 `people_enabled` 开启后才会找。人名也能用 `q` 搜到。
+
+| 方法与路径 | 说明 |
+| --- | --- |
+| `GET /people?hidden=` | `{"people": [{"id", "name", "hidden", "photos", "face_url"}]}`，起过名的在前，其余按张数；`hidden=true` 看隐藏的 |
+| `GET /people/{id}`、`/people/{id}/face` | 单个人物；头像 JPEG |
+| `PATCH /people/{id}` | `name`（`null` 去掉名字）、`hidden`。与别人重名时返回 409 `name_taken`，`details.person_id` 是那个人，可接着合并 |
+| `POST /people/{id}/merge` | `{"person_ids": […]}`，把这些人并进来，名字优先用 `{id}` 的 |
+| `POST /people/{id}/remove` | `{"photo_ids": […]}`，这些照片里的不是这个人，以后也不会自动归回来 |
 
 ### 其他
 
@@ -195,7 +208,7 @@ App 用 `Authorization: Bearer 令牌`。浏览器用 Cookie，修改类请求�
 ```json
 {
   "running": true, "stage": "preview", "folder_id": null, "started_at": "…", "last_finished": null, "next_scan_at": null,
-  "progress": {"photos": 5000, "identify": {"done": 4200, "total": 5000, "failed": 0, "enabled": true}, "meta": {}, "preview": {}, "embed": {}, "vision": {}, "adjust": {}},
+  "progress": {"photos": 5000, "identify": {"done": 4200, "total": 5000, "failed": 0, "enabled": true}, "meta": {}, "preview": {}, "embed": {}, "vision": {}, "adjust": {}, "people": {}},
   "insight": {"running": false, "stage": null, "paused": false, "waiting_for_model": null}
 }
 ```
@@ -225,4 +238,4 @@ App 用 `Authorization: Bearer 令牌`。浏览器用 Cookie，修改类请求�
 | `POST /settings/vision/test` | 用已保存的设置连一次，返回服务上的模型名 |
 | `GET /clock-rules`、`PUT /clock-rules` | 相机时钟校正规则，格式见 `server/pinejay/clock.py` |
 | `GET /backups`、`POST /backups` | 用户数据的备份 |
-| `GET /library` | 总数、首末日期、版本，以及 `features`：`semantic_search`（`ready` / `off` / `not_installed`）、`vision`（`ready` / `off`）、`auto_adjust`（`ready` / `off` / `not_installed`）、`place_names`、`metadata_reader`（`exiftool` / `basic`） |
+| `GET /library` | 总数、首末日期、版本，以及 `features`：`semantic_search`（`ready` / `off` / `not_installed`）、`vision`（`ready` / `off`）、`auto_adjust` 和 `people`（`ready` / `off` / `not_installed`）、`place_names`、`metadata_reader`（`exiftool` / `basic`） |

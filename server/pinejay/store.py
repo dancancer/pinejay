@@ -15,8 +15,8 @@ from datetime import datetime
 
 log = logging.getLogger(__name__)
 
-LIBRARY_VERSION = 2
-USER_VERSION = 2
+LIBRARY_VERSION = 3
+USER_VERSION = 3
 
 ADJUSTMENTS = """
 CREATE TABLE adjustments(       -- 自动修图的结果，挂在 RAW 的内容上；changed=0 表示看过了、不需要调
@@ -25,9 +25,29 @@ CREATE TABLE adjustments(       -- 自动修图的结果，挂在 RAW 的内容�
   width INTEGER, height INTEGER, recipe TEXT NOT NULL, notes TEXT NOT NULL
 );
 """
+FACES = """
+CREATE TABLE faces(             -- 位置是占画面的比例；person_id 对应 user.db 的 people，空的是还没认出是谁
+  id INTEGER PRIMARY KEY AUTOINCREMENT, content_id INTEGER NOT NULL,
+  x REAL NOT NULL, y REAL NOT NULL, w REAL NOT NULL, h REAL NOT NULL, score REAL NOT NULL,
+  vec BLOB NOT NULL, person_id INTEGER
+);
+CREATE INDEX faces_content ON faces(content_id);
+CREATE INDEX faces_person ON faces(person_id);
+CREATE TABLE face_scans(content_id INTEGER PRIMARY KEY, model TEXT NOT NULL);
+"""
+PEOPLE = """
+CREATE TABLE people(            -- 没起名也没隐藏的只是自动分组，可以重算
+  id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, hidden INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL
+);
+CREATE TABLE person_faces(      -- 用户确认过的人有哪些脸；belongs=0 是用户说过“不是这个人”
+  person_id INTEGER NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+  fingerprint TEXT NOT NULL, cx REAL NOT NULL, cy REAL NOT NULL, belongs INTEGER NOT NULL,
+  PRIMARY KEY(person_id, fingerprint, cx, cy)
+) WITHOUT ROWID;
+"""
 # 从旧版本升上来要补的语句：键是升到的版本
-LIBRARY_UPGRADES = {2: ADJUSTMENTS}
-USER_UPGRADES = {2: "ALTER TABLE marks ADD COLUMN keep_original INTEGER;"}
+LIBRARY_UPGRADES = {2: ADJUSTMENTS, 3: FACES}
+USER_UPGRADES = {2: "ALTER TABLE marks ADD COLUMN keep_original INTEGER;", 3: PEOPLE}
 
 LIBRARY_SCHEMA = """
 CREATE TABLE contents(          -- 一份文件内容；预览、标注和向量都挂在内容上，与文件放在哪、叫什么无关
@@ -118,7 +138,7 @@ CREATE TABLE folder_state(      -- online / offline / suspicious（少了一大�
 );
 
 CREATE TABLE state(key TEXT PRIMARY KEY, value TEXT);
-""" + ADJUSTMENTS
+""" + ADJUSTMENTS + FACES
 
 USER_SCHEMA = """
 CREATE TABLE folders(
@@ -168,7 +188,7 @@ CREATE TABLE sessions(          -- 只存令牌的摘要；name 非空的是给�
   created_at TEXT NOT NULL, seen_at TEXT NOT NULL, expires_at TEXT
 );
 CREATE TABLE kv(key TEXT PRIMARY KEY, value TEXT);
-"""
+""" + PEOPLE
 
 # 某一步失败达到这个次数后不再自动重试，要用户在界面上点重试
 MAX_ATTEMPTS = 3

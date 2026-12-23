@@ -1,7 +1,8 @@
-import { Aperture, CalendarDays, ChevronLeft, ChevronRight, File, Info, MapPin, SlidersHorizontal, Star, X } from "lucide-react";
+import { Aperture, CalendarDays, ChevronLeft, ChevronRight, File, Info, MapPin, SlidersHorizontal, Star, UsersRound, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { t } from "./i18n";
+import { go } from "./lib/hooks";
 import type { PhotoSource } from "./lib/source";
 import type { AdjustField, Photo, PhotoDetail } from "./types";
 
@@ -108,6 +109,7 @@ function Details({ p, onChange }: { p: PhotoDetail; onChange(d: PhotoDetail): vo
         : <p><button className="link" onClick={() => { set(p.taken.at.slice(0, 19)); edit(true); }}>{t.fixTime}</button>{p.taken.source === "manual" && <button className="link" onClick={() => void save(null)}>{t.undoFix}</button>}</p>}
     </div></header>
     <section><MapPin size={18} /><div>{where ? <p>{where}{(p.place!.inferred || p.place!.name_inferred) && <span className="tag">{t.guessedPlace}</span>}</p> : p.place?.lat != null ? <p className="num">{p.place.lat.toFixed(4)}, {p.place.lon!.toFixed(4)}</p> : <p className="soft">{t.noPlace}</p>}</div></section>
+    {p.people.length > 0 && <section><UsersRound size={18} /><div><p className="chips">{p.people.map(x => <button key={x.id} className="link" onClick={() => go(`/people/${x.id}`)}>{x.name ?? t.whoIsThis}</button>)}</p></div></section>}
     {c?.name && <section><Aperture size={18} /><div><p>{c.name}</p>{c.lens && <p className="soft">{c.lens}</p>}{shot && <p className="soft num shot">{shot}</p>}</div></section>}
     {main && <section><File size={18} /><div><p className="path">{main.rel_path.split("/").at(-1)}</p><p className="soft path">{[p.folder.path, p.folder.dir].filter(Boolean).join("/")}</p>
       <p className="soft num">{[c?.width && c.height && `${c.width} × ${c.height}`, `${(main.size / 1e6).toFixed(1)} MB`].filter(Boolean).join("，")}</p></div></section>}

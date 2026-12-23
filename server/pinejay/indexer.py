@@ -9,7 +9,7 @@ import threading
 import time
 from datetime import datetime, timedelta
 
-from . import adjust, clock, content, embed, folders, geo, meta, preview, scan, search, settings, userdata, vision
+from . import adjust, clock, content, embed, folders, geo, meta, people, preview, scan, search, settings, userdata, vision
 from .store import now
 from .vision import ModelUnavailable
 
@@ -17,6 +17,7 @@ log = logging.getLogger(__name__)
 
 BATCH = 200
 INSIGHT_BATCH = 32
+PEOPLE_BATCH = 64
 ADJUST_BATCH = 16      # 一张要一两秒，批小一点，别的步骤不用久等
 DERIVE_EVERY = 60      # 整理期间每隔这么多秒统一校正一次时间和地点
 MODEL_RETRY = 120      # 模型连不上时，过这么多秒再试
@@ -30,7 +31,7 @@ class Context:
         self.since = datetime.now().astimezone().isoformat()
         self.reader = meta.Reader(store.cfg.exiftool)
         self.pool = preview.Pool(store.cfg.workers)
-        self._embedder = None
+        self._embedder = self._finder = None
 
     def stopped(self) -> bool:
         return self._stop.is_set()
@@ -39,6 +40,11 @@ class Context:
         if self._embedder is None or self._embedder.name != name:
             self._embedder = embed.Embedder(name, threads=max(1, self.cfg.workers))
         return self._embedder
+
+    def face_finder(self) -> people.Finder:
+        if self._finder is None:
+            self._finder = people.Finder(people.models(self.cfg))
+        return self._finder
 
     def close(self) -> None:
         self.reader.close()
@@ -62,6 +68,7 @@ def index_once(store, accept_missing=(), stop: threading.Event | None = None, re
     try:
         # user.db 刚从备份恢复、library.db 刚重建时，先按位置把星标接上，不用等整轮做完
         userdata.relink(store)
+        people.tidy(store)
         changed = False
         for f in folders.rows(store.conn):
             if ctx.stopped():
@@ -118,6 +125,7 @@ class Indexer:
         self._last_at: datetime | None = None
         self._last: dict | None = None
         self._waiting: str | None = None   # 模型连不上的原因
+        self._people_problem: str | None = None
         self._counts: tuple | None = None
 
     def start(self) -> None:
@@ -176,7 +184,8 @@ class Indexer:
             "started_at": files.get("started_at"), "last_finished": last,
             "next_scan_at": due.isoformat(timespec="seconds") if due else None,
             "progress": self._progress(conn, s),
-            "insight": {"running": insight["stage"] is not None, "stage": insight["stage"], "paused": s.analysis_paused, "waiting_for_model": waiting},
+            "insight": {"running": insight["stage"] is not None, "stage": insight["stage"], "paused": s.analysis_paused, "waiting_for_model": waiting,
+                        "people_problem": self._people_problem},
         }
 
     def _progress(self, conn, s) -> dict:
@@ -196,6 +205,7 @@ class Indexer:
         out = {"photos": total, "identify": step("identify", identified), "meta": step("meta", with_meta), "preview": step("preview", ready),
                "embed": step("embed", seen("embeddings"), s.semantic_enabled and embed.installed()),
                "vision": step("vision", seen("vision"), s.vision_ready),
+               "people": step("people", seen("face_scans"), s.people_enabled),
                "adjust": {"done": adjusted, "total": raws, "failed": failed.get("adjust", 0), "enabled": s.auto_adjust}}
         self._counts = (time.monotonic(), out)
         return out
@@ -243,11 +253,11 @@ class Indexer:
         s = settings.load(self.store.conn)
         if s.analysis_paused:
             return 0
-        n = adjusted = 0
-        for name, step, size in (("adjust", adjust.run, ADJUST_BATCH), ("embed", embed.run, INSIGHT_BATCH), ("vision", vision.run, INSIGHT_BATCH), ("geo", geo.run, 1)):
+        n = local = 0
+        for name, step, size in (("adjust", adjust.run, ADJUST_BATCH), ("people", people.run, PEOPLE_BATCH), ("embed", embed.run, INSIGHT_BATCH), ("vision", vision.run, INSIGHT_BATCH), ("geo", geo.run, 1)):
             if ctx.stopped():
                 return 0
-            if name == "adjust" and not s.auto_adjust:
+            if (name == "adjust" and not s.auto_adjust) or (name == "people" and not s.people_enabled):
                 continue
             if (name == "embed" and not s.semantic_enabled) or (name in ("vision", "geo") and not s.vision_ready):
                 continue
@@ -255,13 +265,17 @@ class Indexer:
             try:
                 did = step(ctx, size)
                 n += did
-                if name == "adjust":
-                    adjusted = did
+                if name in ("adjust", "people"):
+                    local += did
+                if name == "people":
+                    self._people_problem = None
                 if name == "vision":
                     self._waiting = None
+            except people.ModelMissing as exc:
+                self._people_problem = str(exc)
             except ModelUnavailable as exc:
                 self._waiting = str(exc)[:300]
-                return adjusted  # 模型连不上不耽误修图
+                return local  # 模型连不上不耽误本机能做的
         if n:
             geo.refresh(self.store)
             search.refresh_texts(self.store)
