@@ -1,0 +1,113 @@
+import { Aperture, CalendarDays, ChevronLeft, ChevronRight, File, Info, MapPin, Star, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { api } from "./api";
+import { t } from "./i18n";
+import type { PhotoSource } from "./lib/source";
+import type { Photo, PhotoDetail } from "./types";
+
+const place = (p: PhotoDetail["place"]) => p && [...new Set([p.country, p.province, p.city].filter(Boolean))].join(" ");
+const shutter = (s: number) => s >= 0.4 ? `${+s.toFixed(1)}s` : `1/${Math.round(1 / s)}s`;
+
+interface Props { id: number; source: PhotoSource; onMove(id: number): void; onClose(): void; onStar(p: { id: number; starred: boolean }): void }
+
+export function Viewer({ id, source, onMove, onClose, onStar }: Props) {
+  const box = useRef<HTMLDivElement>(null), from = useRef(document.activeElement as HTMLElement | null);
+  const [detail, setDetail] = useState<PhotoDetail | null>(null), [failed, setFailed] = useState(false);
+  const [showInfo, setInfo] = useState(() => localStorage.getItem("info") !== "off" && innerWidth > 900);
+  const [ends, setEnds] = useState({ prev: true, next: true });
+  const listed: Photo | undefined = source.find(id);
+  const p = detail?.id === id ? detail : null, shown = p ?? listed;
+
+  useEffect(() => {
+    const stop = new AbortController();
+    setFailed(false);
+    api.photo(id, stop.signal).then(setDetail, () => { if (!stop.signal.aborted) setFailed(true); });
+    return () => stop.abort();
+  }, [id]);
+  // 提前取好前后两张，翻页不等
+  useEffect(() => {
+    let live = true;
+    void Promise.all([source.neighbour(id, -1), source.neighbour(id, 1)]).then(([a, b]) => {
+      if (!live) return;
+      setEnds({ prev: !!a, next: !!b });
+      for (const n of [b, a]) if (n?.preview_url) new Image().src = n.preview_url;
+    });
+    return () => { live = false; };
+  }, [id, source, source.version]);
+  const move = async (step: 1 | -1) => { const n = await source.neighbour(id, step); if (n) onMove(n.id); };
+  const star = () => { if (!shown) return; setDetail(d => d && { ...d, starred: !shown.starred }); onStar({ id, starred: shown.starred }); };
+
+  const act = useRef({ move, star, onClose });
+  act.current = { move, star, onClose };
+  useEffect(() => {
+    const back = from.current;
+    box.current?.focus();
+    const key = (e: KeyboardEvent) => {
+      if ((e.target as HTMLElement).closest("input,textarea,dialog") || e.metaKey || e.ctrlKey || e.altKey) return;
+      const a = act.current;
+      if (e.key === "Escape") a.onClose();
+      else if (e.key === "ArrowLeft") void a.move(-1);
+      else if (e.key === "ArrowRight") void a.move(1);
+      else if (e.key.toLowerCase() === "s") a.star();
+      else if (e.key.toLowerCase() === "i") setInfo(v => !v);
+      else if (e.key === "Tab") {
+        const f = [...box.current!.querySelectorAll<HTMLElement>("button:not(:disabled),input,a")], i = f.indexOf(document.activeElement as HTMLElement);
+        if (e.shiftKey ? i <= 0 : i === f.length - 1) { e.preventDefault(); f[e.shiftKey ? f.length - 1 : 0]?.focus(); }
+        return;
+      } else return;
+      e.preventDefault();
+    };
+    addEventListener("keydown", key);
+    return () => { removeEventListener("keydown", key); back?.focus({ preventScroll: true }); };
+  }, []);
+  useEffect(() => { localStorage.setItem("info", showInfo ? "on" : "off"); }, [showInfo]);
+
+  // 手机上左右滑动翻页、下滑返回
+  const touch = useRef<{ x: number; y: number } | null>(null);
+  const end = (x: number, y: number) => {
+    const s = touch.current; touch.current = null;
+    if (!s) return;
+    const dx = x - s.x, dy = y - s.y;
+    if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) void move(dx < 0 ? 1 : -1);
+    else if (dy > 90 && dy > Math.abs(dx) * 1.5) onClose();
+  };
+
+  return <div ref={box} className={showInfo ? "viewer with-info" : "viewer"} role="dialog" aria-modal="true" aria-label={t.photos} tabIndex={-1}>
+    <div className="stage" onTouchStart={e => { const c = e.touches[0]!; touch.current = e.touches.length === 1 ? { x: c.clientX, y: c.clientY } : null; }} onTouchEnd={e => { const c = e.changedTouches[0]!; end(c.clientX, c.clientY); }}>
+      <div className="vbar">
+        <button className="ib" aria-label={t.back} title={t.back} onClick={onClose}><X /></button>
+        <span className="grow" />
+        <button className="ib star" aria-label={shown?.starred ? t.unstar : t.star} title={`${shown?.starred ? t.unstar : t.star}  S`} aria-pressed={!!shown?.starred} onClick={star}><Star /></button>
+        <button className="ib" aria-label={t.info} title={`${t.info}  I`} aria-pressed={showInfo} onClick={() => setInfo(v => !v)}><Info /></button>
+      </div>
+      {shown?.preview_url
+        ? <img key={id} src={shown.preview_url} alt={listed?.description ?? p?.description?.text ?? ""} style={shown.thumb_url ? { backgroundImage: `url("${shown.thumb_url}")` } : undefined} width={shown.width ?? undefined} height={shown.height ?? undefined} draggable={false} />
+        : <p className="soft">{failed ? t.loadFailed : t.noPreview}</p>}
+      <button className="ib turn left" aria-label={t.previous} disabled={!ends.prev} onClick={() => void move(-1)}><ChevronLeft size={30} /></button>
+      <button className="ib turn right" aria-label={t.next} disabled={!ends.next} onClick={() => void move(1)}><ChevronRight size={30} /></button>
+    </div>
+    {showInfo && <aside className="details" aria-label={t.info}>{p && <Details p={p} onChange={d => { setDetail(d); source.patch([d.id], { taken: d.taken }); }} />}</aside>}
+  </div>;
+}
+
+function Details({ p, onChange }: { p: PhotoDetail; onChange(d: PhotoDetail): void }) {
+  const [editing, edit] = useState(false), [value, set] = useState(""), [error, fail] = useState("");
+  const d = new Date(p.taken.at), c = p.camera, where = place(p.place), noTime = p.taken.source === "folder";
+  const save = async (taken_at: string | null) => { try { onChange(await api.edit(p.id, { taken_at })); edit(false); fail(""); } catch (e) { fail((e as Error).message); } };
+  const shot = c && [c.focal_mm && `${+c.focal_mm.toFixed(1)}mm`, c.fnumber && `f/${c.fnumber}`, c.exposure_s && shutter(c.exposure_s), c.iso && `ISO ${c.iso}`].filter(Boolean).join("   ");
+  const main = p.files[0];
+  return <>
+    <header><CalendarDays size={18} /><div>
+      <h2>{t.day(d)}</h2><p className="soft">{t.weekday(d)}{!noTime && ` ${p.taken.at.slice(11, 16)}`}{p.taken.inferred && <span className="tag">{t.guessedTime}</span>}</p>
+      {editing ? <form onSubmit={e => { e.preventDefault(); void save(value); }}><input type="datetime-local" step="1" required aria-label={t.fixTime} value={value} onChange={e => set(e.target.value)} autoFocus />
+        <div className="acts"><button className="btn main">{t.save}</button><button type="button" className="btn" onClick={() => edit(false)}>{t.cancel}</button></div>{error && <p className="err" role="alert">{error}</p>}</form>
+        : <p><button className="link" onClick={() => { set(p.taken.at.slice(0, 19)); edit(true); }}>{t.fixTime}</button>{p.taken.source === "manual" && <button className="link" onClick={() => void save(null)}>{t.undoFix}</button>}</p>}
+    </div></header>
+    <section><MapPin size={18} /><div>{where ? <p>{where}{(p.place!.inferred || p.place!.name_inferred) && <span className="tag">{t.guessedPlace}</span>}</p> : p.place?.lat != null ? <p className="num">{p.place.lat.toFixed(4)}, {p.place.lon!.toFixed(4)}</p> : <p className="soft">{t.noPlace}</p>}</div></section>
+    {c?.name && <section><Aperture size={18} /><div><p>{c.name}</p>{c.lens && <p className="soft">{c.lens}</p>}{shot && <p className="soft num shot">{shot}</p>}</div></section>}
+    {main && <section><File size={18} /><div><p className="path">{main.rel_path.split("/").at(-1)}</p><p className="soft path">{[p.folder.path, p.folder.dir].filter(Boolean).join("/")}</p>
+      <p className="soft num">{[c?.width && c.height && `${c.width} × ${c.height}`, `${(main.size / 1e6).toFixed(1)} MB`].filter(Boolean).join("，")}</p></div></section>}
+    {!p.available && <p className="note">{t.offlinePhoto}</p>}
+    {p.description && <section className="say"><h3>{t.scene}</h3><p>{p.description.text}</p>{p.description.inferred && <p className="soft small">{t.modelSaid}</p>}</section>}
+  </>;
+}

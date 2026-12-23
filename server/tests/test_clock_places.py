@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from pinejay import clock, geo, settings, vision, vocab
+from pinejay import clock, geo, settings, vision, vocab, search
 from pinejay.indexer import derive
 
 from .conftest import make_photo
@@ -81,6 +81,12 @@ def test_place_names_from_local_boundaries(trip):
     trip.index()
     row = trip.store.conn.execute("SELECT country, city, name_inferred FROM places WHERE photo_id=?", (trip.id("phone.jpg"),)).fetchone()
     assert tuple(row) == ("甲国", "丙市", 0)
+    # 列表给出最具体的地名，借来的位置要标明是推测
+    settings.update(trip.store, {"camera_clock": "home"})
+    trip.index()
+    names = {p["id"]: (p["place_name"], p["place_inferred"]) for p in search.page(trip.store.conn, {}, "newest", None, 50)["photos"]}
+    assert names[trip.id("phone.jpg")] == ("丙市", False)
+    assert names[trip.id("cam.jpg")] == ("丙市", True)
 
 
 def test_two_answers_must_agree():

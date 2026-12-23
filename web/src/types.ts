@@ -1,0 +1,54 @@
+export type TakenSource = "camera" | "manual" | "clock" | "zone" | "folder" | "file";
+export type PlaceSource = "gps" | "manual" | "nearby" | "model";
+
+export interface Photo {
+  id: number;
+  taken: { at: string; source: TakenSource; inferred: boolean };
+  width: number | null;
+  height: number | null;
+  starred: boolean;
+  available: boolean;
+  has_raw: boolean;
+  description: string | null;
+  place_name: string | null;
+  place_inferred: boolean;
+  thumb_url: string | null;
+  preview_url: string | null;
+  score?: number;
+}
+
+export interface Place {
+  lat: number | null; lon: number | null;
+  country: string | null; province: string | null; city: string | null;
+  source: PlaceSource; inferred: boolean; name_inferred?: boolean;
+}
+
+export interface PhotoDetail extends Omit<Photo, "description" | "taken"> {
+  taken: Photo["taken"] & { camera_at: string | null; automatic_at: string | null };
+  description: { text: string; source: "model" | "manual"; inferred: boolean } | null;
+  added_at: string;
+  place: Place | null;
+  camera: { name: string | null; lens: string | null; focal_mm: number | null; focal35_mm: number | null; fnumber: number | null; exposure_s: number | null; iso: number | null; width: number | null; height: number | null };
+  tags: Record<string, unknown> | null;
+  folder: { id: number; path: string; dir: string };
+  files: { rel_path: string; kind: string; role: string; size: number }[];
+  album_ids: number[];
+}
+
+export interface PhotoPage { photos: Photo[]; next_cursor: string | null; total?: number }
+export interface MonthCount { month: string; count: number }
+export interface Album { id: number; title: string; photos: number; not_found: number; cover_photo_id: number | null; cover_chosen: boolean }
+export interface Folder { id: number; path: string; name: string; exclude: string[]; photos: number; status: "pending" | "online" | "offline" | "suspicious"; message: string | null }
+export interface Progress { done?: number; total?: number; failed?: number; enabled?: boolean }
+export interface Scan {
+  running: boolean; stage: string | null; next_scan_at: string | null; last_finished: string | null;
+  progress: { photos: number } & Record<"identify" | "meta" | "preview" | "embed" | "vision", Progress>;
+  insight: { running: boolean; stage: string | null; paused: boolean; waiting_for_model: string | null };
+}
+export interface MapPoint { count: number; lat: number; lon: number; inferred: boolean; photo_id: number; bbox: string }
+export interface Facets { cameras: Facet[]; lenses: Facet[]; years: Facet[] }
+export interface Facet { value: string | number; count: number }
+export interface Library { features: { semantic_search: "ready" | "off" | "not_installed"; vision: "ready" | "off"; place_names: boolean | string; metadata_reader: string } }
+
+/** 与接口的筛选参数同名；数组表示可重复的参数。 */
+export type Filters = Record<string, string | number | boolean | string[] | undefined>;

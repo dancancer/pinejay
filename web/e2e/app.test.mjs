@@ -1,0 +1,95 @@
+// 用合成照片和真实服务端走一遍主要操作：npm run build && npm run e2e（需要本机装有 Chrome）
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, before, test } from "node:test";
+import { chromium } from "playwright-core";
+
+const SERVER = join(import.meta.dirname, "../../server"), dir = mkdtempSync(join(tmpdir(), "pinejay-e2e-"));
+let server, browser, address, page;
+const errors = [];
+
+before(async () => {
+  execFileSync("uv", ["run", "python", "-c", `
+import sys
+from pathlib import Path
+from tests.conftest import make_photo
+root = Path(sys.argv[1])
+for i in range(240):
+    make_photo(root / f"{i:03d}.jpg", seed=i, taken=f"{2008 + i // 15}-{1 + i % 12:02d}-{1 + i % 28:02d}T10:00:00", size=(240, 160) if i % 3 else (160, 240))
+`, join(dir, "photos")], { cwd: SERVER });
+  execFileSync("uv", ["run", "pinejay", "--data-dir", join(dir, "data"), "add-folder", join(dir, "photos")], { cwd: SERVER });
+  execFileSync("uv", ["run", "pinejay", "--data-dir", join(dir, "data"), "scan"], { cwd: SERVER });
+  server = spawn("uv", ["run", "pinejay", "--data-dir", join(dir, "data"), "serve", "--desktop"], { cwd: SERVER, stdio: ["pipe", "pipe", "ignore"] });
+  const line = await new Promise(resolve => server.stdout.once("data", d => resolve(JSON.parse(String(d).split("\n")[0]))));
+  address = line;
+  browser = await chromium.launch({ channel: "chrome" });
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: "zh-CN" });
+  page = await context.newPage();
+  page.on("pageerror", e => errors.push(e.message));
+  await page.goto(`${line.url}/open?token=${line.token}`);
+  await page.locator(".tile img").first().waitFor();
+});
+after(async () => {
+  await browser?.close();
+  const gone = new Promise(resolve => server?.once("exit", resolve));
+  server?.stdin.end();
+  await gone;
+  rmSync(dir, { recursive: true, force: true });
+});
+const home = async () => { await page.goto(address.url); await page.locator(".tile img").first().waitFor(); };
+
+test("只画屏幕附近的照片，跳到最早的年份也对得上", async () => {
+  assert.ok(await page.locator(".tile").count() < 120, "滚动区域没有锁住高度，全库都画出来了");
+  assert.equal(await page.locator(".years [aria-current]").textContent(), "2023");
+  await page.locator(".years button").last().click();
+  await page.waitForFunction(() => document.querySelector(".years [aria-current]").textContent === "2008");
+  await page.locator(".day", { hasText: "2008年" }).first().waitFor();
+});
+
+test("看大图：翻页、加星标、Esc 返回；刷新后星标还在", async () => {
+  await home();
+  await page.locator(".tile .open").first().click();
+  const first = await page.locator(".stage > img").getAttribute("src");
+  await page.keyboard.press("ArrowRight");
+  await page.waitForFunction(src => document.querySelector(".stage > img")?.getAttribute("src") !== src, first);
+  const saved = page.waitForResponse(r => r.url().endsWith("/photos/star") && r.ok());
+  await page.keyboard.press("s");
+  await saved;
+  await page.keyboard.press("Escape");
+  await page.locator(".viewer").waitFor({ state: "detached" });
+  await page.reload();
+  await page.locator(".tile.starred").waitFor();
+  assert.equal(await page.locator(".tile.starred").count(), 1);
+});
+
+test("选几张放进新相册", async () => {
+  await home();
+  for (const i of [0, 2, 3]) { await page.locator(".tile").nth(i).hover(); await page.locator(".tile .pick").nth(i).click(); }
+  await page.getByRole("button", { name: "放进相册" }).click();
+  await page.getByRole("button", { name: "新建相册" }).click();
+  await page.getByLabel("相册名称").fill("测试相册");
+  await page.getByRole("button", { name: "新建", exact: true }).click();
+  await page.getByRole("link", { name: "相册" }).click();
+  await page.getByRole("button", { name: /测试相册.*3 张/ }).click();
+  await page.locator(".tile").nth(2).waitFor();
+  assert.equal(await page.locator(".tile").count(), 3);
+});
+
+test("找不到时给出提示，清空后回到全部", async () => {
+  await page.getByRole("searchbox").fill("绝对没有的词");
+  await page.keyboard.press("Enter");
+  await page.getByRole("heading", { name: "没有找到" }).waitFor();
+  await page.getByRole("button", { name: "清除" }).click();
+  await page.locator(".tile img").first().waitFor();
+});
+
+test("地图和设置能打开，全程没有页面错误", async () => {
+  await page.getByRole("link", { name: "地图" }).click();
+  await page.getByRole("heading", { name: "还没有带地点的照片" }).waitFor();
+  await page.getByRole("link", { name: "设置" }).click();
+  await page.getByText("已连接，240 张").waitFor();
+  assert.deepEqual(errors, []);
+});
