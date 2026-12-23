@@ -177,7 +177,7 @@ def _decode(cursor: str, sort: str, size: int) -> list:
     raise ApiError("invalid_cursor", "翻页位置无效，请从头加载")
 
 
-ITEM = f"""SELECT p.id, p.taken_at, p.taken_src, p.added_at, p.formats, p.has_raw, c.fingerprint, c.preview_edge,
+ITEM = f"""SELECT p.id, g.source AS place_source, g.country, g.province, g.city, g.name_inferred, p.taken_at, p.taken_src, p.added_at, p.formats, p.has_raw, c.fingerprint, c.preview_edge,
   COALESCE(c.width, CASE WHEN m.orientation>=5 THEN m.height ELSE m.width END) AS w,
   COALESCE(c.height, CASE WHEN m.orientation>=5 THEN m.width ELSE m.height END) AS h,
   {STARRED} AS starred, {AVAILABLE} AS available, {DESCRIPTION} AS description, p.description IS NOT NULL AS described"""
@@ -196,7 +196,10 @@ def item(r) -> dict:
     url = lambda size: f"/api/v1/photos/{r['id']}/{size}?v={r['fingerprint'][:12]}" if ready else None
     return {"id": r["id"], "taken": taken(r), "width": r["w"], "height": r["h"], "starred": bool(r["starred"]),
             "available": bool(r["available"]), "has_raw": bool(r["has_raw"]),
-            "description": r["description"], "thumb_url": url("thumb"), "preview_url": url("preview")}
+            "description": r["description"], "thumb_url": url("thumb"), "preview_url": url("preview"),
+            # 日期标题要显示去了哪里：给最具体的一级，界面不必为此逐张查详情
+            "place_name": r["city"] or r["province"] or r["country"],
+            "place_inferred": r["place_source"] in ("nearby", "model") or bool(r["name_inferred"])}
 
 
 def _fetch(conn, ids: list[int]) -> list[dict]:
@@ -338,7 +341,7 @@ def facets(conn) -> dict:
 def detail(conn, photo_id: int) -> dict:
     r = conn.execute(f"""{ITEM}, p.dir, p.folder_id, m.camera_at, m.auto_at, m.auto_src, m.make, m.model, m.lens, m.focal_mm, m.focal35_mm, m.fnumber,
         m.exposure_s, m.iso, m.ev_comp, m.flash, m.white_balance, m.picture_style, m.sensor, m.gps_alt, m.width AS mw, m.height AS mh,
-        g.source AS place_source, g.lat, g.lon, g.country, g.province, g.city, g.name_inferred, g.ref, g.gap_s,
+        g.lat, g.lon, g.ref, g.gap_s,
         v.model AS vision_model, v.keywords, v.subjects, v.scene, v.people, v.time_of_day, v.weather, v.lighting,
         v.color_mood, v.colors, v.traits, v.defects, v.aesthetic, f.path AS folder_path
         FROM {FROM} JOIN u.folders f ON f.id=p.folder_id WHERE p.id=?""", (photo_id,)).fetchone()

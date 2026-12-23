@@ -75,7 +75,7 @@ App 用 `Authorization: Bearer 令牌`。浏览器用 Cookie，修改类请求�
   "photos": [{
     "id": 42, "taken": {"at": "2024-05-01T18:30:00", "source": "camera", "inferred": false},
     "width": 1600, "height": 1067, "starred": false, "available": true, "has_raw": true,
-    "description": "窗台上的猫", "thumb_url": "/api/v1/photos/42/thumb?v=…", "preview_url": "/api/v1/photos/42/preview?v=…"
+    "description": "窗台上的猫", "place_name": "杭州", "place_inferred": false, "thumb_url": "/api/v1/photos/42/thumb?v=…", "preview_url": "/api/v1/photos/42/preview?v=…"
   }],
   "next_cursor": "…",
   "total": 1234
@@ -84,6 +84,7 @@ App 用 `Authorization: Bearer 令牌`。浏览器用 Cookie，修改类请求�
 
 - `width`、`height` 已按方向转正，用来在图片加载前排版。生成预览后是预览图的尺寸，之前是原片尺寸，都不知道时为 `null`。只用比例，不要当作原片分辨率（原片分辨率在详情的 `camera` 里）。
 - `thumb_url`、`preview_url` 直接使用，不要自己拼：网址里带内容指纹，照片变了网址跟着变。还没生成时为 `null`。
+- `place_name` 是最具体的一级地名（市、省或国家），不知道时为 `null`；`place_inferred` 表示地名是推测的。
 - `available: false` 表示所在文件夹没连上（如移动硬盘没插）。小图照常可看。
 - `total` 只在第一页给出。
 - `next_cursor` 原样传给下一次的 `cursor`，其他参数保持不变；为 `null` 表示到底了。

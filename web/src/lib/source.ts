@@ -1,0 +1,142 @@
+import type { Filters, MonthCount, Photo, PhotoPage } from "../types";
+
+export interface Section { key: string; count: number; photos: Photo[]; cursor: string | null; done: boolean; loading: boolean; failed: boolean }
+export interface Backend {
+  timeline(f: Filters, signal?: AbortSignal): Promise<{ total: number; months: MonthCount[] }>;
+  photos(f: Filters, signal?: AbortSignal): Promise<PhotoPage>;
+}
+const PAGE = 300;
+
+/**
+ * 照片墙的数据：时间线按月分段、滚到才取；搜索结果和相册只有一段，往下滚继续取。
+ * 段里的照片只增不改顺序，界面靠 version 判断要不要重画。
+ */
+export class PhotoSource {
+  sections: Section[] = [];
+  total = 0;
+  state: "loading" | "ready" | "failed" = "loading";
+  error: unknown = null;
+  version = 0;
+  private listeners = new Set<() => void>();
+  private stop = new AbortController();
+  private pending = new Map<Section, Promise<void>>();
+
+  constructor(private backend: Backend, readonly filters: Filters, readonly byMonth: boolean) {}
+
+  subscribe = (fn: () => void) => { this.listeners.add(fn); return () => { this.listeners.delete(fn); }; };
+  snapshot = () => this.version;
+  private changed() { this.version++; this.listeners.forEach(fn => fn()); }
+  dispose() { this.stop.abort(); this.listeners.clear(); }
+
+  async start() {
+    this.state = "loading"; this.error = null; this.changed();
+    try {
+      this.sections = await this.outline();
+      this.state = "ready";
+    } catch (error) {
+      if (this.stop.signal.aborted) return;
+      this.state = "failed"; this.error = error;
+    }
+    this.changed();
+  }
+
+  private async outline(): Promise<Section[]> {
+    if (this.byMonth) {
+      const { total, months } = await this.backend.timeline(this.filters, this.stop.signal);
+      this.total = total;
+      return months.map(m => section(m.month, m.count));
+    }
+    const page = await this.backend.photos({ ...this.filters, limit: PAGE }, this.stop.signal);
+    this.total = page.total ?? page.photos.length;
+    return [{ ...section("", this.total), photos: page.photos, cursor: page.next_cursor, done: !page.next_cursor }];
+  }
+
+  /** 取这一段的下一页；同一段同时只有一个请求。 */
+  more(s: Section): Promise<void> {
+    if (s.done) return Promise.resolve();
+    const running = this.pending.get(s);
+    if (running) return running;
+    s.loading = true; s.failed = false;
+    const job = this.backend.photos({ ...this.filters, ...(s.key && { month: s.key }), limit: PAGE, ...(s.cursor && { cursor: s.cursor }) }, this.stop.signal)
+      .then(page => {
+        const seen = new Set(s.photos.map(p => p.id));
+        s.photos = s.photos.concat(page.photos.filter(p => !seen.has(p.id)));
+        s.cursor = page.next_cursor;
+        s.done = !page.next_cursor;
+        if (s.done) s.count = s.photos.length;
+      })
+      .catch(() => { s.failed = true; })
+      .finally(() => { s.loading = false; this.pending.delete(s); if (!this.stop.signal.aborted) this.changed(); });
+    this.pending.set(s, job);
+    return job;
+  }
+
+  /** 扫描期间照片会变多、小图会补上：重新取目录和已打开的段，全部到齐后一次换上，画面不闪。 */
+  async refresh(open: Set<string>) {
+    if (this.state !== "ready") return;
+    try {
+      const old = new Map(this.sections.map(s => [s.key, s]));
+      const next = await this.outline();
+      for (const s of next) {
+        const was = old.get(s.key);
+        if (!was || !this.byMonth) continue;
+        if (!open.has(s.key)) { if (was.count === s.count && was.photos.every(p => p.thumb_url)) Object.assign(s, was, { loading: false }); continue; }
+        while (!s.done && s.photos.length < was.photos.length) {
+          const before = s.photos.length;
+          await this.more(s);
+          if (s.failed || s.photos.length === before) return;
+        }
+      }
+      if (!this.byMonth && next[0]) while (!next[0].done && next[0].photos.length < (old.get("")?.photos.length ?? 0)) {
+        await this.more(next[0]);
+        if (next[0].failed) return;
+      }
+      this.sections = next;
+      this.changed();
+    } catch { /* 下一轮再试，旧内容仍可用 */ }
+  }
+
+  find(id: number): Photo | undefined {
+    for (const s of this.sections) { const p = s.photos.find(p => p.id === id); if (p) return p; }
+    return undefined;
+  }
+
+  /** 看大图时的上一张、下一张；到了已取部分的边上就继续取，跨月也接得上。 */
+  async neighbour(id: number, step: 1 | -1): Promise<Photo | null> {
+    let i = this.sections.findIndex(s => s.photos.some(p => p.id === id));
+    if (i < 0) return null;
+    let at = this.sections[i]!.photos.findIndex(p => p.id === id) + step;
+    for (;;) {
+      const s = this.sections[i];
+      if (!s) return null;
+      if (at >= 0 && at < s.photos.length) return s.photos[at]!;
+      if (step === 1 && !s.done) { await this.more(s); if (s.failed) return null; continue; }
+      i += step;
+      const next = this.sections[i];
+      if (!next) return null;
+      if (step === 1) at = 0;
+      else {
+        while (!next.done) { await this.more(next); if (next.failed) return null; }
+        at = next.photos.length - 1;
+      }
+    }
+  }
+
+  patch(ids: Iterable<number>, change: Partial<Photo>) {
+    const set = new Set(ids);
+    for (const s of this.sections) if (s.photos.some(p => set.has(p.id))) s.photos = s.photos.map(p => set.has(p.id) ? { ...p, ...change } : p);
+    this.changed();
+  }
+
+  drop(ids: Iterable<number>) {
+    const set = new Set(ids);
+    for (const s of this.sections) {
+      const left = s.photos.filter(p => !set.has(p.id)), gone = s.photos.length - left.length;
+      if (gone) { s.photos = left; s.count -= gone; this.total -= gone; }
+    }
+    this.sections = this.sections.filter(s => s.count > 0);
+    this.changed();
+  }
+}
+
+const section = (key: string, count: number): Section => ({ key, count, photos: [], cursor: null, done: false, loading: false, failed: false });

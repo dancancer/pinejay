@@ -64,6 +64,20 @@ uv run pinejay serve --host 0.0.0.0 --port 8686
 
 代理要原样传递 `Host`，否则修改类请求会因来源不符被拒绝（Nginx 加 `proxy_set_header Host $http_host;`）。登录失败限速按连接来源计算，经过代理时所有人共用一个计数。
 
+## 界面
+
+React + TypeScript，`web/` 里执行。桌面版、NAS 版和手机浏览器用同一套。
+
+```sh
+npm install
+npm run build      # 输出到 web/dist，服务端会自动用上
+npm test           # 排版和数据源
+npm run e2e        # 合成照片 + 真实服务端 + 本机 Chrome 走一遍主要操作
+npm run dev        # 边改边看，接口转给 127.0.0.1:8686（用 PINEJAY_SERVER 改）
+```
+
+照片墙只画屏幕附近的行，月份滚到才取（`src/lib/layout.ts`、`src/lib/source.ts`）。文字都在 `src/i18n.ts`，中英文各一份，缺一条编译就会报错。地图底图是随程序自带的海岸线，不访问任何网站。外观约定见根目录 `DESIGN.md`。
+
 ## 桌面版
 
 需要 Node.js 和 uv。
@@ -89,7 +103,7 @@ mkdir -p data
 docker compose up -d --build
 ```
 
-照片目录只读挂载，数据目录单独挂载。打开 `http://NAS地址:8686` 登录。镜像目前不含界面，`web/` 完成后在 Dockerfile 里加上构建步骤，并把 `PINEJAY_WEB_DIR` 指过去。
+照片目录只读挂载，数据目录单独挂载。打开 `http://NAS地址:8686` 登录。镜像构建时会一并构建界面。
 
 ## MCP
 

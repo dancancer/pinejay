@@ -1,4 +1,11 @@
 # 在仓库根目录构建：docker build -f deploy/docker/Dockerfile -t pinejay .
+FROM node:24-bookworm-slim AS web
+WORKDIR /web
+COPY web/package.json web/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY web/ ./
+RUN npm run build
+
 FROM python:3.12-slim-bookworm
 
 # exiftool 认得的相机和格式最全；没有它也能用，但 CR3、RAF 等格式读不出拍摄参数
@@ -16,10 +23,11 @@ ARG EXTRAS=""
 RUN uv sync --frozen --no-dev --no-install-project $EXTRAS
 COPY server/pinejay ./pinejay
 RUN uv sync --frozen --no-dev --no-editable $EXTRAS
+COPY --from=web /web/dist /usr/share/pinejay/web
 COPY LICENSE /usr/share/doc/pinejay/LICENSE
 
 # 容器里只能监听全部地址，没设密码时服务会拒绝启动
-ENV PATH=/opt/pinejay/bin:$PATH PYTHONUNBUFFERED=1 PINEJAY_DATA_DIR=/data PINEJAY_HOST=0.0.0.0 PINEJAY_PORT=8686 \
+ENV PATH=/opt/pinejay/bin:$PATH PYTHONUNBUFFERED=1 PINEJAY_DATA_DIR=/data PINEJAY_WEB_DIR=/usr/share/pinejay/web PINEJAY_HOST=0.0.0.0 PINEJAY_PORT=8686 \
     HF_HOME=/data/models HOME=/tmp
 RUN mkdir /data && chown 1000:1000 /data
 WORKDIR /

@@ -1,0 +1,81 @@
+import { Folder as FolderIcon, FolderPlus, HardDrive } from "lucide-react";
+import { useEffect, useState } from "react";
+import { api, ApiError } from "../api";
+import { Ask, Dialog } from "../Dialog";
+import { t } from "../i18n";
+import { useAsync } from "../lib/hooks";
+import type { Folder, Library } from "../types";
+
+declare global { interface Window { pinejayDesktop?: { chooseFolder(): Promise<string | null> } } }
+
+export function useAddFolder(done: () => void) {
+  const [browsing, browse] = useState(false), [error, fail] = useState("");
+  const add = async (path: string) => { try { await api.addFolder(path); fail(""); browse(false); done(); } catch (e) { fail((e as Error).message); } };
+  const start = async () => {
+    fail("");
+    if (!window.pinejayDesktop) { browse(true); return; }
+    const path = await window.pinejayDesktop.chooseFolder();
+    if (path) await add(path);
+  };
+  return { start, error, dialog: browsing ? <Browse onChoose={add} onClose={() => browse(false)} error={error} /> : null };
+}
+
+function Browse({ onChoose, onClose, error }: { onChoose(path: string): void; onClose(): void; error: string }) {
+  const [path, set] = useState<string>();
+  const { data, error: failed } = useAsync(() => api.browse(path), [path]);
+  return <Dialog title={t.addFolder} onClose={onClose} wide>
+    <p className="path here-path">{data?.path}</p>
+    <ul className="browse">{data?.parent && <li><button onClick={() => set(data.parent!)}><FolderIcon size={18} />{t.up}</button></li>}
+      {data?.folders.map(f => <li key={f.path}><button onClick={() => set(f.path)}><FolderIcon size={18} />{f.name}</button></li>)}
+      {data && !data.folders.length && <li className="soft">{t.noSubfolders}</li>}</ul>
+    {(error || failed) ? <p className="err" role="alert">{error || (failed as Error).message}</p> : null}
+    <div className="acts end"><button className="btn" onClick={onClose}>{t.cancel}</button><button className="btn main" disabled={!data} onClick={() => onChoose(data!.path)}>{t.chooseHere}</button></div>
+  </Dialog>;
+}
+
+export function Welcome({ onDone }: { onDone(): void }) {
+  const { start, error, dialog } = useAddFolder(onDone);
+  return <div className="welcome"><img src="/icon-256.png" width={112} height={112} alt="" /><h1>{t.welcome}</h1><p>{t.welcomeHint}</p>
+    <button className="btn main big" onClick={() => void start()}><FolderPlus size={20} />{t.addFolder}</button>{error && !dialog && <p className="err" role="alert">{error}</p>}{dialog}</div>;
+}
+
+export function SignIn({ onDone }: { onDone(): void }) {
+  const [password, set] = useState(""), [error, fail] = useState(""), [busy, work] = useState(false);
+  const submit = async () => {
+    work(true);
+    try { await api.signIn(password); onDone(); } catch (e) {
+      const a = e as ApiError;
+      fail(a.code === "too_many_attempts" ? t.tooMany(Number(a.details.retry_after ?? 30)) : a.code === "wrong_password" ? t.wrongPassword : a.message);
+    } finally { work(false); }
+  };
+  return <form className="welcome" onSubmit={e => { e.preventDefault(); void submit(); }}><img src="/icon-256.png" width={96} height={96} alt="" /><h1>Pinejay</h1>
+    <input className="field" type="password" autoComplete="current-password" aria-label={t.password} placeholder={t.password} value={password} onChange={e => set(e.target.value)} autoFocus required />
+    <button className="btn main big" disabled={busy}>{t.signIn}</button>{error && <p className="err" role="alert">{error}</p>}</form>;
+}
+
+export type Theme = "auto" | "light" | "dark";
+export function Settings({ theme, setTheme, mode, library, changed, scanning }: { theme: Theme; setTheme(v: Theme): void; mode: string; library?: Library; changed(): void; scanning: boolean }) {
+  const { data: folders, reload } = useAsync(api.folders, []);
+  const { data: settings, reload: reread } = useAsync(api.settings, []);
+  const [removing, remove] = useState<Folder | null>(null), [error, fail] = useState("");
+  const again = () => { reload(); changed(); };
+  const { start, error: addError, dialog } = useAddFolder(again);
+  const run = async (job: Promise<unknown>) => { try { await job; fail(""); again(); } catch (e) { fail((e as Error).message); } };
+  useEffect(() => { reload(); }, [scanning, reload]);
+  const sem = library?.features.semantic_search;
+  return <div className="page narrow"><header className="title"><h1>{t.settings}</h1></header>
+    <section className="set"><h2>{t.folders}</h2><p className="soft">{t.foldersHint}</p>
+      <ul className="folders">{folders?.map(f => <li key={f.id}><HardDrive size={20} /><div className="grow"><b>{f.name || f.path}</b><span className="soft path">{f.path}</span>
+        <span className={`soft st ${f.status}`}>{t[`st_${f.status}`]}{f.status !== "pending" && `，${t.count(f.photos)}`}</span>{f.message && <span className="note">{f.message}</span>}
+        {f.status === "suspicious" && <button className="link" onClick={() => void run(api.startScan([f.id]))}>{t.acceptMissing}</button>}</div>
+        <button className="btn" onClick={() => remove(f)}>{t.removeFolder}</button></li>)}</ul>
+      <div className="acts"><button className="btn main" onClick={() => void start()}><FolderPlus size={17} />{t.addFolder}</button><button className="btn" disabled={scanning || !folders?.length} onClick={() => void run(api.startScan())}>{t.scanNow}</button></div>
+      {(error || addError && !dialog) && <p className="err" role="alert">{error || addError}</p>}</section>
+    <section className="set"><h2>{t.smart}</h2><p className="soft">{t.smartHint}</p>
+      <label className="switch"><input type="checkbox" checked={!!settings?.semantic_enabled} disabled={!settings || sem === "not_installed"} onChange={e => void run(api.saveSettings({ semantic_enabled: e.target.checked }).then(reread))} /><span><b>{t.semantic}</b><span className="soft">{sem === "not_installed" ? t.semanticMissing : t.semanticHint}</span></span></label></section>
+    <section className="set"><h2>{t.lookAndFeel}</h2><div className="seg" role="group" aria-label={t.lookAndFeel}>{(["auto", "light", "dark"] as const).map(v => <button key={v} aria-pressed={theme === v} onClick={() => setTheme(v)}>{t[`theme_${v}`]}</button>)}</div></section>
+    {mode === "password" && <section className="set"><button className="btn" onClick={() => void api.signOut().finally(() => location.assign("/"))}>{t.signOut}</button></section>}
+    {dialog}
+    {removing && <Ask title={t.removeFolder} text={t.removeFolderAsk(removing.name || removing.path)} yes={t.removeFolder} onNo={() => remove(null)} onYes={() => { void run(api.removeFolder(removing.id)); remove(null); }} />}
+  </div>;
+}
