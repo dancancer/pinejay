@@ -3,6 +3,8 @@ import base64
 import io
 import json
 import math
+from pathlib import Path
+from typing import NamedTuple
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -16,6 +18,11 @@ CAMERA = "TRIM(COALESCE(m.make,'') || ' ' || COALESCE(m.model,''))"
 PLACE = "COALESCE(g.country,'') || ' ' || COALESCE(g.province,'') || ' ' || COALESCE(g.city,'')"
 DESCRIPTION = "COALESCE(p.description, v.description)"
 STARRED = "EXISTS (SELECT 1 FROM u.links l JOIN u.marks k ON k.id=l.mark_id WHERE l.photo_id=p.id AND k.starred_at IS NOT NULL)"
+# 自动修图的结果挂在 RAW 的内容上；开关关掉或用户选了“用原片”时都显示原来的预览
+ADJUSTED = " LEFT JOIN files rf ON rf.id=p.meta_file_id LEFT JOIN contents rc ON rc.id=rf.content_id LEFT JOIN adjustments a ON a.content_id=rc.id AND a.changed=1"
+KEEP_ORIGINAL = "EXISTS (SELECT 1 FROM u.links l JOIN u.marks k ON k.id=l.mark_id WHERE l.photo_id=p.id AND k.keep_original=1)"
+AUTO_ADJUST = "COALESCE((SELECT json_extract(value, '$.auto_adjust') FROM u.kv WHERE key='settings'), 0)"
+SHOW_ADJUSTED = f"(a.content_id IS NOT NULL AND {AUTO_ADJUST} AND NOT {KEEP_ORIGINAL})"
 AVAILABLE = "NOT EXISTS (SELECT 1 FROM folder_state fs WHERE fs.folder_id=p.folder_id AND fs.status='offline')"
 # 用户改写过描述后，模型原来那句不再参与搜索，标签仍然参与
 SEARCHABLE = (f"(COALESCE(p.description,'') || ' ' || CASE WHEN p.description IS NULL THEN COALESCE(v.search_text,'') ELSE "
@@ -177,7 +184,7 @@ def _decode(cursor: str, sort: str, size: int) -> list:
     raise ApiError("invalid_cursor", "翻页位置无效，请从头加载")
 
 
-ITEM = f"""SELECT p.id, g.source AS place_source, g.country, g.province, g.city, g.name_inferred, p.taken_at, p.taken_src, p.added_at, p.formats, p.has_raw, c.fingerprint, c.preview_edge,
+ITEM = f"""SELECT p.id, rc.fingerprint AS raw_fp, a.engine, a.width AS aw, a.height AS ah, {SHOW_ADJUSTED} AS adjusted, g.source AS place_source, g.country, g.province, g.city, g.name_inferred, p.taken_at, p.taken_src, p.added_at, p.formats, p.has_raw, c.fingerprint, c.preview_edge,
   COALESCE(c.width, CASE WHEN m.orientation>=5 THEN m.height ELSE m.width END) AS w,
   COALESCE(c.height, CASE WHEN m.orientation>=5 THEN m.width ELSE m.height END) AS h,
   {STARRED} AS starred, {AVAILABLE} AS available, {DESCRIPTION} AS description, p.description IS NOT NULL AS described"""
@@ -189,12 +196,24 @@ def taken(r) -> dict:
     return {"at": r["taken_at"], "source": r["taken_src"], "inferred": r["taken_src"] in INFERRED_TIME}
 
 
+def version(fingerprint: str, engine: str | None = None) -> str:
+    """网址里带的版本：内容不变就能一直缓存，照片被改过、或换了修图引擎后网址跟着变。"""
+    return fingerprint[:12] + (f"-{engine}" if engine else "")
+
+
+def image_url(r, size: str, adjusted: bool) -> str:
+    v = version(r["raw_fp"], r["engine"]) if adjusted else version(r["fingerprint"])
+    return f"/api/v1/photos/{r['id']}/{size}?view={'adjusted' if adjusted else 'original'}&v={v}"
+
+
 def item(r) -> dict:
     """列表里的一张照片，只带排版和显示要用的。"""
     ready = r["preview_edge"] is not None
-    # 网址里带内容指纹：内容不变就能一直缓存，照片被改过后网址跟着变
-    url = lambda size: f"/api/v1/photos/{r['id']}/{size}?v={r['fingerprint'][:12]}" if ready else None
-    return {"id": r["id"], "taken": taken(r), "width": r["w"], "height": r["h"], "starred": bool(r["starred"]),
+    adjusted = ready and bool(r["adjusted"])
+    url = lambda size: image_url(r, size, adjusted) if ready else None
+    # RAW 调出来的画面可能比相机 JPEG 宽一点或窄一点，排版按实际显示的那张算
+    w, h = (r["aw"], r["ah"]) if adjusted else (r["w"], r["h"])
+    return {"id": r["id"], "taken": taken(r), "width": w, "height": h, "adjusted": adjusted, "starred": bool(r["starred"]),
             "available": bool(r["available"]), "has_raw": bool(r["has_raw"]),
             "description": r["description"], "thumb_url": url("thumb"), "preview_url": url("preview"),
             # 日期标题要显示去了哪里：给最具体的一级，界面不必为此逐张查详情
@@ -203,7 +222,7 @@ def item(r) -> dict:
 
 
 def _fetch(conn, ids: list[int]) -> list[dict]:
-    rows = {r["id"]: r for r in conn.execute(f"{ITEM} FROM {FROM} WHERE p.id IN ({','.join('?' * len(ids))})", ids)}
+    rows = {r["id"]: r for r in conn.execute(f"{ITEM} FROM {FROM}{ADJUSTED} WHERE p.id IN ({','.join('?' * len(ids))})", ids)}
     return [item(rows[i]) for i in ids if i in rows]
 
 
@@ -338,18 +357,33 @@ def facets(conn) -> dict:
     }
 
 
+def changes(edits: dict) -> list[dict]:
+    """把配方里动过的项目整理成界面能直接列出来的样子。"""
+    found = [("exposure", (edits.get("exposure") or {}).get("ev"))]
+    wb = edits.get("white_balance") or {}
+    found += [("temperature", wb.get("temperature_kelvin")), ("tint", wb.get("tint", wb.get("relative_tint")))]
+    tone = edits.get("tone") or {}
+    # 配方里高光正值是压暗，和修图软件里的习惯相反，这里转回来
+    found += [("highlights", -tone["highlights"] if tone.get("highlights") else None)]
+    found += [(k, tone.get(k)) for k in ("shadows", "black_point", "white_point")] + [("vibrance", (edits.get("color") or {}).get("vibrance"))]
+    return [{"field": k, "value": v} for k, v in found if v]
+
+
 def detail(conn, photo_id: int) -> dict:
     r = conn.execute(f"""{ITEM}, p.dir, p.folder_id, m.camera_at, m.auto_at, m.auto_src, m.make, m.model, m.lens, m.focal_mm, m.focal35_mm, m.fnumber,
         m.exposure_s, m.iso, m.ev_comp, m.flash, m.white_balance, m.picture_style, m.sensor, m.gps_alt, m.width AS mw, m.height AS mh,
         g.lat, g.lon, g.ref, g.gap_s,
         v.model AS vision_model, v.keywords, v.subjects, v.scene, v.people, v.time_of_day, v.weather, v.lighting,
-        v.color_mood, v.colors, v.traits, v.defects, v.aesthetic, f.path AS folder_path
-        FROM {FROM} JOIN u.folders f ON f.id=p.folder_id WHERE p.id=?""", (photo_id,)).fetchone()
+        v.color_mood, v.colors, v.traits, v.defects, v.aesthetic, f.path AS folder_path,
+        a.recipe, {AUTO_ADJUST} AS auto_adjust, {KEEP_ORIGINAL} AS keep_original
+        FROM {FROM}{ADJUSTED} JOIN u.folders f ON f.id=p.folder_id WHERE p.id=?""", (photo_id,)).fetchone()
     if r is None:
         raise ApiError("not_found", f"没有编号 {photo_id} 的照片", 404, {"photo_id": photo_id})
     out = item(r)
     out["taken"].update(camera_at=r["camera_at"], automatic_at=r["auto_at"] or r["taken_at"])
     out["added_at"] = r["added_at"]
+    out["adjustment"] = None if r["recipe"] is None or not r["auto_adjust"] or r["preview_edge"] is None else {
+        "keep_original": bool(r["keep_original"]), "changes": changes(json.loads(r["recipe"])["edits"])}
     out["place"] = None if r["place_source"] is None else {
         "source": r["place_source"], "inferred": r["place_source"] in ("nearby", "model"), "name_inferred": bool(r["name_inferred"]),
         "lat": r["lat"], "lon": r["lon"], "country": r["country"], "province": r["province"], "city": r["city"],
@@ -375,13 +409,25 @@ def detail(conn, photo_id: int) -> dict:
     return out
 
 
-def image_file(conn, cfg, photo_id: int, size: str):
-    r = conn.execute("""SELECT c.id, c.fingerprint, c.preview_edge FROM photos p LEFT JOIN contents c ON c.id=p.content_id
-                        WHERE p.id=?""", (photo_id,)).fetchone()
+class ImageFile(NamedTuple):
+    content_id: int | None
+    version: str | None
+    path: Path | None     # 还没处理完时为 None
+    adjusted: bool
+
+
+def image_file(conn, cfg, photo_id: int, size: str, view: str | None = None) -> ImageFile:
+    """view 为 original / adjusted 时指定要哪一张；不指定就给当前应该显示的。"""
+    r = conn.execute(f"""SELECT c.id, c.fingerprint, c.preview_edge, rc.id AS raw_id, rc.fingerprint AS raw_fp, a.engine, {SHOW_ADJUSTED} AS adjusted
+                         FROM photos p LEFT JOIN contents c ON c.id=p.content_id{ADJUSTED} WHERE p.id=?""", (photo_id,)).fetchone()
     if r is None:
         raise ApiError("not_found", f"没有编号 {photo_id} 的照片", 404, {"photo_id": photo_id})
-    path = cfg.image_path(r["fingerprint"], size) if r["preview_edge"] is not None else None
-    return r["id"], r["fingerprint"], path
+    if r["preview_edge"] is None:
+        return ImageFile(r["id"], None, None, False)
+    if r["engine"] and (view == "adjusted" or view is None and r["adjusted"]):
+        name = {"preview": "adjusted", "thumb": "adjusted-thumb"}[size]
+        return ImageFile(r["raw_id"], version(r["raw_fp"], r["engine"]), cfg.image_path(r["raw_fp"], name), True)
+    return ImageFile(r["id"], version(r["fingerprint"]), cfg.image_path(r["fingerprint"], size), False)
 
 
 def contact_sheet(conn, cfg, photo_ids: list[int], cell: int = 256) -> bytes:
@@ -393,7 +439,7 @@ def contact_sheet(conn, cfg, photo_ids: list[int], cell: int = 256) -> bytes:
     for i, pid in enumerate(photo_ids):
         x, y = (i % cols) * cell, (i // cols) * cell
         try:
-            path = image_file(conn, cfg, pid, "thumb")[2]
+            path = image_file(conn, cfg, pid, "thumb").path
             if path is not None:
                 with Image.open(path) as im:
                     im.thumbnail((cell - 6, cell - 6))

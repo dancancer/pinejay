@@ -2,14 +2,14 @@
 
 两条线并行：
 - files：扫描 → 指纹 → 星标对应 → 拍摄参数 → 预览。按批交替进行、新照片优先，第一次整理几万张时也能马上开始浏览。
-- insight：图像向量 → 视觉模型描述 → 地点。可能要跑几天，单独一条线，不耽误发现新照片。
+- insight：自动修图 → 图像向量 → 视觉模型描述 → 地点。可能要跑几天，单独一条线，不耽误发现新照片。
 """
 import logging
 import threading
 import time
 from datetime import datetime, timedelta
 
-from . import clock, content, embed, folders, geo, meta, preview, scan, search, settings, userdata, vision
+from . import adjust, clock, content, embed, folders, geo, meta, preview, scan, search, settings, userdata, vision
 from .store import now
 from .vision import ModelUnavailable
 
@@ -17,6 +17,7 @@ log = logging.getLogger(__name__)
 
 BATCH = 200
 INSIGHT_BATCH = 32
+ADJUST_BATCH = 16      # 一张要一两秒，批小一点，别的步骤不用久等
 DERIVE_EVERY = 60      # 整理期间每隔这么多秒统一校正一次时间和地点
 MODEL_RETRY = 120      # 模型连不上时，过这么多秒再试
 
@@ -189,10 +190,13 @@ class Indexer:
         with_meta = conn.execute("SELECT COUNT(*) FROM meta").fetchone()[0]
         failed = dict(conn.execute("SELECT stage, COUNT(*) FROM errors GROUP BY stage").fetchall())
         seen = lambda table: conn.execute(f"SELECT COUNT(*) FROM photos p JOIN {table} t ON t.content_id=p.content_id").fetchone()[0]
+        raws, adjusted = conn.execute("""SELECT COUNT(DISTINCT f.content_id), COUNT(DISTINCT a.content_id) FROM photos p JOIN files f ON f.id=p.meta_file_id
+                                         LEFT JOIN adjustments a ON a.content_id=f.content_id WHERE f.kind='raw'""").fetchone() if s.auto_adjust else (0, 0)
         step = lambda name, done, enabled=True: {"done": done, "total": total, "failed": failed.get(name, 0), "enabled": enabled}
         out = {"photos": total, "identify": step("identify", identified), "meta": step("meta", with_meta), "preview": step("preview", ready),
                "embed": step("embed", seen("embeddings"), s.semantic_enabled and embed.installed()),
-               "vision": step("vision", seen("vision"), s.vision_ready)}
+               "vision": step("vision", seen("vision"), s.vision_ready),
+               "adjust": {"done": adjusted, "total": raws, "failed": failed.get("adjust", 0), "enabled": s.auto_adjust}}
         self._counts = (time.monotonic(), out)
         return out
 
@@ -239,20 +243,25 @@ class Indexer:
         s = settings.load(self.store.conn)
         if s.analysis_paused:
             return 0
-        n = 0
-        for name, step, size in (("embed", embed.run, INSIGHT_BATCH), ("vision", vision.run, INSIGHT_BATCH), ("geo", geo.run, 1)):
+        n = adjusted = 0
+        for name, step, size in (("adjust", adjust.run, ADJUST_BATCH), ("embed", embed.run, INSIGHT_BATCH), ("vision", vision.run, INSIGHT_BATCH), ("geo", geo.run, 1)):
             if ctx.stopped():
                 return 0
-            if (name == "embed" and not s.semantic_enabled) or (name != "embed" and not s.vision_ready):
+            if name == "adjust" and not s.auto_adjust:
+                continue
+            if (name == "embed" and not s.semantic_enabled) or (name in ("vision", "geo") and not s.vision_ready):
                 continue
             self._report("insight", stage=name)
             try:
-                n += step(ctx, size)
+                did = step(ctx, size)
+                n += did
+                if name == "adjust":
+                    adjusted = did
                 if name == "vision":
                     self._waiting = None
             except ModelUnavailable as exc:
                 self._waiting = str(exc)[:300]
-                return 0
+                return adjusted  # 模型连不上不耽误修图
         if n:
             geo.refresh(self.store)
             search.refresh_texts(self.store)

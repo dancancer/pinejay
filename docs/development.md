@@ -47,6 +47,7 @@ uv run pinejay serve --host 0.0.0.0 --port 8686
 | `PINEJAY_ALLOWED_HOSTS` | 允许用来访问的域名，逗号分隔 |
 | `PINEJAY_WEB_DIR` | 界面文件目录，默认仓库的 `web/dist`；没有时显示占位页 |
 | `PINEJAY_EXIFTOOL` | exiftool 的路径 |
+| `PINEJAY_RAWLAB` | RawLab 命令行程序 `sony2fuji` 的路径，自动修图用；要支持 `--auto-adjust` |
 | `PINEJAY_WORKERS` | 生成预览的进程数 |
 
 ### 数据目录

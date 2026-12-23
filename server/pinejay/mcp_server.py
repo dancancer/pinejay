@@ -116,7 +116,7 @@ def build(store, indexer):
         """一张照片的完整信息：文件位置、拍摄参数、时间和地点的来源、描述与标签，并附预览大图。"""
         try:
             detail = search.detail(store.conn, photo_id)
-            path = search.image_file(store.conn, store.cfg, photo_id, "preview")[2]
+            path = search.image_file(store.conn, store.cfg, photo_id, "preview").path
         except ApiError as exc:
             return [dump({"error": {"code": exc.code, "message": exc.message}})]
         out = [dump(detail)]

@@ -1,0 +1,180 @@
+"""自动修图：用一个假的 RawLab 程序代替真的，检查结果怎么存、怎么显示、怎么换回原片。"""
+import io
+import json
+import shutil
+import sqlite3
+import sys
+import threading
+
+import pytest
+from PIL import Image
+
+from pinejay import adjust, settings
+from pinejay.indexer import Context, Indexer
+from pinejay.store import Store
+
+from .conftest import make_photo, with_config
+
+FAKE = """#!{python}
+import json, sys
+from pathlib import Path
+from PIL import Image
+args = sys.argv[1:]
+if "--capabilities" in args:
+    print(json.dumps({{"ok": True, "result": {{"commands": ["info"] + ["auto_adjust"] * {supported}}}}}))
+    sys.exit()
+path = args[args.index("--auto-adjust") + 1]
+with open(__file__ + ".log", "a") as f:
+    f.write(Path(path).name + "\\n")
+if "bad" in path:
+    print(json.dumps({{"ok": False, "error": {{"code": "decode_failed", "message": "读不出来"}}}}))
+    sys.exit(1)
+Image.new("RGB", (300, 200), (250, 10, 10)).save(args[args.index("--preview") + 1])
+changed = "plain" not in path
+edits = {{"exposure": {{"mode": "preview", "ev": 0.45}}, "tone": {{"highlights": 0.2, "shadows": 0.33}}}} if changed else {{"exposure": {{"mode": "preview"}}}}
+print(json.dumps({{"ok": True, "result": {{"changed": changed, "notes": [], "recipe": {{"schema_version": 24, "edits": edits}}}}}}))
+"""
+
+
+@pytest.fixture
+def rawlab(tmp_path):
+    def make(supported=1):
+        path = tmp_path / f"rawlab{supported}"
+        path.write_text(FAKE.format(python=sys.executable, supported=supported))
+        path.chmod(0o755)
+        return str(path)
+    return make
+
+
+@pytest.fixture
+def shots(library, rawlab):
+    """每张都是 RAW + JPEG：预览来自 JPEG，修图用 RAW。"""
+    for i, name in enumerate(("dark", "plain", "bad")):
+        make_photo(library.root / f"{name}.jpg", seed=i)
+        (library.root / f"{name}.arw").write_bytes(f"raw {name}".encode())
+    make_photo(library.root / "phone.jpg", seed=9)
+    with_config(library.store, rawlab=rawlab())
+    library.index()
+    settings.update(library.store, {"auto_adjust": True})
+    return library
+
+
+def run(library) -> int:
+    ctx = Context(library.store, threading.Event())
+    try:
+        return adjust.run(ctx, 100)
+    finally:
+        ctx.close()
+
+
+def color(client, url):
+    r = client.get(url)
+    assert r.status_code == 200, r.text
+    return Image.open(io.BytesIO(r.content)).convert("RGB").getpixel((5, 5)), r
+
+
+def test_adjusted_version_is_shown_and_can_be_switched_back(shots, client):
+    pid = shots.id("dark.arw")
+    before = client.get(f"/api/v1/photos/{pid}").json()
+    assert before["adjusted"] is False and before["adjustment"] is None
+    assert run(shots) == 3
+
+    d = client.get(f"/api/v1/photos/{pid}").json()
+    assert d["adjusted"] and (d["width"], d["height"]) == (300, 200)
+    assert d["adjustment"] == {"keep_original": False, "changes": [
+        {"field": "exposure", "value": 0.45}, {"field": "highlights", "value": -0.2}, {"field": "shadows", "value": 0.33}]}
+    for key in ("thumb_url", "preview_url"):
+        assert d[key] != before[key]
+        pixel, r = color(client, d[key])
+        assert pixel[0] > 240 and pixel[1] < 30 and "immutable" in r.headers["cache-control"]
+        assert color(client, before[key])[0] != pixel, "原来的预览不应被覆盖"
+
+    d = client.patch(f"/api/v1/photos/{pid}", json={"keep_original": True}).json()
+    assert d["adjusted"] is False and d["preview_url"] == before["preview_url"] and d["adjustment"]["keep_original"]
+    listed = {p["id"]: p for p in client.get("/api/v1/photos").json()["photos"]}
+    assert listed[pid]["thumb_url"] == before["thumb_url"] and (listed[pid]["width"], listed[pid]["height"]) == (320, 240)
+    assert client.patch(f"/api/v1/photos/{pid}", json={"keep_original": False}).json()["adjusted"]
+
+
+def test_photos_without_raw_or_without_need_stay_as_they_are(shots, client):
+    run(shots)
+    for name in ("phone.jpg", "plain.arw", "bad.arw"):
+        d = client.get(f"/api/v1/photos/{shots.id(name)}").json()
+        assert not d["adjusted"] and d["adjustment"] is None and d["preview_url"]
+    problems = client.get(f"/api/v1/photos/{shots.id('bad.arw')}").json()["problems"]
+    assert ("adjust", "读不出来") in [(p["stage"], p["message"].split(": ")[-1]) for p in problems]
+
+
+def test_each_photo_is_done_once_and_turning_it_off_shows_originals(shots, client):
+    run(shots)
+    log = shots.store.cfg.rawlab + ".log"
+    assert sorted(open(log).read().split()) == ["bad.arw", "dark.arw", "plain.arw"]
+    assert run(shots) == 1, "只有失败的那张会再试"
+    pid = shots.id("dark.arw")
+    settings.update(shots.store, {"auto_adjust": False})
+    d = client.get(f"/api/v1/photos/{pid}").json()
+    assert not d["adjusted"] and d["adjustment"] is None
+    settings.update(shots.store, {"auto_adjust": True})
+    assert client.get(f"/api/v1/photos/{pid}").json()["adjusted"], "重新打开时不用再算一遍"
+
+
+def test_choice_survives_a_rebuilt_library(shots, client):
+    run(shots)
+    client.patch(f"/api/v1/photos/{shots.id('dark.arw')}", json={"keep_original": True})
+    shots.rebuild()
+    shots.index()
+    run(shots)
+    row = shots.store.conn.execute("SELECT k.keep_original FROM u.marks k JOIN u.links l ON l.mark_id=k.id WHERE l.photo_id=?",
+                                   (shots.id("dark.arw"),)).fetchone()
+    assert row[0] == 1
+
+
+def test_missing_picture_is_made_again(shots, client):
+    run(shots)
+    pid = shots.id("dark.arw")
+    url = client.get(f"/api/v1/photos/{pid}").json()["preview_url"]
+    shutil.rmtree(shots.store.cfg.data_dir / "previews")
+    assert client.get(url).status_code == 404
+    assert client.get(f"/api/v1/photos/{pid}").json()["adjusted"] is False
+    run(shots)
+    assert color(client, client.get(f"/api/v1/photos/{pid}").json()["preview_url"])[0][0] > 240
+
+
+def test_engine_must_be_installed_and_new_enough(library, client, rawlab):
+    state = lambda: client.get("/api/v1/library").json()["features"]["auto_adjust"]
+    assert state() == "not_installed"
+    with_config(library.store, rawlab=rawlab(0))
+    assert state() == "not_installed"
+    with_config(library.store, rawlab=rawlab(1))
+    assert state() == "off"
+    settings.update(library.store, {"auto_adjust": True})
+    assert state() == "ready"
+
+
+def test_background_round_adjusts_only_when_turned_on(shots):
+    def once():
+        ctx = Context(shots.store, threading.Event())
+        try:
+            return Indexer(shots.store)._insight_round(ctx)
+        finally:
+            ctx.close()
+    settings.update(shots.store, {"auto_adjust": False})
+    assert once() == 0
+    settings.update(shots.store, {"auto_adjust": True})
+    assert once() == 3
+    assert Indexer(shots.store).status()["progress"]["adjust"] == {"done": 2, "total": 3, "failed": 1, "enabled": True}
+
+
+def test_databases_from_the_first_version_are_upgraded(library, cfg):
+    make_photo(library.root / "a.jpg")
+    library.index()
+    library.store.close()
+    for path, statement in ((cfg.library_db, "DROP TABLE adjustments"), (cfg.user_db, "ALTER TABLE marks DROP COLUMN keep_original")):
+        with sqlite3.connect(path) as c:
+            c.execute(statement)
+            c.execute("PRAGMA user_version=1")
+        c.close()
+    library.store = Store(cfg)
+    assert library.id("a.jpg")
+    assert library.store.conn.execute("SELECT COUNT(*) FROM adjustments").fetchone()[0] == 0
+    assert "keep_original" in [r[1] for r in library.store.conn.execute("PRAGMA u.table_info(marks)")]

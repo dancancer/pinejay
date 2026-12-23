@@ -62,7 +62,7 @@ export function Settings({ theme, setTheme, mode, library, changed, scanning }: 
   const { start, error: addError, dialog } = useAddFolder(again);
   const run = async (job: Promise<unknown>) => { try { await job; fail(""); again(); } catch (e) { fail((e as Error).message); } };
   useEffect(() => { reload(); }, [scanning, reload]);
-  const sem = library?.features.semantic_search;
+  const sem = library?.features.semantic_search, auto = library?.features.auto_adjust;
   return <div className="page narrow"><header className="title"><h1>{t.settings}</h1></header>
     <section className="set"><h2>{t.folders}</h2><p className="soft">{t.foldersHint}</p>
       <ul className="folders">{folders?.map(f => <li key={f.id}><HardDrive size={20} /><div className="grow"><b>{f.name || f.path}</b><span className="soft path">{f.path}</span>
@@ -73,6 +73,8 @@ export function Settings({ theme, setTheme, mode, library, changed, scanning }: 
       {(error || addError && !dialog) && <p className="err" role="alert">{error || addError}</p>}</section>
     <section className="set"><h2>{t.smart}</h2><p className="soft">{t.smartHint}</p>
       <label className="switch"><input type="checkbox" checked={!!settings?.semantic_enabled} disabled={!settings || sem === "not_installed"} onChange={e => void run(api.saveSettings({ semantic_enabled: e.target.checked }).then(reread))} /><span><b>{t.semantic}</b><span className="soft">{sem === "not_installed" ? t.semanticMissing : t.semanticHint}</span></span></label></section>
+    <section className="set"><h2>{t.autoAdjust}</h2>
+      <label className="switch"><input type="checkbox" checked={!!settings?.auto_adjust && auto !== "not_installed"} disabled={!settings || !auto || auto === "not_installed"} onChange={e => void run(api.saveSettings({ auto_adjust: e.target.checked }).then(reread))} /><span><b>{t.autoAdjustOn}</b><span className="soft">{auto === "not_installed" ? t.autoAdjustMissing : t.autoAdjustHint}</span></span></label></section>
     <section className="set"><h2>{t.lookAndFeel}</h2><div className="seg" role="group" aria-label={t.lookAndFeel}>{(["auto", "light", "dark"] as const).map(v => <button key={v} aria-pressed={theme === v} onClick={() => setTheme(v)}>{t[`theme_${v}`]}</button>)}</div></section>
     {mode === "password" && <section className="set"><button className="btn" onClick={() => void api.signOut().finally(() => location.assign("/"))}>{t.signOut}</button></section>}
     {dialog}

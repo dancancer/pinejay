@@ -9,7 +9,7 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route
 
-from . import __version__, auth, clock, embed, folders, geo, search, settings, userdata, vision
+from . import __version__, adjust, auth, clock, embed, folders, geo, search, settings, userdata, vision
 from .errors import ApiError
 from .indexer import FILE_STEPS
 
@@ -138,6 +138,7 @@ class Views:
             "starred": search.count(conn, {"starred": True}), "albums": conn.execute("SELECT COUNT(*) FROM u.albums").fetchone()[0],
             "features": {
                 "semantic_search": self._semantic_state(s), "vision": "ready" if s.vision_ready else "off",
+                "auto_adjust": "not_installed" if adjust.engine(self.store.cfg.rawlab) is None else "ready" if s.auto_adjust else "off",
                 "place_names": self.store.cfg.places_file.exists(), "metadata_reader": "exiftool" if self.store.cfg.exiftool else "basic"},
         }
 
@@ -193,7 +194,7 @@ class Views:
 
     def update_photo(self, request, data):
         pid = request.path_params["id"]
-        only(data, "starred", "taken_at", "place", "description")
+        only(data, "starred", "taken_at", "place", "description", "keep_original")
         # 先把每一项都检查完再动手，不留下只改了一半的状态
         fields = {}
         if "taken_at" in data:
@@ -202,8 +203,9 @@ class Views:
             fields["place"] = _place(data["place"])
         if "description" in data:
             fields["description"] = _description(data["description"])
-        if "starred" in data:
-            boolean(data, "starred")
+        for key in ("starred", "keep_original"):
+            if key in data:
+                boolean(data, key)
         store = self.store
         with store.derive_lock:
             with store.tx() as c:
@@ -212,6 +214,8 @@ class Views:
                     raise ApiError("not_found", f"没有编号 {pid} 的照片", 404, {"photo_id": pid})
                 if "starred" in data:
                     userdata.set_star(store, [pid], data["starred"])
+                if "keep_original" in data:
+                    userdata.keep_original(store, pid, data["keep_original"])
                 for key, value in fields.items():
                     userdata.set_field(store, pid, key, value)
                 if fields.get("taken_at"):
@@ -232,26 +236,30 @@ class Views:
 
     def image(self, size: str):
         async def view(request):
-            content_id, fingerprint, path = await run_in_threadpool(
-                lambda: search.image_file(self.store.conn, self.store.cfg, request.path_params["id"], size))
-            if path is None:
+            view = request.query_params.get("view")
+            if view not in (None, "original", "adjusted"):
+                raise search.bad("view", "应为 original 或 adjusted")
+            found = await run_in_threadpool(
+                lambda: search.image_file(self.store.conn, self.store.cfg, request.path_params["id"], size, view))
+            if found.path is None:
                 raise ApiError("photo_not_ready", "这张照片还没有处理完", 404)
-            etag = f'"{fingerprint[:16]}-{size}"'
-            # 网址里的 v 就是内容指纹，对得上才能让浏览器一直用缓存
-            fixed = request.query_params.get("v") == fingerprint[:12]
+            etag = f'"{found.version}-{size}"'
+            # 网址里的 v 就是这张图的版本，对得上才能让浏览器一直用缓存
+            fixed = request.query_params.get("v") == found.version
             headers = {"ETag": etag, "Cache-Control": "private, max-age=31536000, immutable" if fixed else "private, no-cache"}
             if etag in [t.strip().removeprefix("W/") for t in request.headers.get("if-none-match", "").split(",")]:
                 return Response(status_code=304, headers=headers)
-            if not await run_in_threadpool(path.is_file):
+            if not await run_in_threadpool(found.path.is_file):
                 # 预览图被清理掉了：登记作废，下一轮整理时重新生成
-                await run_in_threadpool(self._forget_preview, content_id)
+                await run_in_threadpool(self._forget_preview, found)
                 raise ApiError("photo_not_ready", "这张照片的预览需要重新生成", 404)
-            return FileResponse(path, media_type="image/jpeg", headers=headers)
+            return FileResponse(found.path, media_type="image/jpeg", headers=headers)
         return view
 
-    def _forget_preview(self, content_id: int) -> None:
+    def _forget_preview(self, found: search.ImageFile) -> None:
         with self.store.tx() as c:
-            c.execute("UPDATE contents SET preview_edge=NULL WHERE id=?", (content_id,))
+            c.execute("DELETE FROM adjustments WHERE content_id=?" if found.adjusted else
+                      "UPDATE contents SET preview_edge=NULL WHERE id=?", (found.content_id,))
 
     # ---------- 相册 ----------
 
