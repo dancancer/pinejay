@@ -9,7 +9,7 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route
 
-from . import __version__, adjust, auth, clock, embed, folders, geo, search, settings, userdata, vision
+from . import __version__, adjust, auth, clock, embed, folders, geo, people, search, settings, userdata, vision
 from .errors import ApiError
 from .indexer import FILE_STEPS
 
@@ -138,6 +138,7 @@ class Views:
             "starred": search.count(conn, {"starred": True}), "albums": conn.execute("SELECT COUNT(*) FROM u.albums").fetchone()[0],
             "features": {
                 "semantic_search": self._semantic_state(s), "vision": "ready" if s.vision_ready else "off",
+                "people": "not_installed" if not people.installed() else "ready" if s.people_enabled else "off",
                 "auto_adjust": "not_installed" if adjust.engine(self.store.cfg.rawlab) is None else "ready" if s.auto_adjust else "off",
                 "place_names": self.store.cfg.places_file.exists(), "metadata_reader": "exiftool" if self.store.cfg.exiftool else "basic"},
         }
@@ -307,6 +308,43 @@ class Views:
                                None if before is None else integer(before, "before"))
         return self._album(request.path_params["id"])
 
+    # ---------- 人物 ----------
+
+    def people(self, request):
+        return {"people": people.listing(self.store.conn, request.query_params.get("hidden") == "true")}
+
+    def _person(self, person_id: int) -> dict:
+        found = people.listing(self.store.conn, only=person_id)
+        if not found:
+            raise ApiError("not_found", "没有这个人物", 404)
+        return found[0]
+
+    def person(self, request):
+        return self._person(request.path_params["id"])
+
+    def update_person(self, request, data):
+        if "hidden" in only(data, "name", "hidden"):
+            boolean(data, "hidden")
+        people.update(self.store, request.path_params["id"], data)
+        search.refresh_texts(self.store)
+        return self._person(request.path_params["id"])
+
+    def merge_people(self, request, data):
+        people.merge(self.store, request.path_params["id"], id_list(only(data, "person_ids"), "person_ids"))
+        search.refresh_texts(self.store)
+        return self._person(request.path_params["id"])
+
+    def not_person(self, request, data):
+        people.remove(self.store, request.path_params["id"], id_list(only(data, "photo_ids"), "photo_ids"))
+        search.refresh_texts(self.store)
+        return self._person(request.path_params["id"])
+
+    async def person_face(self, request):
+        # 连接要在工作线程里取，所以包一层
+        data = await run_in_threadpool(lambda: people.face(self.store.conn, self.store.cfg, request.path_params["id"]))
+        fixed = "v" in request.query_params   # v 是所用那张脸的编号，换了封面网址也会变
+        return Response(data, media_type="image/jpeg", headers={"Cache-Control": f"private, {'max-age=604800' if fixed else 'no-cache'}"})
+
     # ---------- 照片文件夹、扫描 ----------
 
     def folders(self, request):
@@ -353,7 +391,7 @@ class Views:
 
     def retry(self, request, data):
         stage = only(data, "stage").get("stage")
-        if stage is not None and stage not in (*(n for n, _ in FILE_STEPS), "embed", "vision"):
+        if stage is not None and stage not in (*(n for n, _ in FILE_STEPS), "adjust", "people", "embed", "vision"):
             raise ApiError("invalid_request", "没有这个步骤", details={"field": "stage"})
         with self.store.tx() as c:
             n = c.execute("DELETE FROM errors WHERE ? IS NULL OR stage=?", (stage, stage)).rowcount
@@ -491,6 +529,11 @@ def routes(store, indexer, checker: auth.Auth) -> list[Route]:
         *table("/folders/{id:int}", PATCH=write(v.update_folder), DELETE=read(v.remove_folder)),
         *table("/scan", GET=read(v.scan_status), POST=write(v.start_scan)),
         *table("/scan/stop", POST=write(v.stop_scan)),
+        *table("/people", GET=read(v.people)),
+        *table("/people/{id:int}", GET=read(v.person), PATCH=write(v.update_person)),
+        *table("/people/{id:int}/merge", POST=write(v.merge_people)),
+        *table("/people/{id:int}/remove", POST=write(v.not_person)),
+        *table("/people/{id:int}/face", GET=v.person_face),
         *table("/problems", GET=read(v.problems)),
         *table("/problems/retry", POST=write(v.retry)),
         *table("/settings", GET=read(v.get_settings), PATCH=write(v.update_settings)),

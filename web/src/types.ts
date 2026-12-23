@@ -37,22 +37,24 @@ export interface PhotoDetail extends Omit<Photo, "description" | "taken"> {
   folder: { id: number; path: string; dir: string };
   files: { rel_path: string; kind: string; role: string; size: number }[];
   album_ids: number[];
+  people: { id: number; name: string | null }[];
 }
 
 export interface PhotoPage { photos: Photo[]; next_cursor: string | null; total?: number }
 export interface MonthCount { month: string; count: number }
 export interface Album { id: number; title: string; photos: number; not_found: number; cover_photo_id: number | null; cover_chosen: boolean }
+export interface Person { id: number; name: string | null; hidden: boolean; photos: number; face_url: string | null }
 export interface Folder { id: number; path: string; name: string; exclude: string[]; photos: number; status: "pending" | "online" | "offline" | "suspicious"; message: string | null }
 export interface Progress { done?: number; total?: number; failed?: number; enabled?: boolean }
 export interface Scan {
   running: boolean; stage: string | null; next_scan_at: string | null; last_finished: string | null;
-  progress: { photos: number } & Record<"identify" | "meta" | "preview" | "embed" | "vision" | "adjust", Progress>;
-  insight: { running: boolean; stage: string | null; paused: boolean; waiting_for_model: string | null };
+  progress: { photos: number } & Record<"identify" | "meta" | "preview" | "embed" | "vision" | "adjust" | "people", Progress>;
+  insight: { running: boolean; stage: string | null; paused: boolean; waiting_for_model: string | null; people_problem: string | null };
 }
 export interface MapPoint { count: number; lat: number; lon: number; inferred: boolean; photo_id: number; bbox: string }
 export interface Facets { cameras: Facet[]; lenses: Facet[]; years: Facet[] }
 export interface Facet { value: string | number; count: number }
-export interface Library { features: { semantic_search: "ready" | "off" | "not_installed"; vision: "ready" | "off"; auto_adjust: "ready" | "off" | "not_installed"; place_names: boolean | string; metadata_reader: string } }
+export interface Library { features: { semantic_search: "ready" | "off" | "not_installed"; vision: "ready" | "off"; people: "ready" | "off" | "not_installed"; auto_adjust: "ready" | "off" | "not_installed"; place_names: boolean | string; metadata_reader: string } }
 
 /** 与接口的筛选参数同名；数组表示可重复的参数。 */
 export type Filters = Record<string, string | number | boolean | string[] | undefined>;

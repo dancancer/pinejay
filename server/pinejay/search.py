@@ -8,7 +8,7 @@ from typing import NamedTuple
 
 from PIL import Image, ImageDraw, ImageFont
 
-from . import geo, vocab
+from . import geo, people, settings, vocab
 from .errors import ApiError
 from .store import split_tags
 
@@ -24,10 +24,12 @@ KEEP_ORIGINAL = "EXISTS (SELECT 1 FROM u.links l JOIN u.marks k ON k.id=l.mark_i
 AUTO_ADJUST = "COALESCE((SELECT json_extract(value, '$.auto_adjust') FROM u.kv WHERE key='settings'), 0)"
 SHOW_ADJUSTED = f"(a.content_id IS NOT NULL AND {AUTO_ADJUST} AND NOT {KEEP_ORIGINAL})"
 AVAILABLE = "NOT EXISTS (SELECT 1 FROM folder_state fs WHERE fs.folder_id=p.folder_id AND fs.status='offline')"
+NAMES = """COALESCE((SELECT GROUP_CONCAT(k.name, ' ') FROM faces fa JOIN u.people k ON k.id=fa.person_id
+  WHERE fa.content_id=p.content_id AND k.name IS NOT NULL AND k.hidden=0), '')"""
 # 用户改写过描述后，模型原来那句不再参与搜索，标签仍然参与
 SEARCHABLE = (f"(COALESCE(p.description,'') || ' ' || CASE WHEN p.description IS NULL THEN COALESCE(v.search_text,'') ELSE "
             f"REPLACE(COALESCE(v.search_text,''), COALESCE(v.description,''), '') END || ' ' || p.dir || ' ' || p.stem || ' ' || "
-            f"{CAMERA} || ' ' || COALESCE(m.lens,'') || ' ' || {PLACE})")
+            f"{CAMERA} || ' ' || COALESCE(m.lens,'') || ' ' || {PLACE} || ' ' || {NAMES})")
 
 # 排序键都以照片编号收尾，同一秒的连拍也有固定次序，翻页不会重复或漏掉
 SORTS = {
@@ -40,7 +42,7 @@ SORTS = {
 
 TEXT = ("q", "exclude", "camera", "lens", "dir", "date_from", "date_to", "month", "added_since", "place", "bbox")
 LISTS = ("scene", "lighting", "traits", "color_mood", "people", "time_of_day", "weather", "formats", "place_source")
-INTS = ("album_id", "folder_id", "iso_min", "iso_max", "min_aesthetic", "year")
+INTS = ("person_id", "album_id", "folder_id", "iso_min", "iso_max", "min_aesthetic", "year")
 FLOATS = ("focal_min", "focal_max", "aperture_max", "shutter_min", "shutter_max")
 BOOLS = ("starred", "has_raw", "has_place", "hide_defects", "available")
 FILTERS = {*TEXT, *LISTS, *INTS, *FLOATS, *BOOLS}
@@ -151,6 +153,8 @@ def build_where(f: dict) -> tuple[str, list]:
         add(AVAILABLE if f["available"] else f"NOT {AVAILABLE}")
     if "album_id" in f:
         add("p.id IN (SELECT l.photo_id FROM u.album_items i JOIN u.links l ON l.mark_id=i.mark_id WHERE i.album_id=?)", f["album_id"])
+    if "person_id" in f:
+        add("p.content_id IN (SELECT content_id FROM faces WHERE person_id=?)", f["person_id"])
     for key, sql in {"iso_min": "m.iso >= ?", "iso_max": "m.iso <= ?", "aperture_max": "m.fnumber <= ?",
                      "focal_min": "COALESCE(m.focal35_mm, m.focal_mm) >= ?", "focal_max": "COALESCE(m.focal35_mm, m.focal_mm) <= ?",
                      "shutter_min": "m.exposure_s >= ?", "shutter_max": "m.exposure_s <= ?", "min_aesthetic": "v.aesthetic >= ?"}.items():
@@ -375,7 +379,7 @@ def detail(conn, photo_id: int) -> dict:
         g.lat, g.lon, g.ref, g.gap_s,
         v.model AS vision_model, v.keywords, v.subjects, v.scene, v.people, v.time_of_day, v.weather, v.lighting,
         v.color_mood, v.colors, v.traits, v.defects, v.aesthetic, f.path AS folder_path,
-        a.recipe, {AUTO_ADJUST} AS auto_adjust, {KEEP_ORIGINAL} AS keep_original
+        p.content_id, a.recipe, {AUTO_ADJUST} AS auto_adjust, {KEEP_ORIGINAL} AS keep_original
         FROM {FROM}{ADJUSTED} JOIN u.folders f ON f.id=p.folder_id WHERE p.id=?""", (photo_id,)).fetchone()
     if r is None:
         raise ApiError("not_found", f"没有编号 {photo_id} 的照片", 404, {"photo_id": photo_id})
@@ -405,6 +409,7 @@ def detail(conn, photo_id: int) -> dict:
            ORDER BY role='derivative', kind<>'raw', rel_path""", (photo_id,))]
     out["album_ids"] = [x[0] for x in conn.execute(
         "SELECT DISTINCT i.album_id FROM u.album_items i JOIN u.links l ON l.mark_id=i.mark_id WHERE l.photo_id=? ORDER BY 1", (photo_id,))]
+    out["people"] = people.in_photo(conn, r["content_id"]) if settings.load(conn).people_enabled else []
     out["problems"] = [dict(x) for x in conn.execute("SELECT stage, attempts, message FROM errors WHERE photo_id=?", (photo_id,))]
     return out
 

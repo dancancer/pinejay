@@ -47,6 +47,7 @@ uv run pinejay serve --host 0.0.0.0 --port 8686
 | `PINEJAY_ALLOWED_HOSTS` | 允许用来访问的域名，逗号分隔 |
 | `PINEJAY_WEB_DIR` | 界面文件目录，默认仓库的 `web/dist`；没有时显示占位页 |
 | `PINEJAY_EXIFTOOL` | exiftool 的路径 |
+| `PINEJAY_FACE_MODEL_URL` | 人物识别模型的下载地址模板，可用 `{repo}` `{revision}` `{name}`；连不上默认地址时改用镜像。也可以把两个 `.onnx` 文件直接放进数据目录的 `models/`，文件名和校验值见 `pinejay/people.py` |
 | `PINEJAY_RAWLAB` | RawLab 命令行程序 `sony2fuji` 的路径，自动修图用；要支持 `--auto-adjust` |
 | `PINEJAY_WORKERS` | 生成预览的进程数 |
 

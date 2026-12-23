@@ -1,0 +1,377 @@
+"""人物：找出照片里的脸，把像同一个人的归到一起。全部在本机完成，默认关闭。
+
+脸和分组在 library.db，可以重算；用户动过的人（起了名、隐藏、合并、移出照片）在 user.db，
+并记下每张脸在哪份内容的什么位置，library.db 重建后凭它把名字接回来。
+"""
+import hashlib
+import importlib.util
+import io
+import logging
+import os
+import threading
+import urllib.request
+from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+
+from . import settings
+from .errors import ApiError
+from .store import clear_error, now, record_error, retryable
+
+log = logging.getLogger(__name__)
+
+MODEL = "yunet-2023mar+sface-2021dec"
+SOURCE = "https://huggingface.co/opencv/{repo}/resolve/{revision}/{name}"
+FILES = {   # 用途 -> 仓库、版本、文件名、校验值；YuNet 是 MIT，SFace 是 Apache 2.0
+    "detect": ("face_detection_yunet", "3cc26e7f1014a5ee5d74a42acee58bafc9d0a310", "face_detection_yunet_2023mar.onnx",
+               "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4"),
+    "compare": ("face_recognition_sface", "3d7082438a6e4551e840c9b2bb60b71e8da4b524", "face_recognition_sface_2021dec.onnx",
+                "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79"),
+}
+
+MIN_SCORE = 0.8       # 更低的多是花纹、远处的路人
+MIN_EDGE = 40         # 预览图上小于这么多像素的脸看不清，归错的比归对的多
+# 用真实家庭照片比较过：低于 0.4 会把几个婴儿并成一个，高于 0.5 会把同一个人拆成好几组
+SAME = 0.42           # 与一组人的平均相似度达到它才算同一个人
+SEED = 0.46           # 新成一组时要求两两更像一些
+SAME_NAMED = 0.5      # 自动并进已经起过名的人，要求更严
+NEW_GROUP = 3         # 至少这么多张脸才新成一组，免得满屏都是路人
+SAME_SPOT = 0.03      # 同一份内容里，中心相差不到画面的这么多就是同一张脸
+PARALLEL = 2
+
+
+def installed() -> bool:
+    return importlib.util.find_spec("cv2") is not None
+
+
+# ---------- 模型 ----------
+
+class ModelMissing(RuntimeError):
+    pass
+
+
+def _good(path: Path, digest: str) -> bool:
+    return path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == digest
+
+
+def models(cfg) -> dict[str, str]:
+    """返回两个模型文件的位置，没有就下载（共约 39 MB）。也可以手动把同名文件放进数据目录的 models 里。"""
+    out = {}
+    for use, (repo, revision, name, digest) in FILES.items():
+        path = cfg.data_dir / "models" / name
+        if not _good(path, digest):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(".part")
+            url = os.environ.get("PINEJAY_FACE_MODEL_URL", SOURCE).format(repo=repo, revision=revision, name=name)
+            try:
+                with urllib.request.urlopen(url, timeout=60) as r, open(tmp, "wb") as f:
+                    while chunk := r.read(1 << 20):
+                        f.write(chunk)
+            except OSError as exc:
+                raise ModelMissing(f"人物识别的模型下载不了：{exc}") from exc
+            if not _good(tmp, digest):
+                tmp.unlink(missing_ok=True)
+                raise ModelMissing("人物识别的模型下载不完整，稍后再试")
+            tmp.replace(path)
+        out[use] = str(path)
+    return out
+
+
+class Finder:
+    def __init__(self, files: dict[str, str]):
+        self.files, self._local = files, threading.local()
+
+    def _nets(self):
+        if not hasattr(self._local, "nets"):
+            import cv2
+            self._local.nets = (cv2.FaceDetectorYN.create(self.files["detect"], "", (320, 320), MIN_SCORE, 0.3, 500),
+                                cv2.FaceRecognizerSF.create(self.files["compare"], ""))
+        return self._local.nets
+
+    def faces(self, path: Path) -> list[dict]:
+        """位置用占画面的比例表示，换了预览尺寸也不用重算。"""
+        detector, recognizer = self._nets()
+        with Image.open(path) as im:
+            pixels = np.asarray(im.convert("RGB"))[:, :, ::-1].copy()
+        h, w = pixels.shape[:2]
+        detector.setInputSize((w, h))
+        found, out = detector.detect(pixels)[1], []
+        for f in found if found is not None else ():
+            if min(f[2], f[3]) < MIN_EDGE:
+                continue
+            v = recognizer.feature(recognizer.alignCrop(pixels, f)).ravel().astype(np.float32)
+            out.append({"x": float(f[0] / w), "y": float(f[1] / h), "w": float(f[2] / w), "h": float(f[3] / h),
+                        "score": float(f[14]), "vec": v / np.linalg.norm(v)})
+        return out
+
+
+# ---------- 后台步骤 ----------
+
+PENDING = f"""SELECT p.id, c.id AS content_id, c.fingerprint FROM photos p JOIN contents c ON c.id=p.content_id
+              LEFT JOIN face_scans s ON s.content_id=c.id
+              WHERE c.preview_edge IS NOT NULL AND (s.content_id IS NULL OR s.model<>:model) AND {retryable('people')}
+              GROUP BY c.id ORDER BY p.taken_at DESC, p.id DESC LIMIT :limit"""
+
+
+def run(ctx, limit: int, finder=None) -> int:
+    store = ctx.store
+    if not settings.load(store.conn).people_enabled or not (finder or installed()):
+        return 0
+    todo = store.conn.execute(PENDING, {"model": MODEL, "since": ctx.since, "limit": limit}).fetchall()
+    if not todo:
+        return 0
+    finder = finder or ctx.face_finder()
+
+    def work(r):
+        try:
+            return finder.faces(ctx.cfg.image_path(r["fingerprint"], "preview"))
+        except Exception as exc:
+            return exc
+
+    with ThreadPoolExecutor(PARALLEL) as pool:
+        results = list(pool.map(work, todo))
+    with store.tx() as c:
+        for r, found in zip(todo, results):
+            if isinstance(found, Exception):
+                record_error(c, r["id"], "people", f"{type(found).__name__}: {found}")
+                continue
+            c.execute("DELETE FROM faces WHERE content_id=?", (r["content_id"],))
+            c.executemany("INSERT INTO faces(content_id, x, y, w, h, score, vec) VALUES(?,?,?,?,?,?,?)",
+                          [(r["content_id"], f["x"], f["y"], f["w"], f["h"], f["score"], f["vec"].tobytes()) for f in found])
+            c.execute("INSERT OR REPLACE INTO face_scans(content_id, model) VALUES(?,?)", (r["content_id"], MODEL))
+            clear_error(c, r["id"], "people")
+        # 最后一批再把所有没归属的脸重新比一遍，补上先出现、后来才认得出的
+        group(c, None if len(todo) < limit else {r["content_id"] for r in todo})
+    return len(todo)
+
+
+def _same_spot(a, b) -> bool:
+    return abs(a[0] - b[0]) < SAME_SPOT and abs(a[1] - b[1]) < SAME_SPOT
+
+
+def _known(c) -> dict[str, list]:
+    """内容指纹 -> [(中心, 人物, 是不是这个人)]，用户确认过的。"""
+    out = defaultdict(list)
+    for r in c.execute("SELECT fingerprint, cx, cy, person_id, belongs FROM u.person_faces"):
+        out[r["fingerprint"]].append(((r["cx"], r["cy"]), r["person_id"], r["belongs"]))
+    return out
+
+
+def group(c, fresh: set[int] | None = None) -> None:
+    """给还没有归属的脸找人，再把其实是同一个人的组并起来。
+
+    fresh 是刚找过脸的内容，只比它们的脸，库再大每批也不慢；None 表示全部重新比。
+    """
+    rows = c.execute("""SELECT a.id, a.content_id, a.vec, a.x+a.w/2 AS cx, a.y+a.h/2 AS cy, ct.fingerprint FROM faces a
+                        JOIN contents ct ON ct.id=a.content_id WHERE a.person_id IS NULL ORDER BY a.id""").fetchall()
+    if not rows:
+        return
+    known = _known(c)
+    people = {r["id"]: r for r in c.execute("SELECT id, name, hidden FROM u.people")}
+    sums, sizes, together = {}, Counter(), set()
+    for pid, content_id, blob in c.execute("SELECT person_id, content_id, vec FROM faces WHERE person_id IS NOT NULL"):
+        together.add((content_id, pid))   # 一张照片里不会有两个同一个人
+        v = np.frombuffer(blob, np.float32)
+        sums[pid] = sums[pid] + v if pid in sums else v.copy()
+        sizes[pid] += 1
+    vecs = np.stack([np.frombuffer(r["vec"], np.float32) for r in rows])
+    owner: list[int | None] = [None] * len(rows)
+    barred: list[set] = [set() for _ in rows]
+
+    def join(i, pid):
+        owner[i] = pid
+        together.add((rows[i]["content_id"], pid))
+        sums[pid] = sums[pid] + vecs[i] if pid in sums else vecs[i].copy()
+        sizes[pid] += 1
+
+    for i, r in enumerate(rows):
+        for spot, pid, belongs in known.get(r["fingerprint"], ()):
+            if _same_spot(spot, (r["cx"], r["cy"])):
+                if not belongs:
+                    barred[i].add(pid)
+                elif pid in people:
+                    join(i, pid)
+
+    new = [i for i, r in enumerate(rows) if owner[i] is None and (fresh is None or r["content_id"] in fresh)]
+    if new and (ids := [p for p in sums if p in people]):
+        scores = vecs[new] @ np.stack([sums[p] / sizes[p] for p in ids]).T
+        for n in np.argsort(-scores.max(1)):
+            i = new[n]
+            for k in np.argsort(-scores[n])[:5]:
+                if scores[n, k] < SAME:
+                    break
+                if (scores[n, k] >= (SAME_NAMED if people[ids[k]]["name"] else SAME) and ids[k] not in barred[i]
+                        and (rows[i]["content_id"], ids[k]) not in together):
+                    join(i, ids[k])
+                    break
+
+    free = [i for i in range(len(rows)) if owner[i] is None and not barred[i]]
+    if len(free) >= NEW_GROUP:
+        V = vecs[free]
+        news = set(new)
+        near = {i: np.flatnonzero(V @ V[i] >= SEED) for i, row in enumerate(free) if row in news}
+        for i in sorted(near, key=lambda i: -len(near[i])):
+            if owner[free[i]] is not None:
+                continue
+            total, members, photos = V[i].copy(), [i], {rows[free[i]]["content_id"]}
+            for j in sorted(near[i], key=lambda j: -float(V[i] @ V[j])):
+                if (j != i and owner[free[j]] is None and rows[free[j]]["content_id"] not in photos
+                        and float(total @ V[j]) / len(members) >= SAME):
+                    members.append(j)
+                    photos.add(rows[free[j]]["content_id"])
+                    total += V[j]
+            if len(members) >= NEW_GROUP:
+                pid = c.execute("INSERT INTO u.people(created_at) VALUES(?)", (now(),)).lastrowid
+                people[pid] = {"id": pid, "name": None, "hidden": 0}
+                for j in members:
+                    join(free[j], pid)
+    c.executemany("UPDATE faces SET person_id=? WHERE id=?", [(p, r["id"]) for p, r in zip(owner, rows) if p is not None])
+    _join_alike(c, people, sums, sizes, together)
+    # 新归到已确认的人名下的脸也记下来，重建后不用重新猜
+    remember(c, [p for p in set(owner) if p is not None and (people[p]["name"] or people[p]["hidden"])])
+
+
+def _join_alike(c, people, sums, sizes, together) -> None:
+    ids = [p for p in sums if p in people]
+    if len(ids) < 2:
+        return
+    mean = np.stack([sums[p] / sizes[p] for p in ids])
+    scores = mean @ mean.T
+    np.fill_diagonal(scores, -1)
+    alive = np.ones(len(ids), bool)
+    where = defaultdict(set)
+    for content_id, pid in together:
+        where[pid].add(content_id)
+    while True:
+        a, b = np.unravel_index(scores.argmax(), scores.shape)
+        if scores[a, b] < SAME:
+            return
+        one, two = people[ids[a]], people[ids[b]]
+        settled = [bool(p["name"] or p["hidden"]) for p in (one, two)]
+        # 常在同一张照片里出现的是两个人，长得再像也不并；个别重合可能是认错了一张，不算
+        apart = len(where[ids[a]] & where[ids[b]]) * 10 > min(len(where[ids[a]]), len(where[ids[b]]))
+        if apart or all(settled) or one["hidden"] or two["hidden"] or (any(settled) and scores[a, b] < SAME_NAMED):
+            scores[a, b] = scores[b, a] = -1
+            continue
+        keep, drop = (b, a) if settled[1] or (not settled[0] and sizes[ids[b]] > sizes[ids[a]]) else (a, b)
+        k, d = ids[keep], ids[drop]
+        c.execute("UPDATE faces SET person_id=? WHERE person_id=?", (k, d))
+        c.execute("DELETE FROM u.people WHERE id=?", (d,))
+        sums[k], sizes[k] = sums[k] + sums[d], sizes[k] + sizes[d]
+        where[k] |= where[d]
+        if people[k]["name"]:
+            remember(c, [k])
+        alive[drop] = False
+        scores[drop, :] = scores[:, drop] = -1
+        row = mean @ (sums[k] / sizes[k])
+        mean[keep] = sums[k] / sizes[k]
+        row[~alive] = -1
+        row[keep] = -1
+        scores[keep, :] = scores[:, keep] = row
+
+
+# ---------- 用户的操作 ----------
+
+def remember(c, person_ids) -> None:
+    for pid in person_ids:
+        c.execute("""INSERT OR REPLACE INTO u.person_faces(person_id, fingerprint, cx, cy, belongs)
+                     SELECT a.person_id, ct.fingerprint, ROUND(a.x+a.w/2, 4), ROUND(a.y+a.h/2, 4), 1
+                     FROM faces a JOIN contents ct ON ct.id=a.content_id WHERE a.person_id=?""", (pid,))
+
+
+def tidy(store) -> None:
+    """library.db 重建后，没起过名的旧分组已经没有脸了，清掉。"""
+    with store.tx() as c:
+        c.execute("DELETE FROM u.people WHERE name IS NULL AND hidden=0 AND id NOT IN (SELECT person_id FROM faces WHERE person_id IS NOT NULL)")
+
+
+def _require(conn, person_id: int):
+    row = conn.execute("SELECT * FROM u.people WHERE id=?", (person_id,)).fetchone()
+    if row is None:
+        raise ApiError("not_found", "没有这个人物", 404)
+    return row
+
+
+def update(store, person_id: int, changes: dict) -> None:
+    with store.tx() as c:
+        _require(c, person_id)
+        if "name" in changes:
+            name = changes["name"]
+            if name is not None and (not isinstance(name, str) or len(name.strip()) > 80):
+                raise ApiError("invalid_parameter", "名字应为 80 字以内的文字", details={"parameter": "name"})
+            name = (name or "").strip() or None
+            other = name and c.execute("SELECT id FROM u.people WHERE name=? AND id<>?", (name, person_id)).fetchone()
+            if other:
+                raise ApiError("name_taken", f"已经有一个“{name}”了，要合并到一起吗？", 409, {"person_id": other[0]})
+            c.execute("UPDATE u.people SET name=? WHERE id=?", (name, person_id))
+        if "hidden" in changes:
+            c.execute("UPDATE u.people SET hidden=? WHERE id=?", (int(changes["hidden"]), person_id))
+        remember(c, [person_id])
+
+
+def merge(store, person_id: int, others: list[int]) -> None:
+    with store.tx() as c:
+        target = _require(c, person_id)
+        for other in dict.fromkeys(others):
+            if other == person_id:
+                continue
+            row = _require(c, other)
+            if not target["name"] and row["name"]:
+                c.execute("UPDATE u.people SET name=? WHERE id=?", (row["name"], person_id))
+                target = dict(target, name=row["name"])
+            c.execute("UPDATE faces SET person_id=? WHERE person_id=?", (person_id, other))
+            c.execute("UPDATE OR REPLACE u.person_faces SET person_id=? WHERE person_id=? AND belongs=1", (person_id, other))
+            c.execute("DELETE FROM u.people WHERE id=?", (other,))
+        remember(c, [person_id])
+
+
+def remove(store, person_id: int, photo_ids: list[int]) -> None:
+    """这些照片里的不是这个人；以后也不会再自动归进来。"""
+    with store.tx() as c:
+        _require(c, person_id)
+        for pid in photo_ids:
+            for f in c.execute("""SELECT a.id, ct.fingerprint, ROUND(a.x+a.w/2, 4) AS cx, ROUND(a.y+a.h/2, 4) AS cy FROM faces a
+                                  JOIN contents ct ON ct.id=a.content_id JOIN photos p ON p.content_id=ct.id
+                                  WHERE p.id=? AND a.person_id=?""", (pid, person_id)).fetchall():
+                c.execute("INSERT OR REPLACE INTO u.person_faces(person_id, fingerprint, cx, cy, belongs) VALUES(?,?,?,?,0)",
+                          (person_id, f["fingerprint"], f["cx"], f["cy"]))
+                c.execute("UPDATE faces SET person_id=NULL WHERE id=?", (f["id"],))
+
+
+# ---------- 查询 ----------
+
+def listing(conn, hidden: bool = False, only: int | None = None) -> list[dict]:
+    rows = conn.execute(f"""SELECT k.id, k.name, k.hidden, COUNT(DISTINCT p.id) AS photos, MAX(a.w*a.h*a.score) AS best, a.id AS face_id
+                            FROM u.people k LEFT JOIN faces a ON a.person_id=k.id LEFT JOIN photos p ON p.content_id=a.content_id
+                            WHERE {'k.id=:only' if only else 'k.hidden=:hidden'} GROUP BY k.id
+                            HAVING photos>0 OR k.name IS NOT NULL OR :only IS NOT NULL
+                            ORDER BY k.name IS NULL, photos DESC, k.id""", {"hidden": int(hidden), "only": only}).fetchall()
+    return [{"id": r["id"], "name": r["name"], "hidden": bool(r["hidden"]), "photos": r["photos"],
+             "face_url": r["face_id"] and f"/api/v1/people/{r['id']}/face?v={r['face_id']}"} for r in rows]
+
+
+def in_photo(conn, content_id: int | None) -> list[dict]:
+    return [dict(r) for r in conn.execute(
+        """SELECT k.id, k.name, MIN(a.x) AS x FROM faces a JOIN u.people k ON k.id=a.person_id
+           WHERE a.content_id=? AND k.hidden=0 GROUP BY k.id ORDER BY x""", (content_id,))]
+
+
+def face(conn, cfg, person_id: int, edge: int = 240) -> bytes:
+    """最清楚的那张脸，四周留一点头发和下巴。"""
+    _require(conn, person_id)
+    r = conn.execute("""SELECT a.*, ct.fingerprint, MAX(a.w*a.h*a.score) FROM faces a JOIN contents ct ON ct.id=a.content_id
+                        WHERE a.person_id=?""", (person_id,)).fetchone()
+    path = cfg.image_path(r["fingerprint"], "preview") if r["fingerprint"] else None
+    if path is None or not path.is_file():
+        raise ApiError("photo_not_ready", "这个人物还没有可用的照片", 404)
+    with Image.open(path) as im:
+        w, h = im.size
+        half = min(max(r["w"] * w, r["h"] * h) * 0.8, w / 2, h / 2)
+        cx = min(max((r["x"] + r["w"] / 2) * w, half), w - half)
+        cy = min(max((r["y"] + r["h"] / 2) * h, half), h - half)
+        buf = io.BytesIO()
+        im.convert("RGB").resize((edge, edge), Image.Resampling.LANCZOS, box=(cx - half, cy - half, cx + half, cy + half)).save(buf, "JPEG", quality=88)
+    return buf.getvalue()

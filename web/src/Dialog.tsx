@@ -11,9 +11,9 @@ export function Dialog({ title, onClose, children, wide }: { title: string; onCl
 export function Ask({ title, text, yes, onYes, onNo }: { title: string; text: string; yes: string; onYes(): void; onNo(): void }) {
   return <Dialog title={title} onClose={onNo}><p>{text}</p><div className="acts end"><button className="btn" autoFocus onClick={onNo}>{t.cancel}</button><button className="btn danger" onClick={onYes}>{yes}</button></div></Dialog>;
 }
-export function NameAlbum({ title, value = "", yes, onYes, onNo }: { title: string; value?: string; yes: string; onYes(name: string): void; onNo(): void }) {
+export function NameAlbum({ title, value = "", label = t.albumName, yes, onYes, onNo }: { title: string; value?: string; label?: string; yes: string; onYes(name: string): void; onNo(): void }) {
   const [name, set] = useState(value);
-  return <Dialog title={title} onClose={onNo}><form onSubmit={e => { e.preventDefault(); if (name.trim()) onYes(name.trim()); }}><input className="field" autoFocus aria-label={t.albumName} placeholder={t.albumName} value={name} onChange={e => set(e.target.value)} maxLength={200} />
+  return <Dialog title={title} onClose={onNo}><form onSubmit={e => { e.preventDefault(); if (name.trim()) onYes(name.trim()); }}><input className="field" autoFocus aria-label={label} placeholder={label} value={name} onChange={e => set(e.target.value)} maxLength={200} />
     <div className="acts end"><button type="button" className="btn" onClick={onNo}>{t.cancel}</button><button className="btn main" disabled={!name.trim()}>{yes}</button></div></form></Dialog>;
 }
 export function ChooseAlbum({ albums, onChoose, onNew, onNo }: { albums: Album[]; onChoose(a: Album): void; onNew(): void; onNo(): void }) {
