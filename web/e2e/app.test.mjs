@@ -19,6 +19,8 @@ from tests.conftest import make_photo
 root = Path(sys.argv[1])
 for i in range(240):
     make_photo(root / f"{i:03d}.jpg", seed=i, taken=f"{2008 + i // 15}-{1 + i % 12:02d}-{1 + i % 28:02d}T10:00:00", size=(240, 160) if i % 3 else (160, 240))
+import shutil
+shutil.copytree(root, root / "old", ignore=lambda d, names: [n for n in names if n > "004.jpg"])
 `, join(dir, "photos")], { cwd: SERVER });
   execFileSync("uv", ["run", "pinejay", "--data-dir", join(dir, "data"), "add-folder", join(dir, "photos")], { cwd: SERVER });
   execFileSync("uv", ["run", "pinejay", "--data-dir", join(dir, "data"), "scan"], { cwd: SERVER });
@@ -90,6 +92,16 @@ test("地图和设置能打开，全程没有页面错误", async () => {
   await page.getByRole("link", { name: "地图" }).click();
   await page.getByRole("heading", { name: "还没有带地点的照片" }).waitFor();
   await page.getByRole("link", { name: "设置" }).click();
-  await page.getByText("已连接，240 张").waitFor();
+  await page.getByText("已连接，245 张").waitFor();
   assert.deepEqual(errors, []);
+});
+
+test("一模一样的照片只显示一张，设置里能看到其他几份在哪", async () => {
+  await page.goto(`${address.url}/settings`);
+  await page.getByRole("button", { name: "看看是哪些" }).click();
+  await page.locator(".copies li").first().waitFor();
+  assert.equal(await page.locator(".copies li").count(), 5);
+  assert.match(await page.locator(".copies li").first().innerText(), /photos\/old\/00\d\.jpg/);
+  const shown = await page.evaluate(async () => (await (await fetch("/api/v1/library")).json()).photos);
+  assert.equal(shown, 240);
 });

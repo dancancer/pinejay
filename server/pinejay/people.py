@@ -17,7 +17,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from . import settings
+from . import copies, settings
 from .errors import ApiError
 from .store import clear_error, now, record_error, retryable
 
@@ -345,7 +345,7 @@ def remove(store, person_id: int, photo_ids: list[int]) -> None:
 
 def listing(conn, hidden: bool = False, only: int | None = None) -> list[dict]:
     rows = conn.execute(f"""SELECT k.id, k.name, k.hidden, COUNT(DISTINCT p.id) AS photos, MAX(a.w*a.h*a.score) AS best, a.id AS face_id
-                            FROM u.people k LEFT JOIN faces a ON a.person_id=k.id LEFT JOIN photos p ON p.content_id=a.content_id
+                            FROM u.people k LEFT JOIN faces a ON a.person_id=k.id LEFT JOIN photos p ON p.content_id=a.content_id AND {copies.SHOWN}
                             WHERE {'k.id=:only' if only else 'k.hidden=:hidden'} GROUP BY k.id
                             HAVING photos>0 OR k.name IS NOT NULL OR :only IS NOT NULL
                             ORDER BY k.name IS NULL, photos DESC, k.id""", {"hidden": int(hidden), "only": only}).fetchall()

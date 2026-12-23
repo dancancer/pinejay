@@ -15,7 +15,7 @@ from datetime import datetime
 
 log = logging.getLogger(__name__)
 
-LIBRARY_VERSION = 3
+LIBRARY_VERSION = 4
 USER_VERSION = 3
 
 ADJUSTMENTS = """
@@ -46,7 +46,8 @@ CREATE TABLE person_faces(      -- 用户确认过的人有哪些脸；belongs=0
 ) WITHOUT ROWID;
 """
 # 从旧版本升上来要补的语句：键是升到的版本
-LIBRARY_UPGRADES = {2: ADJUSTMENTS, 3: FACES}
+COPIES = "CREATE INDEX photos_copies ON photos(copy_of) WHERE copy_of IS NOT NULL;\n"
+LIBRARY_UPGRADES = {2: ADJUSTMENTS, 3: FACES, 4: "ALTER TABLE photos ADD COLUMN copy_of INTEGER;\n" + COPIES}
 USER_UPGRADES = {2: "ALTER TABLE marks ADD COLUMN keep_original INTEGER;", 3: PEOPLE}
 
 LIBRARY_SCHEMA = """
@@ -69,6 +70,7 @@ CREATE TABLE photos(            -- 一张照片 = 同一目录下同名主干的
   taken_at TEXT NOT NULL,       -- 展示和排序用的时间；读到拍摄参数前先用文件日期
   taken_src TEXT NOT NULL,      -- camera / clock / zone / folder / file / manual
   description TEXT,             -- 用户改写的描述，优先于模型给出的
+  copy_of INTEGER,              -- 与这张照片内容完全相同，平时只显示那张，见 copies
   UNIQUE(folder_id, dir, stem)
 );
 CREATE INDEX photos_taken ON photos(taken_at, id);
@@ -138,7 +140,7 @@ CREATE TABLE folder_state(      -- online / offline / suspicious（少了一大�
 );
 
 CREATE TABLE state(key TEXT PRIMARY KEY, value TEXT);
-""" + ADJUSTMENTS + FACES
+""" + ADJUSTMENTS + FACES + COPIES
 
 USER_SCHEMA = """
 CREATE TABLE folders(

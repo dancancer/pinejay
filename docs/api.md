@@ -108,6 +108,7 @@ App 用 `Authorization: Bearer 令牌`。浏览器用 Cookie，修改类请求�
 | `starred` / `has_raw` / `has_place` / `available` / `hide_defects` | `true` 或 `false` |
 | `album_id` / `folder_id` / `dir` | 相册、照片文件夹、文件夹内的目录 |
 | `person_id` | 有这个人物的照片 |
+| `include_copies` | `true` 时连完全相同的多余几份也列出来。默认不列；指定了 `folder_id` 或 `dir`，或用户给它打过星、放进过相册时照常列出 |
 | `camera` / `lens` | 完整名称，取自 `facets` |
 | `iso_min` `iso_max` `aperture_max` `focal_min` `focal_max` `shutter_min` `shutter_max` | 等效焦距用毫米，快门用秒 |
 | `formats` | 扩展名，可重复，任一即可 |
@@ -143,6 +144,16 @@ App 用 `Authorization: Bearer 令牌`。浏览器用 Cookie，修改类请求�
 | `keep_original` | `true` 这张用原片，`false` 用自动修图的结果 |
 
 都只记在 Pinejay 里，不写进照片文件。
+
+### 重复照片
+
+一张照片的所有文件在另一张里都有（按内容比对，与文件名和位置无关），就算多余的一份，平时不列出。文件不会被改动或删除。
+
+| 方法与路径 | 说明 |
+| --- | --- |
+| `GET /copies?offset=&limit=` | `{"groups": [{"photo", "kept", "copies"}], "total", "photos", "bytes"}`，占空间大的在前。`total` 是组数，`photos` 和 `bytes` 是多余的张数和大小；`kept` 与 `copies` 的每一项是 `{"photo_id", "path", "name", "files", "bytes"}` |
+
+单张照片的详情里 `copies` 是与它相同的其他几份；`GET /library` 的 `copies` 是多余的张数，`photos` 不含它们。
 
 ### 人物
 

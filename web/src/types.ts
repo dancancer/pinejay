@@ -38,11 +38,14 @@ export interface PhotoDetail extends Omit<Photo, "description" | "taken"> {
   files: { rel_path: string; kind: string; role: string; size: number }[];
   album_ids: number[];
   people: { id: number; name: string | null }[];
+  copies: CopyPlace[];
 }
 
 export interface PhotoPage { photos: Photo[]; next_cursor: string | null; total?: number }
 export interface MonthCount { month: string; count: number }
 export interface Album { id: number; title: string; photos: number; not_found: number; cover_photo_id: number | null; cover_chosen: boolean }
+export interface CopyPlace { photo_id: number; path: string; name: string; files: number; bytes: number }
+export interface CopyGroups { groups: { photo: Photo; kept: CopyPlace; copies: CopyPlace[] }[]; total: number; photos: number; bytes: number }
 export interface Person { id: number; name: string | null; hidden: boolean; photos: number; face_url: string | null }
 export interface Folder { id: number; path: string; name: string; exclude: string[]; photos: number; status: "pending" | "online" | "offline" | "suspicious"; message: string | null }
 export interface Progress { done?: number; total?: number; failed?: number; enabled?: boolean }
@@ -54,7 +57,7 @@ export interface Scan {
 export interface MapPoint { count: number; lat: number; lon: number; inferred: boolean; photo_id: number; bbox: string }
 export interface Facets { cameras: Facet[]; lenses: Facet[]; years: Facet[] }
 export interface Facet { value: string | number; count: number }
-export interface Library { features: { semantic_search: "ready" | "off" | "not_installed"; vision: "ready" | "off"; people: "ready" | "off" | "not_installed"; auto_adjust: "ready" | "off" | "not_installed"; place_names: boolean | string; metadata_reader: string } }
+export interface Library { photos: number; copies: number; features: { semantic_search: "ready" | "off" | "not_installed"; vision: "ready" | "off"; people: "ready" | "off" | "not_installed"; auto_adjust: "ready" | "off" | "not_installed"; place_names: boolean | string; metadata_reader: string } }
 
 /** 与接口的筛选参数同名；数组表示可重复的参数。 */
 export type Filters = Record<string, string | number | boolean | string[] | undefined>;
