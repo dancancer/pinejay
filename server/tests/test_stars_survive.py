@@ -63,7 +63,8 @@ def test_metadata_edited_in_place_then_moved(lib):
 
 def test_rebuild_library_db(lib):
     lib.rebuild()
-    assert lib.starred() == set()
+    # 旧编号必须立刻作废，否则重建途中星标会短暂出现在碰巧同号的别的照片上
+    assert lib.store.conn.execute("SELECT COUNT(*) FROM u.links").fetchone()[0] == 0
     lib.index()
     assert lib.starred() == {"a/one.jpg"}
     assert album_files(lib) == ["a/two.jpg", "a/one.jpg"]
