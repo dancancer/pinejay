@@ -1,0 +1,192 @@
+"""命令行入口。"""
+import argparse
+import getpass
+import json
+import logging
+import os
+import secrets
+import signal
+import socket
+import sys
+import threading
+from pathlib import Path
+
+from . import __version__, auth, config, folders, userdata
+from .errors import ApiError
+from .store import IncompatibleDatabase, Store
+
+log = logging.getLogger("pinejay")
+
+DEFAULT_PORT = 8686
+
+
+def _lock(cfg):
+    """同一个数据目录只能有一个 Pinejay 在写。文件由系统在进程结束时自动解锁，崩溃后不会留下死锁。"""
+    cfg.data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    f = open(cfg.data_dir / "pinejay.lock", "w")
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        raise SystemExit(f"已经有一个 Pinejay 在使用这个数据目录：{cfg.data_dir}") from None
+    return f
+
+
+def _password_from_env() -> str | None:
+    if path := os.environ.get("PINEJAY_PASSWORD_FILE"):
+        return Path(path).read_text(encoding="utf-8").strip()
+    return os.environ.get("PINEJAY_PASSWORD") or None
+
+
+def access_mode(store, host: str, desktop: bool) -> str:
+    """决定登录方式；不安全的组合直接拒绝启动。"""
+    has_password = auth.stored_password(store.conn) is not None
+    if desktop and not auth.is_loopback(host):
+        raise SystemExit("桌面模式只能监听本机地址")
+    if not auth.is_loopback(host) and not has_password:
+        raise SystemExit("要让其他设备访问，必须先设置密码：运行 pinejay set-password，或设置环境变量 PINEJAY_PASSWORD")
+    return "token" if desktop or not has_password else "password"
+
+
+def serve(cfg, args) -> int:
+    import uvicorn
+
+    from . import app as web
+    from .indexer import Indexer
+
+    lock = _lock(cfg)
+    store = Store(cfg)
+    if not args.desktop and (given := _password_from_env()):
+        current = auth.stored_password(store.conn)
+        # 只在变了时重设：重设会让所有设备退出登录
+        if current is None or not auth.verify_password(given, current):
+            auth.set_password(store, given)
+    host = args.host
+    mode = access_mode(store, host, args.desktop)
+    for path in filter(None, os.environ.get("PINEJAY_FOLDERS", "").split(os.pathsep)):
+        # 首次启动时自动添加；用户在界面里移除过的不再加回来
+        if str(Path(path).resolve()) not in {f["path"] for f in folders.rows(store.conn, include_removed=True)}:
+            folders.add(store, path)
+
+    family = socket.AF_INET6 if ":" in host else socket.AF_INET
+    sock = socket.socket(family, socket.SOCK_STREAM)
+    if sys.platform != "win32":  # Windows 上这个选项会允许别的程序抢占同一端口
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        sock.bind((host, args.port))
+    except OSError as exc:
+        raise SystemExit(f"无法监听 {host}:{args.port}：{exc.strerror}") from None
+    port = sock.getsockname()[1]
+    shown = f"[{host}]" if family == socket.AF_INET6 else host
+    token = secrets.token_urlsafe(32) if mode == "token" else None
+    strict = {f"{h}:{port}" for h in (shown, "127.0.0.1", "localhost")} if token else None
+    allowed = [h.strip() for h in os.environ.get("PINEJAY_ALLOWED_HOSTS", "").split(",") if h.strip()]
+    indexer = Indexer(store)
+    application = web.build(store, indexer, token, allowed, strict)
+
+    # 访问日志会把 /open?token=... 记下来，关掉
+    server = uvicorn.Server(uvicorn.Config(application, log_config=None, access_log=False, server_header=False,
+                                           timeout_graceful_shutdown=3, proxy_headers=False))
+
+    async def startup(sockets=None, original=server.startup):
+        await original(sockets=sockets)
+        if not server.started:
+            return
+        indexer.start()
+        url = f"http://{shown}:{port}"
+        if args.desktop:
+            # 桌面外壳从标准输出读这一行；令牌不放在命令行参数里，免得同机其他用户从进程列表看到
+            print(json.dumps({"event": "ready", "url": url, "token": token}), flush=True)
+        elif token:
+            print(f"Pinejay 已启动，在这台电脑的浏览器里打开：{url}/open?token={token}", flush=True)
+        else:
+            print(f"Pinejay 已启动：{url}", flush=True)
+
+    server.startup = startup
+    # uvicorn 停下后会把收到的信号再发一遍；先换掉默认处理，否则进程当场结束，来不及收尾
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, lambda *_: setattr(server, "should_exit", True))
+    if args.desktop:
+        # 外壳退出（包括崩溃）时标准输入会关闭，服务端跟着退出，不留在后台
+        def watch():
+            while sys.stdin.buffer.read(4096):
+                pass
+            server.should_exit = True
+        threading.Thread(target=watch, daemon=True).start()
+    server.run(sockets=[sock])
+    clean = indexer.close()
+    store.close()
+    lock.close()
+    if not clean:
+        # 还有请求卡在等模型回复，数据都已逐条提交，直接退出是安全的
+        logging.shutdown()
+        sys.stdout.flush()
+        os._exit(0)
+    return 0
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="pinejay", description="Pinejay（松鸦）照片管理服务端")
+    ap.add_argument("--version", action="version", version=__version__)
+    ap.add_argument("--data-dir", help="数据目录，默认按系统习惯存放，也可用环境变量 PINEJAY_DATA_DIR")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("serve", help="启动服务")
+    s.add_argument("--host", default=os.environ.get("PINEJAY_HOST", "127.0.0.1"), help="监听地址；非本机地址必须先设密码")
+    s.add_argument("--port", type=int, help=f"端口，默认 {DEFAULT_PORT}；桌面模式默认随机")
+    s.add_argument("--web-dir", help="界面文件所在目录，默认用仓库里的 web/dist")
+    s.add_argument("--desktop", action="store_true", help="由桌面外壳启动：只监听本机，用随机令牌登录")
+    sub.add_parser("set-password", help="设置登录密码（从终端或标准输入读取）")
+    a = sub.add_parser("add-folder", help="添加照片文件夹")
+    a.add_argument("path")
+    sub.add_parser("scan", help="在前台完整整理一轮（服务没在运行时用）")
+    sub.add_parser("backup", help="立即备份用户数据")
+    r = sub.add_parser("restore", help="用备份恢复用户数据（先停止服务）")
+    r.add_argument("file", type=Path)
+    args = ap.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, stream=sys.stderr, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    # exifread 对每个没有拍摄信息的文件都会告警
+    logging.getLogger("exifread").setLevel(logging.ERROR)
+    cfg = config.load(args.data_dir, getattr(args, "web_dir", None))
+    try:
+        if args.cmd == "serve":
+            if args.port is None:
+                args.port = 0 if args.desktop else int(os.environ.get("PINEJAY_PORT", DEFAULT_PORT))
+            return serve(cfg, args)
+        if args.cmd == "restore":
+            lock = _lock(cfg)
+            userdata.restore(cfg, args.file)
+            lock.close()
+            print("已恢复。下次启动时会重新对应照片。")
+            return 0
+        store = Store(cfg)
+        if args.cmd == "set-password":
+            if sys.stdin.isatty():
+                password = getpass.getpass("新密码：")
+                if password != getpass.getpass("再输一次："):
+                    raise SystemExit("两次输入不一致")
+            else:
+                password = sys.stdin.readline().rstrip("\r\n")
+            auth.set_password(store, password)
+            print("密码已设置，已登录的设备需要重新登录。")
+        elif args.cmd == "add-folder":
+            print("已添加，编号", folders.add(store, args.path))
+        elif args.cmd == "backup":
+            print(userdata.backup(cfg))
+        elif args.cmd == "scan":
+            from .indexer import index_once
+            lock, stop = _lock(cfg), threading.Event()
+            for sig in (signal.SIGINT, signal.SIGTERM):
+                signal.signal(sig, lambda *_: stop.set())
+            print(json.dumps(index_once(store, stop=stop), ensure_ascii=False))
+            lock.close()
+    except (ApiError, IncompatibleDatabase, RuntimeError, OSError) as exc:
+        raise SystemExit(str(exc)) from None
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

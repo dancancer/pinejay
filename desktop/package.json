@@ -1,0 +1,16 @@
+{
+  "name": "pinejay-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Pinejay desktop shell",
+  "license": "GPL-3.0-only",
+  "main": "src/main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/server-process.test.js",
+    "smoke": "electron test/smoke.js"
+  },
+  "devDependencies": {
+    "electron": "^45.8.2"
+  }
+}

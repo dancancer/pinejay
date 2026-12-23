@@ -1,0 +1,6 @@
+**
+!LICENSE
+!server/pyproject.toml
+!server/uv.lock
+!server/pinejay
+**/__pycache__

@@ -1,0 +1,499 @@
+"""/api/v1 的全部接口。说明文档见 docs/api.md，改接口时一起改。"""
+import json
+import re
+import sys
+import threading
+
+from starlette.concurrency import run_in_threadpool
+from starlette.requests import Request
+from starlette.responses import FileResponse, JSONResponse, Response
+from starlette.routing import Route
+
+from . import __version__, auth, clock, embed, folders, geo, search, settings, userdata, vision
+from .errors import ApiError
+from .indexer import FILE_STEPS
+
+MAX_IDS = 10_000
+
+
+def set_cookie(response: Response, token: str, secure: bool) -> None:
+    response.set_cookie(auth.COOKIE, token, max_age=auth.SESSION_DAYS * 86400, path="/", httponly=True, samesite="strict", secure=secure)
+
+
+async def body(request: Request) -> dict:
+    raw = await request.body()
+    try:
+        data = json.loads(raw) if raw else {}
+    except ValueError:
+        raise ApiError("invalid_request", "请求内容不是合法的 JSON") from None
+    if not isinstance(data, dict):
+        raise ApiError("invalid_request", "请求内容应为 JSON 对象")
+    return data
+
+
+def only(data: dict, *allowed: str) -> dict:
+    if unknown := set(data) - set(allowed):
+        raise ApiError("invalid_request", f"没有这个字段：{sorted(unknown)[0]}", details={"field": sorted(unknown)[0]})
+    return data
+
+
+def integer(value, name: str) -> int:
+    if type(value) is not int or not 0 < value < 2 ** 63:
+        raise ApiError("invalid_request", f"{name} 应为正整数", details={"field": name})
+    return value
+
+
+def id_list(data: dict, name: str, required: bool = True) -> list[int]:
+    ids = data.get(name)
+    if ids is None and not required:
+        return []
+    if not isinstance(ids, list) or (required and not ids) or len(ids) > MAX_IDS:
+        raise ApiError("invalid_request", f"{name} 应为编号列表，最多 {MAX_IDS} 个", details={"field": name})
+    return [integer(i, name) for i in ids]
+
+
+def boolean(data: dict, name: str) -> bool:
+    if type(data.get(name)) is not bool:
+        raise ApiError("invalid_request", f"{name} 应为 true 或 false", details={"field": name})
+    return data[name]
+
+
+def query_int(query, name: str, default: int) -> int:
+    raw = query.get(name)
+    if raw is None:
+        return default
+    if not re.fullmatch(r"-?\d{1,9}", raw):
+        raise search.bad(name, "应为整数")
+    return int(raw)
+
+
+class Views:
+    def __init__(self, store, indexer, checker: auth.Auth):
+        self.store, self.indexer, self.auth = store, indexer, checker
+        self.vectors = embed.VectorIndex()
+        self._embedder: embed.Embedder | None = None
+        self._embedder_lock = threading.Lock()
+
+    # ---------- 会话 ----------
+
+    async def health(self, request):
+        return JSONResponse({"status": "ok"})
+
+    async def session(self, request):
+        token = request.cookies.get(auth.COOKIE)
+        scheme, _, bearer = request.headers.get("authorization", "").partition(" ")
+        who = await run_in_threadpool(self.auth.check, bearer if scheme.lower() == "bearer" else token)
+        return JSONResponse({"authenticated": who is not None, "mode": self.auth.mode})
+
+    async def login(self, request):
+        data = only(await body(request), "password", "device")
+        device = data.get("device")
+        if device is not None:
+            device = token_name(device)
+        client = request.client.host if request.client else ""
+        await run_in_threadpool(self.auth.verify, data.get("password"), client)
+        token = await run_in_threadpool(self.auth.issue, device)
+        if device:
+            return JSONResponse({"authenticated": True, "token": token}, status_code=201)
+        response = JSONResponse({"authenticated": True})
+        # 浏览器自己报的来源是 https，说明前面有加密的反向代理
+        set_cookie(response, token, secure=request.headers.get("origin", "").startswith("https://"))
+        return response
+
+    async def logout(self, request):
+        session_id = request.state.session["id"]
+        if session_id is not None:
+            await run_in_threadpool(self.auth.revoke, session_id)
+        response = Response(status_code=204)
+        response.delete_cookie(auth.COOKIE, path="/", httponly=True, samesite="strict")
+        return response
+
+    async def change_password(self, request):
+        data = only(await body(request), "current", "new")
+        client = request.client.host if request.client else ""
+        await run_in_threadpool(self.auth.verify, data.get("current"), client)
+        await run_in_threadpool(auth.set_password, self.store, data.get("new"))
+        response = JSONResponse({"authenticated": True})
+        set_cookie(response, await run_in_threadpool(self.auth.issue), secure=request.headers.get("origin", "").startswith("https://"))
+        return response
+
+    def list_tokens(self, request):
+        return {"tokens": self.auth.tokens()}
+
+    def create_token(self, request, data):
+        name = token_name(only(data, "name").get("name"))
+        return {"name": name, "token": self.auth.issue(name)}, 201
+
+    def delete_token(self, request):
+        if not self.auth.revoke(request.path_params["id"]):
+            raise ApiError("not_found", "没有这个令牌", 404)
+
+    # ---------- 概况 ----------
+
+    def library(self, request):
+        conn, s = self.store.conn, settings.load(self.store.conn)
+        photos, first, last = conn.execute("SELECT COUNT(*), MIN(taken_at), MAX(taken_at) FROM photos").fetchone()
+        return {
+            "version": __version__, "platform": sys.platform, "photos": photos, "first_taken_at": first, "last_taken_at": last,
+            "starred": search.count(conn, {"starred": True}), "albums": conn.execute("SELECT COUNT(*) FROM u.albums").fetchone()[0],
+            "features": {
+                "semantic_search": self._semantic_state(s), "vision": "ready" if s.vision_ready else "off",
+                "place_names": self.store.cfg.places_file.exists(), "metadata_reader": "exiftool" if self.store.cfg.exiftool else "basic"},
+        }
+
+    @staticmethod
+    def _semantic_state(s) -> str:
+        return "not_installed" if not embed.installed() else "ready" if s.semantic_enabled else "off"
+
+    # ---------- 照片 ----------
+
+    def photos(self, request):
+        q = request.query_params
+        special = ("sort", "cursor", "limit", "semantic", "similar_to")
+        f = search.parse_filters(_without(q, special))
+        conn, cursor, limit = self.store.conn, q.get("cursor"), query_int(q, "limit", 100)
+        if q.get("semantic") or q.get("similar_to"):
+            if q.get("semantic") and q.get("similar_to"):
+                raise search.bad("similar_to", "不能与 semantic 同时使用")
+            similar = query_int(q, "similar_to", 0) if q.get("similar_to") else None
+            return search.ranked_page(conn, f, self.ranker(conn, q.get("semantic"), similar), cursor, limit)
+        return search.page(conn, f, q.get("sort") or "newest", cursor, limit)
+
+    def ranker(self, conn, text: str | None, similar_to: int | None):
+        s = settings.load(conn)
+        state = self._semantic_state(s)
+        if state != "ready":
+            raise ApiError("semantic_unavailable", "没有开启“用一句话找图”", 409, {"reason": state})
+        if similar_to is not None:
+            row = conn.execute("SELECT content_id FROM photos WHERE id=?", (similar_to,)).fetchone()
+            if row is None:
+                raise ApiError("not_found", f"没有编号 {similar_to} 的照片", 404)
+            query = self.vectors.vector(conn, s.semantic_model, row[0])
+            if query is None:
+                raise ApiError("photo_not_ready", "这张照片还没有处理完，请稍后再试", 409)
+            return lambda found: self.vectors.rank(conn, s.semantic_model, query, [x for x in found if x[0] != similar_to])
+        with self._embedder_lock:  # 同时来几个查询时，模型只载入一份
+            if self._embedder is None or self._embedder.name != s.semantic_model:
+                self._embedder = embed.Embedder(s.semantic_model, threads=4)
+            query = self._embedder.text(text)
+        return lambda found: self.vectors.rank(conn, s.semantic_model, query, found)
+
+    def timeline(self, request):
+        return search.timeline(self.store.conn, search.parse_filters(request.query_params))
+
+    def facets(self, request):
+        return search.facets(self.store.conn)
+
+    def map(self, request):
+        q = request.query_params
+        return search.map_points(self.store.conn, search.parse_filters(_without(q, ("zoom", "view"))), query_int(q, "zoom", 2), q.get("view"))
+
+    def photo(self, request):
+        return search.detail(self.store.conn, request.path_params["id"])
+
+    def update_photo(self, request, data):
+        pid = request.path_params["id"]
+        only(data, "starred", "taken_at", "place", "description")
+        # 先把每一项都检查完再动手，不留下只改了一半的状态
+        fields = {}
+        if "taken_at" in data:
+            fields["taken_at"] = _taken_at(data["taken_at"])
+        if "place" in data:
+            fields["place"] = _place(data["place"])
+        if "description" in data:
+            fields["description"] = _description(data["description"])
+        if "starred" in data:
+            boolean(data, "starred")
+        store = self.store
+        with store.derive_lock:
+            with store.tx() as c:
+                row = c.execute("SELECT taken_at, taken_src FROM photos WHERE id=?", (pid,)).fetchone()
+                if row is None:
+                    raise ApiError("not_found", f"没有编号 {pid} 的照片", 404, {"photo_id": pid})
+                if "starred" in data:
+                    userdata.set_star(store, [pid], data["starred"])
+                for key, value in fields.items():
+                    userdata.set_field(store, pid, key, value)
+                if fields.get("taken_at"):
+                    c.execute("UPDATE photos SET taken_at=?, taken_src='manual' WHERE id=?", (fields["taken_at"], pid))
+                elif "taken_at" in fields and row["taken_src"] == "manual":
+                    # 撤销：换回自动得出的时间；还没读到拍摄参数的，稍后整理时会更新
+                    c.execute("""UPDATE photos SET (taken_at, taken_src)=(SELECT COALESCE(MAX(auto_at), photos.taken_at), COALESCE(MAX(auto_src), 'file')
+                                 FROM meta WHERE photo_id=photos.id) WHERE id=?""", (pid,))
+            if {"taken_at", "place"} & set(fields):
+                geo.refresh(store, only=pid)
+            search.refresh_texts(store, pid)
+        return search.detail(store.conn, pid)
+
+    def star(self, request, data):
+        ids, starred = id_list(only(data, "photo_ids", "starred"), "photo_ids"), boolean(data, "starred")
+        userdata.set_star(self.store, ids, starred)
+        return {"photo_ids": ids, "starred": starred}
+
+    def image(self, size: str):
+        async def view(request):
+            content_id, fingerprint, path = await run_in_threadpool(
+                lambda: search.image_file(self.store.conn, self.store.cfg, request.path_params["id"], size))
+            if path is None:
+                raise ApiError("photo_not_ready", "这张照片还没有处理完", 404)
+            etag = f'"{fingerprint[:16]}-{size}"'
+            # 网址里的 v 就是内容指纹，对得上才能让浏览器一直用缓存
+            fixed = request.query_params.get("v") == fingerprint[:12]
+            headers = {"ETag": etag, "Cache-Control": "private, max-age=31536000, immutable" if fixed else "private, no-cache"}
+            if etag in [t.strip().removeprefix("W/") for t in request.headers.get("if-none-match", "").split(",")]:
+                return Response(status_code=304, headers=headers)
+            if not await run_in_threadpool(path.is_file):
+                # 预览图被清理掉了：登记作废，下一轮整理时重新生成
+                await run_in_threadpool(self._forget_preview, content_id)
+                raise ApiError("photo_not_ready", "这张照片的预览需要重新生成", 404)
+            return FileResponse(path, media_type="image/jpeg", headers=headers)
+        return view
+
+    def _forget_preview(self, content_id: int) -> None:
+        with self.store.tx() as c:
+            c.execute("UPDATE contents SET preview_edge=NULL WHERE id=?", (content_id,))
+
+    # ---------- 相册 ----------
+
+    def albums(self, request):
+        return {"albums": userdata.albums(self.store.conn)}
+
+    def _album(self, album_id: int) -> dict:
+        found = userdata.albums(self.store.conn, album_id)
+        if not found:
+            raise ApiError("not_found", "没有这个相册", 404)
+        return found[0]
+
+    def album(self, request):
+        return self._album(request.path_params["id"])
+
+    def create_album(self, request, data):
+        only(data, "title", "photo_ids")
+        return self._album(userdata.create_album(self.store, data.get("title"), id_list(data, "photo_ids", required=False))), 201
+
+    def update_album(self, request, data):
+        if data.get("cover_photo_id") is not None:
+            integer(data["cover_photo_id"], "cover_photo_id")
+        userdata.update_album(self.store, request.path_params["id"], data)
+        return self._album(request.path_params["id"])
+
+    def delete_album(self, request):
+        userdata.delete_album(self.store, request.path_params["id"])
+
+    def order_albums(self, request, data):
+        userdata.order_albums(self.store, id_list(only(data, "album_ids"), "album_ids", required=False))
+        return self.albums(request)
+
+    def album_add(self, request, data):
+        added = userdata.add_to_album(self.store, request.path_params["id"], id_list(only(data, "photo_ids"), "photo_ids"))
+        return dict(self._album(request.path_params["id"]), added=added)
+
+    def album_remove(self, request, data):
+        userdata.remove_from_album(self.store, request.path_params["id"], id_list(only(data, "photo_ids"), "photo_ids"))
+        return self._album(request.path_params["id"])
+
+    def album_move(self, request, data):
+        only(data, "photo_ids", "before")
+        before = data.get("before")
+        userdata.move_in_album(self.store, request.path_params["id"], id_list(data, "photo_ids"),
+                               None if before is None else integer(before, "before"))
+        return self._album(request.path_params["id"])
+
+    # ---------- 照片文件夹、扫描 ----------
+
+    def folders(self, request):
+        return {"folders": folders.listing(self.store.conn)}
+
+    def _folder(self, folder_id: int) -> dict:
+        return next(f for f in folders.listing(self.store.conn) if f["id"] == folder_id)
+
+    def add_folder(self, request, data):
+        only(data, "path", "name", "exclude")
+        folder_id = folders.add(self.store, data.get("path"), data.get("name"), data.get("exclude") or [])
+        self.indexer.trigger()
+        return self._folder(folder_id), 201
+
+    def update_folder(self, request, data):
+        folders.update(self.store, request.path_params["id"], data)
+        self.indexer.trigger()
+        return self._folder(request.path_params["id"])
+
+    def remove_folder(self, request):
+        folders.remove(self.store, request.path_params["id"])
+
+    def browse(self, request):
+        return folders.browse(self.store, request.query_params.get("path"))
+
+    def scan_status(self, request):
+        return self.indexer.status()
+
+    def start_scan(self, request, data):
+        accept = id_list(only(data, "accept_missing"), "accept_missing", required=False)
+        self.indexer.trigger(accept)
+        return self.indexer.status(), 202
+
+    def stop_scan(self, request, data):
+        self.indexer.halt()
+        return self.indexer.status(), 202
+
+    def problems(self, request):
+        rows = self.store.conn.execute(
+            """SELECT e.photo_id, e.stage, e.attempts, e.message, e.updated_at, p.folder_id, f.rel_path FROM errors e
+               JOIN photos p ON p.id=e.photo_id LEFT JOIN files f ON f.id=p.preview_file_id
+               ORDER BY e.updated_at DESC, e.photo_id LIMIT ?""", (max(1, min(query_int(request.query_params, "limit", 100), 1000)),))
+        return {"problems": [dict(r) for r in rows]}
+
+    def retry(self, request, data):
+        stage = only(data, "stage").get("stage")
+        if stage is not None and stage not in (*(n for n, _ in FILE_STEPS), "embed", "vision"):
+            raise ApiError("invalid_request", "没有这个步骤", details={"field": "stage"})
+        with self.store.tx() as c:
+            n = c.execute("DELETE FROM errors WHERE ? IS NULL OR stage=?", (stage, stage)).rowcount
+        self.indexer.trigger()
+        return {"cleared": n}
+
+    # ---------- 设置 ----------
+
+    def get_settings(self, request):
+        return settings.public(settings.load(self.store.conn))
+
+    def update_settings(self, request, data):
+        s = settings.update(self.store, data)
+        self.indexer.settings_changed(data)
+        return settings.public(s)
+
+    def test_vision(self, request, data):
+        s = settings.load(self.store.conn)
+        if not s.vision_base_url:
+            raise ApiError("invalid_setting", "还没有填写模型服务地址", details={"setting": "vision_base_url"})
+        try:
+            return {"models": vision.list_models(s)}
+        except RuntimeError as exc:
+            raise ApiError("model_unreachable", f"连不上模型服务：{exc}", 502) from exc
+
+    def get_rules(self, request):
+        return {"rules": clock.load_rules(self.store.conn)}
+
+    def put_rules(self, request, data):
+        rules = clock.save_rules(self.store, only(data, "rules").get("rules"))
+        self.indexer.trigger()
+        return {"rules": rules}
+
+    def backups(self, request):
+        return {"backups": [{"name": p.name, "size": p.stat().st_size} for p in reversed(userdata.backups(self.store.cfg))]}
+
+    def make_backup(self, request, data):
+        return {"name": userdata.backup(self.store.cfg).name}, 201
+
+
+def token_name(value) -> str:
+    name = value.strip() if isinstance(value, str) else ""
+    if not 1 <= len(name) <= 100:
+        raise ApiError("invalid_request", "名称应为 1~100 个字", details={"field": "name"})
+    return name
+
+
+def _taken_at(value) -> str | None:
+    if value is None:
+        return None
+    m = re.fullmatch(r"(\d{4})-(\d\d)-(\d\d)(?:T(\d\d):(\d\d)(?::(\d\d))?)?", value) if isinstance(value, str) else None
+    try:
+        return clock.datetime(*(int(x or 0) for x in m.groups())).isoformat()
+    except (AttributeError, ValueError):
+        raise ApiError("invalid_request", "taken_at 应为当地时间，如 2024-05-01T18:30:00", details={"field": "taken_at"}) from None
+
+
+def _place(value) -> str | None:
+    if value is None:
+        return None
+    bad = ApiError("invalid_request", "place 应包含 lat 和 lon，或 country / province / city", details={"field": "place"})
+    if not isinstance(value, dict) or set(value) - {"lat", "lon", *geo.LEVELS}:
+        raise bad
+    out = {}
+    for key in geo.LEVELS:
+        if value.get(key) is not None:
+            if not isinstance(value[key], str) or not 1 <= len(value[key].strip()) <= 100:
+                raise bad
+            out[key] = value[key].strip()
+    lat, lon = value.get("lat"), value.get("lon")
+    if (lat is None) != (lon is None):
+        raise bad
+    if lat is not None:
+        if any(type(x) not in (int, float) for x in (lat, lon)) or not (-90 <= lat <= 90 and -180 <= lon <= 180):
+            raise bad
+        out.update(lat=float(lat), lon=float(lon))
+    if not out:
+        raise bad
+    return userdata.place_json(out)
+
+
+def _description(value) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or len(value) > 5000:
+        raise ApiError("invalid_request", "description 应为 5000 字以内的文字", details={"field": "description"})
+    return value.strip() or None
+
+
+def _without(query, names):
+    from starlette.datastructures import QueryParams
+    return QueryParams([(k, v) for k, v in query.multi_items() if k not in names])
+
+
+def routes(store, indexer, checker: auth.Auth) -> list[Route]:
+    v = Views(store, indexer, checker)
+
+    def read(fn):
+        async def endpoint(request):
+            return _reply(await run_in_threadpool(fn, request))
+        return endpoint
+
+    def write(fn):
+        async def endpoint(request):
+            data = await body(request)
+            return _reply(await run_in_threadpool(fn, request, data))
+        return endpoint
+
+    def table(path, **methods):
+        return [Route(path, endpoint, methods=[m]) for m, endpoint in methods.items()]
+
+    return [
+        *table("/health", GET=v.health),
+        *table("/session", GET=v.session, POST=v.login, DELETE=v.logout),
+        *table("/password", PUT=v.change_password),
+        *table("/tokens", GET=read(v.list_tokens), POST=write(v.create_token)),
+        *table("/tokens/{id:int}", DELETE=read(v.delete_token)),
+        *table("/library", GET=read(v.library)),
+        *table("/photos", GET=read(v.photos)),
+        *table("/photos/timeline", GET=read(v.timeline)),
+        *table("/photos/facets", GET=read(v.facets)),
+        *table("/photos/map", GET=read(v.map)),
+        *table("/photos/star", POST=write(v.star)),
+        *table("/photos/{id:int}", GET=read(v.photo), PATCH=write(v.update_photo)),
+        *table("/photos/{id:int}/thumb", GET=v.image("thumb")),
+        *table("/photos/{id:int}/preview", GET=v.image("preview")),
+        *table("/albums", GET=read(v.albums), POST=write(v.create_album)),
+        *table("/albums/order", PUT=write(v.order_albums)),
+        *table("/albums/{id:int}", GET=read(v.album), PATCH=write(v.update_album), DELETE=read(v.delete_album)),
+        *table("/albums/{id:int}/photos", POST=write(v.album_add)),
+        *table("/albums/{id:int}/photos/remove", POST=write(v.album_remove)),
+        *table("/albums/{id:int}/photos/move", POST=write(v.album_move)),
+        *table("/folders", GET=read(v.folders), POST=write(v.add_folder)),
+        *table("/folders/browse", GET=read(v.browse)),
+        *table("/folders/{id:int}", PATCH=write(v.update_folder), DELETE=read(v.remove_folder)),
+        *table("/scan", GET=read(v.scan_status), POST=write(v.start_scan)),
+        *table("/scan/stop", POST=write(v.stop_scan)),
+        *table("/problems", GET=read(v.problems)),
+        *table("/problems/retry", POST=write(v.retry)),
+        *table("/settings", GET=read(v.get_settings), PATCH=write(v.update_settings)),
+        *table("/settings/vision/test", POST=write(v.test_vision)),
+        *table("/clock-rules", GET=read(v.get_rules), PUT=write(v.put_rules)),
+        *table("/backups", GET=read(v.backups), POST=write(v.make_backup)),
+    ]
+
+
+def _reply(result) -> Response:
+    if result is None:
+        return Response(status_code=204)
+    value, status = result if isinstance(result, tuple) else (result, 200)
+    return JSONResponse(value, status_code=status)
