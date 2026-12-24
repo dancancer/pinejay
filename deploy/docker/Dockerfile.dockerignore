@@ -1,5 +1,6 @@
 **
 !LICENSE
+!THIRD_PARTY.md
 !server/pyproject.toml
 !server/uv.lock
 !server/pinejay

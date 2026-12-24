@@ -1,7 +1,7 @@
 # 在仓库根目录构建：docker build -f deploy/docker/Dockerfile -t pinejay .
 FROM node:24-bookworm-slim AS web
 WORKDIR /web
-COPY web/package.json web/package-lock.json ./
+COPY web/package.json web/package-lock.json web/.npmrc ./
 RUN npm ci --no-audit --no-fund
 COPY web/ ./
 RUN npm run build
@@ -24,7 +24,7 @@ RUN uv sync --frozen --no-dev --no-install-project ${GPU:+--extra gpu --no-insta
 COPY server/pinejay ./pinejay
 RUN uv sync --frozen --no-dev --no-editable ${GPU:+--extra gpu --no-install-package onnxruntime}
 COPY --from=web /web/dist /usr/share/pinejay/web
-COPY LICENSE /usr/share/doc/pinejay/LICENSE
+COPY LICENSE THIRD_PARTY.md /usr/share/doc/pinejay/
 
 # 容器里只能监听全部地址，没设密码时服务会拒绝启动
 ENV PATH=/opt/pinejay/bin:$PATH PYTHONUNBUFFERED=1 PINEJAY_DATA_DIR=/data PINEJAY_WEB_DIR=/usr/share/pinejay/web PINEJAY_HOST=0.0.0.0 PINEJAY_PORT=8686 HOME=/tmp

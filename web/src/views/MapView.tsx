@@ -2,25 +2,28 @@ import * as maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url";
 import { Minus, Plus, X } from "lucide-react";
+import { paintedAtlas, type Atlas, type Theme } from "painted-atlas";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api } from "../api";
-import { t } from "../i18n";
-import { draw, makeRoom, recolor } from "../lib/cartoon";
+import { lang, t } from "../i18n";
 import type { MapPoint } from "../types";
 
 maplibregl.setWorkerUrl(workerUrl);
-const css = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+/** 照片圆圈的直径，照片越多越大。 */
+const pinSize = (count: number) => Math.round(40 + Math.min(26, Math.log10(count) * 9));
 
-export function MapView({ area, setArea, children, theme }: { area: string | null; setArea(a: string | null): void; children: ReactNode; theme: string }) {
+export function MapView({ area, setArea, children, theme }: { area: string | null; setArea(a: string | null): void; children: ReactNode; theme: Theme }) {
   const box = useRef<HTMLDivElement>(null), map = useRef<maplibregl.Map | null>(null), marks = useRef(new Map<string, maplibregl.Marker>());
   const [points, setPoints] = useState<{ points: MapPoint[]; total: number; without_place: number } | null>(null);
+  const atlas = useRef<Atlas | null>(null), look = useRef(theme); look.current = theme;
   const seen = useRef<MapPoint[]>([]), choose = useRef(setArea); choose.current = setArea;
+  const makeRoom = () => atlas.current?.avoid(seen.current.map(p => ({ lng: p.lon, lat: p.lat, size: pinSize(p.count) })));
 
   useEffect(() => {
     const m = map.current = new maplibregl.Map({
-      container: box.current!, attributionControl: false, dragRotate: false, pitchWithRotate: false, touchPitch: false, renderWorldCopies: true,
+      container: box.current!, attributionControl: { compact: true }, dragRotate: false, pitchWithRotate: false, touchPitch: false, renderWorldCopies: true,
       center: [105, 32], zoom: 2.4, maxZoom: 14, minZoom: 1,
-      style: { version: 8, sources: {}, layers: [{ id: "sea", type: "background", paint: { "background-color": css("--sea") } }] },
+      style: { version: 8, sources: {}, layers: [] },
     });
     m.touchZoomRotate.disableRotation();
     let stop = new AbortController(), first = true;
@@ -31,13 +34,17 @@ export function MapView({ area, setArea, children, theme }: { area: string | nul
       const view = [clamp(b.getSouth(), 90), wide ? -180 : wrap(b.getWest()), clamp(b.getNorth(), 90), wide ? 180 : wrap(b.getEast())].map(v => v.toFixed(5)).join(",");
       try { const r = await api.map({ zoom: Math.round(m.getZoom()), view }, stop.signal); setPoints(r); } catch { /* 移动地图会再取 */ }
     };
-    m.on("load", async () => {
-      await draw(m);
-      makeRoom(m, seen.current);
-    });
+    const world = api.map({ zoom: 3 });
+    // 有没有地形要问服务端。问不到就当没有，底图照画
+    void world.then(r => r.relief, () => 0).then(async top => {
+      if (map.current !== m) return; // 已经离开地图，不用再下载底图
+      const a = await paintedAtlas(m, { lang, theme: look.current, ...(top && { relief: "/relief/{theme}/{z}/{x}/{y}.webp", reliefTop: top }) });
+      if (map.current !== m) return;
+      atlas.current = a; a.setTheme(look.current); makeRoom();
+    }).catch((e: unknown) => console.error(e)); // 底图没下载成功，照片圆圈照样能点
     m.on("moveend", () => void load());
     // 先看全世界有哪些点，再把镜头对准它们
-    void api.map({ zoom: 3 }).then(r => {
+    void world.then(r => {
       if (first && r.points.length) {
         first = false;
         const bounds = new maplibregl.LngLatBounds();
@@ -47,26 +54,23 @@ export function MapView({ area, setArea, children, theme }: { area: string | nul
     }).catch(() => setPoints({ points: [], total: 0, without_place: 0 }));
     const size = new ResizeObserver(() => m.resize());
     size.observe(box.current!);
-    return () => { size.disconnect(); stop.abort(); marks.current.clear(); m.remove(); map.current = null; };
+    return () => { size.disconnect(); stop.abort(); marks.current.clear(); m.remove(); map.current = atlas.current = null; };
   }, []);
 
-  useEffect(() => {
-    const m = map.current;
-    if (m?.getLayer("sea")) recolor(m);
-  }, [theme]);
+  useEffect(() => atlas.current?.setTheme(theme), [theme]);
 
   useEffect(() => {
     const m = map.current;
     if (!m || !points) return;
     seen.current = points.points;
-    makeRoom(m, points.points);
+    makeRoom();
     const keep = new Set<string>();
     for (const p of points.points) {
       const key = `${p.photo_id}:${p.count}:${p.bbox}`;
       keep.add(key);
       let mark = marks.current.get(key);
       if (!mark) {
-        const b = document.createElement("button"), size = Math.round(40 + Math.min(26, Math.log10(p.count) * 9));
+        const b = document.createElement("button"), size = pinSize(p.count);
         b.className = p.inferred ? "pin guess" : "pin";
         b.style.width = b.style.height = `${size}px`;
         b.setAttribute("aria-label", t.count(p.count) + (p.inferred ? `，${t.guessedPlace}` : ""));

@@ -50,6 +50,18 @@ class Config:
         """可选的行政区边界数据，用来把坐标换成地名，见 geo.py。"""
         return self.data_dir / "geo" / "places.geojson"
 
+    @property
+    def relief_dir(self) -> Path:
+        """可选的手绘地形图块，light/ 和 dark/ 各一套，由 painted-atlas 画好后放进来；没有时地图上只有平的底图。"""
+        return self.data_dir / "relief"
+
+    def relief_top(self) -> int:
+        """地形画到了第几级，没有或者读不了都是 0。两种主题都有才算，免得换成深色时地形不见了。"""
+        try:
+            return min(max((int(p.name) for p in (self.relief_dir / theme).iterdir() if p.name.isdecimal()), default=0) for theme in ("light", "dark"))
+        except OSError:
+            return 0
+
     def image_path(self, fingerprint: str, size: str) -> Path:
         """预览按内容指纹存放：搬动、改名、重建 library.db 之后都能直接沿用，也不会张冠李戴。"""
         return self.data_dir / "previews" / fingerprint[:2] / f"{fingerprint}.{size}.jpg"

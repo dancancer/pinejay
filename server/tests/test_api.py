@@ -217,6 +217,26 @@ def test_map_points(lib, client):
     assert client.get("/api/v1/photos/map", params={"view": "-5,170,5,-170"}).json()["in_view"] == 0
 
 
+def test_relief_tiles(lib, client):
+    top = lambda: client.get("/api/v1/photos/map").json()["relief"]
+    tile = "/relief/{}/3/6/3.webp"
+    assert top() == 0 and client.get(tile.format("light")).status_code == 404
+    for theme, levels in (("light", (3, 5, 10)), ("dark", (3, 5))):
+        assert top() == 0  # 只有一种主题的不算
+        for z in levels:
+            f = lib.store.cfg.relief_dir / theme / str(z) / "6" / "3.webp"
+            f.parent.mkdir(parents=True)
+            f.write_bytes(theme.encode())
+    assert top() == 5
+    r = client.get(tile.format("dark"))
+    assert (r.status_code, r.content, r.headers["content-type"], r.headers["cache-control"]) == (200, b"dark", "image/webp", "public, max-age=86400")
+    assert client.get("/relief/light/3/0/0.webp").status_code == 404
+    assert client.get("/relief/%2e%2e/library.db").status_code == 404
+    shutil.rmtree(lib.store.cfg.relief_dir / "dark")
+    (lib.store.cfg.relief_dir / "dark").write_text("读不了的文件夹")
+    assert top() == 0  # 地形有问题也不能耽误看照片
+
+
 def test_offline_folder_is_marked_unavailable(lib, client, tmp_path):
     os.rename(lib.root, tmp_path / "away")
     lib.index()

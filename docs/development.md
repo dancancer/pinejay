@@ -66,6 +66,7 @@ uv run pinejay serve --host 0.0.0.0 --port 8686
 | `library.db` | 文件清单、拍摄参数、模型的描述和标签 | 能，会自动重建；但模型看过的要重新看一遍 |
 | `models/` | 下载的人物和找图模型 | 能，找图模型会自动重新下载，下好之前不能按画面找图；人物模型等有新照片时再下载。换找图模型并全部分析完以后，不再用的那个可以删掉：“标准”是 `chinese-clip-vit-b16-q8.*`，“更准确”是 `chinese-clip-vit-l14.*` |
 | `previews/` | 小图和预览图，按内容指纹存放 | 能，会自动重新生成 |
+| `relief/` | 地图的地形图块，要自己画好放进来，见下面“界面”一节 | 能，删掉后地图上没有地形 |
 
 - 星标和相册按“内容指纹，加上最后见到的位置”认照片，规则见 `pinejay/userdata.py`。
 - 文件既改了内容又换了位置时认不出来。
@@ -93,7 +94,8 @@ npm run dev        # 边改边看，接口转给 127.0.0.1:8686（用 PINEJAY_SE
 
 - 照片墙只画屏幕附近的行，月份滚到才取（`src/lib/layout.ts`、`src/lib/source.ts`）。
 - 文字全部写在 `src/i18n.ts`，中英文各一份，缺一条编译就会报错。
-- 地图底图使用随程序自带的海岸线、城市名和插画，不访问任何外部网站。城市名由 `tools/map/cities.py` 从地名数据生成，插画由 `tools/map/art.py` 从洋红底的原图切出。
+- 地图底图来自 [painted-atlas](https://github.com/dancancer/painted-atlas)，海岸线、城市名和插画都打包进界面，不访问任何外部网站。改地名和插画要到那个仓库去改，再在 `web/` 里运行 `npm update painted-atlas`（需要 git）。
+- 地形是可选的。用 painted-atlas 画好图块，放进 `数据目录/relief/light` 和 `数据目录/relief/dark`，刷新地图就会显示。两种主题要画到同一级，文件夹不能是软链接。换掉旧图块后，浏览器最多过一天才会用上新的。
 - 外观约定见 [`DESIGN.md`](../DESIGN.md)。
 
 ## 桌面版

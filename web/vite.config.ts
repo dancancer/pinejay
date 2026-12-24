@@ -7,7 +7,7 @@ const forward = { target: server, changeOrigin: true, headers: { origin: server 
 
 export default defineConfig({
   plugins: [react()],
-  server: { proxy: { "/api": forward, "/open": forward } },
+  server: { proxy: { "/api": forward, "/open": forward, "/relief": forward } },
   test: { include: ["src/**/*.test.ts"] }, // e2e/ 由 node --test 跑
   build: { target: "es2023", chunkSizeWarningLimit: 1200 },
 });

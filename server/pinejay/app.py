@@ -1,6 +1,7 @@
 """把接口、界面和 MCP 组装成一个应用，并在最外层统一把关：校验 Host 和 Origin、检查登录、加安全响应头。"""
 import ipaddress
 import logging
+import mimetypes
 from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -18,6 +19,7 @@ from .errors import ApiError
 log = logging.getLogger(__name__)
 
 PLACEHOLDER = Path(__file__).with_name("placeholder")
+mimetypes.add_type("image/webp", ".webp")  # 精简的系统里没有登记，不写会当成纯文本发出去
 
 # 不用登录就能访问的接口；界面本身的静态文件里没有照片数据，也不拦
 PUBLIC = {("GET", "/api/v1/health"), ("GET", "/api/v1/session"), ("POST", "/api/v1/session")}
@@ -135,6 +137,18 @@ class Gate:
             await error_response(exc)(scope, receive, send_with_headers)
 
 
+class Relief(StaticFiles):
+    """地图的地形图块，见 Config.relief_dir。海上没有图块，回 404 就行。"""
+
+    async def check_config(self):
+        """原来的检查会在文件夹不存在时报错；这里没有图块很正常，放进来也不用重启。"""
+
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        response.headers["Cache-Control"] = "public, max-age=86400"
+        return response
+
+
 class WebApp(StaticFiles):
     """界面是单页应用：找不到的页面地址都交给 index.html，由界面自己判断。"""
 
@@ -188,6 +202,7 @@ def build(store, indexer, token: str | None = None, allowed_hosts=(), strict_hos
         Mount("/api", routes=[]),
         Route("/mcp", endpoint=mcp_app, methods=["GET", "POST", "DELETE"]),
         Route("/open", open_with_token, methods=["GET"]),
+        Mount("/relief", app=Relief(directory=store.cfg.relief_dir, check_dir=False)),
         Mount("/", app=WebApp(directory=web, html=True)),
     ], exception_handlers={ApiError: api_error, HTTPException: http_error, Exception: unexpected}, lifespan=lifespan)
     return Gate(app, checker, set(allowed_hosts), strict_hosts)

@@ -55,7 +55,7 @@ export const api = {
   photo: (id: number, signal?: AbortSignal) => get<PhotoDetail>(`/photos/${id}`, signal),
   edit: (id: number, change: Record<string, unknown>) => call<PhotoDetail>("PATCH", `/photos/${id}`, change),
   star: (photo_ids: number[], starred: boolean) => call<unknown>("POST", "/photos/star", { photo_ids, starred }),
-  map: (f: Filters, signal?: AbortSignal) => get<{ points: MapPoint[]; total: number; without_place: number }>(`/photos/map${query(f)}`, signal),
+  map: (f: Filters, signal?: AbortSignal) => get<{ points: MapPoint[]; total: number; without_place: number; relief: number }>(`/photos/map${query(f)}`, signal),
   facets: () => get<Facets>("/photos/facets"),
 
   albums: () => get<{ albums: Album[] }>("/albums").then(r => r.albums),

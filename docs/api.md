@@ -227,6 +227,7 @@
   "total": 1234,
   "in_view": 800,
   "without_place": 120,
+  "relief": 6,
   "points": [{
     "count": 19,
     "lat": 26.87,
@@ -238,7 +239,7 @@
 }
 ```
 
-其中 `bbox` 可直接传给 `GET /photos` 查看该点位下的照片。
+其中 `bbox` 可直接传给 `GET /photos` 查看该点位下的照片。`relief` 是地形图块画到了第几级，没有放地形图块时是 0。图块的地址是 `/relief/{light 或 dark}/{z}/{x}/{y}.webp`，里面没有照片数据，不用登录，海上没有图块的地方返回 404。
 
 ### `GET /photos/{id}`
 

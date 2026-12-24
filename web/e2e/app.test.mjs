@@ -99,6 +99,7 @@ test("地图和设置能打开，全程没有页面错误", async () => {
   await page.getByRole("link", { name: "地图" }).click();
   await page.locator(".pin").first().waitFor();
   assert.ok(await page.locator(".pin").count() >= 2); // 杭州和京都
+  await page.locator(".maplibregl-ctrl-attrib a", { hasText: "GeoNames" }).waitFor({ state: "attached" }); // 底图画好以后才有
   await page.getByRole("link", { name: "设置" }).click();
   await page.getByText("已连接，270 张").waitFor();
   assert.deepEqual(errors, []);

@@ -197,7 +197,8 @@ class Views:
 
     def map(self, request):
         q = request.query_params
-        return search.map_points(self.store.conn, search.parse_filters(_without(q, ("zoom", "view"))), query_int(q, "zoom", 2), q.get("view"))
+        found = search.map_points(self.store.conn, search.parse_filters(_without(q, ("zoom", "view"))), query_int(q, "zoom", 2), q.get("view"))
+        return found | {"relief": self.store.cfg.relief_top()}
 
     def photo(self, request):
         return search.detail(self.store.conn, request.path_params["id"])
