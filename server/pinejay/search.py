@@ -8,7 +8,7 @@ from typing import NamedTuple
 
 from PIL import Image, ImageDraw, ImageFont
 
-from . import copies, geo, people, settings, vocab
+from . import copies, geo, people, settings, similar, vocab
 from .errors import ApiError
 from .store import split_tags
 
@@ -192,7 +192,8 @@ def _decode(cursor: str, sort: str, size: int) -> list:
 ITEM = f"""SELECT p.id, rc.fingerprint AS raw_fp, a.engine, a.width AS aw, a.height AS ah, {SHOW_ADJUSTED} AS adjusted, g.source AS place_source, g.country, g.province, g.city, g.name_inferred, p.taken_at, p.taken_src, p.added_at, p.formats, p.has_raw, c.fingerprint, c.preview_edge,
   COALESCE(c.width, CASE WHEN m.orientation>=5 THEN m.height ELSE m.width END) AS w,
   COALESCE(c.height, CASE WHEN m.orientation>=5 THEN m.width ELSE m.height END) AS h,
-  {STARRED} AS starred, {AVAILABLE} AS available, {DESCRIPTION} AS description, p.description IS NOT NULL AS described"""
+  {STARRED} AS starred, {AVAILABLE} AS available, {DESCRIPTION} AS description, p.description IS NOT NULL AS described,
+  (SELECT COUNT(*) FROM photos b WHERE b.like_of=p.id AND b.like_kind='burst') AS burst"""
 
 INFERRED_TIME = ("clock", "zone", "folder", "file")
 
@@ -220,6 +221,7 @@ def item(r) -> dict:
     w, h = (r["aw"], r["ah"]) if adjusted else (r["w"], r["h"])
     return {"id": r["id"], "taken": taken(r), "width": w, "height": h, "adjusted": adjusted, "starred": bool(r["starred"]),
             "available": bool(r["available"]), "has_raw": bool(r["has_raw"]),
+            "burst": r["burst"] + 1 if r["burst"] else 0,  # 这一叠连拍共几张
             "description": r["description"], "thumb_url": url("thumb"), "preview_url": url("preview"),
             # 日期标题要显示去了哪里：给最具体的一级，界面不必为此逐张查详情
             "place_name": r["city"] or r["province"] or r["country"],
@@ -409,6 +411,7 @@ def detail(conn, photo_id: int) -> dict:
         """SELECT rel_path, kind, role, size FROM files WHERE photo_id=?
            ORDER BY role='derivative', kind<>'raw', rel_path""", (photo_id,))]
     out["copies"] = copies.of(conn, photo_id)
+    out["similar"] = similar.of(conn, photo_id, _fetch)
     out["album_ids"] = [x[0] for x in conn.execute(
         "SELECT DISTINCT i.album_id FROM u.album_items i JOIN u.links l ON l.mark_id=i.mark_id WHERE l.photo_id=? ORDER BY 1", (photo_id,))]
     out["people"] = people.in_photo(conn, r["content_id"]) if settings.load(conn).people_enabled else []

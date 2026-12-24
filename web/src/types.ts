@@ -12,6 +12,7 @@ export interface Photo {
   available: boolean;
   has_raw: boolean;
   adjusted: boolean;
+  burst: number;
   description: string | null;
   place_name: string | null;
   place_inferred: boolean;
@@ -39,6 +40,7 @@ export interface PhotoDetail extends Omit<Photo, "description" | "taken"> {
   album_ids: number[];
   people: { id: number; name: string | null }[];
   copies: CopyPlace[];
+  similar: { burst: Photo[]; small: CopyPlace[] };
 }
 
 export interface PhotoPage { photos: Photo[]; next_cursor: string | null; total?: number }
@@ -57,7 +59,7 @@ export interface Scan {
 export type Stage = "identify" | "meta" | "preview" | "embed" | "vision" | "people" | "adjust";
 export interface SettingsData {
   scan_interval_minutes: number; home_timezone: string; camera_clock: "local" | "home"; analysis_paused: boolean;
-  auto_adjust: boolean; people_enabled: boolean; semantic_enabled: boolean; guess_places: boolean;
+  auto_adjust: boolean; people_enabled: boolean; semantic_enabled: boolean; guess_places: boolean; group_similar: boolean;
   vision_enabled: boolean; vision_base_url: string; vision_model: string; vision_api_key_set: boolean;
 }
 export interface ClockRule { model: string; offset_s: number; dir?: string; from?: string; to?: string; numbers?: [number, number][]; note?: string }

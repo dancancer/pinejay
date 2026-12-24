@@ -15,7 +15,7 @@ from datetime import datetime
 
 log = logging.getLogger(__name__)
 
-LIBRARY_VERSION = 4
+LIBRARY_VERSION = 5
 USER_VERSION = 3
 
 ADJUSTMENTS = """
@@ -47,7 +47,10 @@ CREATE TABLE person_faces(      -- 用户确认过的人有哪些脸；belongs=0
 """
 # 从旧版本升上来要补的语句：键是升到的版本
 COPIES = "CREATE INDEX photos_copies ON photos(copy_of) WHERE copy_of IS NOT NULL;\n"
-LIBRARY_UPGRADES = {2: ADJUSTMENTS, 3: FACES, 4: "ALTER TABLE photos ADD COLUMN copy_of INTEGER;\n" + COPIES}
+SIMILAR = "CREATE INDEX photos_like ON photos(like_of) WHERE like_of IS NOT NULL;\n"
+LIBRARY_UPGRADES = {2: ADJUSTMENTS, 3: FACES, 4: "ALTER TABLE photos ADD COLUMN copy_of INTEGER;\n" + COPIES,
+                    5: "".join(f"ALTER TABLE {x};\n" for x in ("contents ADD COLUMN look BLOB", "contents ADD COLUMN sharp REAL",
+                                                                 "photos ADD COLUMN like_of INTEGER", "photos ADD COLUMN like_kind TEXT")) + SIMILAR}
 USER_UPGRADES = {2: "ALTER TABLE marks ADD COLUMN keep_original INTEGER;", 3: PEOPLE}
 
 LIBRARY_SCHEMA = """
@@ -56,7 +59,8 @@ CREATE TABLE contents(          -- 一份文件内容；预览、标注和向量
   fingerprint TEXT NOT NULL UNIQUE,
   added_at TEXT NOT NULL,
   gone_at TEXT,                 -- 最近一次从某个位置消失的时间，见 userdata.relink
-  width INTEGER, height INTEGER, preview_edge INTEGER, preview_source TEXT, preview_sha TEXT
+  width INTEGER, height INTEGER, preview_edge INTEGER, preview_source TEXT, preview_sha TEXT,
+  look BLOB, sharp REAL         -- 画面的样子和清晰度，见 similar；空的是还没算，长度为 0 是算不了
 );
 CREATE INDEX contents_sha ON contents(preview_sha);
 
@@ -71,6 +75,7 @@ CREATE TABLE photos(            -- 一张照片 = 同一目录下同名主干的
   taken_src TEXT NOT NULL,      -- camera / clock / zone / folder / file / manual
   description TEXT,             -- 用户改写的描述，优先于模型给出的
   copy_of INTEGER,              -- 与这张照片内容完全相同，平时只显示那张，见 copies
+  like_of INTEGER, like_kind TEXT,  -- 归在哪张下面：burst 连拍的其余几张 / small 压缩过的小图，见 similar
   UNIQUE(folder_id, dir, stem)
 );
 CREATE INDEX photos_taken ON photos(taken_at, id);
@@ -140,7 +145,7 @@ CREATE TABLE folder_state(      -- online / offline / suspicious（少了一大�
 );
 
 CREATE TABLE state(key TEXT PRIMARY KEY, value TEXT);
-""" + ADJUSTMENTS + FACES + COPIES
+""" + ADJUSTMENTS + FACES + COPIES + SIMILAR
 
 USER_SCHEMA = """
 CREATE TABLE folders(

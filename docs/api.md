@@ -160,6 +160,8 @@ App 用 `Authorization: Bearer 令牌`。浏览器用 Cookie，修改类请求�
 | --- | --- |
 | `GET /copies?offset=&limit=` | `{"groups": [{"photo", "kept", "copies"}], "total", "photos", "bytes"}`，占空间大的在前。`total` 是组数，`photos` 和 `bytes` 是多余的张数和大小；`kept` 与 `copies` 的每一项是 `{"photo_id", "path", "name", "files", "bytes"}` |
 
+连拍（同一台相机几秒内接连拍的相似照片，3 张以上）平时只列最清楚的一张，它的 `burst` 是这一叠的张数，其余照片为 0；聊天软件压缩过的小图归在原图下面，也不单独列出。规则与完全相同的照片一样：`include_copies=true`、看文件夹、用户动过的都照常列出。详情里 `similar.burst` 是整叠照片（按时间），`similar.small` 是压缩过的那些放在哪。设置项 `group_similar` 可以关掉。
+
 单张照片的详情里 `copies` 是与它相同的其他几份；`GET /library` 的 `copies` 是多余的张数，`photos` 不含它们。
 
 ### 人物
@@ -243,6 +245,7 @@ App 用 `Authorization: Bearer 令牌`。浏览器用 Cookie，修改类请求�
 | `home_timezone` | `""` | 如 `Europe/Berlin`；空为服务端所在时区 |
 | `camera_clock` | `local` | `home` 表示相机一直是家里的时间，外出时参照手机照片换成当地时间 |
 | `analysis_paused` | `false` | 暂停看图 |
+| `group_similar` | `true` | 连拍收成一叠、压缩过的小图归到原图下面 |
 | `semantic_enabled` | 关 | 用一句话找图。刚开启、模型还在下载时 `features.semantic_search` 为 `preparing` |
 | `vision_enabled` / `vision_base_url` / `vision_model` | 关 | 兼容 OpenAI 接口的视觉模型，地址写到 `/v1` 为止 |
 | `vision_api_key` | | 只写不读，读取时只有 `vision_api_key_set`。换了服务地址会清空 |

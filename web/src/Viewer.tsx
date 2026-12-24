@@ -1,4 +1,4 @@
-import { Aperture, CalendarDays, ChevronLeft, ChevronRight, File, Info, MapPin, SlidersHorizontal, Star, UsersRound, X, Copy } from "lucide-react";
+import { Images, Aperture, CalendarDays, ChevronLeft, ChevronRight, File, Info, MapPin, SlidersHorizontal, Star, UsersRound, X, Copy } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { t } from "./i18n";
@@ -21,7 +21,11 @@ export function Viewer({ id, source, onMove, onClose, onStar }: Props) {
   const [showInfo, setInfo] = useState(() => localStorage.getItem("info") !== "off" && innerWidth > 900);
   const [ends, setEnds] = useState({ prev: true, next: true });
   const listed: Photo | undefined = source.find(id);
-  const p = detail?.id === id ? detail : null, shown = p ?? listed;
+  const p = detail?.id === id ? detail : null, kept = detail?.similar.burst.find(x => x.id === id);
+  // 在一叠里换着看时，新的详情到之前先用手上这份，底部那排不闪
+  const burst = (p || kept) && detail ? detail.similar.burst : [], shown = p ?? listed ?? kept;
+  // 连拍里没列在外面的那几张，前后翻页从这一叠的封面算起
+  const anchor = listed ? id : burst.find(x => source.find(x.id))?.id ?? id;
 
   useEffect(() => {
     const stop = new AbortController();
@@ -32,14 +36,14 @@ export function Viewer({ id, source, onMove, onClose, onStar }: Props) {
   // 提前取好前后两张，翻页不等
   useEffect(() => {
     let live = true;
-    void Promise.all([source.neighbour(id, -1), source.neighbour(id, 1)]).then(([a, b]) => {
+    void Promise.all([source.neighbour(anchor, -1), source.neighbour(anchor, 1)]).then(([a, b]) => {
       if (!live) return;
       setEnds({ prev: !!a, next: !!b });
       for (const n of [b, a]) if (n?.preview_url) new Image().src = n.preview_url;
     });
     return () => { live = false; };
-  }, [id, source, source.version]);
-  const move = async (step: 1 | -1) => { const n = await source.neighbour(id, step); if (n) onMove(n.id); };
+  }, [anchor, source, source.version]);
+  const move = async (step: 1 | -1) => { const n = await source.neighbour(anchor, step); if (n) onMove(n.id); };
   const star = () => { if (!shown) return; setDetail(d => d && { ...d, starred: !shown.starred }); onStar({ id, starred: shown.starred }); };
 
   const act = useRef({ move, star, onClose });
@@ -78,7 +82,7 @@ export function Viewer({ id, source, onMove, onClose, onStar }: Props) {
   };
 
   return <div ref={box} className={showInfo ? "viewer with-info" : "viewer"} role="dialog" aria-modal="true" aria-label={t.photos} tabIndex={-1}>
-    <div className="stage" onTouchStart={e => { const c = e.touches[0]!; touch.current = e.touches.length === 1 ? { x: c.clientX, y: c.clientY } : null; }} onTouchEnd={e => { const c = e.changedTouches[0]!; end(c.clientX, c.clientY); }}>
+    <div className={burst.length ? "stage has-strip" : "stage"} onTouchStart={e => { const c = e.touches[0]!; touch.current = e.touches.length === 1 ? { x: c.clientX, y: c.clientY } : null; }} onTouchEnd={e => { const c = e.changedTouches[0]!; end(c.clientX, c.clientY); }}>
       <div className="vbar">
         <button className="ib" aria-label={t.back} title={t.back} onClick={onClose}><X /></button>
         <span className="grow" />
@@ -90,9 +94,17 @@ export function Viewer({ id, source, onMove, onClose, onStar }: Props) {
         : <p className="soft">{failed ? t.loadFailed : t.noPreview}</p>}
       <button className="ib turn left" aria-label={t.previous} disabled={!ends.prev} onClick={() => void move(-1)}><ChevronLeft size={30} /></button>
       <button className="ib turn right" aria-label={t.next} disabled={!ends.next} onClick={() => void move(1)}><ChevronRight size={30} /></button>
+      {burst.length > 0 && <Strip burst={burst} id={id} onMove={onMove} />}
     </div>
     {showInfo && <aside className="details" aria-label={t.info}>{p && <Details p={p} onChange={d => { setDetail(d); source.patch([d.id], { taken: d.taken, adjusted: d.adjusted, thumb_url: d.thumb_url, preview_url: d.preview_url, width: d.width, height: d.height }); }} />}</aside>}
   </div>;
+}
+
+function Strip({ burst, id, onMove }: { burst: Photo[]; id: number; onMove(id: number): void }) {
+  const now = useRef<HTMLButtonElement>(null);
+  useEffect(() => { now.current?.scrollIntoView({ inline: "center", block: "nearest" }); }, [id]); // 新版 Chrome 会返回 Promise，不能当清理函数交出去
+  return <div className="strip" role="group" aria-label={t.burstAll} onTouchStart={e => e.stopPropagation()}>{burst.map((x, i) => <button key={x.id} ref={x.id === id ? now : undefined} aria-label={t.burstNth(i + 1, burst.length)} aria-pressed={x.id === id} onClick={() => onMove(x.id)}>
+    {x.thumb_url && <img src={x.thumb_url} alt="" loading="lazy" draggable={false} />}{x.starred && <Star size={12} />}</button>)}</div>;
 }
 
 function Details({ p, onChange }: { p: PhotoDetail; onChange(d: PhotoDetail): void }) {
@@ -119,6 +131,7 @@ function Details({ p, onChange }: { p: PhotoDetail; onChange(d: PhotoDetail): vo
     {main && <section><File size={18} /><div><p className="path">{main.rel_path.split("/").at(-1)}</p><p className="soft path">{[p.folder.path, p.folder.dir].filter(Boolean).join("/")}</p>
       <p className="soft num">{[c?.width && c.height && `${c.width} × ${c.height}`, size(main.size)].filter(Boolean).join("，")}</p></div></section>}
     {p.copies.length > 0 && <section><Copy size={18} /><div><p>{t.copiesAlso(p.copies.length)}</p>{p.copies.slice(0, 5).map(c => <p key={c.photo_id} className="soft path">{c.path}/{c.name}</p>)}</div></section>}
+    {p.similar.small.length > 0 && <section><Images size={18} /><div><p>{t.smallAlso(p.similar.small.length)}</p>{p.similar.small.slice(0, 5).map(c => <p key={c.photo_id} className="soft path">{c.path}/{c.name}</p>)}</div></section>}
     {p.adjustment && <section><SlidersHorizontal size={18} /><div><p>{t.autoAdjust}</p>
       <p className="soft num">{p.adjustment.changes.map(x => `${t[`adj_${x.field}`]} ${amount(x.field, x.value)}`).join("，")}</p>
       <div className="seg" role="group" aria-label={t.autoAdjust}>{[false, true].map(original => <button key={String(original)} aria-pressed={p.adjustment!.keep_original === original} onClick={() => void keep(original)}>{original ? t.originalView : t.adjustedView}</button>)}</div>

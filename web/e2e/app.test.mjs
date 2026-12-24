@@ -21,6 +21,8 @@ for i in range(240):
     make_photo(root / f"{i:03d}.jpg", seed=i, taken=f"{2008 + i // 15}-{1 + i % 12:02d}-{1 + i % 28:02d}T10:00:00", size=(240, 160) if i % 3 else (160, 240))
 import shutil
 shutil.copytree(root, root / "old", ignore=lambda d, names: [n for n in names if n > "004.jpg"])
+for i in range(4):
+    make_photo(root / f"burst/{i}.jpg", seed=999, taken=f"2023-12-31T10:00:{i * 2:02d}", note=str(i))
 `, join(dir, "photos")], { cwd: SERVER });
   execFileSync("uv", ["run", "pinejay", "--data-dir", join(dir, "data"), "add-folder", join(dir, "photos")], { cwd: SERVER });
   execFileSync("uv", ["run", "pinejay", "--data-dir", join(dir, "data"), "scan"], { cwd: SERVER });
@@ -92,7 +94,7 @@ test("地图和设置能打开，全程没有页面错误", async () => {
   await page.getByRole("link", { name: "地图" }).click();
   await page.getByRole("heading", { name: "还没有带地点的照片" }).waitFor();
   await page.getByRole("link", { name: "设置" }).click();
-  await page.getByText("已连接，245 张").waitFor();
+  await page.getByText("已连接，249 张").waitFor();
   assert.deepEqual(errors, []);
 });
 
@@ -103,7 +105,7 @@ test("一模一样的照片只显示一张，设置里能看到其他几份在�
   assert.equal(await page.locator(".copies li").count(), 5);
   assert.match(await page.locator(".copies li").first().innerText(), /photos\/old\/00\d\.jpg/);
   const shown = await page.evaluate(async () => (await (await fetch("/api/v1/library")).json()).photos);
-  assert.equal(shown, 240);
+  assert.equal(shown, 241);
 });
 
 test("改一张的时间，同一台相机的一起改；在设置里能撤销", async () => {
@@ -133,4 +135,26 @@ test("令牌只显示一次，可以收回；备份能手动做", async () => {
   assert.equal(await status(), 401);
   await page.getByRole("button", { name: "现在备份" }).click();
   await page.getByText(/最近一份：/).waitFor();
+});
+
+test("连拍收成一叠：大图下面能逐张看，设置里能关掉", async () => {
+  await home();
+  const stack = page.locator(".tile", { has: page.locator(".many", { hasText: "4" }) });
+  await stack.locator(".open").click();
+  const strip = page.locator(".strip button");
+  await strip.first().waitFor();
+  assert.equal(await strip.count(), 4);
+  const other = page.locator('.strip button[aria-pressed="false"]').last(), src = await page.locator(".stage > img").getAttribute("src");
+  await other.click();
+  await page.waitForFunction(old => document.querySelector(".stage > img")?.getAttribute("src") !== old, src);
+  assert.equal(await strip.count(), 4);
+  await page.keyboard.press("ArrowRight"); // 翻到下一张时离开这一叠，而不是停在原地
+  await page.locator(".strip").waitFor({ state: "detached" });
+  await page.keyboard.press("Escape");
+  const count = () => page.evaluate(async () => (await (await fetch("/api/v1/library")).json()).photos);
+  const before = await count();
+  await page.goto(`${address.url}/settings`);
+  await page.getByRole("checkbox", { name: /把相似的照片收到一起/ }).click();
+  for (let i = 0; i < 50 && await count() !== before + 3; i++) await page.waitForTimeout(100);
+  assert.equal(await count(), before + 3);
 });
