@@ -9,7 +9,7 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route
 
-from . import __version__, adjust, auth, clock, copies, embed, folders, geo, people, search, settings, userdata, vision
+from . import __version__, adjust, auth, clock, copies, embed, folders, geo, models, people, search, settings, userdata, vision
 from .errors import ApiError
 from .indexer import FILE_STEPS
 
@@ -144,9 +144,11 @@ class Views:
                 "place_names": self.store.cfg.places_file.exists(), "metadata_reader": "exiftool" if self.store.cfg.exiftool else "basic"},
         }
 
-    @staticmethod
-    def _semantic_state(s) -> str:
-        return "not_installed" if not embed.installed() else "ready" if s.semantic_enabled else "off"
+    def _semantic_state(self, s) -> str:
+        if not embed.installed():
+            return "not_installed"
+        # 模型由后台下载，不让搜索的人干等
+        return "off" if not s.semantic_enabled else "ready" if embed.usable(self.store.cfg, self.store.conn) else "preparing"
 
     # ---------- 照片 ----------
 
@@ -170,20 +172,20 @@ class Views:
         s = settings.load(conn)
         state = self._semantic_state(s)
         if state != "ready":
-            raise ApiError("semantic_unavailable", "没有开启“用一句话找图”", 409, {"reason": state})
+            raise ApiError("semantic_unavailable", "“用一句话找图”还在准备，请稍后再试" if state == "preparing" else "没有开启“用一句话找图”", 409, {"reason": state})
         if similar_to is not None:
             row = conn.execute("SELECT content_id FROM photos WHERE id=?", (similar_to,)).fetchone()
             if row is None:
                 raise ApiError("not_found", f"没有编号 {similar_to} 的照片", 404)
-            query = self.vectors.vector(conn, s.semantic_model, row[0])
+            query = self.vectors.vector(conn, embed.MODEL, row[0])
             if query is None:
                 raise ApiError("photo_not_ready", "这张照片还没有处理完，请稍后再试", 409)
-            return lambda found: self.vectors.rank(conn, s.semantic_model, query, [x for x in found if x[0] != similar_to])
+            return lambda found: self.vectors.rank(conn, embed.MODEL, query, [x for x in found if x[0] != similar_to])
         with self._embedder_lock:  # 同时来几个查询时，模型只载入一份
-            if self._embedder is None or self._embedder.name != s.semantic_model:
-                self._embedder = embed.Embedder(s.semantic_model, threads=4)
+            if self._embedder is None:
+                self._embedder = embed.Embedder(models.fetch(self.store.cfg, embed.FILES), threads=4)
             query = self._embedder.text(text)
-        return lambda found: self.vectors.rank(conn, s.semantic_model, query, found)
+        return lambda found: self.vectors.rank(conn, embed.MODEL, query, found)
 
     def timeline(self, request):
         return search.timeline(self.store.conn, search.parse_filters(request.query_params))

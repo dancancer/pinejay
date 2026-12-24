@@ -19,18 +19,18 @@ from PIL import Image
 
 from . import copies, settings
 from .errors import ApiError
+from .models import ModelFile
 from .store import clear_error, now, record_error, retryable
 
 log = logging.getLogger(__name__)
 
 MODEL = "yunet-2023mar+sface-2021dec"
-SOURCE = "https://huggingface.co/opencv/{repo}/resolve/{revision}/{name}"
-FILES = {   # 用途 -> 仓库、版本、文件名、校验值；YuNet 是 MIT，SFace 是 Apache 2.0
-    "detect": ("face_detection_yunet", "3cc26e7f1014a5ee5d74a42acee58bafc9d0a310", "face_detection_yunet_2023mar.onnx",
-               "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4"),
-    "compare": ("face_recognition_sface", "3d7082438a6e4551e840c9b2bb60b71e8da4b524", "face_recognition_sface_2021dec.onnx",
-                "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79"),
-}
+FILES = (   # 找脸、比对；YuNet 是 MIT，SFace 是 Apache 2.0
+    ModelFile("opencv/face_detection_yunet", "3cc26e7f1014a5ee5d74a42acee58bafc9d0a310", "face_detection_yunet_2023mar.onnx",
+              "face_detection_yunet_2023mar.onnx", "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4"),
+    ModelFile("opencv/face_recognition_sface", "3d7082438a6e4551e840c9b2bb60b71e8da4b524", "face_recognition_sface_2021dec.onnx",
+              "face_recognition_sface_2021dec.onnx", "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79"),
+)
 
 MIN_SCORE = 0.8       # 更低的多是花纹、远处的路人
 MIN_EDGE = 40         # 预览图上小于这么多像素的脸看不清，归错的比归对的多
@@ -47,48 +47,15 @@ def installed() -> bool:
     return importlib.util.find_spec("cv2") is not None
 
 
-# ---------- 模型 ----------
-
-class ModelMissing(RuntimeError):
-    pass
-
-
-def _good(path: Path, digest: str) -> bool:
-    return path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == digest
-
-
-def models(cfg) -> dict[str, str]:
-    """返回两个模型文件的位置，没有就下载（共约 39 MB）。也可以手动把同名文件放进数据目录的 models 里。"""
-    out = {}
-    for use, (repo, revision, name, digest) in FILES.items():
-        path = cfg.data_dir / "models" / name
-        if not _good(path, digest):
-            path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_suffix(".part")
-            url = os.environ.get("PINEJAY_FACE_MODEL_URL", SOURCE).format(repo=repo, revision=revision, name=name)
-            try:
-                with urllib.request.urlopen(url, timeout=60) as r, open(tmp, "wb") as f:
-                    while chunk := r.read(1 << 20):
-                        f.write(chunk)
-            except OSError as exc:
-                raise ModelMissing(f"人物识别的模型下载不了：{exc}") from exc
-            if not _good(tmp, digest):
-                tmp.unlink(missing_ok=True)
-                raise ModelMissing("人物识别的模型下载不完整，稍后再试")
-            tmp.replace(path)
-        out[use] = str(path)
-    return out
-
-
 class Finder:
-    def __init__(self, files: dict[str, str]):
+    def __init__(self, files):
         self.files, self._local = files, threading.local()
 
     def _nets(self):
         if not hasattr(self._local, "nets"):
             import cv2
-            self._local.nets = (cv2.FaceDetectorYN.create(self.files["detect"], "", (320, 320), MIN_SCORE, 0.3, 500),
-                                cv2.FaceRecognizerSF.create(self.files["compare"], ""))
+            self._local.nets = (cv2.FaceDetectorYN.create(str(self.files[0]), "", (320, 320), MIN_SCORE, 0.3, 500),
+                                cv2.FaceRecognizerSF.create(str(self.files[1]), ""))
         return self._local.nets
 
     def faces(self, path: Path) -> list[dict]:

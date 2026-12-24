@@ -14,14 +14,9 @@ dependencies = [
   "exifread>=3.3,<4",
   "opencv-python-headless>=4.10,<6",
   "mcp>=2.2,<3",
+  # 用一句话找图所需；Intel 芯片的 Mac 已经没有可用的安装包，那里没有这个功能
+  "onnxruntime>=1.20,<2; sys_platform != 'darwin' or platform_machine == 'arm64'",
   "tzdata>=2025.1; sys_platform == 'win32'",
-]
-
-[project.optional-dependencies]
-# 用一句话找图、找相似照片所需；体积大，不装时其余功能照常
-semantic = [
-  "torch>=2.6",
-  "transformers>=4.45,<5",
 ]
 
 [project.scripts]

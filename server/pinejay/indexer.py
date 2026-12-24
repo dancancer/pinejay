@@ -9,7 +9,7 @@ import threading
 import time
 from datetime import datetime, timedelta
 
-from . import adjust, clock, content, copies, embed, folders, geo, meta, people, preview, scan, search, settings, userdata, vision
+from . import adjust, clock, content, copies, embed, folders, geo, meta, models, people, preview, scan, search, settings, userdata, vision
 from .store import now
 from .vision import ModelUnavailable
 
@@ -36,14 +36,14 @@ class Context:
     def stopped(self) -> bool:
         return self._stop.is_set()
 
-    def embedder(self, name: str):
-        if self._embedder is None or self._embedder.name != name:
-            self._embedder = embed.Embedder(name, threads=max(1, self.cfg.workers))
+    def embedder(self) -> embed.Embedder:
+        if self._embedder is None:
+            self._embedder = embed.Embedder(models.fetch(self.cfg, embed.FILES, self.stopped), threads=max(1, self.cfg.workers))
         return self._embedder
 
     def face_finder(self) -> people.Finder:
         if self._finder is None:
-            self._finder = people.Finder(people.models(self.cfg))
+            self._finder = people.Finder(models.fetch(self.cfg, people.FILES, self.stopped))
         return self._finder
 
     def close(self) -> None:
@@ -126,7 +126,7 @@ class Indexer:
         self._last_at: datetime | None = None
         self._last: dict | None = None
         self._waiting: str | None = None   # 模型连不上的原因
-        self._people_problem: str | None = None
+        self._problems: dict[str, str] = {}  # 哪一步因为模型还没下载好而停着
         self._counts: tuple | None = None
 
     def start(self) -> None:
@@ -186,7 +186,7 @@ class Indexer:
             "next_scan_at": due.isoformat(timespec="seconds") if due else None,
             "progress": self._progress(conn, s),
             "insight": {"running": insight["stage"] is not None, "stage": insight["stage"], "paused": s.analysis_paused, "waiting_for_model": waiting,
-                        "people_problem": self._people_problem},
+                        "people_problem": self._problems.get("people"), "semantic_problem": self._problems.get("embed")},
         }
 
     def _progress(self, conn, s) -> dict:
@@ -266,14 +266,13 @@ class Indexer:
             try:
                 did = step(ctx, size)
                 n += did
-                if name in ("adjust", "people"):
+                if name in ("adjust", "people", "embed"):
                     local += did
-                if name == "people":
-                    self._people_problem = None
+                self._problems.pop(name, None)
                 if name == "vision":
                     self._waiting = None
-            except people.ModelMissing as exc:
-                self._people_problem = str(exc)
+            except models.ModelMissing as exc:
+                self._problems[name] = str(exc)
             except ModelUnavailable as exc:
                 self._waiting = str(exc)[:300]
                 return local  # 模型连不上不耽误本机能做的

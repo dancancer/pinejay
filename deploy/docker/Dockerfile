@@ -18,17 +18,14 @@ ENV UV_LINK_MODE=copy UV_COMPILE_BYTECODE=1 UV_PYTHON_DOWNLOADS=never UV_PROJECT
 
 WORKDIR /src/server
 COPY server/pyproject.toml server/uv.lock ./
-# 传 --build-arg EXTRAS="--extra semantic" 可带上“用一句话找图”，镜像会大好几 GB
-ARG EXTRAS=""
-RUN uv sync --frozen --no-dev --no-install-project $EXTRAS
+RUN uv sync --frozen --no-dev --no-install-project
 COPY server/pinejay ./pinejay
-RUN uv sync --frozen --no-dev --no-editable $EXTRAS
+RUN uv sync --frozen --no-dev --no-editable
 COPY --from=web /web/dist /usr/share/pinejay/web
 COPY LICENSE /usr/share/doc/pinejay/LICENSE
 
 # 容器里只能监听全部地址，没设密码时服务会拒绝启动
-ENV PATH=/opt/pinejay/bin:$PATH PYTHONUNBUFFERED=1 PINEJAY_DATA_DIR=/data PINEJAY_WEB_DIR=/usr/share/pinejay/web PINEJAY_HOST=0.0.0.0 PINEJAY_PORT=8686 \
-    HF_HOME=/data/models HOME=/tmp
+ENV PATH=/opt/pinejay/bin:$PATH PYTHONUNBUFFERED=1 PINEJAY_DATA_DIR=/data PINEJAY_WEB_DIR=/usr/share/pinejay/web PINEJAY_HOST=0.0.0.0 PINEJAY_PORT=8686 HOME=/tmp
 RUN mkdir /data && chown 1000:1000 /data
 WORKDIR /
 USER 1000:1000

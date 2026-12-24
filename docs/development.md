@@ -32,7 +32,7 @@ uv run pinejay serve --host 0.0.0.0 --port 8686
 | 功能 | 需要 | 没有时 |
 | --- | --- | --- |
 | 读全相机参数 | 系统里装有 `exiftool` | 用自带的读法；CR3、RAF 等读不出参数，部分镜头名缺失。以后装上会自动重读 |
-| 用一句话找图、找相似 | `uv sync --extra semantic`，并在设置里开启（首次使用会下载模型） | 接口返回 `semantic_unavailable`，其余照常 |
+| 用一句话找图、找相似 | 在设置里开启，首次会下载约 191 MB 的模型；Intel 芯片的 Mac 上没有 | 接口返回 `semantic_unavailable`，其余照常 |
 | 照片描述和标签、推测地点 | 任一兼容 OpenAI 接口的视觉模型，在设置里填写 | 没有描述和标签，其余照常 |
 | 坐标换成地名 | `数据目录/geo/places.geojson`，格式见 `pinejay/places.py` | 只有坐标，地图照常 |
 
@@ -47,7 +47,7 @@ uv run pinejay serve --host 0.0.0.0 --port 8686
 | `PINEJAY_ALLOWED_HOSTS` | 允许用来访问的域名，逗号分隔 |
 | `PINEJAY_WEB_DIR` | 界面文件目录，默认仓库的 `web/dist`；没有时显示占位页 |
 | `PINEJAY_EXIFTOOL` | exiftool 的路径 |
-| `PINEJAY_FACE_MODEL_URL` | 人物识别模型的下载地址模板，可用 `{repo}` `{revision}` `{name}`；连不上默认地址时改用镜像。也可以把两个 `.onnx` 文件直接放进数据目录的 `models/`，文件名和校验值见 `pinejay/people.py` |
+| `PINEJAY_MODEL_URL` | 人物和找图模型的下载地址模板，可用 `{repo}` `{revision}` `{path}` `{name}`。不设时先连 huggingface.co，不行再连镜像 hf-mirror.com，下载后都核对校验值。也可以把文件直接放进数据目录的 `models/`，文件名和校验值见 `pinejay/people.py`、`pinejay/embed.py` |
 | `PINEJAY_RAWLAB` | RawLab 命令行程序 `sony2fuji` 的路径，自动修图用；要支持 `--auto-adjust` |
 | `PINEJAY_WORKERS` | 生成预览的进程数 |
 
