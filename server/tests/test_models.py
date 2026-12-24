@@ -66,7 +66,7 @@ def test_the_mirror_is_used_when_the_first_site_fails(cfg, site, monkeypatch):
 
 def test_words_are_cut_the_bert_way(tmp_path):
     vocab = tmp_path / "vocab.txt"
-    vocab.write_text("\n".join(["[PAD]", "[UNK]", "[CLS]", "[SEP]", "\u2028", "猫", "窗", "cafe", "sun", "##set", ",", "2"]), encoding="utf-8")
+    vocab.write_text("\n".join(["[PAD]", "[UNK]", "[CLS]", "[SEP]", "\u2028", "猫", "窗", "cafe", "sun", "##set", ",", "2"]), encoding="utf-8", newline="\n")
     cut = lambda text: words.encode(text, vocab)
     assert cut("窗 猫") == cut("窗猫") == [2, 6, 5, 3]
     assert cut("Café,SUNSET") == [2, 7, 10, 8, 9, 3]

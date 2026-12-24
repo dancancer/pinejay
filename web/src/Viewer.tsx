@@ -8,6 +8,8 @@ import type { PhotoSource } from "./lib/source";
 import type { ClockScope, AdjustField, Photo, PhotoDetail } from "./types";
 
 const place = (p: PhotoDetail["place"]) => { if (!p) return ""; const names = [...new Set([p.country, p.province, p.city].filter(Boolean))]; return lang === "en" ? names.reverse().join(", ") : names.join(" "); };
+/** 库里一律用 / 分隔；Windows 的文件夹（C:\\… 或 \\\\NAS\\…）显示成那边习惯的 \\。 */
+const asPath = (p: string) => /^([a-z]:|\\\\)/i.test(p) ? p.replace(/\//g, "\\") : p;
 const shutter = (s: number) => s >= 0.4 ? `${+s.toFixed(1)}s` : `1/${Math.round(1 / s)}s`;
 
 const signed = (n: number) => (n > 0 ? "+" : "−") + Math.abs(n);
@@ -128,10 +130,10 @@ function Details({ p, onChange }: { p: PhotoDetail; onChange(d: PhotoDetail): vo
     <section><MapPin size={18} /><div>{where ? <p>{where}{(p.place!.inferred || p.place!.name_inferred) && <span className="tag">{t.guessedPlace}</span>}</p> : p.place?.lat != null ? <p className="num">{p.place.lat.toFixed(4)}, {p.place.lon!.toFixed(4)}</p> : <p className="soft">{t.noPlace}</p>}</div></section>
     {p.people.length > 0 && <section><UsersRound size={18} /><div><p className="chips">{p.people.map(x => <button key={x.id} className="link" onClick={() => go(`/people/${x.id}`)}>{x.name ?? t.whoIsThis}</button>)}</p></div></section>}
     {c?.name && <section><Aperture size={18} /><div><p>{c.name}</p>{c.lens && <p className="soft">{c.lens}</p>}{shot && <p className="soft num shot">{shot}</p>}</div></section>}
-    {main && <section><File size={18} /><div><p className="path">{main.rel_path.split("/").at(-1)}</p><p className="soft path">{[p.folder.path, p.folder.dir].filter(Boolean).join("/")}</p>
+    {main && <section><File size={18} /><div><p className="path">{main.rel_path.split("/").at(-1)}</p><p className="soft path">{asPath([p.folder.path, p.folder.dir].filter(Boolean).join("/"))}</p>
       <p className="soft num">{[c?.width && c.height && `${c.width} × ${c.height}`, size(main.size)].filter(Boolean).join("，")}</p></div></section>}
-    {p.copies.length > 0 && <section><Copy size={18} /><div><p>{t.copiesAlso(p.copies.length)}</p>{p.copies.slice(0, 5).map(c => <p key={c.photo_id} className="soft path">{c.path}/{c.name}</p>)}</div></section>}
-    {p.similar.small.length > 0 && <section><Images size={18} /><div><p>{t.smallAlso(p.similar.small.length)}</p>{p.similar.small.slice(0, 5).map(c => <p key={c.photo_id} className="soft path">{c.path}/{c.name}</p>)}</div></section>}
+    {p.copies.length > 0 && <section><Copy size={18} /><div><p>{t.copiesAlso(p.copies.length)}</p>{p.copies.slice(0, 5).map(c => <p key={c.photo_id} className="soft path">{asPath(`${c.path}/${c.name}`)}</p>)}</div></section>}
+    {p.similar.small.length > 0 && <section><Images size={18} /><div><p>{t.smallAlso(p.similar.small.length)}</p>{p.similar.small.slice(0, 5).map(c => <p key={c.photo_id} className="soft path">{asPath(`${c.path}/${c.name}`)}</p>)}</div></section>}
     {p.adjustment && <section><SlidersHorizontal size={18} /><div><p>{t.autoAdjust}</p>
       <p className="soft num">{p.adjustment.changes.map(x => `${t[`adj_${x.field}`]} ${amount(x.field, x.value)}`).join("，")}</p>
       <div className="seg" role="group" aria-label={t.autoAdjust}>{[false, true].map(original => <button key={String(original)} aria-pressed={p.adjustment!.keep_original === original} onClick={() => void keep(original)}>{original ? t.originalView : t.adjustedView}</button>)}</div>

@@ -2,8 +2,8 @@
 import io
 import shutil
 import sqlite3
-import sys
 import threading
+from pathlib import Path
 
 import pytest
 from PIL import Image
@@ -12,10 +12,9 @@ from pinejay import adjust, settings
 from pinejay.indexer import Context, Indexer
 from pinejay.store import Store
 
-from .conftest import make_photo, with_config
+from .conftest import make_photo, make_program, with_config
 
-FAKE = """#!{python}
-import json, sys
+FAKE = """import json, sys
 from pathlib import Path
 from PIL import Image
 args = sys.argv[1:]
@@ -23,7 +22,7 @@ if "--capabilities" in args:
     print(json.dumps({{"ok": True, "result": {{"commands": ["info"] + ["auto_adjust"] * {supported}}}}}))
     sys.exit()
 path = args[args.index("--auto-adjust") + 1]
-with open(__file__ + ".log", "a") as f:
+with open(Path(__file__).with_suffix(".log"), "a") as f:
     f.write(Path(path).name + "\\n")
 if "bad" in path:
     print(json.dumps({{"ok": False, "error": {{"code": "decode_failed", "message": "读不出来"}}}}))
@@ -38,10 +37,7 @@ print(json.dumps({{"ok": True, "result": {{"changed": changed, "notes": [], "rec
 @pytest.fixture
 def rawlab(tmp_path):
     def make(supported=1):
-        path = tmp_path / f"rawlab{supported}"
-        path.write_text(FAKE.format(python=sys.executable, supported=supported))
-        path.chmod(0o755)
-        return str(path)
+        return make_program(tmp_path / f"rawlab{supported}", FAKE.format(supported=supported))
     return make
 
 
@@ -106,7 +102,7 @@ def test_photos_without_raw_or_without_need_stay_as_they_are(shots, client):
 
 def test_each_photo_is_done_once_and_turning_it_off_shows_originals(shots, client):
     run(shots)
-    log = shots.store.cfg.rawlab + ".log"
+    log = Path(shots.store.cfg.rawlab).with_suffix(".log")
     assert sorted(open(log).read().split()) == ["bad.arw", "dark.arw", "plain.arw"]
     assert run(shots) == 1, "只有失败的那张会再试"
     pid = shots.id("dark.arw")

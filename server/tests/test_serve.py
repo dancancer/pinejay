@@ -10,6 +10,8 @@ import time
 import httpx
 import pytest
 
+from pinejay import __main__ as command
+
 from .conftest import make_photo
 
 
@@ -37,7 +39,21 @@ def free_port():
 
 
 def children(pid):
-    return subprocess.run(["pgrep", "-P", str(pid)], capture_output=True, text=True).stdout.split()
+    """它启动的进程；Windows 上连同下级一起算，因为虚拟环境里的 python.exe 只是个启动器。"""
+    if sys.platform != "win32":
+        return subprocess.run(["pgrep", "-P", str(pid)], capture_output=True, text=True).stdout.split()
+    listed = subprocess.run(["powershell", "-NoProfile", "-Command", "Get-CimInstance Win32_Process | % { \"$($_.ProcessId) $($_.ParentProcessId)\" }"],
+                            capture_output=True, text=True).stdout.split()
+    parents, found = dict(zip(listed[::2], listed[1::2])), [str(pid)]
+    for one in found:
+        found += [child for child, parent in parents.items() if parent == one and child not in found]
+    return found[1:]
+
+
+def gone(pid) -> bool:
+    if sys.platform != "win32":
+        return subprocess.run(["ps", "-p", pid], capture_output=True).returncode != 0
+    return pid not in subprocess.run(["tasklist", "/fi", f"pid eq {pid}", "/nh"], capture_output=True).stdout.decode(errors="replace").split()
 
 
 def wait_for(check, seconds=20):
@@ -69,7 +85,7 @@ def test_desktop_mode_end_to_end(spawn, tmp_path):
     p.stdin = None
     assert p.wait(10) == 0
     for kid in kids:
-        wait_for(lambda: subprocess.run(["ps", "-p", kid], capture_output=True).returncode != 0, 5)
+        wait_for(lambda: gone(kid), 5)
     assert ready["token"] not in p.stderr.read()
 
 
@@ -89,6 +105,8 @@ def test_network_mode_requires_password_then_works(spawn, tmp_path):
         assert c.post("/api/v1/session", json={"password": "long enough"}, headers={"Origin": base}).status_code == 200
         wait_for(lambda: c.get("/api/v1/photos").json()["total"] == 1)
         assert c.get("/api/v1/library", headers={"Host": "evil.example.com"}).status_code == 421
+    if sys.platform == "win32":  # 那里没有“请退出”的信号，这种方式只用于 NAS
+        return
     p.send_signal(signal.SIGTERM)
     assert p.wait(10) == 0
 
@@ -98,10 +116,10 @@ def test_server_killed_hard_leaves_no_decoder_processes(spawn, tmp_path):
         make_photo(tmp_path / f"photos/{i}.jpg", seed=i, size=(900, 600))
     p = spawn("serve", "--desktop", env={"PINEJAY_FOLDERS": str(tmp_path / "photos"), "PINEJAY_WORKERS": "2"})
     json.loads(p.stdout.readline())
-    kids = wait_for(lambda: len(children(p.pid)) >= 3 and children(p.pid))
+    kids = wait_for(lambda: len(found := children(p.pid)) >= 3 and found)
     p.kill()
     for kid in kids:
-        wait_for(lambda: subprocess.run(["ps", "-p", kid], capture_output=True).returncode != 0, 10)
+        wait_for(lambda: gone(kid), 10)
 
 
 def test_set_password_from_stdin(spawn):
@@ -111,3 +129,16 @@ def test_set_password_from_stdin(spawn):
     p = spawn("set-password")
     p.communicate("long enough\n")
     assert p.returncode == 0
+
+
+def test_random_port_is_one_browsers_accept(monkeypatch):
+    class Even:
+        def __contains__(self, port):
+            return port % 2 == 0
+    monkeypatch.setattr(command, "BLOCKED_PORTS", Even())
+    socks = [command._listen("127.0.0.1", 0) for _ in range(12)]
+    assert all(s.getsockname()[1] % 2 for s in socks)
+    with pytest.raises(SystemExit, match="无法监听"):
+        command._listen("127.0.0.1", socks[0].getsockname()[1]) if sys.platform == "win32" else command._listen("203.0.113.1", 0)
+    for s in socks:
+        s.close()

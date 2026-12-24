@@ -2,6 +2,7 @@
 import os
 import shutil
 import sqlite3
+import sys
 
 import pytest
 
@@ -187,7 +188,8 @@ def test_backup_rotation_and_restore(lib):
     lib.store = Store(lib.store.cfg)
     lib.index()
     assert lib.starred() == {"a/one.jpg"}
-    assert first.stat().st_mode & 0o077 == 0
+    if sys.platform != "win32":  # Windows 靠用户目录本身的权限
+        assert first.stat().st_mode & 0o077 == 0
 
 
 def test_old_backups_are_pruned_and_bad_ones_never_replace_good(lib, monkeypatch):

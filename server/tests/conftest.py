@@ -1,5 +1,7 @@
 """测试数据全部现场合成，不含任何真实照片。"""
 import random
+import sqlite3
+import sys
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -52,6 +54,18 @@ def make_photo(path: Path, seed: int = 0, taken: str | None = "2024-05-01T10:00:
     return path
 
 
+def make_program(path: Path, source: str) -> str:
+    """把一段 Python 写成可以直接运行的程序，返回它的路径。"""
+    if sys.platform == "win32":
+        path.with_suffix(".py").write_text(source, encoding="utf-8")
+        path = path.with_suffix(".cmd")
+        path.write_text(f'@"{sys.executable}" "{path.with_suffix(".py")}" %*\n', encoding="utf-8")
+    else:
+        path.write_text(f"#!{sys.executable}\n{source}", encoding="utf-8")
+        path.chmod(0o755)
+    return str(path)
+
+
 @dataclass
 class Library:
     store: Store
@@ -64,6 +78,14 @@ class Library:
     def rebuild(self) -> None:
         """删掉可重建的 library.db，重新打开。"""
         self.store.close()
+        if sys.platform == "win32":  # 别的线程还开着这个文件，删不掉，改为清空
+            conn = sqlite3.connect(self.store.cfg.library_db, timeout=30)
+            conn.setconfig(sqlite3.SQLITE_DBCONFIG_RESET_DATABASE, True)
+            conn.execute("VACUUM")
+            conn.setconfig(sqlite3.SQLITE_DBCONFIG_RESET_DATABASE, False)
+            conn.close()
+            self.store = Store(self.store.cfg)
+            return
         for suffix in ("", "-wal", "-shm"):
             Path(f"{self.store.cfg.library_db}{suffix}").unlink(missing_ok=True)
         self.store = Store(self.store.cfg)
