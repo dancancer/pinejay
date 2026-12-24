@@ -145,3 +145,4 @@ dialog { margin: auto; text-align: left; width: min(420px, calc(100vw - 32px)); 
 .switch span .soft, .switch .note { display: block; }
 
 .set .after { margin-top: 14px; }
+.trips { margin-bottom: 38px; } .title > .btn { order: 1; } .library > .title > .soft + .soft { margin-left: -6px; } .library > .title > .soft:not(:last-child) { margin-right: 0; } .title > .btn + .btn { margin-left: 0; }

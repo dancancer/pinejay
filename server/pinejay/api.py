@@ -3,12 +3,13 @@ import json
 import re
 import sys
 
+from starlette.datastructures import QueryParams
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route
 
-from . import __version__, adjust, auth, clock, copies, embed, folders, geo, people, search, settings, userdata, vision
+from . import __version__, adjust, auth, clock, copies, embed, folders, geo, people, search, settings, trips, userdata, vision
 from .errors import ApiError
 from .indexer import FILE_STEPS
 
@@ -138,7 +139,7 @@ class Views:
                 "semantic_search": self._semantic_state(s), "vision": "ready" if s.vision_ready else "off",
                 "people": "not_installed" if not people.installed() else "ready" if s.people_enabled else "off",
                 "auto_adjust": "not_installed" if adjust.engine(self.store.cfg.rawlab) is None else "ready" if s.auto_adjust else "off",
-                "place_names": self.store.cfg.places_file.exists(), "metadata_reader": "exiftool" if self.store.cfg.exiftool else "basic"},
+                "place_names": True, "metadata_reader": "exiftool" if self.store.cfg.exiftool else "basic"},
         }
 
     def _semantic_state(self, s) -> str:
@@ -276,6 +277,9 @@ class Views:
 
     # ---------- 相册 ----------
 
+    def trips(self, request):
+        return {"trips": trips.listing(self.store.conn)}
+
     def albums(self, request):
         return {"albums": userdata.albums(self.store.conn)}
 
@@ -289,8 +293,15 @@ class Views:
         return self._album(request.path_params["id"])
 
     def create_album(self, request, data):
-        only(data, "title", "photo_ids")
-        return self._album(userdata.create_album(self.store, data.get("title"), id_list(data, "photo_ids", required=False))), 201
+        only(data, "title", "photo_ids", "filters")
+        filters = data.get("filters")
+        if filters is not None:  # 与 GET /photos 的参数同名、同样检查
+            if not isinstance(filters, dict):
+                raise ApiError("invalid_request", "filters 应为一组筛选条件", details={"field": "filters"})
+            text = lambda v: str(v).lower() if isinstance(v, bool) else str(v)
+            filters = search.parse_filters(QueryParams([(k, text(x)) for k, v in filters.items() for x in (v if isinstance(v, list) else [v])]))
+            search.count(self.store.conn, filters)  # 条件有问题现在就报出来
+        return self._album(userdata.create_album(self.store, data.get("title"), id_list(data, "photo_ids", required=False), filters)), 201
 
     def update_album(self, request, data):
         if data.get("cover_photo_id") is not None:
@@ -532,6 +543,7 @@ def routes(store, indexer, checker: auth.Auth) -> list[Route]:
         *table("/photos/{id:int}/clock", GET=read(v.clock_scopes), POST=write(v.fix_clock)),
         *table("/photos/{id:int}/thumb", GET=v.image("thumb")),
         *table("/photos/{id:int}/preview", GET=v.image("preview")),
+        *table("/trips", GET=read(v.trips)),
         *table("/albums", GET=read(v.albums), POST=write(v.create_album)),
         *table("/albums/order", PUT=write(v.order_albums)),
         *table("/albums/{id:int}", GET=read(v.album), PATCH=write(v.update_album), DELETE=read(v.delete_album)),

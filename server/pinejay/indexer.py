@@ -9,7 +9,7 @@ import threading
 import time
 from datetime import datetime, timedelta
 
-from . import adjust, clock, content, copies, embed, folders, geo, meta, models, people, preview, scan, search, similar, settings, userdata, vision
+from . import adjust, clock, content, copies, embed, folders, geo, meta, models, people, preview, scan, search, similar, settings, trips, userdata, vision
 from .store import now
 from .vision import ModelUnavailable
 
@@ -53,6 +53,7 @@ def derive(store) -> None:
     clock.run(store)
     geo.refresh(store)
     search.refresh_texts(store)
+    trips.refresh(store)
 
 
 FILE_STEPS = (("identify", content.run), ("meta", meta.run), ("preview", preview.run), ("similar", similar.run))
@@ -275,6 +276,7 @@ class Indexer:
         if n:
             geo.refresh(self.store)
             search.refresh_texts(self.store)
+            trips.refresh(self.store)
         return n
 
     @staticmethod

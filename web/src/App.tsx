@@ -7,7 +7,7 @@ import { t } from "./i18n";
 import { go, setParams, useAlbums, useAsync, useLocation, useScan, useSource } from "./lib/hooks";
 import type { Album, Facets, Filters, Photo, Scan } from "./types";
 import { Viewer } from "./Viewer";
-import { Albums } from "./views/Albums";
+import { span, Albums } from "./views/Albums";
 import { Copies } from "./views/Copies";
 import { People, PersonTitle } from "./views/People";
 import { Settings, SignIn, Welcome, type Theme } from "./views/Settings";
@@ -51,9 +51,9 @@ function Main({ mode, theme, now, setTheme }: { mode: string } & ReturnType<type
   const photo = Number(q.get("photo") ?? 0);
   if (folders && !folders.length && path !== "/settings") return <Welcome onDone={() => { changed(); go("/"); }} />;
 
-  const open = path === "/" ? "photos" : path.startsWith("/albums") ? "albums" : path.startsWith("/people") ? "people" : path === "/copies" ? "settings" : path.slice(1);
+  const open = path === "/" ? "photos" : path.startsWith("/albums") || path === "/trip" ? "albums" : path.startsWith("/people") ? "people" : path === "/copies" ? "settings" : path.slice(1);
   const area = q.get("area");
-  const wall = path === "/" || path === "/starred" || albumId > 0 || personId > 0 || path === "/search" && !!text;
+  const wall = path === "/" || path === "/trip" || path === "/starred" || albumId > 0 || personId > 0 || path === "/search" && !!text;
   return <div className="app">
     <nav className="side" aria-label={t.mainNav}>
       <a className="brand" href="/" onClick={e => { e.preventDefault(); go("/"); }}><img src="/icon-64.png" width={30} height={30} alt="" /><b>{t.photos === "照片" ? "松鸦" : "Pinejay"}</b></a>
@@ -121,11 +121,24 @@ function PhotoPage({ path, q, albumId, personId, text, smart, byPicture, ...shar
   const any = Object.values(narrowed).some(Boolean), album = shared.albums?.find(a => a.id === albumId);
   const [merged, again] = useState(0); // 合并后照片变多了，重新取一遍
   if (path === "/starred") return <PhotoLibrary {...shared} byMonth filters={{ ...narrowed, starred: true }} title={<h1>{t.starred}</h1>} empty={any ? [t.emptySearch, t.emptyFilterHint] : [t.emptyStar, t.emptyStarHint]} leaveOnUnstar />;
-  if (albumId) return <PhotoLibrary {...shared} byMonth={false} sort="album" filters={{ ...narrowed, album_id: albumId }} album={album} title={album ? <AlbumTitle album={album} reload={shared.reloadAlbums} /> : null} empty={any ? [t.emptySearch, t.emptyFilterHint] : [t.emptyAlbum, t.emptyAlbumHint]} />;
+  const keep = (title: string, more: Filters = {}) => <KeepAlbum title={title} filters={Object.fromEntries(Object.entries({ ...narrowed, ...more }).filter(([, v]) => v !== undefined))} reload={shared.reloadAlbums} />;
+  if (path === "/trip") return <TripPage {...shared} filters={narrowed} keep={keep} />;
+  if (albumId) return <PhotoLibrary {...shared} byMonth={!!album?.filters} sort={album?.filters ? undefined : "album"} filters={{ ...narrowed, album_id: albumId }} album={album?.filters ? undefined : album} title={album ? <AlbumTitle album={album} reload={shared.reloadAlbums} /> : null} empty={any ? [t.emptySearch, t.emptyFilterHint] : [t.emptyAlbum, t.emptyAlbumHint]} />;
   if (personId) return <PhotoLibrary key={merged} {...shared} byMonth filters={{ ...narrowed, person_id: personId }} person={personId} title={<PersonTitle id={personId} onMerged={() => again(n => n + 1)} />} empty={any ? [t.emptySearch, t.emptyFilterHint] : [t.noPreview, ""]} />;
   if (path === "/search") return <PhotoLibrary {...shared} key={text + byPicture} byMonth={!byPicture} filters={{ ...narrowed, ...(byPicture ? { semantic: text } : { q: text }) }} empty={[t.emptySearch, any ? t.emptyFilterHint : t.emptySearchHint]}
-    title={<><h1>{text}</h1>{smart && <div className="seg" role="group">{([["picture", t.byPicture], ["words", t.byWords]] as const).map(([v, name]) => <button key={v} aria-pressed={(v === "picture") === byPicture} onClick={() => setParams({ by: v === "words" ? v : null, photo: null }, true)}>{name}</button>)}</div>}</>} />;
-  return <PhotoLibrary {...shared} byMonth filters={narrowed} title={null} empty={any ? [t.emptySearch, t.emptyFilterHint] : [t.emptyLibrary, t.emptyLibraryHint]} />;
+    title={<><h1>{text}</h1>{smart && <div className="seg" role="group">{([["picture", t.byPicture], ["words", t.byWords]] as const).map(([v, name]) => <button key={v} aria-pressed={(v === "picture") === byPicture} onClick={() => setParams({ by: v === "words" ? v : null, photo: null }, true)}>{name}</button>)}</div>}{!byPicture && keep(text, { q: text })}</>} />;
+  return <PhotoLibrary {...shared} byMonth filters={narrowed} title={any ? <><h1>{t.filtered}</h1>{keep("")}</> : null} empty={any ? [t.emptySearch, t.emptyFilterHint] : [t.emptyLibrary, t.emptyLibraryHint]} />;
+}
+
+function TripPage({ filters, keep, ...shared }: Shared & { filters: Filters; keep(title: string): React.ReactNode }) {
+  const { data: trips } = useAsync(api.trips, []), trip = trips?.find(x => x.from === filters.date_from && x.to === filters.date_to), title = trip?.title ?? t.trip;
+  return <PhotoLibrary {...shared} byMonth filters={filters} title={trips && <><h1>{title}</h1>{trip && <span className="soft">{span(trip)}</span>}{keep(trip ? title : "")}</>} empty={[t.emptySearch, t.emptyFilterHint]} />;
+}
+
+function KeepAlbum({ title, filters, reload }: { title: string; filters: Filters; reload(): void }) {
+  const [naming, name] = useState(false), [error, fail] = useState("");
+  return <><button className="btn" title={t.keepHint} onClick={() => name(true)}>{t.keepAlbum}</button>{error && <span className="err" role="alert">{error}</span>}
+    {naming && <NameAlbum title={t.keepAlbum} value={title} yes={t.create} onNo={() => name(false)} onYes={value => { name(false); void api.createAutoAlbum(value, filters).then(a => { reload(); go(`/albums/${a.id}`); }, (e: Error) => fail(e.message)); }} />}</>;
 }
 
 function AlbumTitle({ album, reload }: { album: Album; reload(): void }) {
@@ -197,7 +210,7 @@ function PhotoLibrary({ filters, byMonth, sort, title, empty, album, person, pho
       {album && <button className="btn" onClick={() => void api.removeFromAlbum(album.id, ids).then(() => { source.drop(ids); setPicked(new Set()); reloadAlbums(); }, (e: Error) => say(e.message))}>{t.removeFromAlbum}</button>}
       {person && <button className="btn" onClick={() => void api.notPerson(person, ids).then(() => { source.drop(ids); setPicked(new Set()); }, (e: Error) => say(e.message))}><UserRoundX size={17} />{t.notThisPerson}</button>}
       <button className="ib" aria-label={t.cancelSelect} title={t.cancelSelect} onClick={() => setPicked(new Set())}><X size={19} /></button></div>}
-    {doing === "choose" && <ChooseAlbum albums={albums ?? []} onNo={() => act(null)} onNew={() => act("new")} onChoose={a => void put(a)} />}
+    {doing === "choose" && <ChooseAlbum albums={(albums ?? []).filter(a => !a.filters)} onNo={() => act(null)} onNew={() => act("new")} onChoose={a => void put(a)} />}
     {doing === "new" && <NameAlbum title={t.newAlbum} yes={t.create} onNo={() => act(null)} onYes={name => { act(null); void api.createAlbum(name, ids).then(a => { say(t.addedTo(ids.length, a.title)); setPicked(new Set()); reloadAlbums(); }, (e: Error) => say(e.message)); }} />}
     <div className="toast" role="status">{message}</div>
     {photo > 0 && <Viewer id={photo} source={source} onMove={id => setParams({ photo: String(id) }, true)} onClose={() => history.state?.inside ? history.back() : setParams({ photo: null }, true)} onStar={p => void star([p.id], !p.starred)} />}

@@ -171,7 +171,7 @@ def test_databases_from_the_first_version_are_upgraded(library, cfg):
     for path, added in ((cfg.library_db, "DROP TABLE adjustments; DROP TABLE faces; DROP TABLE face_scans; DROP INDEX photos_copies; ALTER TABLE photos DROP COLUMN copy_of; "
                          "DROP INDEX photos_like; ALTER TABLE photos DROP COLUMN like_of; ALTER TABLE photos DROP COLUMN like_kind; "
                          "ALTER TABLE contents DROP COLUMN look; ALTER TABLE contents DROP COLUMN sharp"),
-                        (cfg.user_db, "ALTER TABLE marks DROP COLUMN keep_original; DROP TABLE person_faces; DROP TABLE people")):
+                        (cfg.user_db, "ALTER TABLE marks DROP COLUMN keep_original; DROP TABLE person_faces; DROP TABLE people; ALTER TABLE albums DROP COLUMN filters")):
         with sqlite3.connect(path) as c:
             c.executescript(added)
             c.execute("PRAGMA user_version=1")

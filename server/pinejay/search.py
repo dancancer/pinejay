@@ -152,6 +152,9 @@ def build_where(f: dict) -> tuple[str, list]:
         add(STARRED if f["starred"] else f"NOT {STARRED}")
     if "available" in f:
         add(AVAILABLE if f["available"] else f"NOT {AVAILABLE}")
+    if "inside" in f:
+        inner, values = build_where(f["inside"])
+        add(f"({inner})", *values)
     if "album_id" in f:
         add("p.id IN (SELECT l.photo_id FROM u.album_items i JOIN u.links l ON l.mark_id=i.mark_id WHERE i.album_id=?)", f["album_id"])
     if "person_id" in f:
@@ -244,8 +247,20 @@ def refresh_texts(store, photo_id: int | None = None) -> None:
                           [(text, pid) for pid, text in changed])
 
 
+def album_filters(conn, album_id: int) -> dict | None:
+    """自动相册的筛选条件；普通相册为 None。"""
+    row = conn.execute("SELECT filters FROM u.albums WHERE id=?", (album_id,)).fetchone()
+    return json.loads(row[0]) if row and row[0] else None
+
+
+def _opened(conn, f: dict) -> dict:
+    """条件里指定了自动相册时，换成它自己的那组条件。"""
+    inner = album_filters(conn, f["album_id"]) if "album_id" in f else None
+    return f if inner is None else {k: v for k, v in f.items() if k != "album_id"} | {"inside": inner}
+
+
 def count(conn, f: dict) -> int:
-    where, args = build_where(f)
+    where, args = build_where(_opened(conn, f))
     source = "photos p" if where in ("1", copies.SHOWN) else FROM
     return conn.execute(f"SELECT COUNT(*) FROM {source} WHERE {where}", args).fetchone()[0]
 
@@ -258,6 +273,9 @@ def page(conn, f: dict, sort: str, cursor: str | None, limit: int) -> dict:
         raise bad("sort", "按相册顺序排列时要指定 album_id")
     if not 1 <= limit <= MAX_LIMIT:
         raise bad("limit", f"应在 1~{MAX_LIMIT} 之间")
+    f = _opened(conn, f)
+    if sort == "album" and "inside" in f:
+        sort = "newest"  # 自动相册没有手排的顺序
     keys, direction = SORTS[sort]
     where, args = build_where(f)
     source, first = FROM, []
@@ -287,7 +305,7 @@ def ranked_page(conn, f: dict, rank, cursor: str | None, limit: int) -> dict:
     offset = _decode(cursor, "relevance", 1)[0] if cursor else 0
     if not isinstance(offset, int) or offset < 0:
         raise ApiError("invalid_cursor", "翻页位置无效，请从头加载")
-    where, args = build_where(f)
+    where, args = build_where(_opened(conn, f))
     candidates = [tuple(r) for r in conn.execute(f"SELECT p.id, p.content_id FROM {FROM} WHERE {where} AND p.content_id IS NOT NULL", args)]
     ranked = rank(candidates)
     scores = dict(ranked[offset:offset + limit])
@@ -303,7 +321,7 @@ def ranked_page(conn, f: dict, rank, cursor: str | None, limit: int) -> dict:
 
 def timeline(conn, f: dict) -> dict:
     """每个月有多少张，新的在前。界面据此画时间轴、预留滚动高度，再按月取照片。"""
-    where, args = build_where(f)
+    where, args = build_where(_opened(conn, f))
     source = "photos p" if where in ("1", copies.SHOWN) else FROM
     months = [{"month": r[0], "count": r[1]} for r in conn.execute(
         f"SELECT substr(p.taken_at,1,7), COUNT(*) FROM {source} WHERE {where} GROUP BY 1 ORDER BY 1 DESC", args)]
@@ -316,7 +334,7 @@ CLUSTER_PX = 56  # 地图上相距不到这么多像素的照片合成一个点
 def map_points(conn, f: dict, zoom: int, view: str | None) -> dict:
     """地图当前范围内的照片，按屏幕上的格子聚合。推测的只有大致位置，单独成点。"""
     south, west, north, east = parse_bbox(view) if view else (-90, -180, 90, 180)
-    where, args = build_where(f)
+    where, args = build_where(_opened(conn, f))
     total = count(conn, f)
     scale = 256 * 2 ** max(0, min(zoom, 19)) / CLUSTER_PX
     cells: dict[tuple, list] = {}
