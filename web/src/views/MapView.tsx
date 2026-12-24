@@ -1,4 +1,3 @@
-import type { FeatureCollection } from "geojson";
 import * as maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url";
@@ -6,22 +5,16 @@ import { Minus, Plus, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api } from "../api";
 import { t } from "../i18n";
-import { mend } from "../lib/world";
+import { draw, makeRoom, recolor } from "../lib/cartoon";
 import type { MapPoint } from "../types";
 
 maplibregl.setWorkerUrl(workerUrl);
 const css = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
-/** 底图只有陆地轮廓，不画国界；随程序自带：看地图不会向任何网站发请求，也就不会把去过哪里告诉别人。 */
-async function land(): Promise<FeatureCollection> {
-  const [{ feature }, { default: topo }] = await Promise.all([import("topojson-client"), import("world-atlas/land-50m.json")]);
-  return mend(feature(topo as never, (topo as unknown as { objects: { land: never } }).objects.land) as unknown as FeatureCollection);
-}
-
 export function MapView({ area, setArea, children, theme }: { area: string | null; setArea(a: string | null): void; children: ReactNode; theme: string }) {
   const box = useRef<HTMLDivElement>(null), map = useRef<maplibregl.Map | null>(null), marks = useRef(new Map<string, maplibregl.Marker>());
   const [points, setPoints] = useState<{ points: MapPoint[]; total: number; without_place: number } | null>(null);
-  const choose = useRef(setArea); choose.current = setArea;
+  const seen = useRef<MapPoint[]>([]), choose = useRef(setArea); choose.current = setArea;
 
   useEffect(() => {
     const m = map.current = new maplibregl.Map({
@@ -39,8 +32,8 @@ export function MapView({ area, setArea, children, theme }: { area: string | nul
       try { const r = await api.map({ zoom: Math.round(m.getZoom()), view }, stop.signal); setPoints(r); } catch { /* 移动地图会再取 */ }
     };
     m.on("load", async () => {
-      m.addSource("land", { type: "geojson", data: await land(), tolerance: 0.2 });
-      m.addLayer({ id: "land", type: "fill", source: "land", paint: { "fill-color": css("--land"), "fill-outline-color": css("--coast") } });
+      await draw(m);
+      makeRoom(m, seen.current);
     });
     m.on("moveend", () => void load());
     // 先看全世界有哪些点，再把镜头对准它们
@@ -59,14 +52,14 @@ export function MapView({ area, setArea, children, theme }: { area: string | nul
 
   useEffect(() => {
     const m = map.current;
-    if (!m?.getLayer("sea")) return;
-    m.setPaintProperty("sea", "background-color", css("--sea"));
-    if (m.getLayer("land")) { m.setPaintProperty("land", "fill-color", css("--land")); m.setPaintProperty("land", "fill-outline-color", css("--coast")); }
+    if (m?.getLayer("sea")) recolor(m);
   }, [theme]);
 
   useEffect(() => {
     const m = map.current;
     if (!m || !points) return;
+    seen.current = points.points;
+    makeRoom(m, points.points);
     const keep = new Set<string>();
     for (const p of points.points) {
       const key = `${p.photo_id}:${p.count}:${p.bbox}`;

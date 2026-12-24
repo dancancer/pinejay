@@ -18,9 +18,16 @@ export function unroll(ring: Position[]): Position[] {
 
 const flat = (ring: Position[]) => ring.every(p => p[1] === ring[0]![1]);
 
+/** 外圈接着数经度时可能整个挪了一圈，里面的湖（里海）要跟着挪，不然会被当成陆地填上。 */
+function follow([outer, ...holes]: Position[][]): Position[][] {
+  if (!outer) return [];
+  const west = outer.reduce((least, p) => Math.min(least, p[0]!), Infinity);
+  return [outer, ...holes.map(h => { const shift = Math.ceil((west - Math.min(...h.map(p => p[0]!))) / 360) * 360; return shift ? h.map(p => [p[0]! + shift, p[1]!]) : h; })];
+}
+
 export function mend(world: FeatureCollection): FeatureCollection {
   return { ...world, features: world.features.map(f => {
     const g = f.geometry, polygons = g.type === "Polygon" ? [g.coordinates] : g.type === "MultiPolygon" ? g.coordinates : [];
-    return { ...f, geometry: { type: "MultiPolygon", coordinates: polygons.map(p => p.filter(r => !flat(r)).map(unroll)).filter(p => p.length) } };
+    return { ...f, geometry: { type: "MultiPolygon", coordinates: polygons.map(p => follow(p.filter(r => !flat(r)).map(unroll))).filter(p => p.length) } };
   }) };
 }
