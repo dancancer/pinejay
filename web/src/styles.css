@@ -146,3 +146,4 @@ dialog { margin: auto; text-align: left; width: min(420px, calc(100vw - 32px)); 
 
 .set .after { margin-top: 14px; }
 .trips { margin-bottom: 38px; } .title > .btn { order: 1; } .library > .title > .soft + .soft { margin-left: -6px; } .library > .title > .soft:not(:last-child) { margin-right: 0; } .title > .btn + .btn { margin-left: 0; }
+@media (max-width: 720px) { .library > .title { flex-wrap: wrap; gap: 2px 12px; } .library > .title > .btn { margin: 4px 0 8px; } }
