@@ -3,6 +3,7 @@ import { feature } from "topojson-client";
 import { expect, test } from "vitest";
 import topo from "world-atlas/land-10m.json";
 import cities from "../assets/cities.json";
+import { LAND, PLACES, SEA } from "./spots";
 import { mend, unroll } from "./world";
 
 test("跨过 180 度的接着数，不跳回去", () => {
@@ -39,4 +40,17 @@ test("底图只有整片陆地和城市名，不带国界和国名", () => {
   const names = new Set((cities as unknown as string[][]).map(c => c[3]));
   for (const n of ["北京", "台北", "香港"]) expect(names).toContain(n);
   for (const n of ["中国", "日本", "辛菲罗波尔", "塞瓦斯托波尔", "耶路撒冷", "斯利那加", "普里什蒂纳"]) expect(names).not.toContain(n); // 国家名和有争议的地方
+});
+
+test("动物和风景画在陆地上，海里的画在海里，都避开有争议的地方", () => {
+  const world = mend(feature(topo as never, (topo as never as { objects: { land: never } }).objects.land) as never);
+  const inside = (x: number, y: number, r: number[][]) => { let hit = false; for (let i = 0, j = r.length - 1; i < r.length; j = i++) { const [ax, ay] = r[i]!, [bx, by] = r[j]!; if (ay! > y !== by! > y && x < ((bx! - ax!) * (y - ay!)) / (by! - ay!) + ax!) hit = !hit; } return hit; };
+  const shapes = world.features.flatMap(f => (f.geometry as { coordinates: number[][][][] }).coordinates);
+  const onLand = (x: number, y: number) => [-360, 0, 360].some(turn => shapes.some(([outer, ...holes]) => inside(x + turn, y, outer!) && !holes.some(h => inside(x + turn, y, h))));
+  const wild = LAND.flatMap(([name, at]) => at.map(([x, y]) => [name, x, y] as const));
+  expect([...wild, ...PLACES].filter(([, x, y]) => !onLand(x, y))).toEqual([]);
+  expect(SEA.filter(([name, x, y]) => name !== "balloon" && onLand(x, y))).toEqual([]);
+  // 西、南、东、北：克什米尔和阿克赛钦、藏南、西撒哈拉、克里米亚、以色列和周边、高加索、科索沃、千岛群岛、马尔维纳斯群岛
+  const disputed = [[72, 32, 80.5, 37], [91, 26.5, 97.5, 29.5], [-17.5, 20.5, -8.5, 28], [32, 44, 37, 46.5], [34, 29, 36.5, 34], [39, 40.5, 47, 43.7], [20, 41.8, 21.8, 43.3], [145, 43, 157, 51], [-62, -53, -57, -51]];
+  expect([...wild, ...PLACES, ...SEA].filter(([, x, y]) => disputed.some(([w, s, e, n]) => x > w! && x < e! && y > s! && y < n!))).toEqual([]);
 });

@@ -1,27 +1,15 @@
 import type { FeatureCollection } from "geojson";
 import type * as maplibregl from "maplibre-gl";
 import { lang } from "../i18n";
+import { ISLETS, LAND, PLACES, SEA } from "./spots";
 import { mend } from "./world";
 
 // 放得越大，标的城市越多：人口（万）至少这么多
-const SHOWN = ["step", ["zoom"], 600, 3, 400, 4, 180, 5, 70, 6, 30, 7, 0] as unknown as number;
+const SHOWN = ["step", ["zoom"], 600, 3, 400, 4, 180, 5, 70, 6, 30, 7, 1] as unknown as number;
 
 const css = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 const points = (rows: [number, number, Record<string, unknown>][]): FeatureCollection =>
   ({ type: "FeatureCollection", features: rows.map(([x, y, properties]) => ({ type: "Feature", properties, geometry: { type: "Point", coordinates: [x, y] } })) });
-
-// 数据里漏掉，或缩小后会被略去的岛礁，画成小岛补上
-const ISLETS: [number, number][] = [[123.47, 25.74], [124.56, 25.92], [119.6, 23.57], [112.34, 16.83], [111.6, 16.5], [114.36, 10.38], [117.76, 15.15], [116.72, 20.7], [112.89, 9.55], [115.53, 9.9], [112.28, 3.97], [114.29, 10.18], [111.92, 8.65], [114.93, 9.55]];
-
-// 插画放在城市点的上方；有争议的地方不放
-const PLACES: [string, number, number][] = [
-  ["tiantan", 116.39, 39.9], ["greatwall", 106.2, 38.5], ["dayanta", 108.94, 34.27], ["panda", 104.07, 30.67],
-  ["huanghelou", 114.27, 30.58], ["xihu", 120.17, 30.25], ["guilin", 110.29, 25.27], ["snowman", 126.65, 45.75],
-  ["camel", 94.66, 40.14], ["fuji", 139.75, 35.69], ["tuktuk", 100.5, 13.75], ["koala", 151.21, -33.87],
-  ["eiffel", 2.35, 48.86], ["bigben", -0.12, 51.5], ["pyramid", 31.25, 30.05], ["liberty", -74, 40.72]];
-const SEA: [string, number, number][] = [
-  ["whale", 168, 24], ["sailboat", -42, 32], ["dolphin", -128, 12], ["turtle", 78, -16], ["palm", -152, -14],
-  ["balloon", 60, 62], ["plane", -20, 4], ["cloud", 178, -34], ["compass", -108, -42]];
 
 let towns: [number, number, number, string, string][] = [];
 
@@ -50,27 +38,30 @@ function art(m: maplibregl.Map, pins: { lon: number; lat: number }[]) {
   const spots = pins.map(p => m.project([p.lon, p.lat]));
   return points([...PLACES, ...SEA].map(([icon, x, y], i) => {
     const at = m.project([x, y]), taken = spots.some(s => Math.hypot(s.x - at.x, s.y - at.y) < 34);
-    return [x, y, { icon, sea: i >= PLACES.length, aside: taken ? [-62, -30] : [0, 0] }];
-  }));
+    return [x, y, { icon, kind: i < PLACES.length ? "place" : "sea", aside: taken ? [-62, -30] : [0, 0] }] as [number, number, Record<string, unknown>];
+  }).concat(LAND.flatMap(([icon, at]) => at.map(([x, y]) => {
+    const spot = m.project([x, y]);
+    return [x, y, { icon, kind: spots.some(s => Math.hypot(s.x - spot.x, s.y - spot.y) < 56) ? "hidden" : "land" }] as [number, number, Record<string, unknown>];
+  }))));
 }
 
 export function makeRoom(m: maplibregl.Map, pins: { lon: number; lat: number }[]) {
   (m.getSource("art") as maplibregl.GeoJSONSource | undefined)?.setData(art(m, pins));
   const spots = pins.map(p => m.project([p.lon, p.lat]));
-  // 圆圈盖住的城市，名字挪到圆圈下面
+  // 圆圈就在这座城市上时，名字挪到圆圈下面；被别处的圆圈盖住时不显示，免得名字跑到远处
   (m.getSource("cities") as maplibregl.GeoJSONSource | undefined)?.setData(points(towns.map(([x, y, people, zh, en], order) => {
-    const at = m.project([x, y]), spot = spots.find(s => Math.hypot(s.x - at.x, s.y - at.y) < 26);
-    return [x, y, { name: lang === "zh" ? zh : en, people, order, below: spot ? [0, 2.5] : [0, 0.5] }];
+    const at = m.project([x, y]), near = Math.min(...spots.map(s => Math.hypot(s.x - at.x, s.y - at.y)));
+    return [x, y, { name: lang === "zh" ? zh : en, people: near >= 14 && near < 34 ? 0 : people, order, below: near < 14 ? [0, 2.5] : [0, 0.5] }];
   })));
 }
 
 /** 卡通底图：陆地、岛礁、城市名和插画。不画任何边界，也不写国家名。都随程序自带，看地图不会向任何网站发请求。 */
 export async function draw(m: maplibregl.Map) {
-  const [{ feature }, { default: topo }, { default: cities }, { default: places }, { default: sea }] = await Promise.all([
-    import("topojson-client"), import("world-atlas/land-10m.json"), import("../assets/cities.json"), import("../assets/map-places.webp"), import("../assets/map-sea.webp")]);
+  const [{ feature }, { default: topo }, { default: cities }, { default: places }, { default: sea }, { default: wild }] = await Promise.all([
+    import("topojson-client"), import("world-atlas/land-10m.json"), import("../assets/cities.json"), import("../assets/map-places.webp"), import("../assets/map-sea.webp"), import("../assets/map-land.webp")]);
   towns = cities as unknown as typeof towns;
   const land = mend(feature(topo as never, (topo as unknown as { objects: { land: never } }).objects.land) as unknown as FeatureCollection);
-  await Promise.all([cut(m, places, 4, PLACES.map(p => p[0])), cut(m, sea, 3, SEA.map(p => p[0]))]);
+  await Promise.all([cut(m, places, 4, PLACES.map(p => p[0])), cut(m, sea, 3, SEA.map(p => p[0])), cut(m, wild, 4, LAND.map(p => p[0]))]);
 
   m.addSource("land", { type: "geojson", data: land, tolerance: 0.7 });
   m.addSource("islets", { type: "geojson", data: points(ISLETS.map(([x, y]) => [x, y, {}])) });
@@ -84,11 +75,13 @@ export async function draw(m: maplibregl.Map) {
   m.addLayer({ id: "land", type: "fill", source: "land", paint: { "fill-color": css("--land") } });
   m.addLayer({ id: "coast", type: "line", source: "land", layout: round, paint: { "line-color": css("--coast"), "line-width": ["interpolate", ["linear"], ["zoom"], 1, 1.2, 6, 3] } });
   m.addLayer({ id: "islets", type: "circle", source: "islets", minzoom: 1.5, paint: { "circle-color": css("--land"), "circle-stroke-color": css("--coast"), "circle-radius": ["interpolate", ["linear"], ["zoom"], 3, 1, 8, 5], "circle-stroke-width": ["interpolate", ["linear"], ["zoom"], 3, 0.8, 8, 2.5] } });
-  m.addLayer({ id: "sea-art", type: "symbol", source: "art", filter: ["get", "sea"], maxzoom: 5.5, layout: { "icon-image": ["get", "icon"], "icon-size": ["interpolate", ["linear"], ["zoom"], 1, 0.3, 5, 0.75] } });
-  m.addLayer({ id: "names", type: "symbol", source: "cities", minzoom: 2, filter: [">=", ["get", "people"], SHOWN],
+  m.addLayer({ id: "sea-art", type: "symbol", source: "art", filter: ["==", ["get", "kind"], "sea"], maxzoom: 5.5, layout: { "icon-image": ["get", "icon"], "icon-size": ["interpolate", ["linear"], ["zoom"], 1, 0.3, 5, 0.75] } });
+  // 地图从上往下摆放，这层在最下面，城市名和地标先占位置
+  m.addLayer({ id: "land-art", type: "symbol", source: "art", filter: ["==", ["get", "kind"], "land"], maxzoom: 7, layout: { "icon-image": ["get", "icon"], "icon-size": ["interpolate", ["linear"], ["zoom"], 1, 0.24, 4, 0.46, 7, 0.8], "icon-padding": 0 }, paint: { "icon-opacity": 0.92 } });
+  m.addLayer({ id: "names", type: "symbol", source: "cities", minzoom: 1.4, filter: [">=", ["get", "people"], SHOWN],
     layout: { "icon-image": "town", "icon-size": ["interpolate", ["linear"], ["zoom"], 3, 0.6, 8, 1], "icon-padding": 1, "text-field": ["get", "name"], "text-font": ["PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", "sans-serif"], "text-size": ["interpolate", ["linear"], ["zoom"], 3, 12, 8, 16], "text-anchor": "top", "text-offset": ["get", "below"], "symbol-sort-key": ["get", "order"], "text-padding": 6 },
     paint: { "text-color": css("--name"), "text-halo-color": css("--land"), "text-halo-width": 2 } });
-  m.addLayer({ id: "place-art", type: "symbol", source: "art", filter: ["!", ["get", "sea"]], layout: { "icon-image": ["get", "icon"], "icon-anchor": "bottom", "icon-size": ["interpolate", ["linear"], ["zoom"], 1, 0.3, 4, 0.5, 7, 0.85], "icon-offset": ["get", "aside"], "icon-padding": 0, "icon-overlap": "cooperative" } });
+  m.addLayer({ id: "place-art", type: "symbol", source: "art", filter: ["==", ["get", "kind"], "place"], layout: { "icon-image": ["get", "icon"], "icon-anchor": "bottom", "icon-size": ["interpolate", ["linear"], ["zoom"], 1, 0.3, 4, 0.5, 7, 0.85], "icon-offset": ["get", "aside"], "icon-padding": 0, "icon-overlap": "cooperative" } });
 }
 
 const COLORS: Record<string, [string, string][]> = {

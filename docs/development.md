@@ -90,7 +90,7 @@ npm run dev        # 边改边看，接口转给 127.0.0.1:8686（用 PINEJAY_SE
 
 - 照片墙只画屏幕附近的行，月份滚到才取（`src/lib/layout.ts`、`src/lib/source.ts`）。
 - 文字全部写在 `src/i18n.ts`，中英文各一份，缺一条编译就会报错。
-- 地图底图使用随程序自带的海岸线，不访问任何外部网站。
+- 地图底图使用随程序自带的海岸线、城市名和插画，不访问任何外部网站。城市名由 `tools/map/cities.py` 从地名数据生成，插画由 `tools/map/art.py` 从洋红底的原图切出。
 - 外观约定见 [`DESIGN.md`](../DESIGN.md)。
 
 ## 桌面版
