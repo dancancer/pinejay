@@ -1,268 +1,415 @@
 # Pinejay API v1
 
-所有接口都在 `/api/v1` 下，收发 JSON（UTF-8）。网页界面、桌面版和以后的手机 App 共用。接口只会增加字段，不会改变或删除已有字段；要做不兼容的改动时另开 `/api/v2`。
+所有接口都在 `/api/v1` 路径下，请求和响应体都使用 UTF-8 编码的 JSON。网页界面、桌面版和后续手机 App 共用这一套接口。小版本更新只会新增字段，不会修改或删除已有字段。需要做不兼容改动时，会另开 `/api/v2`。
 
-## 登录
+## 身份验证和会话
 
-服务端有两种方式，用 `GET /session` 查询：
+服务端支持两种登录模式，客户端可以通过 `GET /session` 查询当前模式：
 
-- `token`：桌面版和本机使用。每次启动生成随机令牌，打开 `/open?token=…` 换成 Cookie 并跳到首页，界面不用处理登录。
-- `password`：NAS 版。
+- `token` 模式用于桌面版和仅监听本机且未设密码的情况。每次启动生成随机令牌，浏览器访问 `/open?token=…` 时会换成 Cookie 并以 303 跳转到首页，令牌不会留在地址栏里。无效令牌或非 `token` 模式返回 403 纯文本。
+- `password` 模式用于 NAS 和局域网访问。
 
 | 方法与路径 | 说明 |
 | --- | --- |
-| `GET /session` | 免登录。`{"authenticated": bool, "mode": "token" \| "password"}` |
-| `POST /session` | 免登录。`{"password": "…"}`，成功后设置 HttpOnly Cookie，30 天，使用中自动顺延 |
-| `POST /session` 带 `"device": "名称"` | 给 App 用：不设 Cookie，返回 201 `{"token": "…"}`，不过期，可撤销 |
-| `DELETE /session` | 退出当前会话 |
-| `PUT /password` | `{"current", "new"}`，至少 8 个字符。其他设备全部退出，当前浏览器换成新会话 |
-| `GET /tokens`、`POST /tokens` `{"name"}`、`DELETE /tokens/{id}` | 管理长期令牌（App、AI 助手）。令牌只在创建时返回一次 |
-| `GET /health` | 免登录。`{"status": "ok"}` |
+| `GET /health` | 免登录。返回 `{"status": "ok"}` |
+| `GET /session` | 免登录。返回 `{"authenticated": bool, "mode": "token" \| "password"}` |
+| `POST /session` | 免登录。传 `{"password": "…"}`，成功后写入 HttpOnly Cookie，有效期 30 天并在使用中顺延，返回 `200 {"authenticated": true}` |
+| `POST /session` 带 `"device"` | 给 App 使用，`"device"` 为 1 到 100 字的名称。不设 Cookie，返回 `201 {"authenticated": true, "token": "…"}`，长期有效直到撤销 |
+| `DELETE /session` | 退出当前会话，清除 Cookie 并返回 204 |
+| `PUT /password` | 传 `{"current", "new"}`，新密码长度为 8 到 1024 个字符。使所有已登录会话和长期令牌失效，为当前浏览器签发新 Cookie，返回 `200 {"authenticated": true}` |
+| `GET /tokens` | 返回所有长期令牌列表 `{"tokens": [{"id", "name", "created_at", "seen_at"}]}` |
+| `POST /tokens` | 传 `{"name"}`，名称 1 到 100 字。返回 `201 {"name", "token"}`，令牌原文只在创建时返回一次 |
+| `DELETE /tokens/{id}` | 撤销指定令牌，成功返回 204，不存在返回 404 |
 
-App 用 `Authorization: Bearer 令牌`。浏览器用 Cookie，修改类请求（POST、PUT、PATCH、DELETE）必须来自同一网站，浏览器自动带上的 `Origin` 就是依据；带内容的请求要设 `Content-Type: application/json`。
+原生客户端和脚本使用 `Authorization: Bearer 令牌` 请求头。浏览器使用 `pinejay_session` Cookie。`POST`、`PUT`、`PATCH` 和 `DELETE` 请求必须来自同一站点，服务端会检查 `Host`、`Origin` 和 `Sec-Fetch-Site`，且带请求体的请求必须设置 `Content-Type: application/json`，请求体上限为 4 MB。
 
-连续输错 5 次后锁定该来源，从 30 秒起逐次翻倍，最长 15 分钟。返回 429 `too_many_attempts`，`details.retry_after` 是剩余秒数。
+同一来源连续输错 5 次密码后触发锁定，IPv6 按 `/64` 网段合并统计。锁定时长从 30 秒起逐次翻倍，最长 15 分钟，即 900 秒。锁定期间返回 429 `too_many_attempts`，响应头的 `Retry-After` 和响应体 `details.retry_after` 为剩余秒数。
 
 ## 语言
 
-地名和旅行标题按请求头 `Accept-Language` 里排第一的语言给：`zh` 开头或没写为中文，其他为英文；没有英文名的（比如用户自己写的）保持原样。搜索和 `place` 筛选两种文字都认。
+接口根据请求头 `Accept-Language` 中排第一位的语言决定返回中文还是英文地名与旅行标题。请求头为空、为 `*` 或以 `zh` 开头时返回中文，其他情况返回英文。用户自己填写且没有英文对照的地名保持原样。关键词搜索 `q` 和地点筛选 `place` 同时匹配中英文地名。
 
-## 错误
+## 错误格式
+
+错误响应统一使用下面的 JSON 结构，并带上 `Cache-Control: no-store`：
 
 ```json
 {"error": {"code": "invalid_parameter", "message": "iso_min：值不对", "details": {"parameter": "iso_min"}}}
 ```
 
-界面按 `code` 翻译，`message` 是中文兜底说明。
+`code` 用于界面按语言翻译，`message` 是中文兜底提示。
 
-| HTTP | code |
+| HTTP 状态码 | code |
 | --- | --- |
 | 400 | `invalid_request`、`invalid_parameter`、`invalid_cursor`、`invalid_setting`、`weak_password`、`folder_not_found`、`folder_contains_data` |
 | 401 | `not_authenticated`、`wrong_password` |
 | 403 | `cross_site_request` |
-| 404 | `not_found`、`photo_not_ready`（小图还没生成） |
-| 405、413、415 | `method_not_allowed`、`request_too_large`（上限 4 MB）、`unsupported_media_type` |
-| 409 | `conflict`、`folder_overlaps`、`semantic_unavailable`、`photo_not_ready`、`upload_consent_required` |
-| 421 | `host_not_allowed`：用了没有登记的域名访问 |
+| 404 | `not_found`、`photo_not_ready` |
+| 405 | `method_not_allowed` |
+| 413 | `request_too_large` |
+| 415 | `unsupported_media_type` |
+| 409 | `conflict`、`folder_overlaps`、`semantic_unavailable`、`photo_not_ready`、`upload_consent_required`、`name_taken` |
+| 421 | `host_not_allowed` |
 | 429 | `too_many_attempts` |
-| 500、502 | `internal_error`、`model_unreachable` |
+| 500 | `internal_error` |
+| 502 | `model_unreachable` |
 
-## 自带的与推测的
+其中 404 的 `photo_not_ready` 表示缩略图、预览图或人物头像文件尚未准备好，409 的 `photo_not_ready` 表示用 `similar_to` 找相似时目标照片尚未生成图像向量。413 的请求体上限为 4 MB。421 表示使用了未在 `PINEJAY_ALLOWED_HOSTS` 中登记的外部域名访问。
 
-凡是可能不准的信息都写明来源，`inferred: true` 表示是推测或自动校正的，界面应区别显示并允许修改。
+## 自带的与推测的信息
 
-时间 `taken.source`：
+可能存在误差的字段会写明来源。`inferred: true` 表示该值来自算法推测或规则校正，界面应当标明并允许修改。
+
+拍摄时间 `taken.source` 取值如下：
 
 | 值 | 含义 | inferred |
 | --- | --- | --- |
-| `camera` | 照片里记录的拍摄时间 | 否 |
-| `manual` | 用户改的 | 否 |
-| `clock` | 相机时钟不准，按规则校正 | 是 |
-| `zone` | 相机是家里的时间，已换成当地时间 | 是 |
-| `folder` | 从文件夹名里的日期得来，时分秒无意义 | 是 |
-| `file` | 只有文件日期；刚扫描到、还没读拍摄信息的照片也暂时是它 | 是 |
+| `camera` | 照片元数据自带的拍摄时间 | 否 |
+| `manual` | 用户手动修改的时间 | 否 |
+| `clock` | 相机时钟偏差，按规则校正 | 是 |
+| `zone` | 相机设为家里时区，已按手机照片换成当地时间 | 是 |
+| `folder` | 从文件夹名称里的日期推断，时分秒无意义 | 是 |
+| `file` | 文件修改时间，刚扫描到且尚未读出元数据时也临时使用它 | 是 |
 
-地点 `place.source`：`gps` 照片自带；`manual` 用户填写；`nearby`（推测）借用两小时内另一张照片的位置；`model`（推测）视觉模型看图判断，可能只到省或国家。`name_inferred: true` 表示坐标准确、但地名是推测的。
+地点 `place.source` 取值包括 `gps`、`manual`、`nearby` 和 `model`。`gps` 来自照片本身，`manual` 由用户填写，`nearby` 借用世界时前后两小时内另一张带定位照片的坐标，`model` 由视觉模型结合当天画面判断，可能只精确到省或国家。`nearby` 和 `model` 的 `inferred` 都为 `true`。`name_inferred: true` 表示坐标可靠，但地名来自模型判断。
 
-描述 `description.source`：`model`（推测）或 `manual`。
+描述 `description.source` 取值为 `model` 或 `manual`，前者的 `inferred` 为 `true`。
 
-时间一律是**拍摄地当地时间**，不带时区，如 `2024-05-01T18:30:00`。其余时间（`added_at` 等）带时区。
+`taken.at`、`camera_at` 和 `automatic_at` 一律是拍摄地当地时间，不带时区偏移，格式为 `2024-05-01T18:30:00`。其余时间字段，如 `added_at`、`created_at`、`updated_at`、`scanned_at`、`seen_at` 和 `started_at`，都带时区偏移。
+
+## 照片库概况
+
+`GET /library` 返回全库统计和功能状态：
+
+```json
+{
+  "version": "0.1.0",
+  "platform": "darwin",
+  "photos": 1234,
+  "first_taken_at": "2020-01-01T10:00:00",
+  "last_taken_at": "2026-11-28T16:20:00",
+  "copies": 12,
+  "starred": 45,
+  "albums": 6,
+  "features": {
+    "semantic_search": "ready",
+    "vision": "off",
+    "people": "off",
+    "auto_adjust": "not_installed",
+    "place_names": true,
+    "metadata_reader": "exiftool"
+  }
+}
+```
+
+字段说明如下：
+
+- `photos` 不计入被折叠的重复照片和连拍副张，`copies` 是内容完全相同的多余照片张数。
+- `features.semantic_search` 可取 `ready`、`preparing`、`off` 或 `not_installed`。
+- `features.vision` 可取 `ready` 或 `off`。
+- `features.people` 与 `features.auto_adjust` 可取 `ready`、`off` 或 `not_installed`。
+- `features.place_names` 固定为 `true`。
+- `features.metadata_reader` 可取 `exiftool` 或 `basic`。
 
 ## 照片
 
 ### `GET /photos`
 
-返回一页照片：
+返回一页照片列表：
 
 ```json
 {
   "photos": [{
-    "id": 42, "taken": {"at": "2024-05-01T18:30:00", "source": "camera", "inferred": false},
-    "width": 1600, "height": 1067, "starred": false, "available": true, "has_raw": true,
-    "description": "窗台上的猫", "place_name": "杭州", "place_inferred": false, "adjusted": false, "thumb_url": "/api/v1/photos/42/thumb?view=original&v=…", "preview_url": "/api/v1/photos/42/preview?view=original&v=…"
+    "id": 42,
+    "taken": {"at": "2024-05-01T18:30:00", "source": "camera", "inferred": false},
+    "width": 1600,
+    "height": 1067,
+    "adjusted": false,
+    "starred": false,
+    "available": true,
+    "has_raw": true,
+    "burst": 0,
+    "description": "窗台上的猫",
+    "thumb_url": "/api/v1/photos/42/thumb?view=original&v=…",
+    "preview_url": "/api/v1/photos/42/preview?view=original&v=…",
+    "place_name": "丽江",
+    "place_inferred": false
   }],
   "next_cursor": "…",
   "total": 1234
 }
 ```
 
-- `width`、`height` 已按方向转正，用来在图片加载前排版。生成预览后是预览图的尺寸，之前是原片尺寸，都不知道时为 `null`。只用比例，不要当作原片分辨率（原片分辨率在详情的 `camera` 里）。
-- `thumb_url`、`preview_url` 直接使用，不要自己拼：网址里带内容指纹，照片变了网址跟着变。还没生成时为 `null`。
-- `place_name` 是最具体的一级地名（市、省或国家），不知道时为 `null`；`place_inferred` 表示地名是推测的。
-- `available: false` 表示所在文件夹没连上（如移动硬盘没插）。小图照常可看。
-- `total` 只在第一页给出。
-- `next_cursor` 原样传给下一次的 `cursor`，其他参数保持不变；为 `null` 表示到底了。
+返回字段说明如下：
+
+- `width` 和 `height` 已按照片方向转正，用于在加载图片前计算排版比例。生成预览后给出预览图宽高，之前给出原片宽高，未知时为 `null`。请不要把它们当作原片分辨率，原片分辨率在详情接口的 `camera` 对象里。
+- `thumb_url` 和 `preview_url` 包含内容指纹 `v` 和视图标记 `view`，应当原样请求而不要自行拼接。预览尚未生成时两者为 `null`。
+- `burst` 在一叠连拍的封面照片上等于整叠张数，其余照片为 `0`。
+- `place_name` 是最具体的一级地名，可能是市、省或国家，未知时为 `null`。`place_inferred` 为 `true` 表示地点或地名是推测的。
+- `available: false` 表示照片所在文件夹目前未连接，缩略图和预览图仍可访问。
+- `total` 只在未传 `cursor` 的第一页返回。
+- `next_cursor` 原样传给下一页的 `cursor` 参数，其余查询条件保持不变。为 `null` 表示已经到达末尾。
+
+分页与排序参数如下：
 
 | 参数 | 说明 |
 | --- | --- |
-| `limit` | 1~500，默认 100 |
-| `cursor` | 上一页的 `next_cursor` |
-| `sort` | `newest`（默认）、`oldest`、`added` 最近新增、`best` 美观分、`album` 相册里的顺序（要带 `album_id`） |
-| `semantic` | 一句话描述画面，按相似程度排序，忽略 `sort`；每张多一个 `score`。不够像的不列出，第一页的 `less_similar` 是它们的张数 |
-| `loose` | `true` 时与 `semantic` 一起用，不够像的也列出来 |
-| `similar_to` | 照片编号，找相似的 |
+| `limit` | 每页张数，范围 1 到 500，默认 100 |
+| `cursor` | 上一页返回的 `next_cursor` |
+| `sort` | 排序方式，可取默认 `newest`，以及 `oldest`、`added`、`best` 或 `album`。选 `album` 时必须同时传 `album_id` |
+| `semantic` | 一句话描述画面，按相似程度排序并忽略 `sort`。每条结果附加 `score`。只列出足够像的照片，第一页附加 `less_similar` 表示其余张数。不能与 `similar_to` 同时使用 |
+| `loose` | 设为 `true` 时与 `semantic` 配合使用，把不太像的照片也一起列出 |
+| `similar_to` | 照片编号，返回画面相似的照片。不能与 `semantic` 同时使用 |
 
-筛选参数，全部取交集。`timeline` 和 `map` 也支持同样的参数：
+以下筛选参数对所有条件取交集，`GET /photos/timeline` 和 `GET /photos/map` 也支持这组参数。传入不认识的参数名会返回 400 `invalid_parameter`。布尔参数接受 `true`、`false`、`1` 和 `0`。
 
 | 参数 | 说明 |
 | --- | --- |
-| `q` / `exclude` | 关键词，空格分隔，每个都要（不要）出现在描述、标签、相机、镜头、地点、目录或文件名里 |
-| `month` / `year` | `2024-05` / `2024` |
-| `date_from` / `date_to` | `YYYY-MM-DD`，含当天 |
-| `added_since` | 入库日期不早于 |
-| `starred` / `has_raw` / `has_place` / `available` / `hide_defects` | `true` 或 `false` |
-| `album_id` / `folder_id` / `dir` | 相册、照片文件夹、文件夹内的目录 |
-| `person_id` | 有这个人物的照片 |
-| `include_copies` | `true` 时连完全相同的多余几份也列出来。默认不列；指定了 `folder_id` 或 `dir`，或用户给它打过星、放进过相册时照常列出 |
-| `camera` / `lens` | 完整名称，取自 `facets` |
-| `iso_min` `iso_max` `aperture_max` `focal_min` `focal_max` `shutter_min` `shutter_max` | 等效焦距用毫米，快门用秒 |
-| `formats` | 扩展名，可重复，任一即可 |
-| `place` | 国家、省或市名，空格分隔需全部命中 |
-| `place_source` | 可重复，任一即可 |
-| `bbox` | `南,西,北,东`；西大于东表示跨 180° 经线 |
-| `scene` `lighting` `traits` `color_mood` | 可重复，每个都要具备；取值见 `facets.tags` |
-| `people` `time_of_day` `weather` | 可重复，任一即可 |
-| `min_aesthetic` | 1~5 |
-
-不认识的参数会报错，不会被悄悄忽略。
+| `q` | 关键词，空格分隔，每个词都要命中描述、标签、相机、镜头、地点、人名、目录或文件主干名 |
+| `exclude` | 排除词，空格分隔，命中任一词的照片不返回 |
+| `month` | 月份，格式为 `YYYY-MM` |
+| `year` | 年份，格式为四位整数，如 `2024` |
+| `date_from` | 起始日期，格式 `YYYY-MM-DD`，含当天 |
+| `date_to` | 截止日期，格式 `YYYY-MM-DD`，含当天 |
+| `added_since` | 入库日期下限，格式 `YYYY-MM-DD` |
+| `starred` | 布尔值，是否只看星标或未加星标的照片 |
+| `has_raw` | 布尔值，是否包含 RAW 文件 |
+| `has_place` | 布尔值，是否有地点记录 |
+| `available` | 布尔值，所在文件夹是否在线 |
+| `hide_defects` | 布尔值，为 `true` 时排除带有缺陷标签的照片 |
+| `album_id` | 相册编号 |
+| `folder_id` | 照片文件夹编号，指定后会包含多余副本 |
+| `dir` | 照片文件夹内的相对子目录，指定后会包含多余副本 |
+| `person_id` | 人物编号 |
+| `include_copies` | 布尔值，为 `true` 时连内容相同的副本、连拍副张和压缩小图也一起列出 |
+| `camera` | 相机完整名称，取值见 `facets.cameras` |
+| `lens` | 镜头完整名称，取值见 `facets.lenses` |
+| `iso_min` | 最小 ISO 整数 |
+| `iso_max` | 最大 ISO 整数 |
+| `aperture_max` | 最大光圈 F 值上限，如 `2.8` |
+| `focal_min` | 最小等效焦距，单位毫米 |
+| `focal_max` | 最大等效焦距，单位毫米 |
+| `shutter_min` | 最快快门下限，单位秒 |
+| `shutter_max` | 最慢快门上限，单位秒 |
+| `formats` | 扩展名，可重复传递多个，命中任一即可 |
+| `place` | 国家、省或市名称，空格分隔，每个词都要命中 |
+| `place_source` | 地点来源，可重复传递 `gps`、`nearby`、`model`、`manual`，命中任一即可 |
+| `bbox` | 地理范围，格式为 `南,西,北,东`。西大于东表示跨越 180 度经线 |
+| `scene` | 场景标签，可重复传递，每个都要具备，取值见 `facets.tags` |
+| `lighting` | 光线标签，可重复传递，每个都要具备 |
+| `traits` | 画面特征标签，可重复传递，每个都要具备 |
+| `color_mood` | 色彩情绪标签，可重复传递，每个都要具备 |
+| `people` | 人数标签，可重复传递，命中任一即可 |
+| `time_of_day` | 时段标签，可重复传递，命中任一即可 |
+| `weather` | 天气标签，可重复传递，命中任一即可 |
+| `min_aesthetic` | 最低美观评分，整数 1 到 5 |
 
 ### `GET /photos/timeline`
 
-`{"total": n, "months": [{"month": "2024-05", "count": 320}, …]}`，新的在前。
+返回按月统计的照片数量，最新的月份在前：
 
-大库滚动的建议做法：先取时间轴，按每月张数预留高度；滚到哪个月再用 `month=` 分页取那个月。
+```json
+{"total": 1234, "months": [{"month": "2024-05", "count": 320}]}
+```
 
-### `GET /photos/{id}`
+大照片库建议先请求时间轴接口，按每月张数预留高度，滚到对应月份时再用 `month` 参数分页拉取该月照片。
 
-列表里的全部字段，另加 `added_at`、`place`、`camera`（机身、镜头、参数）、`tags`（模型给的标签，没有看过时为 `null`）、`folder`、`files`、`album_ids`、`problems`。`adjustment` 是自动修图的改动：`{"keep_original", "changes": [{"field", "value"}]}`，没有修过、不需要修或开关关着时为 `null`。`people` 是画面里认出的人物 `[{"id", "name"}]`，从左到右。与列表不同的是 `description` 为 `{"text", "source", "inferred"}` 或 `null`；`taken` 多出 `camera_at`（相机原始时间）和 `automatic_at`（撤销手动修改后会恢复成的时间）。
+### `GET /photos/facets`
 
-### `PATCH /photos/{id}`
+返回全库的筛选维度和对应张数，包含 `cameras`、`lenses`、`years`、`formats`、`places` 和 `tags`。
 
-只传要改的字段，返回改后的详情。
+### `GET /photos/map`
 
-| 字段 | 值 |
-| --- | --- |
-| `starred` | `true` / `false` |
-| `taken_at` | 当地时间 `YYYY-MM-DDTHH:MM[:SS]` 或 `YYYY-MM-DD`；`null` 撤销修改 |
-| `place` | `{"lat", "lon"}` 和/或 `{"country", "province", "city"}`；`null` 撤销修改 |
-| `description` | 文字；`null` 或空撤销修改 |
-| `keep_original` | `true` 这张用原片，`false` 用自动修图的结果 |
-
-都只记在 Pinejay 里，不写进照片文件。
-
-### 相机时间不准
-
-| 方法与路径 | 说明 |
-| --- | --- |
-| `GET /photos/{id}/clock` | 改这张照片的时间时还能一起改哪些：`{"scopes": [{"scope", "photos"}]}`，`scope` 为 `day`（同一台相机、相机记录为同一天）、`folder`（同一文件夹及其子文件夹）、`camera`（全部）。手机照片和写明时区的照片本来就准，返回空 |
-| `POST /photos/{id}/clock` | `{"taken_at", "scope"}`，`taken_at` 是这张照片真实的当地时间。据此加一条时钟规则，返回这张照片的详情；同一范围再改一次是替换。规则可用 `PUT /clock-rules` 去掉 |
-
-### 重复照片
-
-一张照片的所有文件在另一张里都有（按内容比对，与文件名和位置无关），就算多余的一份，平时不列出。文件不会被改动或删除。
-
-| 方法与路径 | 说明 |
-| --- | --- |
-| `GET /copies?offset=&limit=` | `{"groups": [{"photo", "kept", "copies"}], "total", "photos", "bytes"}`，占空间大的在前。`total` 是组数，`photos` 和 `bytes` 是多余的张数和大小；`kept` 与 `copies` 的每一项是 `{"photo_id", "path", "name", "files", "bytes"}` |
-
-连拍（同一台相机几秒内接连拍的相似照片，3 张以上）平时只列最清楚的一张，它的 `burst` 是这一叠的张数，其余照片为 0；聊天软件压缩过的小图归在原图下面，也不单独列出。规则与完全相同的照片一样：`include_copies=true`、看文件夹、用户动过的都照常列出。详情里 `similar.burst` 是整叠照片（按时间），`similar.small` 是压缩过的那些放在哪。设置项 `group_similar` 可以关掉。
-
-单张照片的详情里 `copies` 是与它相同的其他几份；`GET /library` 的 `copies` 是多余的张数，`photos` 不含它们。
-
-### 人物
-
-自动把像同一个人的脸归成一组，至少三张清楚的照片才成组。设置里的 `people_enabled` 开启后才会找。人名也能用 `q` 搜到。
-
-| 方法与路径 | 说明 |
-| --- | --- |
-| `GET /people?hidden=` | `{"people": [{"id", "name", "hidden", "photos", "face_url"}]}`，起过名的在前，其余按张数；`hidden=true` 看隐藏的 |
-| `GET /people/{id}`、`/people/{id}/face` | 单个人物；头像 JPEG |
-| `PATCH /people/{id}` | `name`（`null` 去掉名字）、`hidden`。与别人重名时返回 409 `name_taken`，`details.person_id` 是那个人，可接着合并 |
-| `POST /people/{id}/merge` | `{"person_ids": […]}`，把这些人并进来，名字优先用 `{id}` 的 |
-| `POST /people/{id}/remove` | `{"photo_ids": […]}`，这些照片里的不是这个人，以后也不会自动归回来 |
-
-### 其他
-
-| 方法与路径 | 说明 |
-| --- | --- |
-| `POST /photos/star` | `{"photo_ids": […], "starred": bool}`，最多 10000 张，要么全部生效要么都不生效 |
-| `GET /photos/{id}/thumb`、`/preview` | JPEG，长边 480 / 1600。带正确的 `v` 时可一直缓存；也支持 ETag。`view=original` / `adjusted` 指定要原来的还是自动修过的，不带则给当前应显示的那张 |
-| `GET /photos/map` | 筛选参数另加 `zoom`（0~19）和 `view`（当前可见范围，格式同 `bbox`）。返回按屏幕距离合并的点：`count`、`lat`、`lon`、`inferred`、`photo_id`（代表照片）、`bbox`（传给 `GET /photos` 取这一处的照片） |
-| `GET /photos/facets` | 全库的相机、镜头、年份、格式、地点、标签及张数 |
-
-照片编号在 `library.db` 重建后会变，文件搬动后也可能变，不要长期保存在客户端。
-
-## 相册
-
-相册对象：`{"id", "title", "photos", "not_found", "cover_photo_id", "cover_chosen", "created_at", "updated_at"}`。`not_found` 是目前找不到文件的张数，文件回来后自动恢复。没有指定封面时用第一张。
-
-| 方法与路径 | 说明 |
-| --- | --- |
-| `GET /albums` | `{"albums": […]}` |
-| `POST /albums` | `{"title", "photo_ids"?}`；或 `{"title", "filters"}` 建自动相册：`filters` 是一组 `GET /photos` 的筛选条件（不能用 `album_id`），符合条件的照片随时自动出现，不能手动增减、排序或选封面（409 `conflict`）。`GET /photos?album_id=` 等照常可用 |
-| `GET /trips` | `{"trips": [{"title", "from", "to", "photos", "cover_photo_id"}]}`，近的在前。按时间和地点自动认出：离当年常住的地方 80 公里以上、连着两天以上。照片用 `GET /photos?date_from=&date_to=` 取 |
-| `GET` / `PATCH` / `DELETE /albums/{id}` | 可改 `title`、`cover_photo_id`（`null` 恢复自动）。删除相册不影响照片 |
-| `PUT /albums/order` | `{"album_ids": […]}`，要包含全部相册 |
-| `POST /albums/{id}/photos` | `{"photo_ids"}` 加到末尾，已有的跳过；返回里的 `added` 是新加张数 |
-| `POST /albums/{id}/photos/remove` | `{"photo_ids"}` |
-| `POST /albums/{id}/photos/move` | `{"photo_ids", "before": 照片编号或 null}`，按给定顺序挪到某张之前，`null` 为末尾 |
-
-相册里的照片用 `GET /photos?album_id=…&sort=album` 取。
-
-## 照片文件夹
-
-`status`：`pending` 还没扫描、`online`、`offline` 没连上、`suspicious` 一次少了一半以上文件。后两种情况下原有照片都保留，不当成删除，`message` 里有说明。
-
-| 方法与路径 | 说明 |
-| --- | --- |
-| `GET /folders` | `{"folders": [{"id", "path", "name", "exclude", "photos", "status", "message", …}]}` |
-| `POST /folders` | `{"path", "name"?, "exclude"?}`，加完自动开始扫描。`exclude` 是不收录的子目录 |
-| `PATCH /folders/{id}` | 可改 `path`（换了盘符或挂载位置）、`name`、`exclude` |
-| `DELETE /folders/{id}` | 只从 Pinejay 里移除，不碰文件。星标和相册保留，重新添加后接回 |
-| `GET /folders/browse?path=` | 列出服务端的子目录，NAS 版选文件夹用。桌面版用 `window.pinejayDesktop.chooseFolder()` |
-
-## 扫描与进度
-
-| 方法与路径 | 说明 |
-| --- | --- |
-| `GET /scan` | 当前状态，可每两秒轮询一次 |
-| `POST /scan` | 立即开始，返回 202。`{"accept_missing": [文件夹编号]}` 表示用户确认了 `suspicious` 或变空的文件夹里的照片确实删了 |
-| `POST /scan/stop` | 停下这一轮，已处理的保留 |
-| `GET /problems` | 处理失败的照片和原因 |
-| `POST /problems/retry` | `{"stage"?}` 清除失败记录并重试；同一步失败 3 次后不再自动重试 |
+接受全部照片筛选参数，另加 `zoom` 和 `view` 参数。`zoom` 为 0 到 19 的整数，默认 2。`view` 为当前可视区域，格式同 `bbox`。返回按屏幕 56 像素格子聚类的点位列表：
 
 ```json
 {
-  "running": true, "stage": "preview", "folder_id": null, "started_at": "…", "last_finished": null, "next_scan_at": null,
-  "progress": {"photos": 5000, "identify": {"done": 4200, "total": 5000, "failed": 0, "enabled": true}, "meta": {}, "preview": {}, "embed": {}, "vision": {}, "adjust": {}, "people": {}},
-  "insight": {"running": false, "stage": null, "paused": false, "waiting_for_model": null}
+  "total": 1234,
+  "in_view": 800,
+  "without_place": 120,
+  "points": [{
+    "count": 19,
+    "lat": 26.87,
+    "lon": 100.23,
+    "inferred": false,
+    "photo_id": 42,
+    "bbox": "26.80000,100.10000,26.90000,100.30000"
+  }]
 }
 ```
 
-`stage` 依次为 `scan` 找文件、`identify` 认内容、`meta` 读拍摄信息、`preview` 做小图、`finish` 收尾；`insight.stage` 为 `embed`、`vision`、`geo`。照片一扫描到就会出现在列表里，小图随后补上。
+其中 `bbox` 可直接传给 `GET /photos` 查看该点位下的照片。
 
-## 设置
+### `GET /photos/{id}`
 
-`GET /settings`、`PATCH /settings`（只传要改的）。
+返回列表项的全部字段，并增加以下字段：
 
-| 字段 | 默认 | 说明 |
-| --- | --- | --- |
-| `scan_interval_minutes` | 30 | 自动扫描间隔，0 关闭，或 5~10080 |
-| `home_timezone` | `""` | 如 `Europe/Berlin`；空为服务端所在时区 |
-| `camera_clock` | `local` | `home` 表示相机一直是家里的时间，外出时参照手机照片换成当地时间 |
-| `analysis_paused` | `false` | 暂停看图 |
-| `group_similar` | `true` | 连拍收成一叠、压缩过的小图归到原图下面 |
-| `semantic_enabled` | 关 | 用一句话找图。刚开启、模型还在下载时 `features.semantic_search` 为 `preparing` |
-| `vision_enabled` / `vision_base_url` / `vision_model` | 关 | 兼容 OpenAI 接口的视觉模型，地址写到 `/v1` 为止 |
-| `vision_api_key` | | 只写不读，读取时只有 `vision_api_key_set`。换了服务地址会清空 |
-| `vision_concurrency` / `vision_timeout` / `vision_extra_body` | 2 / 300 / `{}` | |
-| `guess_places` | `false` | 用视觉模型推测没有 GPS 的照片在哪里拍的 |
+- `taken` 增加 `camera_at` 和 `automatic_at`，分别是相机记录的原始时间和撤销手动修改后将恢复到的时间。
+- `added_at` 为入库时间，带时区。
+- `adjustment` 为 `{"keep_original": bool, "changes": [{"field", "value"}]}`。没有修图、无需调整或开关关闭时为 `null`。
+- `place` 为包含 `source`、`inferred`、`name_inferred`、`lat`、`lon`、`country`、`province`、`city`、`from_photo_id` 和 `minutes_apart` 的对象，无地点时为 `null`。后两项只在 `source` 为 `nearby` 时有值。
+- `description` 为 `{"text", "source", "inferred"}` 或 `null`。
+- `camera` 包含 `name`、`lens`、`focal_mm`、`focal35_mm`、`fnumber`、`exposure_s`、`iso`、`ev_comp`、`flash`、`white_balance`、`picture_style`、`sensor`、`width`、`height` 和 `altitude_m`。
+- `tags` 在视觉模型看过后返回 `{"inferred": true, "model", "people", "time_of_day", "weather", "aesthetic", "keywords", "subjects", "scene", "lighting", "color_mood", "colors", "traits", "defects"}`，未看过时为 `null`。
+- `folder` 为 `{"id", "path", "dir"}`。
+- `files` 为关联文件列表 `[{"rel_path", "kind", "role", "size"}]`。
+- `copies` 为内容完全相同的其他照片位置列表，格式同 `/copies`。
+- `similar` 为 `{"burst": [...], "small": [...]}`，其中 `burst` 是按时间排序的整叠连拍照片，`small` 是归在这张下面的压缩小图位置。
+- `album_ids` 为所属相册编号数组。
+- `people` 为画面中认出的人物列表 `[{"id", "name"}]`，从左到右排列。未开启人物功能时为空数组。
+- `problems` 为该照片各步骤的失败记录 `[{"stage", "attempts", "message"}]`。
 
-`vision_remote: true` 表示模型不在本机或局域网。启用这样的模型时，没有同意过会返回 409 `upload_consent_required`；界面要先说明照片会发送到 `details.host`，用户同意后带上 `"vision_upload_consent": true` 重新提交。同意只对这个主机有效。
+### `PATCH /photos/{id}`
+
+只提交需要修改的字段，返回更新后的完整详情。所有改动只保存在松鸦数据库里，不写入照片文件。
+
+| 字段 | 说明 |
+| --- | --- |
+| `starred` | 布尔值，设置或取消星标 |
+| `taken_at` | 当地时间 `YYYY-MM-DDTHH:MM[:SS]` 或 `YYYY-MM-DD`，传 `null` 撤销手动修改 |
+| `place` | `{"lat", "lon"}` 或 `{"country", "province", "city"}`，两者也可同时提供。传 `null` 撤销手动修改 |
+| `description` | 5000 字以内的文字，传 `null` 或空字符串撤销手动修改 |
+| `keep_original` | 布尔值，`true` 表示这张照片显示原片，`false` 表示使用自动修图结果 |
+
+### 其他照片接口
 
 | 方法与路径 | 说明 |
 | --- | --- |
-| `POST /settings/vision/test` | 用已保存的设置连一次，返回服务上的模型名 |
-| `GET /clock-rules`、`PUT /clock-rules` | 相机时钟校正规则，格式见 `server/pinejay/clock.py` |
-| `GET /backups`、`POST /backups` | 用户数据的备份 |
-| `GET /library` | 总数、首末日期、版本，以及 `features`：`semantic_search`（`ready` / `off` / `not_installed`）、`vision`（`ready` / `off`）、`auto_adjust` 和 `people`（`ready` / `off` / `not_installed`）、`place_names`、`metadata_reader`（`exiftool` / `basic`） |
+| `POST /photos/star` | 传 `{"photo_ids": […], "starred": bool}`，最多 10000 张，全部成功或全部回滚 |
+| `GET /photos/{id}/thumb` | 返回长边 480 像素的 JPEG。可传 `view=original` 或 `view=adjusted`，不传时按当前设置返回。传入正确的 `v` 参数时允许长期缓存，支持 `ETag` 和 304 |
+| `GET /photos/{id}/preview` | 返回长边 1600 像素的 JPEG，参数和缓存行为同上 |
+
+照片编号在重建 `library.db` 或文件搬动后可能会发生变化，客户端不要长期保存数字编号。
+
+## 相机时间校正
+
+| 方法与路径 | 说明 |
+| --- | --- |
+| `GET /photos/{id}/clock` | 返回改这张照片时间时可联动的范围 `{"scopes": [{"scope", "photos"}]}`，`scope` 可取 `day`、`folder` 或 `camera`。手机照片和自带时区的照片返回空列表 |
+| `POST /photos/{id}/clock` | 传 `{"taken_at", "scope"}`，`taken_at` 是这张照片真实的当地时间。据此新增一条规则并立即生效，同一范围的旧规则会被替换，同时清除这张照片的手动时间修改。返回更新后的照片详情 |
+| `GET /clock-rules` | 返回已保存的时钟校正规则列表 `{"rules": […]}` |
+| `PUT /clock-rules` | 传 `{"rules": […]}` 覆盖保存全部规则，最多 1000 条，触发重新计算。每条规则必须包含 `model` 和 `offset_s`，可选 `dir`、`numbers`、`from`、`to` 和 `note`，格式见 `server/pinejay/clock.py` |
+
+## 重复和相似的照片
+
+按内容指纹比对，如果一张照片的所有文件在另一张照片里都能找到，它就会标为多余副本，平时列表不显示，原文件也不会被修改或删除。同一台相机连续拍下的 3 张以上相似照片，前后相隔不超过 3 秒时，也会收成一叠，平时只显示最清楚的一张。聊天软件保存的压缩小图归在原图下方。关闭设置里的 `group_similar` 可以取消连拍和压缩图折叠。在接口里传入 `include_copies=true`、`folder_id` 或 `dir`，以及用户加过星标、放进相册或改过信息的照片都会照常列出。
+
+| 方法与路径 | 说明 |
+| --- | --- |
+| `GET /copies` | 查询参数 `offset` 大于等于 0，默认 0，参数 `limit` 范围 1 到 200，默认 50。返回 `{"groups": [{"photo", "kept", "copies"}], "total", "photos", "bytes"}`，占空间大的组排在前面。`kept` 和 `copies` 项为 `{"photo_id", "path", "name", "files", "bytes"}` |
+
+## 人物
+
+在设置里开启 `people_enabled` 后，服务端会提取人脸并分组，同一人至少出现 3 张清楚的照片才会形成新分组。人名可以通过 `q` 参数搜到。
+
+| 方法与路径 | 说明 |
+| --- | --- |
+| `GET /people` | 可传 `hidden=true` 看隐藏人物。返回 `{"people": [{"id", "name", "hidden", "photos", "face_url"}]}`，起过名字的在前，其余按张数降序 |
+| `GET /people/{id}` | 返回单个人物对象 |
+| `GET /people/{id}/face` | 返回 240 像素见方的 JPEG 头像。带有 `v` 参数时缓存 7 天，否则不缓存 |
+| `PATCH /people/{id}` | 可改 `name` 和 `hidden`。`name` 最多 80 字，传 `null` 清除。如果与其他人物重名，返回 409 `name_taken` 并在 `details.person_id` 给出对方编号 |
+| `POST /people/{id}/merge` | 传 `{"person_ids": […]}` 将指定人物并入 `{id}`，名字优先保留 `{id}` 的。返回更新后的人物对象 |
+| `POST /people/{id}/remove` | 传 `{"photo_ids": […]}` 标记这些照片里不是这个人，以后不会再自动归入。返回更新后的人物对象 |
+
+## 相册与旅行
+
+相册对象格式为 `{"id", "title", "photos", "not_found", "filters", "cover_photo_id", "cover_chosen", "created_at", "updated_at"}`。`not_found` 是目前文件缺失或离线的照片数。未指定封面时使用第一张，自动相册返回最新一张且 `filters` 不为 `null`。
+
+| 方法与路径 | 说明 |
+| --- | --- |
+| `GET /albums` | 返回 `{"albums": […]}` |
+| `POST /albums` | 传 `{"title", "photo_ids"?}` 创建普通相册，或传 `{"title", "filters"}` 创建自动相册，返回 201。自动相册的 `filters` 至少包含一个筛选条件且不能含有 `album_id`，也不能手动增减照片、排序或指定封面，否则返回 409 `conflict` |
+| `GET /albums/{id}` | 返回单个相册对象 |
+| `PATCH /albums/{id}` | 修改 `title` 或 `cover_photo_id`。`title` 长度 1 到 200 字，`cover_photo_id` 传 `null` 时恢复自动选封面。自动相册不能改封面 |
+| `DELETE /albums/{id}` | 删除相册，不影响照片文件，返回 204 |
+| `PUT /albums/order` | 传 `{"album_ids": […]}` 调整相册顺序，列表必须包含全部现有相册，否则返回 409 `conflict` |
+| `POST /albums/{id}/photos` | 传 `{"photo_ids"}` 追加到相册末尾，已在相册里的跳过，返回相册对象并附带新加张数 `added` |
+| `POST /albums/{id}/photos/remove` | 传 `{"photo_ids"}` 从相册移出，返回更新后的相册对象 |
+| `POST /albums/{id}/photos/move` | 传 `{"photo_ids", "before": 照片编号 \| null}` 将照片按给定顺序移动到 `before` 之前，为 `null` 时移到末尾。`before` 不能出现在 `photo_ids` 中 |
+| `GET /trips` | 返回 `{"trips": [{"title", "from", "to", "photos", "cover_photo_id"}]}`，最近的在前。识别规则为离开当年常住地 80 公里以上、时间跨度 2 到 60 天且间隔不超过 2 天、带准确日期且总数不少于 8 张。行程照片可用 `GET /photos?date_from=&date_to=` 获取 |
+
+## 照片文件夹
+
+文件夹 `status` 可取 `pending`、`online`、`offline` 和 `suspicious`。一次扫描发现文件减少一半以上且原有文件不少于 20 个时标记为 `suspicious`。`offline` 和 `suspicious` 状态下都保留原有照片记录，不当作删除处理，具体说明见 `message`。
+
+| 方法与路径 | 说明 |
+| --- | --- |
+| `GET /folders` | 返回 `{"folders": [{"id", "path", "name", "exclude", "added_at", "photos", "status", "message", "scanned_at"}]}` |
+| `POST /folders` | 传 `{"path", "name"?, "exclude"?}` 添加文件夹并自动开始扫描，返回 201。`exclude` 是不收录的相对子路径列表 |
+| `PATCH /folders/{id}` | 修改 `path`、`name` 或 `exclude`，并触发扫描 |
+| `DELETE /folders/{id}` | 从松鸦中移除文件夹，不碰磁盘文件，保留星标和相册记录，返回 204 |
+| `GET /folders/browse` | 传查询参数 `path`，列出服务端该目录下的子目录，用于 NAS 版网页选择文件夹。桌面版用 `window.pinejayDesktop.chooseFolder()` |
+
+## 扫描进度与失败重试
+
+`GET /scan` 返回当前整理状态，界面轮询间隔在忙时为 2 秒：
+
+```json
+{
+  "running": true,
+  "stage": "preview",
+  "folder_id": null,
+  "started_at": "…",
+  "last_finished": null,
+  "next_scan_at": null,
+  "progress": {
+    "photos": 5000,
+    "identify": {"done": 5000, "total": 5000, "failed": 0, "enabled": true},
+    "meta": {},
+    "preview": {},
+    "embed": {},
+    "vision": {},
+    "people": {},
+    "adjust": {}
+  },
+  "insight": {
+    "running": false,
+    "stage": null,
+    "paused": false,
+    "waiting_for_model": null,
+    "people_problem": null,
+    "semantic_problem": null
+  }
+}
+```
+
+文件整理线 `stage` 依次为 `scan`、`identify`、`meta`、`preview`、`similar` 和 `finish`。分析线 `insight.stage` 依次为 `adjust`、`people`、`embed`、`vision` 和 `geo`。照片刚扫描到时就会出现在列表里，缩略图随后补上。
+
+| 方法与路径 | 说明 |
+| --- | --- |
+| `GET /scan` | 查询当前整理状态和各步骤进度 |
+| `POST /scan` | 立即触发一轮扫描，返回 202。传入 `{"accept_missing": [文件夹编号]}` 表示确认 `suspicious` 或变空文件夹里的照片确实已被删除 |
+| `POST /scan/stop` | 停止当前文件扫描，已处理的结果保留，返回 202 |
+| `GET /problems` | 查询参数 `limit` 范围 1 到 1000，默认 100。返回 `{"problems": [{"photo_id", "stage", "attempts", "message", "updated_at", "folder_id", "rel_path"}], "total"}` |
+| `POST /problems/retry` | 可传 `{"stage"}`，可选值为 `identify`、`meta`、`preview`、`similar`、`adjust`、`people`、`embed` 或 `vision`。清除失败记录并重试，返回 `{"cleared": n}`。同一照片在同一步失败 3 次后不再自动重试 |
+
+## 设置与备份
+
+`GET /settings` 读取全部设置，`PATCH /settings` 只提交要修改的字段。
+
+| 字段 | 默认值 | 说明 |
+| --- | --- | --- |
+| `scan_interval_minutes` | `30` | 自动扫描间隔分钟数，可设 `0` 关闭或 `5` 到 `10080` |
+| `home_timezone` | `""` | 家里时区名称，如 `Asia/Shanghai`，空字符串表示使用服务端所在时区 |
+| `camera_clock` | `"local"` | `"local"` 表示相机时钟为当地时间，`"home"` 表示相机保持家里时间，外出时按手机照片换算 |
+| `analysis_paused` | `false` | 暂停后台看画面、人物识别、视觉描述和自动修图，浏览和扫描照常 |
+| `auto_adjust` | `false` | 自动用 RawLab 为 RAW 生成调整后的预览 |
+| `people_enabled` | `false` | 在本地识别并分组人物 |
+| `group_similar` | `true` | 收拢连拍照片和聊天压缩图 |
+| `semantic_enabled` | `false` | 开启本地“用一句话找图”和找相似功能。下载期间 `features.semantic_search` 为 `preparing` |
+| `vision_enabled` | `false` | 开启兼容 OpenAI 接口的视觉模型标注 |
+| `vision_base_url` | `""` | 视觉模型服务地址，以 `http://` 或 `https://` 开头，写到 `/v1` 为止 |
+| `vision_model` | `""` | 使用的模型名称 |
+| `vision_api_key` | `""` | 只写不读，读取接口返回布尔字段 `vision_api_key_set`。更换服务地址时自动清空 |
+| `vision_concurrency` | `2` | 并发请求数，范围 1 到 32 |
+| `vision_timeout` | `300.0` | 单次请求超时秒数，范围 5 到 3600 |
+| `vision_extra_body` | `{}` | 附加在请求体里的 JSON 对象 |
+| `guess_places` | `false` | 让视觉模型推测没有定位的照片的拍摄地点 |
+
+`GET /settings` 还会返回只读字段 `vision_remote` 和 `vision_upload_consent`。当 `vision_base_url` 不在本机或局域网内时 `vision_remote` 为 `true`。首次启用这样的外部模型时，如果尚未确认过，接口会返回 409 `upload_consent_required` 并在 `details.host` 给出主机名。界面提示用户照片会离开本地网络并获得同意后，在 `PATCH /settings` 请求里带上 `"vision_upload_consent": true` 重新提交。同意记录仅对当前主机名有效，换主机需要重新同意。
+
+| 方法与路径 | 说明 |
+| --- | --- |
+| `POST /settings/vision/test` | 使用已保存的 `vision_base_url` 和密钥请求模型列表，返回 `{"models": […]}` |
+| `GET /backups` | 返回备份目录路径和已有备份文件列表 `{"folder", "backups": [{"name", "size"}]}` |
+| `POST /backups` | 立即备份 `user.db`，返回 `201 {"name"}` |
