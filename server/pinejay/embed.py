@@ -1,45 +1,57 @@
-"""图像向量：支持“用一句话找图”和“找相似照片”。需要可选依赖 semantic；没装或没开启时其余功能照常。"""
+"""图像向量：支持“用一句话找图”和“找相似照片”。全部在本机完成；没开启时其余功能照常。"""
 import importlib.util
 import logging
 import time
 
 import numpy as np
 
-from . import settings
+from . import models, settings, words
+from .models import ModelFile
 from .store import record_error, retryable
 
 log = logging.getLogger(__name__)
 
+MODEL = "chinese-clip-vit-b16-q8"
+_REPO = ("Xenova/chinese-clip-vit-base-patch16", "f26904860903e70e050b8f48255e5f48401816e9")
+FILES = (ModelFile(*_REPO, "onnx/model_quantized.onnx", "chinese-clip-vit-b16-q8.onnx", "a2c2849329eafb24100acec5a9421a39f8cb445296444c5c98855b69e5e7a751"),
+         ModelFile(*_REPO, "vocab.txt", "chinese-clip-vocab.txt", "45bbac6b341c319adc98a532532882e91a9cefc0329aa57bac9ae761c27b291c"))
+EDGE = 224
+MEAN = np.array([0.48145466, 0.4578275, 0.40821073], dtype=np.float32)
+STD = np.array([0.26862954, 0.26130258, 0.27577711], dtype=np.float32)
+
 
 def installed() -> bool:
-    return all(importlib.util.find_spec(m) for m in ("torch", "transformers"))
+    return importlib.util.find_spec("onnxruntime") is not None
+
+
+def usable(cfg, conn) -> bool:
+    """模型已经下好、也看过一些照片了，才值得按画面找。"""
+    return models.present(cfg, FILES) and conn.execute("SELECT 1 FROM embeddings WHERE model=? LIMIT 1", (MODEL,)).fetchone() is not None
 
 
 class Embedder:
-    def __init__(self, model_name: str, threads: int):
-        import torch
-        from transformers import ChineseCLIPModel, ChineseCLIPProcessor
-        torch.set_num_threads(threads)
-        self.torch, self.name = torch, model_name
-        self.model = ChineseCLIPModel.from_pretrained(model_name).eval()
-        self.proc = ChineseCLIPProcessor.from_pretrained(model_name)
+    def __init__(self, files, threads: int):
+        import onnxruntime as ort
+        model, self.vocab = files
+        options = ort.SessionOptions()
+        options.intra_op_num_threads = threads
+        self.session = ort.InferenceSession(str(model), options, providers=["CPUExecutionProvider"])
+        # 模型文件里看图和读字是一体的，只算要用的那一半
+        self.half = ort.RunOptions()
+        self.half.add_run_config_entry("run.only_execute_path_to_fetches", "1")
 
-    @staticmethod
-    def _unit(x) -> np.ndarray:
-        # 不同 transformers 版本返回张量或带 pooler_output 的对象
-        x = getattr(x, "pooler_output", x).detach().float().numpy()
+    def _run(self, output: str, ids, pixels) -> np.ndarray:
+        x = self.session.run([output], {"input_ids": ids, "attention_mask": np.ones_like(ids), "pixel_values": pixels}, self.half)[0]
         return (x / np.linalg.norm(x, axis=1, keepdims=True)).astype(np.float32)
 
     def images(self, images) -> np.ndarray:
-        with self.torch.inference_mode():
-            return self._unit(self.model.get_image_features(**self.proc(images=images, return_tensors="pt")))
+        from PIL import Image
+        pixels = np.stack([np.asarray(im.convert("RGB").resize((EDGE, EDGE), Image.Resampling.BICUBIC), dtype=np.float32) for im in images])
+        return self._run("image_embeds", np.array([[101, 102]], dtype=np.int64), ((pixels / 255 - MEAN) / STD).transpose(0, 3, 1, 2))
 
     def text(self, text: str) -> np.ndarray:
-        # get_text_features 依赖池化输出，而中文 CLIP 的文本模型不带池化层，
-        # 这里按它的原始做法取最后一层 CLS 向量再投影
-        with self.torch.inference_mode():
-            inputs = self.proc(text=[text], return_tensors="pt", padding=True)
-            return self._unit(self.model.text_projection(self.model.text_model(**inputs).last_hidden_state[:, 0, :]))[0]
+        ids = np.array([words.encode(text, self.vocab)], dtype=np.int64)
+        return self._run("text_embeds", ids, np.zeros((1, 3, EDGE, EDGE), dtype=np.float32))[0]
 
 
 PENDING_WHERE = f"""FROM photos p JOIN contents c ON c.id=p.content_id LEFT JOIN embeddings e ON e.content_id=c.id
@@ -57,10 +69,10 @@ def run(ctx, limit: int) -> int:
         return 0
     todo = ctx.store.conn.execute(
         f"SELECT p.id, c.id AS content_id, c.fingerprint {PENDING_WHERE} GROUP BY c.id ORDER BY p.taken_at DESC, p.id DESC LIMIT :limit",
-        {"since": ctx.since, "limit": limit, "model": s.semantic_model}).fetchall()
+        {"since": ctx.since, "limit": limit, "model": MODEL}).fetchall()
     if not todo:
         return 0
-    emb = ctx.embedder(s.semantic_model)
+    emb = ctx.embedder()
     ok, images = [], []
     for r in todo:
         try:
@@ -73,7 +85,7 @@ def run(ctx, limit: int) -> int:
     vectors = emb.images(images) if images else []
     with ctx.store.tx() as c:
         c.executemany("INSERT OR REPLACE INTO embeddings(content_id, model, vec) VALUES(?,?,?)",
-                      [(r["content_id"], s.semantic_model, v.tobytes()) for r, v in zip(ok, vectors)])
+                      [(r["content_id"], MODEL, v.tobytes()) for r, v in zip(ok, vectors)])
     return len(todo)
 
 

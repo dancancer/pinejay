@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from pinejay import people, settings
+from pinejay import models, people, settings
 from pinejay.indexer import Context, Indexer
 
 from .conftest import make_photo
@@ -161,7 +161,7 @@ def test_off_by_default_and_missing_model_does_not_stop_the_rest(library, client
     assert client.get("/api/v1/library").json()["features"]["people"] == "off"
     assert people.run(ctx, 10, finder=object()) == 0
     settings.update(library.store, {"people_enabled": True})
-    monkeypatch.setenv("PINEJAY_FACE_MODEL_URL", (tmp_path / "nowhere").as_uri() + "/{name}")
+    monkeypatch.setenv("PINEJAY_MODEL_URL", (tmp_path / "nowhere").as_uri() + "/{name}")
     indexer = Indexer(library.store)
     assert indexer._insight_round(ctx) == 0
     assert "下载不了" in indexer.status()["insight"]["people_problem"]
@@ -169,9 +169,9 @@ def test_off_by_default_and_missing_model_does_not_stop_the_rest(library, client
 
 
 def test_a_tampered_model_is_refused(cfg, monkeypatch, tmp_path):
-    for *_, name, _ in people.FILES.values():
-        (tmp_path / name).write_bytes(b"not the model")
-    monkeypatch.setenv("PINEJAY_FACE_MODEL_URL", tmp_path.as_uri() + "/{name}")
-    with pytest.raises(people.ModelMissing, match="不完整"):
-        people.models(cfg)
+    for f in people.FILES:
+        (tmp_path / f.name).write_bytes(b"not the model")
+    monkeypatch.setenv("PINEJAY_MODEL_URL", tmp_path.as_uri() + "/{name}")
+    with pytest.raises(models.ModelMissing, match="不完整"):
+        models.fetch(cfg, people.FILES)
     assert not list((cfg.data_dir / "models").iterdir())

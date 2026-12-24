@@ -24,9 +24,8 @@ class Settings:
     auto_adjust: bool = False
     # 找出照片里的脸并按人归组；全部在本机完成，开启后首次使用会下载约 39 MB 的模型
     people_enabled: bool = False
-    # 用一句话找图、找相似。模型名或本地目录；开启后首次使用会下载模型
+    # 用一句话找图、找相似；全部在本机完成，开启后首次使用会下载约 191 MB 的模型
     semantic_enabled: bool = False
-    semantic_model: str = "OFA-Sys/chinese-clip-vit-base-patch16"
     # 视觉模型：任何兼容 OpenAI 接口的服务
     vision_enabled: bool = False
     vision_base_url: str = ""

@@ -130,14 +130,20 @@ def test_ranking_by_vectors(lib):
 def test_semantic_search_pages_by_similarity(lib, client, monkeypatch):
     from pinejay import api
     c = lib.store.conn
-    settings.update(lib.store, {"semantic_enabled": True, "semantic_model": "x"})
+    settings.update(lib.store, {"semantic_enabled": True})
     rows = c.execute("SELECT id, content_id FROM photos ORDER BY id").fetchall()
     for n, r in enumerate(rows):
-        c.execute("INSERT INTO embeddings VALUES(?,?,?)", (r["content_id"], "x", np.array([1, n], dtype=np.float32).tobytes()))
+        c.execute("INSERT INTO embeddings VALUES(?,?,?)", (r["content_id"], embed.MODEL, np.array([1, n], dtype=np.float32).tobytes()))
     monkeypatch.setattr(embed, "installed", lambda: True)
-    monkeypatch.setattr(embed, "Embedder", type("E", (), {"__init__": lambda self, name, threads: setattr(self, "name", name),
+    # 模型还没下好时不报“没开启”，而是说正在准备
+    feature = lambda: client.get("/api/v1/library").json()["features"]["semantic_search"]
+    waiting = client.get("/api/v1/photos", params={"semantic": "猫"})
+    assert feature() == "preparing" and waiting.status_code == 409 and waiting.json()["error"]["details"]["reason"] == "preparing"
+    monkeypatch.setattr(api.models, "present", lambda *_: True)
+    monkeypatch.setattr(api.models, "fetch", lambda *_: [])
+    monkeypatch.setattr(embed, "Embedder", type("E", (), {"__init__": lambda self, files, threads: None,
                                                           "text": lambda self, t: np.array([0, 1], dtype=np.float32)}))
-    assert api.embed.installed()
+    assert feature() == "ready"
     first = client.get("/api/v1/photos", params={"semantic": "猫", "limit": 3}).json()
     second = client.get("/api/v1/photos", params={"semantic": "猫", "limit": 3, "cursor": first["next_cursor"]}).json()
     assert [p["id"] for p in first["photos"] + second["photos"]] == [r["id"] for r in reversed(rows)] and first["total"] == 4

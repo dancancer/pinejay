@@ -63,7 +63,7 @@ export function Settings({ theme, setTheme, mode, library, changed, scan }: { th
   const { start, error: addError, dialog } = useAddFolder(again);
   const run = async (job: Promise<unknown>) => { try { await job; fail(""); again(); } catch (e) { fail((e as Error).message); } };
   useEffect(() => { reload(); }, [scanning, reload]);
-  const sem = library?.features.semantic_search, auto = library?.features.auto_adjust, faces = library?.features.people;
+  const seen = scan?.progress.embed, sem = library?.features.semantic_search, auto = library?.features.auto_adjust, faces = library?.features.people;
   return <div className="page narrow"><header className="title"><h1>{t.settings}</h1></header>
     <section className="set"><h2>{t.folders}</h2><p className="soft">{t.foldersHint}</p>
       <ul className="folders">{folders?.map(f => <li key={f.id}><HardDrive size={20} /><div className="grow"><b>{f.name || f.path}</b><span className="soft path">{f.path}</span>
@@ -75,7 +75,8 @@ export function Settings({ theme, setTheme, mode, library, changed, scan }: { th
         {settings && ![0, 30, 360, 1440].includes(settings.scan_interval_minutes) && <option value={settings.scan_interval_minutes}>{t.everyOther(settings.scan_interval_minutes)}</option>}{([30, 360, 1440, 0] as const).map(n => <option key={n} value={n}>{t[`every_${n}`]}</option>)}</select></label></div>
       {(error || addError && !dialog) && <p className="err" role="alert">{error || addError}</p>}</section>
     <section className="set"><h2>{t.smart}</h2><p className="soft">{t.smartHint}</p>
-      <label className="switch"><input type="checkbox" checked={!!settings?.semantic_enabled} disabled={!settings || sem === "not_installed"} onChange={e => void run(api.saveSettings({ semantic_enabled: e.target.checked }).then(reread))} /><span><b>{t.semantic}</b><span className="soft">{sem === "not_installed" ? t.semanticMissing : t.semanticHint}</span></span></label>
+      <label className="switch"><input type="checkbox" checked={!!settings?.semantic_enabled} disabled={!settings || sem === "not_installed"} onChange={e => void run(api.saveSettings({ semantic_enabled: e.target.checked }).then(reread))} /><span><b>{t.semantic}</b><span className="soft">{sem === "not_installed" ? t.semanticMissing : t.semanticHint}</span>
+        {(sem === "ready" || sem === "preparing") && <span className="soft">{sem === "preparing" ? t.semanticPreparing : seen && (seen.done ?? 0) < (seen.total ?? 0) ? t.seenOf(seen.done ?? 0, seen.total ?? 0) : ""}</span>}{sem === "preparing" && scan?.insight.semantic_problem && <span className="note">{scan.insight.semantic_problem}</span>}</span></label>
       <Vision {...{ settings, reread, changed, library, scan }} />
       <label className="switch"><input type="checkbox" checked={!!settings?.analysis_paused} disabled={!settings} onChange={e => void run(api.saveSettings({ analysis_paused: e.target.checked }).then(reread))} /><span><b>{t.pause}</b><span className="soft">{t.pauseHint}</span></span></label></section>
     <section className="set"><h2>{t.people}</h2>

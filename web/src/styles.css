@@ -139,3 +139,4 @@ dialog { margin: auto; text-align: left; width: min(420px, calc(100vw - 32px)); 
   .mapview.split { grid-template: minmax(0, 1fr) minmax(0, 1fr) / minmax(0, 1fr); } .panel { position: fixed; left: 10px; right: 10px; top: 66px; width: auto; } .albums { grid-template-columns: 1fr 1fr; gap: 18px 12px; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; scroll-behavior: auto !important; } }
+.switch span .soft, .switch .note { display: block; }

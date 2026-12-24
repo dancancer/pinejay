@@ -243,7 +243,7 @@ App 用 `Authorization: Bearer 令牌`。浏览器用 Cookie，修改类请求�
 | `home_timezone` | `""` | 如 `Europe/Berlin`；空为服务端所在时区 |
 | `camera_clock` | `local` | `home` 表示相机一直是家里的时间，外出时参照手机照片换成当地时间 |
 | `analysis_paused` | `false` | 暂停看图 |
-| `semantic_enabled` / `semantic_model` | 关 | 用一句话找图 |
+| `semantic_enabled` | 关 | 用一句话找图。刚开启、模型还在下载时 `features.semantic_search` 为 `preparing` |
 | `vision_enabled` / `vision_base_url` / `vision_model` | 关 | 兼容 OpenAI 接口的视觉模型，地址写到 `/v1` 为止 |
 | `vision_api_key` | | 只写不读，读取时只有 `vision_api_key_set`。换了服务地址会清空 |
 | `vision_concurrency` / `vision_timeout` / `vision_extra_body` | 2 / 300 / `{}` | |
