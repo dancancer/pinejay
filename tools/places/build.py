@@ -2,6 +2,8 @@
 
     uv run --no-project --with shapely==2.1.2 --with babel==2.17.0 python tools/places/build.py 数据目录
 
+只改了 names.py 里的更正时，把“数据目录”换成 --names，不用重新下载原始数据。
+
 数据目录里放 Natural Earth v5.1.2（公有领域）的两个文件：ne_10m_admin_1_states_provinces.geojson、ne_10m_populated_places.geojson。
 
 归属的处理：原始数据按实际控制来标。这里与中国有关的一律按中国的口径（台湾、香港、澳门、藏南、钓鱼岛、南海诸岛等都写中国）；
@@ -14,6 +16,7 @@ from pathlib import Path
 
 import shapely
 from babel import Locale
+from names import polish
 from shapely.geometry import Polygon, box, shape
 
 SCALE = 1000          # 坐标存成千分之一度的整数，约 100 米
@@ -112,11 +115,20 @@ def main(source: Path, target: Path) -> None:
         if hit is None or areas[hit][2] is not None or hit < len(special) or areas[hit][1] in (HONG_KONG, MACAU):
             continue  # 市名已经写定的、手画的范围里都不用原始数据的城市名
         cities.append([round(x * SCALE), round(y * SCALE), int(hit), max(0, p["POP_MAX"]), *(ref((p["NAME_ZH"] or p["NAME"], p["NAME"])),)])
-    data = json.dumps({"names": names, "areas": out, "cities": cities}, ensure_ascii=False, separators=(",", ":")).encode()
+    write({"names": names, "areas": out, "cities": cities}, target)
+
+
+def write(data: dict, target: Path):
+    data = polish(data)
+    text = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode()
     with open(target, "wb") as f, gzip.GzipFile(fileobj=f, mode="wb", mtime=0, filename="") as z:
-        z.write(data)
-    print(f"{len(out)} 个区域，{len(cities)} 个城市，{len(names)} 个名字；{len(data) / 1e6:.1f} MB，压缩后 {target.stat().st_size / 1e6:.2f} MB")
+        z.write(text)
+    print(f"{len(data['areas'])} 个区域，{len(data['cities'])} 个城市，{len(data['names'])} 个名字；{len(text) / 1e6:.1f} MB，压缩后 {target.stat().st_size / 1e6:.2f} MB")
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]), Path(__file__).resolve().parents[2] / "server/pinejay/data/places.json.gz")
+    built = Path(__file__).resolve().parents[2] / "server/pinejay/data/places.json.gz"
+    if sys.argv[1] == "--names":
+        write(json.loads(gzip.decompress(built.read_bytes())), built)
+    else:
+        main(Path(sys.argv[1]), built)

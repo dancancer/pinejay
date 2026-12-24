@@ -8,7 +8,7 @@ from typing import NamedTuple
 
 from PIL import Image, ImageDraw, ImageFont
 
-from . import copies, geo, people, settings, similar, vocab
+from . import copies, geo, people, places, settings, similar, vocab
 from .errors import ApiError
 from .store import split_tags
 
@@ -133,7 +133,7 @@ def build_where(f: dict) -> tuple[str, list]:
     if "folder_id" in f:
         add("p.folder_id = ?", f["folder_id"])
     for term in f.get("place", "").split():
-        add(f"({PLACE}) LIKE ? ESCAPE '\\'", _like(term))
+        add(f"({PLACE} || ' ' || english_place(g.country, g.province, g.city)) LIKE ? ESCAPE '\\'", _like(term))
     if "bbox" in f:
         south, west, north, east = parse_bbox(f["bbox"])
         add("g.lat BETWEEN ? AND ?", south, north)
@@ -227,7 +227,7 @@ def item(r) -> dict:
             "burst": r["burst"] + 1 if r["burst"] else 0,  # 这一叠连拍共几张
             "description": r["description"], "thumb_url": url("thumb"), "preview_url": url("preview"),
             # 日期标题要显示去了哪里：给最具体的一级，界面不必为此逐张查详情
-            "place_name": r["city"] or r["province"] or r["country"],
+            "place_name": next(filter(None, reversed(places.shown(r["country"], r["province"], r["city"]))), None),
             "place_inferred": r["place_source"] in ("nearby", "model") or bool(r["name_inferred"])}
 
 
@@ -239,7 +239,7 @@ def _fetch(conn, ids: list[int]) -> list[dict]:
 def refresh_texts(store, photo_id: int | None = None) -> None:
     """更新供关键词搜索的文字，只写有变化的。现查现拼十万张要近半秒，提前拼好只要几十毫秒。"""
     where, args = ("WHERE p.id=?", (photo_id,)) if photo_id is not None else ("", ())
-    changed = [(r[0], text) for r in store.conn.execute(f"SELECT p.id, {SEARCHABLE}, x.text FROM {FROM} {where}", args)
+    changed = [(r[0], text) for r in store.conn.execute(f"SELECT p.id, {SEARCHABLE} || ' ' || english_place(g.country, g.province, g.city), x.text FROM {FROM} {where}", args)
                if (text := r[1].casefold()) != r[2]]
     if changed:
         with store.tx() as c:
@@ -376,7 +376,7 @@ def facets(conn) -> dict:
         "cameras": counts(f"SELECT {CAMERA}, COUNT(*) {meta}"), "lenses": counts(f"SELECT m.lens, COUNT(*) {meta}"),
         "years": counts(f"SELECT CAST(substr(taken_at,1,4) AS INTEGER), COUNT(*) FROM photos p WHERE {copies.SHOWN} GROUP BY 1 ORDER BY 1 DESC"),
         "formats": [{"value": k, "count": n} for k, n in sorted(formats.items(), key=lambda x: (-x[1], x[0]))],
-        "places": [{"country": r[0], "province": r[1], "city": r[2], "count": r[3]} for r in conn.execute(
+        "places": [dict(zip(geo.LEVELS, places.shown(*r[:3])), count=r[3]) for r in conn.execute(
             f"SELECT country, province, city, COUNT(*) FROM places g JOIN photos p ON p.id=g.photo_id WHERE country IS NOT NULL AND {copies.SHOWN} GROUP BY 1,2,3 ORDER BY 4 DESC")],
         "tags": {k: [{"value": t, "count": n} for t, n in tags[k].items()] for k in keys},
     }
@@ -411,7 +411,7 @@ def detail(conn, photo_id: int) -> dict:
         "keep_original": bool(r["keep_original"]), "changes": changes(json.loads(r["recipe"])["edits"])}
     out["place"] = None if r["place_source"] is None else {
         "source": r["place_source"], "inferred": r["place_source"] in ("nearby", "model"), "name_inferred": bool(r["name_inferred"]),
-        "lat": r["lat"], "lon": r["lon"], "country": r["country"], "province": r["province"], "city": r["city"],
+        "lat": r["lat"], "lon": r["lon"], **dict(zip(geo.LEVELS, places.shown(*(r[k] for k in geo.LEVELS)))),
         "from_photo_id": int(r["ref"]) if r["place_source"] == "nearby" else None,
         "minutes_apart": round(r["gap_s"] / 60) if r["gap_s"] is not None else None}
     out["description"] = None if r["description"] is None else {

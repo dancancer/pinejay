@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { feature } from "topojson-client";
 import { expect, test } from "vitest";
 import topo from "world-atlas/land-50m.json";
@@ -15,4 +16,11 @@ test("附带的陆地数据修过后没有横贯全图的线", () => {
   // 只有南极洲沿极点合上的那一段例外
   expect(rings.filter(r => r.some((p, i) => i && Math.abs(p[0]! - r[i - 1]![0]!) > 180 && p[1]! > -90))).toEqual([]);
   expect(rings.every(r => r[0]![0] === r.at(-1)![0] && r[0]![1] === r.at(-1)![1])).toBe(true);
+});
+
+test("底图只有整片陆地，不带国界和国名", () => {
+  expect(Object.keys((topo as never as { objects: object }).objects)).toEqual(["land"]);
+  const source = readFileSync("src/views/MapView.tsx", "utf8");
+  expect(source).not.toMatch(/countries-|borders|text-field/);
+  expect(source.match(/world-atlas\/[\w-]+/g)).toEqual(["world-atlas/land-50m"]);
 });

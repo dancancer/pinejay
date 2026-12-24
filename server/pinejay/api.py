@@ -9,7 +9,7 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route
 
-from . import __version__, adjust, auth, clock, copies, embed, folders, geo, people, search, settings, trips, userdata, vision
+from . import __version__, adjust, auth, clock, copies, embed, folders, geo, people, places, search, settings, trips, userdata, vision
 from .errors import ApiError
 from .indexer import FILE_STEPS
 
@@ -510,17 +510,25 @@ def _without(query, names):
     return QueryParams([(k, v) for k, v in query.multi_items() if k not in names])
 
 
+def _language(request) -> None:
+    """地名用哪种文字：看请求头里排第一的语言，没写按中文。只在这一次请求里有效。"""
+    first = request.headers.get("accept-language", "").strip().lower()
+    places.language.set("zh" if not first or first.startswith(("zh", "*")) else "en")
+
+
 def routes(store, indexer, checker: auth.Auth) -> list[Route]:
     v = Views(store, indexer, checker)
 
     def read(fn):
         async def endpoint(request):
+            _language(request)
             return _reply(await run_in_threadpool(fn, request))
         return endpoint
 
     def write(fn):
         async def endpoint(request):
             data = await body(request)
+            _language(request)
             return _reply(await run_in_threadpool(fn, request, data))
         return endpoint
 

@@ -1,12 +1,16 @@
 """把坐标换成地名，只查本地的数据，坐标不发到任何外部服务。
 
-附带的数据到省和主要城市，与中国有关的归属按中国的口径，其他国家之间有争议的地方不写国家，见 tools/places/build.py。
+库里的地名一律存中文，给英文界面时才换成英文（english）。附带的数据到省和主要城市，与中国有关的归属按中国的口径，其他国家之间有争议的地方不写国家，见 tools/places/build.py。
 也可以自己放一份更细的 GeoJSON（data/geo/places.geojson），每个区域的 properties 带 country、province、city（后两项可空）。
 """
 import gzip
 import json
 import logging
 import math
+import re
+import unicodedata
+from collections import defaultdict
+from contextvars import ContextVar
 from functools import lru_cache
 from importlib import resources
 from pathlib import Path
@@ -71,6 +75,26 @@ class Builtin:
             reach = next(km for least, km in self.REACH if people >= least)
             self.cities.setdefault(n, []).append((x / 1000, y / 1000, reach, name))
         self.lookup = lru_cache(maxsize=20000)(self._lookup)
+        self.english = self._english(data)
+
+    @staticmethod
+    def _english(data: dict) -> dict:
+        """(国家, 省, 市) 的中文简称 → 该级的英文；没有的级别为 None。"""
+        found, zh = defaultdict(list), lambda i: data["names"][i][0] if i >= 0 else None
+        for country, province, city, _ in data["areas"]:
+            for level, i in enumerate((country, province, city)):
+                if i >= 0:
+                    found[_key(*[zh(x) if n <= level else None for n, x in enumerate((country, province, city))])].append(data["names"][i][1])
+        for _, _, n, people, i in sorted(data["cities"], key=lambda c: -c[3]):  # 同名的以大的为准
+            country, province, _, _ = data["areas"][n]
+            found[_key(zh(country), zh(province), zh(i))].append(data["names"][i][1])
+        out = {}
+        for key, names in found.items():
+            # 同一个中文名对应几个不同的地方时说不准是哪个，除非只是长短写法不同
+            least = min(names, key=len)
+            if key[2] or all(n.startswith(least) for n in names):
+                out[key] = names[0] if key[2] else least
+        return out
 
     def _lookup(self, lat: float, lon: float) -> tuple:
         n = self._area(lon * 1000, lat * 1000)
@@ -123,15 +147,49 @@ def _away(x: float, y: float, ring: list, squeeze: float) -> float:
     return best
 
 
-_CHINA_PARTS = {"台湾": "台湾省", "香港": "香港特别行政区", "澳门": "澳门特别行政区"}
+def short(name: str) -> str:
+    """口头上的叫法：山西省 → 山西，新疆维吾尔自治区 → 新疆。同一处不同写法也因此归到一起。"""
+    cut = re.sub(r"(壮族|回族|维吾尔)?自治区$|特别行政区$|[省市]$", "", name)
+    return cut if len(cut) >= 2 else name
+
+
+def _key(*names) -> tuple:
+    return tuple(n and short(n) for n in names)
+
+
+@lru_cache(maxsize=20000)
+def english(country: str | None, province: str | None, city: str | None) -> tuple:
+    """中文地名换成英文，认不出的（多半是用户自己写的）原样留着。"""
+    known, (c, p, t) = builtin().english, _key(country, province, city)
+    return (country and known.get((c, None, None), country), province and known.get((c, p, None), province), city and known.get((c, p, t), city))
+
+
+@lru_cache(maxsize=20000)
+def english_text(*names) -> str:
+    """供搜索用的英文地名，不带变音符号的写法也放进去：输入 zurich 能找到 Zürich。"""
+    text = " ".join(filter(None, english(*names)))
+    plain = "".join(c for c in unicodedata.normalize("NFD", text) if not unicodedata.combining(c))
+    return text if plain == unicodedata.normalize("NFD", text) else f"{text} {plain}"
+
+
+# 这次请求要用的语言。接口层按请求头设好，拼结果的地方不必层层往下传
+language: ContextVar[str] = ContextVar("language", default="zh")
+
+
+def shown(country: str | None, province: str | None, city: str | None) -> tuple:
+    return english(country, province, city) if language.get() == "en" else (country, province, city)
+
+
+_CHINA_PARTS = {"台湾": "台湾省", "香港": "香港特别行政区", "澳门": "澳门特别行政区", "Taiwan": "台湾省", "Hong Kong": "香港特别行政区",
+                "Hongkong": "香港特别行政区", "Macau": "澳门特别行政区", "Macao": "澳门特别行政区"}
 
 
 def tidy(country: str | None, province: str | None, city: str | None) -> tuple:
     """模型判断或用户填写的地名也统一写法：台湾、香港、澳门写在中国下面。"""
-    part = next((full for short, full in _CHINA_PARTS.items() if country and short in country), None)
+    part = next((full for short, full in _CHINA_PARTS.items() if country and short.casefold() in country.casefold()), None)
     if part is None:
         return country, province, city
-    if province and any(short in province for short in _CHINA_PARTS):
+    if province and any(short.casefold() in province.casefold() for short in _CHINA_PARTS):
         province = None
     return "中国", part, city or province
 

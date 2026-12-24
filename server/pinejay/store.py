@@ -13,6 +13,8 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime
 
+from . import places
+
 log = logging.getLogger(__name__)
 
 LIBRARY_VERSION = 5
@@ -284,6 +286,7 @@ class Store:
             conn.execute("PRAGMA main.synchronous=NORMAL")
             conn.execute("PRAGMA u.synchronous=FULL")
             conn.execute("PRAGMA cache_size=-32000")
+            conn.create_function("english_place", 3, places.english_text, deterministic=True)
             conn.row_factory = sqlite3.Row
             self._local.conn = conn
         return conn

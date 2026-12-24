@@ -32,6 +32,24 @@ def test_other_sources_are_written_the_same_way():
     assert places.tidy("日本", "京都府", "京都") == ("日本", "京都府", "京都")
 
 
+def test_names_in_english():
+    assert places.english("中国", "浙江省", "杭州") == ("China", "Zhejiang", "Hangzhou")
+    assert places.english("中国", "浙江", "杭州市") == ("China", "Zhejiang", "Hangzhou")  # 模型给的写法不同也认得
+    assert places.english("中国", "台湾省", "台北市") == ("China", "Taiwan", "Taipei City")
+    assert places.english("中国", "香港特别行政区", None) == ("China", "Hong Kong", None)
+    assert places.english("日本", "京都府", "京都") == ("Japan", "Kyoto", "Kyoto")
+    assert places.english(None, "克里米亚自治共和国", None) == (None, "Crimea", None)
+    assert places.english("中国", "浙江省", "外婆家") == ("China", "Zhejiang", "外婆家")
+    assert places.tidy("Taiwan", "Taipei", None) == ("中国", "台湾省", "Taipei")
+
+
+def test_bundled_names_are_simplified_and_corrected():
+    names = dict(places.builtin().english)
+    assert not [k for k in names if any(c in "縣區鎮國島聖薩" for part in k if part for c in part)]
+    assert names["中国", "广西", "百色"] == "Baise" and names["中国", "天津", "汉沽"] == "Hangu" and names["中国", "陕西", "西安"] == "Xi'an"
+    assert places.builtin().lookup(24.5, 118.1) == ("中国", "福建省", "厦门")
+
+
 def life(*away):
     """一年里每周在家拍一天，外加几段出门：(开始, 天数, 坐标, 地名)。"""
     rows, gone = [], {}
@@ -63,6 +81,9 @@ def test_titles_skip_places_passed_through():
     home = ("中国", "湖北省", "武汉")
     title = lambda **names: trips._title(trips.Counter({tuple(k.split("_")): n for k, n in names.items()}), home)
     assert title(中国_山西省_大同=50, 中国_山西_太原市=30, 中国_湖北省_武汉=40, 中国_陕西省_西安=3) == "大同、太原"
+    assert trips._title(trips.Counter({("中国", "山西省", "大同"): 5, ("中国", "山西省", "太原"): 4}), home, english=True) == "Datong & Taiyuan"
+    assert trips._title(trips.Counter({("日本", "京都府", "京都"): 5, ("日本", "大阪府", "大阪"): 4}), home, english=True) == "Kyoto & Osaka, Japan"
+    assert trips._title(trips.Counter({("法国", "巴黎", None): 5, ("瑞士", None, None): 4, ("意大利", None, None): 3}), home, english=True) == "France, Switzerland & Italy"
     assert title(法国_巴黎_巴黎=50, 瑞士_伯尔尼_伯尔尼=30, 中国_湖北省_武汉=20) == "法国、瑞士"
 
 
@@ -78,7 +99,17 @@ def test_trips_over_http(library, client):
     trip, = client.get("/api/v1/trips").json()["trips"]
     assert trip == {"title": "日本 京都", "from": "2024-07-10", "to": "2024-07-12", "photos": 9, "cover_photo_id": star}
     listed = client.get("/api/v1/photos", params={"date_from": trip["from"], "date_to": trip["to"]}).json()
-    assert listed["total"] == 9
+    assert listed["total"] == 9 and listed["photos"][0]["place_name"] == "京都"
+
+    # 英文界面拿到英文地名；两种文字都能搜到
+    english = {"Accept-Language": "en-US,en;q=0.9,zh;q=0.8"}
+    assert client.get("/api/v1/trips", headers=english).json()["trips"][0]["title"] == "Kyoto, Japan"
+    photo = client.get(f"/api/v1/photos/{star}", headers=english).json()
+    assert (photo["place_name"], photo["place"]["country"], photo["place"]["province"]) == ("Kyoto", "Japan", "Kyoto")
+    assert {"Kyoto", "Hangzhou"} == {p["city"] for p in client.get("/api/v1/photos/facets", headers=english).json()["places"]}
+    for params in ({"q": "kyoto"}, {"q": "京都"}, {"place": "Kyoto"}, {"place": "Japan"}, {"place": "日本 京都"}):
+        assert client.get("/api/v1/photos", params=params).json()["total"] == 9
+    assert client.get("/api/v1/trips", headers={"Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8"}).json()["trips"][0]["title"] == "日本 京都"
 
 
 def test_automatic_album(library, client):

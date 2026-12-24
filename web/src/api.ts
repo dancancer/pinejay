@@ -1,3 +1,4 @@
+import { lang } from "./i18n";
 import type { Trip, Album, Backups, ClockRule, ClockScope, Problems, SettingsData, Token, Facets, Filters, Folder, Library, MapPoint, MonthCount, CopyGroups, Person, PhotoDetail, PhotoPage, Scan } from "./types";
 
 export class ApiError extends Error {
@@ -24,7 +25,8 @@ async function call<T>(method: string, path: string, body?: unknown, signal?: Ab
   try {
     response = await fetch(`/api/v1${path}`, {
       method, signal, credentials: "same-origin",
-      ...(body === undefined ? {} : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
+      headers: { "Accept-Language": lang, ...(body !== undefined && { "Content-Type": "application/json" }) }, // 地名按界面的语言给
+      ...(body !== undefined && { body: JSON.stringify(body) }),
     });
   } catch (error) {
     if ((error as Error).name === "AbortError") throw error;

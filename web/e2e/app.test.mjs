@@ -184,3 +184,16 @@ test("旅行列在相册页，能存成自动相册；自动相册不出现在�
   assert.equal(await page.locator("dialog button", { hasText: "那年京都" }).count(), 0);
   await page.keyboard.press("Escape");
 });
+
+test("英文界面里的地名是英文", async () => {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: "en-US", storageState: await page.context().storageState() });
+  const p = await context.newPage();
+  await p.goto(`${address.url}/albums`);
+  await p.locator(".trips button", { hasText: "Kyoto, Japan" }).click();
+  await p.locator(".day .pl", { hasText: "Kyoto" }).first().waitFor();
+  if (process.env.SHOT) await p.screenshot({ path: `${process.env.SHOT}/en-trip.png` });
+  await p.locator(".tile .open, .tile button").first().click();
+  await p.getByText("Kyoto, Japan", { exact: true }).waitFor();
+  if (process.env.SHOT) await p.screenshot({ path: `${process.env.SHOT}/en-photo.png` });
+  await context.close();
+});

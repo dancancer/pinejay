@@ -23,6 +23,10 @@ App 用 `Authorization: Bearer 令牌`。浏览器用 Cookie，修改类请求�
 
 连续输错 5 次后锁定该来源，从 30 秒起逐次翻倍，最长 15 分钟。返回 429 `too_many_attempts`，`details.retry_after` 是剩余秒数。
 
+## 语言
+
+地名和旅行标题按请求头 `Accept-Language` 里排第一的语言给：`zh` 开头或没写为中文，其他为英文；没有英文名的（比如用户自己写的）保持原样。搜索和 `place` 筛选两种文字都认。
+
 ## 错误
 
 ```json
