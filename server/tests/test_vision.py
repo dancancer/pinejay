@@ -1,5 +1,7 @@
 import base64
 import json
+import subprocess
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -125,6 +127,12 @@ def test_ranking_by_vectors(lib):
         c.execute("INSERT INTO embeddings VALUES(?,?,?)", (r["content_id"], model_name, np.eye(3, dtype=np.float32)[n].tobytes()))
     ranked = embed.VectorIndex().rank(c, model_name, np.array([0.1, 0.9, 0.5], dtype=np.float32), [tuple(r) for r in rows])
     assert [i for i, _ in ranked] == [rows[1]["id"], rows[2]["id"], rows[0]["id"]]  # 没有向量的第 4 张不出现
+
+
+def test_model_runtime_reports_nothing():
+    # 在全新的进程里看：载入 onnxruntime 之前开关就已经设好
+    code = "import os, sys, pinejay.embed; print(os.environ['ORT_DISABLE_TELEMETRY'], 'onnxruntime' in sys.modules)"
+    assert subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout.split() == ["1", "False"]
 
 
 def test_only_close_matches_count():
