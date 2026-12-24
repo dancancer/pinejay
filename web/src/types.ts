@@ -43,7 +43,7 @@ export interface PhotoDetail extends Omit<Photo, "description" | "taken"> {
   similar: { burst: Photo[]; burst_start: number; burst_total: number; burst_cover: number | null; small: CopyPlace[] };
 }
 
-export interface PhotoPage { photos: Photo[]; next_cursor: string | null; total?: number; less_similar?: number }
+export interface PhotoPage { photos: Photo[]; next_cursor: string | null; total?: number; less_similar?: number; less_similar_cursor?: string | null }
 export interface MonthCount { month: string; count: number }
 export interface Album { id: number; title: string; photos: number; not_found: number; cover_photo_id: number | null; cover_chosen: boolean; filters: Filters | null }
 export interface Trip { title: string; from: string; to: string; photos: number; cover_photo_id: number }

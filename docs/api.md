@@ -157,8 +157,8 @@
 | `limit` | 每页张数，范围 1 到 500，默认 100 |
 | `cursor` | 上一页返回的 `next_cursor` |
 | `sort` | 排序方式，可取默认 `newest`，以及 `oldest`、`added`、`best` 或 `album`。选 `album` 时必须同时传 `album_id` |
-| `semantic` | 一句话描述画面，按相似程度排序并忽略 `sort`。每条结果附加 `score`。只列出足够像的照片，第一页附加 `less_similar` 表示其余张数。不能与 `similar_to` 同时使用 |
-| `loose` | 设为 `true` 时与 `semantic` 配合使用，把不太像的照片也一起列出 |
+| `semantic` | 一句话描述画面，按相似程度排序并忽略 `sort`。每条结果附加 `score`。只列出足够像的照片，第一页附加 `less_similar` 表示其余张数，`less_similar_cursor` 是其余照片的开头位置，配合 `loose` 使用。不能与 `similar_to` 同时使用 |
+| `loose` | 设为 `true` 时与 `semantic` 配合使用，把不太像的照片也一起列出。同时传入 `less_similar_cursor` 的值作为 `cursor`，就只取其余的照片 |
 | `similar_to` | 照片编号，返回画面相似的照片。不能与 `semantic` 同时使用 |
 
 以下筛选参数对所有条件取交集，`GET /photos/timeline` 和 `GET /photos/map` 也支持这组参数。传入不认识的参数名会返回 400 `invalid_parameter`。布尔参数接受 `true`、`false`、`1` 和 `0`。

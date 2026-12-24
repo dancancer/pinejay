@@ -6,7 +6,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import numpy as np
 import pytest
 
-from pinejay import embed, settings, store as st, vision, vocab
+from pinejay import embed, onnxcut, settings, store as st, vision, vocab
 from pinejay.indexer import Context, Indexer
 
 from .conftest import make_photo
@@ -133,6 +133,24 @@ def test_only_close_matches_count():
     assert embed.close_enough([]) == 0
 
 
+def _field(number: int, body: bytes) -> bytes:
+    return onnxcut._pack(number, [body])
+
+
+def test_model_keeps_only_the_half_it_needs():
+    node = lambda uses, makes: _field(1, b"".join(_field(1, x) for x in uses) + _field(2, makes))
+    value = lambda number, name: _field(number, _field(1, name))
+    tensor = lambda name: _field(5, _field(8, name) + _field(9, bytes(300)))  # 超过 127 字节，长度要占两个字节
+    text = [node([b"ids"], b"t"), node([b"t", b"weight_t"], b"text"), tensor(b"weight_t"), value(11, b"ids"), value(12, b"text")]
+    image = [node([b"pixels", b"weight_i"], b"image"), tensor(b"weight_i"), value(11, b"pixels"), value(12, b"image")]
+    head = b"\x08\x08"  # 版本号之类的字段原样留下
+    mixed = [x for pair in zip(text, image + [b""]) for x in pair]
+    assert onnxcut.keep(head + _field(7, b"".join(mixed)), "text") == head + _field(7, b"".join(text))
+    assert onnxcut.keep(head + _field(7, b"".join(mixed)), "image") == head + _field(7, b"".join(image))
+    with pytest.raises(ValueError):
+        onnxcut.keep(head + _field(7, b"".join(mixed)), "没有这一项")
+
+
 def test_query_removes_what_every_photo_shares():
     e = object.__new__(embed.Embedder)
     shared = embed.COMMON / np.linalg.norm(embed.COMMON)
@@ -163,6 +181,9 @@ def test_semantic_search_pages_by_similarity(lib, client, monkeypatch):
     # 分数是 3、2、1、0：只有够得上最像那张七成的才列出，要看其余的得明说
     close = client.get("/api/v1/photos", params={"semantic": "猫"}).json()
     assert [p["id"] for p in close["photos"]] == [rows[3]["id"]] and close["total"] == 1 and close["less_similar"] == 3
+    # 其余的可以接着往下取，不用从头再来
+    more = client.get("/api/v1/photos", params={"semantic": "猫", "loose": "true", "cursor": close["less_similar_cursor"]}).json()
+    assert [p["id"] for p in more["photos"]] == [rows[n]["id"] for n in (2, 1, 0)] and more["next_cursor"] is None
     ask = {"semantic": "猫", "limit": 3, "loose": "true"}
     first = client.get("/api/v1/photos", params=ask).json()
     second = client.get("/api/v1/photos", params={**ask, "cursor": first["next_cursor"]}).json()

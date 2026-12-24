@@ -16,6 +16,8 @@ export class PhotoSource {
   total = 0;
   /** 用一句话找图时，没列出来的不太像的照片有多少张。 */
   lessSimilar = 0;
+  private lessCursor: string | null = null;
+  private loose = false;
   state: "loading" | "ready" | "failed" = "loading";
   error: unknown = null;
   version = 0;
@@ -48,9 +50,10 @@ export class PhotoSource {
       this.total = total;
       return months.map(m => section(m.month, m.count));
     }
-    const page = await this.backend.photos({ ...this.filters, limit: PAGE }, this.stop.signal);
+    const page = await this.backend.photos({ ...this.filters, ...(this.loose && { loose: true }), limit: PAGE }, this.stop.signal);
     this.total = page.total ?? page.photos.length;
     this.lessSimilar = page.less_similar ?? 0;
+    this.lessCursor = page.less_similar_cursor ?? null;
     return [{ ...section("", this.total), photos: page.photos, cursor: page.next_cursor, done: !page.next_cursor }];
   }
 
@@ -60,18 +63,31 @@ export class PhotoSource {
     const running = this.pending.get(s);
     if (running) return running;
     s.loading = true; s.failed = false;
-    const job = this.backend.photos({ ...this.filters, ...(s.key && { month: s.key }), limit: PAGE, ...(s.cursor && { cursor: s.cursor }) }, this.stop.signal)
+    const loose = this.loose;
+    const job = this.backend.photos({ ...this.filters, ...(s.key && { month: s.key }), ...(this.loose && { loose: true }), limit: PAGE, ...(s.cursor && { cursor: s.cursor }) }, this.stop.signal)
       .then(page => {
         const seen = new Set(s.photos.map(p => p.id));
         s.photos = s.photos.concat(page.photos.filter(p => !seen.has(p.id)));
-        s.cursor = page.next_cursor;
-        s.done = !page.next_cursor;
+        // 取的途中点了“看看不太像的”：相近的取完了，就接着取其余的
+        s.cursor = page.next_cursor ?? (loose === this.loose ? null : this.lessCursor);
+        s.done = !s.cursor;
         if (s.done) s.count = s.photos.length;
       })
       .catch(() => { s.failed = true; })
       .finally(() => { s.loading = false; this.pending.delete(s); if (!this.stop.signal.aborted) this.changed(); });
     this.pending.set(s, job);
     return job;
+  }
+
+  /** 把不太像的照片接在后面，已经看过的留在原处。 */
+  showLessSimilar() {
+    const s = this.sections[0];
+    if (!s || !this.lessSimilar) return;
+    this.loose = true;
+    s.cursor ??= this.lessCursor;
+    s.done = !s.cursor;
+    s.count += this.lessSimilar; this.total += this.lessSimilar; this.lessSimilar = 0;
+    this.changed();
   }
 
   /** 扫描期间照片会变多、小图会补上：重新取目录和已打开的段，全部到齐后一次换上，画面不闪。 */

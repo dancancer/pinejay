@@ -92,3 +92,37 @@ test("星标和移除只影响指定的照片", async () => {
   expect(s.sections.map(x => x.key)).toEqual(["2024-06"]);
   expect(s.total).toBe(5);
 });
+
+test("看不太像的照片时接在后面，前面的留在原处", async () => {
+  const all = Array.from({ length: 1000 }, (_, i) => photo(i + 1, "2024-06")), near = 450;
+  const make = async () => {
+    const s = new PhotoSource({
+      timeline: () => Promise.reject(new Error("用不到")),
+      async photos(f) {
+        const list = f.loose ? all : all.slice(0, near), from = Number(f.cursor ?? 0), to = from + Number(f.limit);
+        return { photos: list.slice(from, to), next_cursor: to < list.length ? String(to) : null, ...(!from && { total: list.length, less_similar: all.length - list.length, less_similar_cursor: f.loose ? null : String(near) }) };
+      },
+    }, { semantic: "猫" }, false);
+    await s.start();
+    return s;
+  };
+  const ids = async (s: PhotoSource) => { while (!s.sections[0]!.done) await s.more(s.sections[0]!); return s.sections[0]!.photos.map(p => p.id); };
+  const every = all.map(p => p.id);
+
+  const done = await make();
+  expect(await ids(done)).toEqual(every.slice(0, near));
+  done.showLessSimilar();
+  expect([done.total, done.lessSimilar, done.sections[0]!.photos.length]).toEqual([1000, 0, near]);
+  expect(await ids(done)).toEqual(every);
+  await done.refresh(new Set([""]));
+  expect(done.sections[0]!.photos.map(p => p.id)).toEqual(every);
+
+  // 相近的还没取完、甚至正在取的时候点，也不漏不重
+  const early = await make();
+  early.showLessSimilar();
+  expect(await ids(early)).toEqual(every);
+  const busy = await make(), running = busy.more(busy.sections[0]!);
+  busy.showLessSimilar();
+  await running;
+  expect(await ids(busy)).toEqual(every);
+});

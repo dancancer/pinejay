@@ -322,6 +322,7 @@ def ranked_page(conn, f: dict, rank, cursor: str | None, limit: int, enough=None
         out["total"] = len(ranked)
         if enough:
             out["less_similar"] = rest
+            out["less_similar_cursor"] = _encode(["relevance", len(ranked)]) if rest else None
     return out
 
 

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import models, settings, words
+from . import models, onnxcut, settings, words
 from .models import ModelFile
 from .store import record_error, retryable
 
@@ -39,27 +39,33 @@ def usable(cfg, conn) -> bool:
 
 class Embedder:
     def __init__(self, files, threads: int):
-        import onnxruntime as ort
-        model, self.vocab = files
-        options = ort.SessionOptions()
-        options.intra_op_num_threads = threads
-        self.session = ort.InferenceSession(str(model), options, providers=["CPUExecutionProvider"])
-        # 模型文件里看图和读字是一体的，只算要用的那一半
-        self.half = ort.RunOptions()
-        self.half.add_run_config_entry("run.only_execute_path_to_fetches", "1")
+        self.model, self.vocab = files
+        self.threads = threads
+        self._sessions: dict = {}
+        self._lock = threading.Lock()
 
-    def _run(self, output: str, ids, pixels) -> np.ndarray:
-        x = self.session.run([output], {"input_ids": ids, "attention_mask": np.ones_like(ids), "pixel_values": pixels}, self.half)[0]
+    def _session(self, output: str):
+        """看图和读字各载入各的一半，用到哪半才载入哪半。"""
+        with self._lock:
+            if output not in self._sessions:
+                import onnxruntime as ort
+                options = ort.SessionOptions()
+                options.intra_op_num_threads = self.threads
+                self._sessions[output] = ort.InferenceSession(onnxcut.keep(Path(self.model).read_bytes(), output), options, providers=["CPUExecutionProvider"])
+            return self._sessions[output]
+
+    def _run(self, output: str, inputs: dict) -> np.ndarray:
+        x = self._session(output).run([output], inputs)[0]
         return (x / np.linalg.norm(x, axis=1, keepdims=True)).astype(np.float32)
 
     def images(self, images) -> np.ndarray:
         from PIL import Image
         pixels = np.stack([np.asarray(im.convert("RGB").resize((EDGE, EDGE), Image.Resampling.BICUBIC), dtype=np.float32) for im in images])
-        return self._run("image_embeds", np.array([[101, 102]], dtype=np.int64), ((pixels / 255 - MEAN) / STD).transpose(0, 3, 1, 2))
+        return self._run("image_embeds", {"pixel_values": ((pixels / 255 - MEAN) / STD).transpose(0, 3, 1, 2)})
 
     def text(self, text: str) -> np.ndarray:
         ids = np.array([words.encode(text, self.vocab)], dtype=np.int64)
-        return self._run("text_embeds", ids, np.zeros((1, 3, EDGE, EDGE), dtype=np.float32))[0]
+        return self._run("text_embeds", {"input_ids": ids, "attention_mask": np.ones_like(ids)})[0]
 
     def query(self, text: str) -> np.ndarray:
         """搜索用的向量：与照片向量相乘，得到“比一般内容更像这句话多少”。"""
@@ -152,7 +158,7 @@ class VectorIndex:
         photos, contents = (np.array(x, dtype=np.int64) for x in zip(*candidates))
         at = np.searchsorted(ids, contents)
         found = (at < len(ids)) & (ids[np.minimum(at, len(ids) - 1)] == contents)
-        scores = mat[at[found]] @ query
+        scores = (mat @ query)[at[found]]  # 先全部算完再挑，比先挑出几万行再算快得多
         photos = photos[found]
         order = np.lexsort((photos, -scores))
         return [(int(photos[i]), float(scores[i])) for i in order]
