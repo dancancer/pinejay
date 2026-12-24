@@ -1,4 +1,4 @@
-# 用法见 docs/development.md。先把 .env.example 复制成 .env 并填写。
+# 用法见 docs/install.md。先把 .env.example 复制成 .env 并填写。
 name: pinejay
 services:
   pinejay:
