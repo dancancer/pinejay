@@ -193,7 +193,9 @@ test("英文界面里的地名是英文", async () => {
   await p.locator(".day .pl", { hasText: "Kyoto" }).first().waitFor();
   if (process.env.SHOT) await p.screenshot({ path: `${process.env.SHOT}/en-trip.png` });
   await p.locator(".tile .open, .tile button").first().click();
-  await p.getByText("Kyoto, Japan", { exact: true }).waitFor();
+  await p.locator("aside", { hasText: "Kyoto, Japan" }).waitFor();
+  await p.locator(".stage img").first().waitFor();
+  await p.waitForTimeout(400);
   if (process.env.SHOT) await p.screenshot({ path: `${process.env.SHOT}/en-photo.png` });
   await context.close();
 });
