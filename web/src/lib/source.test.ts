@@ -4,7 +4,7 @@ import { PhotoSource, type Backend } from "./source";
 
 const photo = (id: number, month: string): Photo => ({
   id, taken: { at: `${month}-01T10:00:00`, source: "camera", inferred: false }, width: 3, height: 2, starred: false,
-  available: true, has_raw: false, adjusted: false, description: null, place_name: null, place_inferred: false, thumb_url: `/t/${id}`, preview_url: `/p/${id}`,
+  available: true, has_raw: false, adjusted: false, burst: 0, description: null, place_name: null, place_inferred: false, thumb_url: `/t/${id}`, preview_url: `/p/${id}`,
 });
 
 function fake(months: Record<string, number>) {

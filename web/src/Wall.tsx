@@ -1,4 +1,4 @@
-import { Check, Star } from "lucide-react";
+import { Layers, Check, Star } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { t } from "./i18n";
 import { estimateMonth, layoutDays, layoutFlat, ratio, visible, type Block, type Metrics } from "./lib/layout";
@@ -155,12 +155,13 @@ function DayPlace({ list }: { list: Photo[] }) {
 interface TileProps { p: Photo; x: number; y: number; w: number; h: number; picked: boolean; picking: boolean; onOpen(id: number): void; onPick(id: number, range: boolean): void; onStar(p: Photo): void }
 const Tile = memo(function Tile({ p, x, y, w, h, picked, picking, onOpen, onPick, onStar }: TileProps) {
   const click = (e: MouseEvent) => picking || e.metaKey || e.ctrlKey || e.shiftKey ? onPick(p.id, e.shiftKey) : onOpen(p.id);
-  const name = [t.day(day(p.taken.at)), p.place_name, p.description].filter(Boolean).join("，");
+  const name = [t.day(day(p.taken.at)), p.place_name, p.description, p.burst > 0 && t.burst(p.burst)].filter(Boolean).join("，");
   return <div data-id={p.id} className={`tile${p.starred ? " starred" : ""}${picked ? " picked" : ""}`} style={{ transform: `translate(${x.toFixed(2)}px,${y.toFixed(2)}px)`, width: w, height: h }}>
     <button className="open" aria-label={name} onClick={click}>{p.thumb_url ? <img src={h > 260 && p.preview_url ? p.preview_url : p.thumb_url} alt="" decoding="async" draggable={false} /> : null}</button>
     <button className="pick" aria-label={t.select} aria-pressed={picked} onClick={e => onPick(p.id, e.shiftKey)}><Check size={14} strokeWidth={3} /></button>
     <button className="fav" aria-label={p.starred ? t.unstar : t.star} aria-pressed={p.starred} onClick={() => onStar(p)}><Star size={18} /></button>
     {p.has_raw && <span className="raw">RAW</span>}
+    {p.burst > 0 && <span className="many" aria-hidden="true"><Layers size={14} />{p.burst}</span>}
   </div>;
 });
 

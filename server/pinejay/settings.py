@@ -24,6 +24,8 @@ class Settings:
     auto_adjust: bool = False
     # 找出照片里的脸并按人归组；全部在本机完成，开启后首次使用会下载约 39 MB 的模型
     people_enabled: bool = False
+    # 连拍收成一叠、压缩过的小图归到原图下面
+    group_similar: bool = True
     # 用一句话找图、找相似；全部在本机完成，开启后首次使用会下载约 191 MB 的模型
     semantic_enabled: bool = False
     # 视觉模型：任何兼容 OpenAI 接口的服务

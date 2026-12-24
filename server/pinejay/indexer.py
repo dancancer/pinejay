@@ -9,7 +9,7 @@ import threading
 import time
 from datetime import datetime, timedelta
 
-from . import adjust, clock, content, copies, embed, folders, geo, meta, models, people, preview, scan, search, settings, userdata, vision
+from . import adjust, clock, content, copies, embed, folders, geo, meta, models, people, preview, scan, search, similar, settings, userdata, vision
 from .store import now
 from .vision import ModelUnavailable
 
@@ -49,12 +49,13 @@ class Context:
 def derive(store) -> None:
     """重新校正时间、确定地点、更新搜索文字。手动修正撤销后也用它恢复自动结果。"""
     copies.refresh(store)
+    similar.refresh(store)
     clock.run(store)
     geo.refresh(store)
     search.refresh_texts(store)
 
 
-FILE_STEPS = (("identify", content.run), ("meta", meta.run), ("preview", preview.run))
+FILE_STEPS = (("identify", content.run), ("meta", meta.run), ("preview", preview.run), ("similar", similar.run))
 
 
 def index_once(store, accept_missing=(), stop: threading.Event | None = None, report=lambda **kw: None) -> dict:
@@ -157,8 +158,8 @@ class Indexer:
     def settings_changed(self, keys) -> None:
         self._waiting = None
         self._counts = None
-        if {"home_timezone", "camera_clock", "scan_interval_minutes"} & set(keys):
-            self.files.wake.set()  # 重算时间；扫描没有变化时很快
+        if {"home_timezone", "camera_clock", "scan_interval_minutes", "group_similar"} & set(keys):
+            self.files.wake.set()  # 重算时间和归拢；扫描没有变化时很快
         self.insight.wake.set()
 
     def _due(self, minutes: int) -> datetime | None:

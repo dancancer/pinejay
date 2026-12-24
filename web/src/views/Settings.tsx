@@ -84,7 +84,9 @@ export function Settings({ theme, setTheme, mode, library, changed, scan }: { th
     <section className="set"><h2>{t.autoAdjust}</h2>
       <label className="switch"><input type="checkbox" checked={!!settings?.auto_adjust && auto !== "not_installed"} disabled={!settings || !auto || auto === "not_installed"} onChange={e => void run(api.saveSettings({ auto_adjust: e.target.checked }).then(reread))} /><span><b>{t.autoAdjustOn}</b><span className="soft">{auto === "not_installed" ? t.autoAdjustMissing : t.autoAdjustHint}</span></span></label></section>
     <Clock {...{ settings, reread, changed }} />
-    {!!library?.copies && <section className="set"><h2>{t.copies}</h2><p className="soft">{t.copiesAre(library.copies)} <button className="link" onClick={() => go("/copies")}>{t.copiesSee}</button></p></section>}
+    <section className="set"><h2>{t.similar}</h2>
+      <label className="switch"><input type="checkbox" checked={!!settings?.group_similar} disabled={!settings} onChange={e => void run(api.saveSettings({ group_similar: e.target.checked }).then(reread))} /><span><b>{t.similarOn}</b><span className="soft">{t.similarHint}</span></span></label>
+      {!!library?.copies && <p className="soft after">{t.copiesAre(library.copies)} <button className="link" onClick={() => go("/copies")}>{t.copiesSee}</button></p>}</section>
     <section className="set"><h2>{t.lookAndFeel}</h2><div className="seg" role="group" aria-label={t.lookAndFeel}>{(["auto", "light", "dark"] as const).map(v => <button key={v} aria-pressed={theme === v} onClick={() => setTheme(v)}>{t[`theme_${v}`]}</button>)}</div></section>
     <Care {...{ scan, changed }} />
     <Connections />

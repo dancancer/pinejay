@@ -7,8 +7,8 @@ from collections import defaultdict
 
 from .errors import ApiError
 
-# 平时显示哪些：不是多余的那份，或者用户动过它
-SHOWN = "(p.copy_of IS NULL OR EXISTS (SELECT 1 FROM u.links cl WHERE cl.photo_id=p.id))"
+# 平时显示哪些：不是多余的那份、也没被归到别的照片下面（见 similar），或者用户动过它
+SHOWN = "(p.copy_of IS NULL AND p.like_of IS NULL OR EXISTS (SELECT 1 FROM u.links cl WHERE cl.photo_id=p.id))"
 
 SHARED = """SELECT f.photo_id, f.content_id FROM files f WHERE f.photo_id IN (
   SELECT photo_id FROM files WHERE content_id IN (SELECT content_id FROM files GROUP BY content_id HAVING COUNT(DISTINCT photo_id)>1))"""
@@ -44,7 +44,7 @@ def refresh(store) -> None:
             c.executemany("UPDATE photos SET copy_of=? WHERE id=?", changed)
 
 
-def _where(conn, photo_ids) -> dict[int, dict]:
+def places(conn, photo_ids) -> dict[int, dict]:
     """每张照片放在哪、占多大。"""
     out = {}
     for r in conn.execute(f"""SELECT p.id, d.path, p.dir, MIN(f.rel_path) AS first, COUNT(*) AS files, SUM(f.size) AS bytes
@@ -59,7 +59,7 @@ def of(conn, photo_id: int) -> list[dict]:
     """和这张完全相同的其他几份。"""
     ids = [r[0] for r in conn.execute("""SELECT id FROM photos WHERE id<>:id AND (copy_of=:id OR id=:main OR copy_of=:main) ORDER BY id""", {
         "id": photo_id, "main": conn.execute("SELECT copy_of FROM photos WHERE id=?", (photo_id,)).fetchone()[0]})]
-    return list(_where(conn, ids).values()) if ids else []
+    return list(places(conn, ids).values()) if ids else []
 
 
 def groups(conn, offset: int, limit: int, fetch) -> dict:
@@ -75,7 +75,7 @@ def groups(conn, offset: int, limit: int, fetch) -> dict:
     members = defaultdict(list)
     for r in conn.execute(f"SELECT id, copy_of FROM photos WHERE copy_of IN ({','.join('?' * len(kept))}) ORDER BY id", kept):
         members[r["copy_of"]].append(r["id"])
-    places = _where(conn, [*kept, *(i for ids in members.values() for i in ids)])
+    where = places(conn, [*kept, *(i for ids in members.values() for i in ids)])
     for photo in fetch(kept):
-        out["groups"].append({"photo": photo, "kept": places[photo["id"]], "copies": [places[i] for i in members[photo["id"]]]})
+        out["groups"].append({"photo": photo, "kept": where[photo["id"]], "copies": [where[i] for i in members[photo["id"]]]})
     return out
