@@ -87,7 +87,7 @@ docker compose up -d --build
 COMPOSE_FILE=compose.yaml:compose.gpu.yaml
 ```
 
-2. 重新构建并启动。第一次会多下载约 2 GB，装好后占的硬盘更多。
+2. 重新构建并启动。第一次会多下载约 2 GB，建好的镜像约 3.8 GB，普通版约 0.7 GB。
 
 ```sh
 docker compose up -d --build
