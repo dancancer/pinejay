@@ -368,12 +368,26 @@
     "paused": false,
     "waiting_for_model": null,
     "people_problem": null,
-    "semantic_problem": null
+    "semantic_problem": null,
+    "semantic_download": null,
+    "semantic_device": null
   }
 }
 ```
 
 文件整理线 `stage` 依次为 `scan`、`identify`、`meta`、`preview`、`similar` 和 `finish`。分析线 `insight.stage` 依次为 `adjust`、`people`、`embed`、`vision` 和 `geo`。照片刚扫描到时就会出现在列表里，缩略图随后补上。
+
+- `progress.embed` 只数当前选用的模型看过的照片，刚换模型时从 0 开始。
+- `insight.semantic_problem` 是找图模型下载不了、存不下或打不开的原因，换模型期间 `features.semantic_search` 为 `ready` 时也可能有。
+- `insight.semantic_download` 在下载找图模型时为 `{"done", "total"}`，单位是字节，其余时候为 `null`。
+- `insight.semantic_device` 是分析画面用的处理器还是显卡，格式为 `{"on": "gpu" | "cpu", "reason"}`，程序启动后还没分析过照片时为 `null`。`on` 为 `cpu` 时 `reason` 说明原因：
+
+| `reason` | 含义 |
+| --- | --- |
+| `no_gpu_support` | 安装的不是显卡版 |
+| `standard_model` | 标准模型不用显卡 |
+| `no_usable_gpu` | 没有找到能用的显卡 |
+| `gpu_failed` | 显卡内存不够或出错，先用处理器，过一会儿再试 |
 
 | 方法与路径 | 说明 |
 | --- | --- |
@@ -397,6 +411,7 @@
 | `people_enabled` | `false` | 在本地识别并分组人物 |
 | `group_similar` | `true` | 收拢连拍照片和聊天压缩图 |
 | `semantic_enabled` | `false` | 开启本地“用一句话找图”和找相似功能。下载期间 `features.semantic_search` 为 `preparing` |
+| `semantic_model` | `"standard"` | 找图用的模型。`"standard"` 约 191 MB，`"accurate"` 约 1.6 GB，找得更全也更准，显卡版可以用 NVIDIA 显卡。更换后全部照片重新分析一遍，分析过的张数赶上原来之前，搜索仍用原来的结果 |
 | `vision_enabled` | `false` | 开启兼容 OpenAI 接口的视觉模型标注 |
 | `vision_base_url` | `""` | 视觉模型服务地址，以 `http://` 或 `https://` 开头，写到 `/v1` 为止 |
 | `vision_model` | `""` | 使用的模型名称 |

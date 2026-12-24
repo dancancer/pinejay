@@ -4,6 +4,7 @@ import { api, ApiError } from "../api";
 import { Ask, Dialog } from "../Dialog";
 import { t } from "../i18n";
 import { go, useAsync } from "../lib/hooks";
+import { size } from "../lib/size";
 import type { Folder, Library, Scan } from "../types";
 import { Care, Clock, Connections, Vision } from "./More";
 
@@ -63,7 +64,7 @@ export function Settings({ theme, setTheme, mode, library, changed, scan }: { th
   const { start, error: addError, dialog } = useAddFolder(again);
   const run = async (job: Promise<unknown>) => { try { await job; fail(""); again(); } catch (e) { fail((e as Error).message); } };
   useEffect(() => { reload(); }, [scanning, reload]);
-  const seen = scan?.progress.embed, sem = library?.features.semantic_search, auto = library?.features.auto_adjust, faces = library?.features.people;
+  const seen = scan?.progress.embed, sem = library?.features.semantic_search, got = scan?.insight.semantic_download, device = scan?.insight.semantic_device, auto = library?.features.auto_adjust, faces = library?.features.people;
   return <div className="page narrow"><header className="title"><h1>{t.settings}</h1></header>
     <section className="set"><h2>{t.folders}</h2><p className="soft">{t.foldersHint}</p>
       <ul className="folders">{folders?.map(f => <li key={f.id}><HardDrive size={20} /><div className="grow"><b>{f.name || f.path}</b><span className="soft path">{f.path}</span>
@@ -76,7 +77,10 @@ export function Settings({ theme, setTheme, mode, library, changed, scan }: { th
       {(error || addError && !dialog) && <p className="err" role="alert">{error || addError}</p>}</section>
     <section className="set"><h2>{t.smart}</h2><p className="soft">{t.smartHint}</p>
       <label className="switch"><input type="checkbox" checked={!!settings?.semantic_enabled} disabled={!settings || sem === "not_installed"} onChange={e => void run(api.saveSettings({ semantic_enabled: e.target.checked }).then(reread))} /><span><b>{t.semantic}</b><span className="soft">{sem === "not_installed" ? t.semanticMissing : t.semanticHint}</span>
-        {(sem === "ready" || sem === "preparing") && <span className="soft">{sem === "preparing" ? t.semanticPreparing : seen && (seen.done ?? 0) < (seen.total ?? 0) ? t.seenOf(seen.done ?? 0, seen.total ?? 0) : ""}</span>}{sem === "preparing" && scan?.insight.semantic_problem && <span className="note">{scan.insight.semantic_problem}</span>}</span></label>
+        {(sem === "ready" || sem === "preparing") && <><span className="soft">{got ? `${t.working_download} ${size(got.done)} / ${size(got.total)}` : sem === "preparing" ? t.semanticPreparing : seen && (seen.done ?? 0) < (seen.total ?? 0) ? t.seenOf(seen.done ?? 0, seen.total ?? 0) : ""}</span>
+          {device && device.reason !== "no_gpu_support" && <span className="soft">{t.semanticOn[device.reason ?? "gpu"]}</span>}{scan?.insight.semantic_problem && <span className="note">{scan.insight.semantic_problem}</span>}</>}</span></label>
+      {settings?.semantic_enabled && sem !== "not_installed" && <div className="form"><label>{t.semanticModel}<select className="field" value={settings.semantic_model} onChange={e => void run(api.saveSettings({ semantic_model: e.target.value }).then(reread))}>
+        {(["standard", "accurate"] as const).map(m => <option key={m} value={m}>{t[`model_${m}`]}</option>)}</select><span className="soft small">{t.semanticModelHint}</span></label></div>}
       <Vision {...{ settings, reread, changed, library, scan }} />
       <label className="switch"><input type="checkbox" checked={!!settings?.analysis_paused} disabled={!settings} onChange={e => void run(api.saveSettings({ analysis_paused: e.target.checked }).then(reread))} /><span><b>{t.pause}</b><span className="soft">{t.pauseHint}</span></span></label></section>
     <section className="set"><h2>{t.people}</h2>

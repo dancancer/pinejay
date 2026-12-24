@@ -5,6 +5,7 @@ import { Ask, ChooseAlbum, NameAlbum } from "./Dialog";
 import { Guard } from "./Guard";
 import { t } from "./i18n";
 import { go, setParams, useAlbums, useAsync, useLocation, useScan, useSource } from "./lib/hooks";
+import { size } from "./lib/size";
 import type { Album, Facets, Filters, Photo, Scan } from "./types";
 import { Viewer } from "./Viewer";
 import { span, Albums } from "./views/Albums";
@@ -79,8 +80,9 @@ function Status({ scan, lost }: { scan: Scan | null; lost: boolean }) {
   if (!scan) return null;
   const stage = scan.running ? scan.stage : scan.insight.running ? scan.insight.stage : null;
   if (!stage) return null;
-  const label = t[`working_${stage}` as "working"] ?? t.working, p = scan.progress[stage as "meta"] as { done?: number; total?: number } | undefined;
-  return <div className="status" role="status"><b>{label}</b>{!!p?.total && <><progress max={p.total} value={p.done ?? 0} aria-label={label} /><span className="num">{(p.done ?? 0).toLocaleString()} / {p.total.toLocaleString()}</span></>}<span>{t.usable}</span></div>;
+  const got = stage === "embed" ? scan.insight.semantic_download : null;
+  const label = t[`working_${got ? "download" : stage}` as "working"] ?? t.working, p = got ?? scan.progress[stage as "meta"] as { done?: number; total?: number } | undefined, say = (n: number) => got ? size(n) : n.toLocaleString();
+  return <div className="status" role="status"><b>{label}</b>{!!p?.total && <><progress max={p.total} value={p.done ?? 0} aria-label={label} /><span className="num">{say(p.done ?? 0)} / {say(p.total)}</span></>}<span>{t.usable}</span></div>;
 }
 
 function TopBar({ text, filterable }: { text: string; filterable: boolean }) {

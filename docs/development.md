@@ -34,7 +34,7 @@ uv run pinejay serve --host 0.0.0.0 --port 8686
 | 功能 | 需要 | 没有时 |
 | --- | --- | --- |
 | 读全相机参数 | 系统里装有 `exiftool` | 用自带的读法；CR3、RAF 等读不出参数，部分镜头名缺失。以后装上会自动重读 |
-| 用一句话找图、找相似 | 在设置里开启，首次会下载约 191 MB 的模型；Intel 芯片的 Mac 上没有 | 接口返回 `semantic_unavailable`，其余照常 |
+| 用一句话找图、找相似 | 在设置里开启，首次会下载约 191 MB 的模型，选“更准确”的约 1.6 GB；Intel 芯片的 Mac 上没有 | 接口返回 `semantic_unavailable`，其余照常 |
 | 照片描述和标签、推测地点 | 任一兼容 OpenAI 接口的视觉模型，在设置里填写 | 没有描述和标签，其余照常 |
 | 坐标换成地名 | 附带到省和主要城市。想要更细的，自己放 `数据目录/geo/places.geojson`，格式见 `pinejay/places.py` | 用附带的 |
 
@@ -53,7 +53,7 @@ uv run pinejay serve --host 0.0.0.0 --port 8686
 | `PINEJAY_ALLOWED_HOSTS` | 允许用来访问的域名，逗号分隔 |
 | `PINEJAY_WEB_DIR` | 界面文件目录，默认仓库的 `web/dist`；没有时显示占位页 |
 | `PINEJAY_EXIFTOOL` | `exiftool` 的路径 |
-| `PINEJAY_MODEL_URL` | 人物和找图模型的下载地址模板，可用 `{repo}` `{revision}` `{path}` `{name}`。不设时先连 `huggingface.co`，不行再连镜像 `hf-mirror.com`，下载后都核对校验值；也可把文件直接放进数据目录的 `models/`，文件名和校验值见 `pinejay/people.py`、`pinejay/embed.py` |
+| `PINEJAY_MODEL_URL` | 人物和找图模型的下载地址模板，可用 `{repo}` `{revision}` `{path}` `{name}`。不设时先连 `huggingface.co`，不行再连镜像 `hf-mirror.com`，下载后都核对校验值；也可把文件直接放进数据目录的 `models/`，文件名和校验值见 `pinejay/people.py`、`pinejay/embed.py`。找图模型第一次用时会拆成看图、读字两个文件，原文件随后删掉 |
 | `PINEJAY_RAWLAB` | RawLab 命令行程序 `sony2fuji` 的路径，自动修图用；要支持 `--auto-adjust` |
 | `PINEJAY_WORKERS` | 生成预览的进程数 |
 
@@ -64,11 +64,14 @@ uv run pinejay serve --host 0.0.0.0 --port 8686
 | `user.db` | 照片文件夹、星标、相册、手动修正、设置、登录信息 | 不能，这是用户自己的数据 |
 | `backups/` | `user.db` 每天一份备份，保留最近 14 份 | 不建议 |
 | `library.db` | 文件清单、拍摄参数、模型的描述和标签 | 能，会自动重建；但模型看过的要重新看一遍 |
+| `models/` | 下载的人物和找图模型 | 能，找图模型会自动重新下载，下好之前不能按画面找图；人物模型等有新照片时再下载。换找图模型并全部分析完以后，不再用的那个可以删掉：“标准”是 `chinese-clip-vit-b16-q8.*`，“更准确”是 `chinese-clip-vit-l14.*` |
 | `previews/` | 小图和预览图，按内容指纹存放 | 能，会自动重新生成 |
 
 - 星标和相册按“内容指纹，加上最后见到的位置”认照片，规则见 `pinejay/userdata.py`。
 - 文件既改了内容又换了位置时认不出来。
-- 换掉“用一句话找图”的模型后，在 `server/` 里重跑 `uv run python ../tools/search/common.py 数据目录`。
+- “用一句话找图”的两个模型列在 `pinejay/embed.py` 的 `MODELS`。换掉其中一个后，在 `server/` 里重跑 `uv run python ../tools/search/common.py 数据目录 standard`（或 `accurate`），再拿真实照片重新量 `floor` 和 `share`。
+- 换模型期间两个模型的结果都存着，搜索用 `state` 表里 `embed_model` 记的那个。新模型能搜到的照片不比旧的少时改用新的，全部照片看完再删掉旧的。
+- 换到一半又改回来的，没看完的那份结果留着，下次接着看。
 
 ### 反向代理
 
@@ -127,6 +130,14 @@ npm run dist       # 输出安装包到 desktop/dist；只要应用本身用 npm
 ```sh
 docker build -f deploy/docker/Dockerfile -t pinejay .
 ```
+
+显卡版加上 `--build-arg GPU=1`，只能给 64 位 Intel 或 AMD 处理器的机器构建：
+
+- 用 `pyproject.toml` 里的 `gpu` 这组依赖换掉 `onnxruntime`，普通镜像、ARM 机器和桌面版不受影响。
+- 只有“更准确”的模型看图时用显卡，读搜索的句子和“标准”模型都用处理器。
+- 显卡中途出错时丢掉出错的会话，用处理器接着看，10 分钟后再试显卡。
+- 显存最多用 2.5 GB。看完以后会还掉大部分，剩下的一小部分到程序退出才还。
+- `onnxruntime-gpu` 和 cuDNN 的版本是固定的，再新的不支持 Tesla P4、GTX 10 系这一代显卡。
 
 ## MCP
 

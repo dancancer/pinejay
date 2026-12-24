@@ -28,6 +28,8 @@ class Settings:
     group_similar: bool = True
     # 用一句话找图、找相似；全部在本机完成，开启后首次使用会下载约 191 MB 的模型
     semantic_enabled: bool = False
+    # standard：上面那个；accurate：找得更全更准，约 1.6 GB，能用 NVIDIA 显卡，见 embed.MODELS
+    semantic_model: str = "standard"
     # 视觉模型：任何兼容 OpenAI 接口的服务
     vision_enabled: bool = False
     vision_base_url: str = ""
@@ -90,6 +92,8 @@ def _validate(key: str, value):
         raise _bad(key, "应为 0（关闭）或 5~10080")
     if key == "camera_clock" and value not in ("local", "home"):
         raise _bad(key, "应为 local 或 home")
+    if key == "semantic_model" and value not in ("standard", "accurate"):
+        raise _bad(key, "应为 standard 或 accurate")
     if key == "home_timezone" and value:
         try:
             ZoneInfo(value)

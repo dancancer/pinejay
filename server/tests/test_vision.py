@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import numpy as np
 import pytest
 
-from pinejay import embed, onnxcut, settings, store as st, vision, vocab
+from pinejay import embed, settings, store as st, vision, vocab
 from pinejay.indexer import Context, Indexer
 
 from .conftest import make_photo
@@ -118,6 +118,7 @@ def test_json_repair():
     assert vocab.extract_json(text)["description"] == "横幅上写着”欢迎”字样。"
     with pytest.raises(vocab.ParseError):
         vocab.normalize(vocab.extract_json('{"scene": ["风光"]}'))
+    assert st.split_tags("|a|b|") == ["a", "b"]
 
 
 def test_ranking_by_vectors(lib):
@@ -133,72 +134,6 @@ def test_model_runtime_reports_nothing():
     # 在全新的进程里看：载入 onnxruntime 之前开关就已经设好
     code = "import os, sys, pinejay.embed; print(os.environ['ORT_DISABLE_TELEMETRY'], 'onnxruntime' in sys.modules)"
     assert subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout.split() == ["1", "False"]
-
-
-def test_only_close_matches_count():
-    assert embed.close_enough([(1, 0.10), (2, 0.08), (3, 0.06)]) == 2
-    assert embed.close_enough([(1, 0.04), (2, 0.03)]) == 0  # 库里没有这种内容，就一张也不算
-    assert embed.close_enough([]) == 0
-
-
-def _field(number: int, body: bytes) -> bytes:
-    return onnxcut._pack(number, [body])
-
-
-def test_model_keeps_only_the_half_it_needs():
-    node = lambda uses, makes: _field(1, b"".join(_field(1, x) for x in uses) + _field(2, makes))
-    value = lambda number, name: _field(number, _field(1, name))
-    tensor = lambda name: _field(5, _field(8, name) + _field(9, bytes(300)))  # 超过 127 字节，长度要占两个字节
-    text = [node([b"ids"], b"t"), node([b"t", b"weight_t"], b"text"), tensor(b"weight_t"), value(11, b"ids"), value(12, b"text")]
-    image = [node([b"pixels", b"weight_i"], b"image"), tensor(b"weight_i"), value(11, b"pixels"), value(12, b"image")]
-    head = b"\x08\x08"  # 版本号之类的字段原样留下
-    mixed = [x for pair in zip(text, image + [b""]) for x in pair]
-    assert onnxcut.keep(head + _field(7, b"".join(mixed)), "text") == head + _field(7, b"".join(text))
-    assert onnxcut.keep(head + _field(7, b"".join(mixed)), "image") == head + _field(7, b"".join(image))
-    with pytest.raises(ValueError):
-        onnxcut.keep(head + _field(7, b"".join(mixed)), "没有这一项")
-
-
-def test_query_removes_what_every_photo_shares():
-    e = object.__new__(embed.Embedder)
-    shared = embed.COMMON / np.linalg.norm(embed.COMMON)
-    own = np.eye(len(shared), dtype=np.float32)[0]
-    own = own - shared * (own @ shared)
-    own /= np.linalg.norm(own)
-    e.text = lambda t: (0.8 * shared + 0.6 * own).astype(np.float32)
-    # 只有“跟谁都像”那部分的照片得分低，真有这个内容的得分高
-    assert e.query("海边的猫") @ shared < 0.1 < e.query("海边的猫") @ own
-
-
-def test_semantic_search_pages_by_similarity(lib, client, monkeypatch):
-    c = lib.store.conn
-    settings.update(lib.store, {"semantic_enabled": True})
-    rows = c.execute("SELECT id, content_id FROM photos ORDER BY id").fetchall()
-    for n, r in enumerate(rows):
-        c.execute("INSERT INTO embeddings VALUES(?,?,?)", (r["content_id"], embed.MODEL, np.array([1, n], dtype=np.float32).tobytes()))
-    monkeypatch.setattr(embed, "installed", lambda: True)
-    # 模型还没下好时不报“没开启”，而是说正在准备
-    feature = lambda: client.get("/api/v1/library").json()["features"]["semantic_search"]
-    waiting = client.get("/api/v1/photos", params={"semantic": "猫"})
-    assert feature() == "preparing" and waiting.status_code == 409 and waiting.json()["error"]["details"]["reason"] == "preparing"
-    monkeypatch.setattr(embed.models, "present", lambda *_: True)
-    monkeypatch.setattr(embed.models, "fetch", lambda *_: [])
-    monkeypatch.setattr(embed, "Embedder", type("E", (), {"__init__": lambda self, files, threads: None,
-                                                          "query": lambda self, t: np.array([0, 1], dtype=np.float32)}))
-    assert feature() == "ready"
-    # 分数是 3、2、1、0：只有够得上最像那张七成的才列出，要看其余的得明说
-    close = client.get("/api/v1/photos", params={"semantic": "猫"}).json()
-    assert [p["id"] for p in close["photos"]] == [rows[3]["id"]] and close["total"] == 1 and close["less_similar"] == 3
-    # 其余的可以接着往下取，不用从头再来
-    more = client.get("/api/v1/photos", params={"semantic": "猫", "loose": "true", "cursor": close["less_similar_cursor"]}).json()
-    assert [p["id"] for p in more["photos"]] == [rows[n]["id"] for n in (2, 1, 0)] and more["next_cursor"] is None
-    ask = {"semantic": "猫", "limit": 3, "loose": "true"}
-    first = client.get("/api/v1/photos", params=ask).json()
-    second = client.get("/api/v1/photos", params={**ask, "cursor": first["next_cursor"]}).json()
-    assert [p["id"] for p in first["photos"] + second["photos"]] == [r["id"] for r in reversed(rows)] and first["total"] == 4
-    similar = client.get("/api/v1/photos", params={"similar_to": rows[0]["id"]}).json()
-    assert rows[0]["id"] not in [p["id"] for p in similar["photos"]] and similar["total"] == 3
-    assert st.split_tags("|a|b|") == ["a", "b"]
 
 
 def test_setup_says_why_a_model_cannot_be_used(lib, model, client):

@@ -1,3 +1,4 @@
+import errno
 import hashlib
 import http.server
 import threading
@@ -56,6 +57,43 @@ def test_stopping_does_not_wait_for_the_download(cfg, site, monkeypatch):
     monkeypatch.setenv("PINEJAY_MODEL_URL", site.url)
     with pytest.raises(models.ModelMissing, match="接着下"):
         models.fetch(cfg, [FILE], lambda: True)
+
+
+def test_a_full_disk_is_given_back(cfg, site, monkeypatch):
+    """硬盘写满时不留着没下完的，否则星标和设置一直存不进去。"""
+    monkeypatch.setenv("PINEJAY_MODEL_URL", site.url)
+
+    def download(url, part, stopped):
+        part.write_bytes(BODY[:1000])
+        raise OSError(errno.ENOSPC, "No space left on device")
+    monkeypatch.setattr(models, "_download", download)
+    with pytest.raises(models.ModelMissing, match="硬盘满了"):
+        models.fetch(cfg, [FILE])
+    assert not list((cfg.data_dir / "models").iterdir())
+
+
+def test_a_download_does_not_hold_up_other_models(cfg, site, monkeypatch):
+    """换模型要下 1.6 GB，这期间搜索还在用原来那个。"""
+    monkeypatch.setenv("PINEJAY_MODEL_URL", site.url)
+    other, started, enough = FILE._replace(name="other.onnx"), threading.Event(), threading.Event()
+    models.fetch(cfg, [FILE])
+
+    def stopped():
+        started.set()
+        return not enough.wait(10)
+    slow = threading.Thread(target=models.fetch, args=(cfg, [other], stopped))
+    slow.start()
+    try:
+        assert started.wait(10)
+        got = []
+        quick = threading.Thread(target=lambda: got.append(models.fetch(cfg, [FILE])), daemon=True)
+        quick.start()
+        quick.join(5)
+        assert got and not models.present(cfg, [other])
+    finally:
+        enough.set()
+        slow.join()
+    assert models.present(cfg, [other])
 
 
 def test_the_mirror_is_used_when_the_first_site_fails(cfg, site, monkeypatch):

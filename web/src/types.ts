@@ -55,12 +55,13 @@ export interface Progress { done?: number; total?: number; failed?: number; enab
 export interface Scan {
   running: boolean; stage: string | null; next_scan_at: string | null; last_finished: string | null;
   progress: { photos: number } & Record<"identify" | "meta" | "preview" | "embed" | "vision" | "adjust" | "people", Progress>;
-  insight: { running: boolean; stage: string | null; paused: boolean; waiting_for_model: string | null; people_problem: string | null; semantic_problem: string | null };
+  insight: { running: boolean; stage: string | null; paused: boolean; waiting_for_model: string | null; people_problem: string | null; semantic_problem: string | null;
+    semantic_download: { done: number; total: number } | null; semantic_device: { on: "gpu" | "cpu"; reason: string | null } | null };
 }
 export type Stage = "identify" | "meta" | "preview" | "embed" | "vision" | "people" | "adjust";
 export interface SettingsData {
   scan_interval_minutes: number; home_timezone: string; camera_clock: "local" | "home"; analysis_paused: boolean;
-  auto_adjust: boolean; people_enabled: boolean; semantic_enabled: boolean; guess_places: boolean; group_similar: boolean;
+  auto_adjust: boolean; people_enabled: boolean; semantic_enabled: boolean; semantic_model: "standard" | "accurate"; guess_places: boolean; group_similar: boolean;
   vision_enabled: boolean; vision_base_url: string; vision_model: string; vision_api_key_set: boolean; vision_extra_body: Record<string, unknown>; vision_concurrency: number;
 }
 export interface ClockRule { model: string; offset_s: number; dir?: string; from?: string; to?: string; numbers?: [number, number][]; note?: string }

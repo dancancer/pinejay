@@ -9,7 +9,7 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route
 
-from . import __version__, adjust, auth, clock, copies, embed, folders, geo, people, places, search, settings, trips, userdata, vision
+from . import __version__, adjust, auth, clock, copies, embed, folders, geo, models, people, places, search, settings, trips, userdata, vision
 from .errors import ApiError
 from .indexer import FILE_STEPS
 
@@ -136,17 +136,17 @@ class Views:
             "copies": conn.execute("SELECT COUNT(*) FROM photos WHERE copy_of IS NOT NULL").fetchone()[0],
             "starred": search.count(conn, {"starred": True}), "albums": conn.execute("SELECT COUNT(*) FROM u.albums").fetchone()[0],
             "features": {
-                "semantic_search": self._semantic_state(s), "vision": "ready" if s.vision_ready else "off",
+                "semantic_search": self._semantic_state(s, embed.usable(self.store.cfg, conn)), "vision": "ready" if s.vision_ready else "off",
                 "people": "not_installed" if not people.installed() else "ready" if s.people_enabled else "off",
                 "auto_adjust": "not_installed" if adjust.engine(self.store.cfg.rawlab) is None else "ready" if s.auto_adjust else "off",
                 "place_names": True, "metadata_reader": "exiftool" if self.store.cfg.exiftool else "basic"},
         }
 
-    def _semantic_state(self, s) -> str:
+    def _semantic_state(self, s, model) -> str:
         if not embed.installed():
             return "not_installed"
         # 模型由后台下载，不让搜索的人干等
-        return "off" if not s.semantic_enabled else "ready" if embed.usable(self.store.cfg, self.store.conn) else "preparing"
+        return "off" if not s.semantic_enabled else "ready" if model else "preparing"
 
     # ---------- 照片 ----------
 
@@ -159,8 +159,8 @@ class Views:
             if q.get("semantic") and q.get("similar_to"):
                 raise search.bad("similar_to", "不能与 semantic 同时使用")
             similar = query_int(q, "similar_to", 0) if q.get("similar_to") else None
-            return search.ranked_page(conn, f, self.ranker(conn, q.get("semantic"), similar), cursor, limit,
-                                      embed.close_enough if q.get("semantic") and q.get("loose") != "true" else None)
+            rank, enough = self.ranker(conn, q.get("semantic"), similar)
+            return search.ranked_page(conn, f, rank, cursor, limit, None if q.get("loose") == "true" else enough)
         return search.page(conn, f, q.get("sort") or "newest", cursor, limit)
 
     def copies(self, request):
@@ -168,20 +168,26 @@ class Views:
         return copies.groups(conn, query_int(q, "offset", 0), query_int(q, "limit", 50), lambda ids: search._fetch(conn, ids))
 
     def ranker(self, conn, text: str | None, similar_to: int | None):
-        s = settings.load(conn)
-        state = self._semantic_state(s)
+        """返回 search.ranked_page 要的 rank 和 enough。一次请求从头到尾用同一个模型，换模型时才不会混。"""
+        s, model = settings.load(conn), embed.usable(self.store.cfg, conn)
+        state = self._semantic_state(s, model)
+        if state == "ready" and similar_to is None:
+            try:
+                reader = embed.reader(self.store.cfg, model)
+            except models.ModelMissing:  # 模型文件坏了，后台会重新下载
+                state = "preparing"
         if state != "ready":
             raise ApiError("semantic_unavailable", "“用一句话找图”还在准备，请稍后再试" if state == "preparing" else "没有开启“用一句话找图”", 409, {"reason": state})
         if similar_to is not None:
             row = conn.execute("SELECT content_id FROM photos WHERE id=?", (similar_to,)).fetchone()
             if row is None:
                 raise ApiError("not_found", f"没有编号 {similar_to} 的照片", 404)
-            query = self.vectors.vector(conn, embed.MODEL, row[0])
+            query = self.vectors.vector(conn, model.name, row[0])
             if query is None:
                 raise ApiError("photo_not_ready", "这张照片还没有处理完，请稍后再试", 409)
-            return lambda found: self.vectors.rank(conn, embed.MODEL, query, [x for x in found if x[0] != similar_to])
-        query = embed.shared(self.store.cfg).query(text)
-        return lambda found: self.vectors.rank(conn, embed.MODEL, query, found)
+            return lambda found: self.vectors.rank(conn, model.name, query, [x for x in found if x[0] != similar_to]), None
+        query = reader.query(text)
+        return lambda found: self.vectors.rank(conn, model.name, query, found), lambda ranked: embed.close_enough(model, ranked)
 
     def timeline(self, request):
         return search.timeline(self.store.conn, search.parse_filters(request.query_params))

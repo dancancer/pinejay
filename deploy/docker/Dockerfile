@@ -14,13 +14,15 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 COPY --from=ghcr.io/astral-sh/uv:0.9 /uv /usr/local/bin/uv
-ENV UV_LINK_MODE=copy UV_COMPILE_BYTECODE=1 UV_PYTHON_DOWNLOADS=never UV_PROJECT_ENVIRONMENT=/opt/pinejay
+ENV UV_LINK_MODE=copy UV_NO_CACHE=1 UV_COMPILE_BYTECODE=1 UV_PYTHON_DOWNLOADS=never UV_PROJECT_ENVIRONMENT=/opt/pinejay
 
 WORKDIR /src/server
 COPY server/pyproject.toml server/uv.lock ./
-RUN uv sync --frozen --no-dev --no-install-project
+# 显卡版用 compose.gpu.yaml 构建，它会把 GPU 设为 1；平时留空
+ARG GPU=
+RUN uv sync --frozen --no-dev --no-install-project ${GPU:+--extra gpu --no-install-package onnxruntime}
 COPY server/pinejay ./pinejay
-RUN uv sync --frozen --no-dev --no-editable
+RUN uv sync --frozen --no-dev --no-editable ${GPU:+--extra gpu --no-install-package onnxruntime}
 COPY --from=web /web/dist /usr/share/pinejay/web
 COPY LICENSE /usr/share/doc/pinejay/LICENSE
 

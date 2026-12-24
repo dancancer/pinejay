@@ -1,6 +1,8 @@
 """随用随下的模型文件：固定版本，下载后核对校验值，放在数据目录的 models 里；也可以自己把同名文件放进去。"""
+import errno
 import hashlib
 import os
+import shutil
 import threading
 import urllib.error
 import urllib.request
@@ -10,7 +12,8 @@ from typing import NamedTuple
 
 # 第二个是国内能连上的镜像；内容都要核对校验值，从哪里下都一样
 SOURCES = tuple(f"https://{host}/{{repo}}/resolve/{{revision}}/{{path}}" for host in ("huggingface.co", "hf-mirror.com"))
-_lock = threading.Lock()
+SPARE = 250_000_000     # 存模型时至少给硬盘留这么多，数据库和小图还要写
+_locks: dict[Path, threading.Lock] = {}
 
 
 class ModelMissing(RuntimeError):
@@ -25,6 +28,11 @@ class ModelFile(NamedTuple):
     digest: str
 
 
+def lock(path: Path) -> threading.Lock:
+    """每个文件各用一把锁：下载一个要很久，不能让用别的文件的人跟着等。"""
+    return _locks.setdefault(path, threading.Lock())
+
+
 def _good(path: Path, digest: str) -> bool:
     if not path.is_file():
         return False
@@ -35,6 +43,13 @@ def _good(path: Path, digest: str) -> bool:
 def present(cfg, files) -> bool:
     """只看文件在不在，不核对内容。"""
     return all((cfg.data_dir / "models" / f.name).is_file() for f in files)
+
+
+def room(folder: Path, need: int) -> None:
+    """放不下就不开始：硬盘写满以后，星标和设置也存不进去。"""
+    free = shutil.disk_usage(folder).free
+    if free < need + SPARE:
+        raise ModelMissing(f"硬盘空间不够：存放模型要有 {(need + SPARE) / 1e9:.1f} GB 空余，现在只有 {free / 1e9:.1f} GB")
 
 
 def _download(url: str, part: Path, stopped) -> None:
@@ -61,9 +76,9 @@ def _download(url: str, part: Path, stopped) -> None:
 def fetch(cfg, files, stopped=lambda: False) -> list[Path]:
     """返回各文件的位置，没有就下载。"""
     out, own = [], os.environ.get("PINEJAY_MODEL_URL")
-    with _lock:
-        for f in files:
-            path = cfg.data_dir / "models" / f.name
+    for f in files:
+        path = cfg.data_dir / "models" / f.name
+        with lock(path):
             if not _good(path, f.digest):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 part, problem = path.with_name(path.name + ".part"), None
@@ -71,6 +86,9 @@ def fetch(cfg, files, stopped=lambda: False) -> list[Path]:
                     try:
                         _download(source.format(repo=f.repo, revision=f.revision, path=f.path, name=f.name), part, stopped)
                     except (OSError, HTTPException) as exc:
+                        if getattr(exc, "errno", None) in (errno.ENOSPC, errno.EDQUOT):
+                            part.unlink(missing_ok=True)  # 不留着续传：占着空间，数据库也写不进去
+                            raise ModelMissing("硬盘满了，模型存不下") from None
                         problem = f"模型下载不了：{exc}"
                         continue
                     if _good(part, f.digest):
@@ -80,5 +98,5 @@ def fetch(cfg, files, stopped=lambda: False) -> list[Path]:
                     problem = "模型下载不完整，稍后再试"
                 else:
                     raise ModelMissing(problem)
-            out.append(path)
+        out.append(path)
     return out

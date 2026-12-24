@@ -102,13 +102,16 @@ def build(store, indexer):
         filters = {k: v for k, v in given.items() if v not in (None, "", [])}
         limit = max(1, min(limit, 60))
         if semantic:
-            return respond(lambda conn: search.ranked_page(conn, filters, views.ranker(conn, semantic, None), cursor, limit, embed.close_enough), contact_sheet)
+            def ranked(conn):
+                rank, enough = views.ranker(conn, semantic, None)
+                return search.ranked_page(conn, filters, rank, cursor, limit, enough)
+            return respond(ranked, contact_sheet)
         return respond(lambda conn: search.page(conn, filters, sort, cursor, limit), contact_sheet)
 
     @server.tool(structured_output=False)
     def similar_photos(photo_id: int, limit: int = 20, contact_sheet: bool = True):
         """找与某张照片画面相似的照片（需要用户开启“用一句话找图”）。"""
-        return respond(lambda conn: search.ranked_page(conn, {}, views.ranker(conn, None, photo_id), None, max(1, min(limit, 60))),
+        return respond(lambda conn: search.ranked_page(conn, {}, views.ranker(conn, None, photo_id)[0], None, max(1, min(limit, 60))),
                        contact_sheet)
 
     @server.tool(structured_output=False)

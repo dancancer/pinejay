@@ -231,3 +231,35 @@ test("第一次接看图模型：选好的模型、同时看几张和跳过思�
     model.close();
   }
 });
+
+test("换找图用的模型：说清要下多少、下到哪了、用的是不是显卡", async () => {
+  const save = change => page.evaluate(c => fetch("/api/v1/settings", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(c) }).then(r => r.json()), change);
+  const insight = {}, embed = { done: 5, total: 20 };
+  const change = async (url, edit) => page.route(url, async route => { const response = await route.fetch(), data = await response.json(); edit(data); await route.fulfill({ json: data }); });
+  try {
+    await save({ analysis_paused: true, semantic_enabled: true }); // 暂停着，不会真的去下载
+    await change("**/api/v1/library", d => { d.features.semantic_search = "ready"; });
+    await change("**/api/v1/scan", d => { Object.assign(d.insight, insight); Object.assign(d.progress.embed, embed); });
+    const shows = async text => { await page.goto(`${address.url}/settings`); await page.locator(".switch", { hasText: "用一句话找图" }).getByText(text).waitFor(); };
+    await shows("已看 5 / 20 张");
+    const choice = page.getByLabel("找图用的模型");
+    assert.deepEqual(await choice.locator("option").allTextContents(), ["标准（约 191 MB）", "更准确（约 1.6 GB）"]);
+    const saved = page.waitForResponse(r => r.url().endsWith("/settings") && r.request().method() === "PATCH");
+    await choice.selectOption("accurate");
+    await saved;
+    assert.equal((await save({})).semantic_model, "accurate");
+    Object.assign(insight, { running: true, stage: "embed", semantic_download: { done: 4e8, total: 1.6e9 } });
+    await shows("正在下载模型 400.0 MB / 1.6 GB");
+    await page.locator(".status", { hasText: "正在下载模型" }).waitFor();
+    Object.assign(insight, { semantic_download: null, semantic_device: { on: "gpu", reason: null } });
+    await shows("分析画面用的是显卡。");
+    insight.semantic_device = { on: "cpu", reason: "no_usable_gpu" };
+    await shows("没有找到能用的显卡");
+    Object.assign(insight, { semantic_device: { on: "cpu", reason: "no_gpu_support" }, semantic_problem: "模型下载不了" }); // 没装显卡版的不提显卡
+    await shows("模型下载不了");
+    assert.equal(await page.getByText("分析画面用的是").count(), 0);
+  } finally {
+    await page.unrouteAll({ behavior: "wait" });
+    await save({ semantic_enabled: false, semantic_model: "standard", analysis_paused: false });
+  }
+});

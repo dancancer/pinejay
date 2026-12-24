@@ -17,7 +17,7 @@ from . import places
 
 log = logging.getLogger(__name__)
 
-LIBRARY_VERSION = 5
+LIBRARY_VERSION = 6
 USER_VERSION = 4
 
 ADJUSTMENTS = """
@@ -47,12 +47,19 @@ CREATE TABLE person_faces(      -- 用户确认过的人有哪些脸；belongs=0
   PRIMARY KEY(person_id, fingerprint, cx, cy)
 ) WITHOUT ROWID;
 """
+EMBEDDINGS = """
+CREATE TABLE embeddings(        -- 换看图模型期间新旧两份都在；搜索用哪份记在 state 的 embed_model 里，见 embed
+  content_id INTEGER NOT NULL, model TEXT NOT NULL, vec BLOB NOT NULL, PRIMARY KEY(content_id, model)
+);
+"""
 # 从旧版本升上来要补的语句：键是升到的版本
 COPIES = "CREATE INDEX photos_copies ON photos(copy_of) WHERE copy_of IS NOT NULL;\n"
 SIMILAR = "CREATE INDEX photos_like ON photos(like_of) WHERE like_of IS NOT NULL;\n"
 LIBRARY_UPGRADES = {2: ADJUSTMENTS, 3: FACES, 4: "ALTER TABLE photos ADD COLUMN copy_of INTEGER;\n" + COPIES,
                     5: "".join(f"ALTER TABLE {x};\n" for x in ("contents ADD COLUMN look BLOB", "contents ADD COLUMN sharp REAL",
-                                                                 "photos ADD COLUMN like_of INTEGER", "photos ADD COLUMN like_kind TEXT")) + SIMILAR}
+                                                                 "photos ADD COLUMN like_of INTEGER", "photos ADD COLUMN like_kind TEXT")) + SIMILAR,
+                    6: "ALTER TABLE embeddings RENAME TO embeddings_5;" + EMBEDDINGS + "INSERT INTO embeddings SELECT content_id, model, vec FROM embeddings_5;\n"
+                       "INSERT INTO state(key, value) SELECT 'embed_model', model FROM embeddings_5 LIMIT 1;\nDROP TABLE embeddings_5;\n"}
 USER_UPGRADES = {2: "ALTER TABLE marks ADD COLUMN keep_original INTEGER;", 3: PEOPLE, 4: "ALTER TABLE albums ADD COLUMN filters TEXT;"}
 
 LIBRARY_SCHEMA = """
@@ -116,8 +123,6 @@ CREATE TABLE vision(
   search_text TEXT, raw TEXT
 );
 
-CREATE TABLE embeddings(content_id INTEGER PRIMARY KEY, model TEXT NOT NULL, vec BLOB NOT NULL);
-
 CREATE TABLE places(            -- 由 geo.refresh 汇总；source：gps / nearby / model / manual
   photo_id INTEGER PRIMARY KEY, source TEXT NOT NULL,
   lat REAL, lon REAL, country TEXT, province TEXT, city TEXT,
@@ -147,7 +152,7 @@ CREATE TABLE folder_state(      -- online / offline / suspicious（少了一大�
 );
 
 CREATE TABLE state(key TEXT PRIMARY KEY, value TEXT);
-""" + ADJUSTMENTS + FACES + COPIES + SIMILAR
+""" + EMBEDDINGS + ADJUSTMENTS + FACES + COPIES + SIMILAR
 
 USER_SCHEMA = """
 CREATE TABLE folders(

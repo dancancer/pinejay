@@ -19,6 +19,14 @@ dependencies = [
   "tzdata>=2025.1; sys_platform == 'win32'",
 ]
 
+[project.optional-dependencies]
+# 只给 NAS 的显卡版用，见 deploy/docker/compose.gpu.yaml；安装时要去掉上面那个 onnxruntime，两个包会互相覆盖。
+# 都不能随手升级：onnxruntime-gpu 1.27 起、cuDNN 9.11 起不再支持 Tesla P4、GTX 10 系这一代显卡
+gpu = [
+  "onnxruntime-gpu[cuda,cudnn]==1.26.0; sys_platform == 'linux' and platform_machine == 'x86_64'",
+  "nvidia-cudnn-cu12==9.10.2.21; sys_platform == 'linux' and platform_machine == 'x86_64'",
+]
+
 [project.scripts]
 pinejay = "pinejay.__main__:main"
 

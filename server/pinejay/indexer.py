@@ -17,6 +17,7 @@ log = logging.getLogger(__name__)
 
 BATCH = 200
 INSIGHT_BATCH = 32
+EMBED_BATCH = 2000     # 一次取这么多张来排队，实际看多少由 embed.ROUND 限时
 PEOPLE_BATCH = 64
 ADJUST_BATCH = 16      # 一张要一两秒，批小一点，别的步骤不用久等
 DERIVE_EVERY = 60      # 整理期间每隔这么多秒统一校正一次时间和地点
@@ -26,8 +27,9 @@ MODEL_RETRY = 120      # 模型连不上时，过这么多秒再试
 class Context:
     """各步骤共用的东西。since 是本轮开始时间，本轮失败过的照片不在同一轮里反复重试。"""
 
-    def __init__(self, store, stop: threading.Event):
+    def __init__(self, store, stop: threading.Event, device: dict | None = None):
         self.store, self.cfg, self._stop = store, store.cfg, stop
+        self.looker, self.device = None, {} if device is None else device  # 看图用的模型，和它现在跑在哪上面
         self.since = datetime.now().astimezone().isoformat()
         self.reader = meta.Reader(store.cfg.exiftool)
         self.pool = preview.Pool(store.cfg.workers)
@@ -124,6 +126,7 @@ class Indexer:
         self._last: dict | None = None
         self._waiting: str | None = None   # 模型连不上的原因
         self._problems: dict[str, str] = {}  # 哪一步因为模型还没下载好而停着
+        self._device: dict = {}            # 最近一次看图用的是显卡还是处理器，见 embed.Looker
         self._counts: tuple | None = None
 
     def start(self) -> None:
@@ -175,15 +178,17 @@ class Indexer:
         conn = self.store.conn
         with self._lock:
             files, insight, last, waiting = dict(self._state["files"]), dict(self._state["insight"]), self._last, self._waiting
-        s = settings.load(conn)
-        due = self._due(s.scan_interval_minutes)
+        s, device, looking = settings.load(conn), dict(self._device), insight["stage"] == "embed"
+        due, model = self._due(s.scan_interval_minutes), embed.MODELS[s.semantic_model]
         return {
             "running": files["stage"] is not None, "stage": files["stage"], "folder_id": files.get("folder_id"),
             "started_at": files.get("started_at"), "last_finished": last,
             "next_scan_at": due.isoformat(timespec="seconds") if due else None,
             "progress": self._progress(conn, s),
             "insight": {"running": insight["stage"] is not None, "stage": insight["stage"], "paused": s.analysis_paused, "waiting_for_model": waiting,
-                        "people_problem": self._problems.get("people"), "semantic_problem": self._problems.get("embed")},
+                        "people_problem": self._problems.get("people"), "semantic_problem": None if looking else self._problems.get("embed"),  # 正在重试或已经好了，就不再说上次的问题
+                        "semantic_download": embed.downloading(self.store.cfg, model) if looking else None,
+                        "semantic_device": device if device.pop("model", None) == model.name else None},
         }
 
     def _progress(self, conn, s) -> dict:
@@ -196,12 +201,12 @@ class Indexer:
                FROM photos p LEFT JOIN contents c ON c.id=p.content_id""").fetchone()
         with_meta = conn.execute("SELECT COUNT(*) FROM meta").fetchone()[0]
         failed = dict(conn.execute("SELECT stage, COUNT(*) FROM errors GROUP BY stage").fetchall())
-        seen = lambda table: conn.execute(f"SELECT COUNT(*) FROM photos p JOIN {table} t ON t.content_id=p.content_id").fetchone()[0]
+        seen = lambda table, *model: conn.execute(f"SELECT COUNT(*) FROM photos p JOIN {table} t ON t.content_id=p.content_id{' AND t.model=?' * len(model)}", model).fetchone()[0]
         raws, adjusted = conn.execute("""SELECT COUNT(DISTINCT f.content_id), COUNT(DISTINCT a.content_id) FROM photos p JOIN files f ON f.id=p.meta_file_id
                                          LEFT JOIN adjustments a ON a.content_id=f.content_id WHERE f.kind='raw'""").fetchone() if s.auto_adjust else (0, 0)
         step = lambda name, done, enabled=True: {"done": done, "total": total, "failed": failed.get(name, 0), "enabled": enabled}
         out = {"photos": total, "identify": step("identify", identified), "meta": step("meta", with_meta), "preview": step("preview", ready),
-               "embed": step("embed", seen("embeddings"), s.semantic_enabled and embed.installed()),
+               "embed": step("embed", seen("embeddings", embed.MODELS[s.semantic_model].name), s.semantic_enabled and embed.installed()),
                "vision": step("vision", seen("vision"), s.vision_ready),
                "people": step("people", seen("face_scans"), s.people_enabled),
                "adjust": {"done": adjusted, "total": raws, "failed": failed.get("adjust", 0), "enabled": s.auto_adjust}}
@@ -239,7 +244,7 @@ class Indexer:
         ctx = None
         while not self.closing.is_set():
             if ctx is None:
-                ctx = self._guard(lambda: Context(self.store, self.insight.stop))
+                ctx = self._guard(lambda: Context(self.store, self.insight.stop, self._device))
             busy = ctx is not None and self._guard(lambda: self._insight_round(ctx), 0)
             self._report("insight", stage=None)
             if not busy:
@@ -251,8 +256,10 @@ class Indexer:
         s = settings.load(self.store.conn)
         if s.analysis_paused:
             return 0
-        n = local = 0
-        for name, step, size in (("adjust", adjust.run, ADJUST_BATCH), ("people", people.run, PEOPLE_BATCH), ("embed", embed.run, INSIGHT_BATCH), ("vision", vision.run, max(INSIGHT_BATCH, s.vision_concurrency * 8)), ("geo", geo.run, 1)):
+        if not s.semantic_enabled:
+            ctx.looker = None
+        n = local = told = 0
+        for name, step, size in (("adjust", adjust.run, ADJUST_BATCH), ("people", people.run, PEOPLE_BATCH), ("embed", embed.run, EMBED_BATCH), ("vision", vision.run, max(INSIGHT_BATCH, s.vision_concurrency * 8)), ("geo", geo.run, 1)):
             if ctx.stopped():
                 return 0
             if (name == "adjust" and not s.auto_adjust) or (name == "people" and not s.people_enabled):
@@ -265,6 +272,8 @@ class Indexer:
                 n += did
                 if name in ("adjust", "people", "embed"):
                     local += did
+                if name in ("people", "vision", "geo"):
+                    told += did
                 self._problems.pop(name, None)
                 if name == "vision":
                     self._waiting = None
@@ -273,7 +282,7 @@ class Indexer:
             except ModelUnavailable as exc:
                 self._waiting = str(exc)[:300]
                 return local  # 模型连不上不耽误本机能做的
-        if n:
+        if told:  # 地点、搜索文字和旅行要通读全库；看画面和修图不影响它们，不必跟着重算
             geo.refresh(self.store)
             search.refresh_texts(self.store)
             trips.refresh(self.store)

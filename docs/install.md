@@ -72,6 +72,33 @@ docker compose up -d --build
 > [!WARNING]
 > `DATA_DIR` 必须放在 NAS 本机硬盘上，不要放在网络共享目录，因为 SQLite 在网络盘上的文件锁不可靠。不要把 8686 端口直接开放到公网，外网查看照片请先通过 VPN 连回家庭网络。
 
+### 用显卡分析画面
+
+“用一句话找图”选“更准确”的模型时，可以用 NVIDIA 显卡来分析画面。在一块 Tesla T10 上试过，比 8 线程的处理器快十倍左右。其他功能用不到显卡，不装显卡版也照常使用。
+
+要求：
+
+- 64 位 Intel 或 AMD 处理器的机器，显卡空闲显存大于 3 GB
+- 装好 NVIDIA 显卡驱动和 [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)，运行 `nvidia-smi` 能看到显卡
+
+1. 在 `deploy/docker/.env` 里加一行：
+
+```sh
+COMPOSE_FILE=compose.yaml:compose.gpu.yaml
+```
+
+2. 重新构建并启动。第一次会多下载约 2 GB，装好后占的硬盘更多。
+
+```sh
+docker compose up -d --build
+```
+
+以后更新和改配置仍用这条命令。想换回普通版，删掉 `.env` 里那一行再运行一次。
+
+3. 到“设置 -> 看懂照片”，把“找图用的模型”改成“更准确”。
+
+开始分析后，设置里会写明用的是显卡还是处理器；显卡用不了时会自动改用处理器，并说明原因。
+
 ## 换电脑
 
 1. 完全退出松鸦，NAS 版先停止容器。

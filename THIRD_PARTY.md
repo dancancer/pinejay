@@ -7,6 +7,8 @@
 | YuNet 找脸模型 `face_detection_yunet_2023mar.onnx` | [opencv/face_detection_yunet](https://huggingface.co/opencv/face_detection_yunet) | MIT | 开启“人物”时下载，不在仓库里 |
 | SFace 认脸模型 `face_recognition_sface_2021dec.onnx` | [opencv/face_recognition_sface](https://huggingface.co/opencv/face_recognition_sface) | Apache-2.0 | 开启“人物”时下载，不在仓库里 |
 | 中文 CLIP 找图模型压缩版 `model_quantized.onnx` 和词表 | [Xenova/chinese-clip-vit-base-patch16](https://huggingface.co/Xenova/chinese-clip-vit-base-patch16)，转换自 [OFA-Sys/Chinese-CLIP](https://github.com/OFA-Sys/Chinese-CLIP) | Apache-2.0，见官方 [ModelScope 页面](https://www.modelscope.cn/models/iic/multi-modal_clip-vit-base-patch16_zh)，2026 年 12 月 24 日查看，代码部分为 MIT | 开启“用一句话找图”时下载，不在仓库里 |
+| 中文 CLIP 找图模型（大） `model.onnx` | [Xenova/chinese-clip-vit-large-patch14](https://huggingface.co/Xenova/chinese-clip-vit-large-patch14)，转换自 [OFA-Sys/Chinese-CLIP](https://github.com/OFA-Sys/Chinese-CLIP) | Apache-2.0，见官方 [ModelScope 页面](https://www.modelscope.cn/models/iic/multi-modal_clip-vit-large-patch14_zh)，2026 年 12 月 24 日查看，代码部分为 MIT | 把找图用的模型改成“更准确”时下载，不在仓库里 |
+| `onnxruntime-gpu`、CUDA 运行库和 cuDNN | [PyPI](https://pypi.org/project/onnxruntime-gpu/) | `onnxruntime-gpu` 为 MIT，CUDA 和 cuDNN 为 NVIDIA 的软件许可 | 自己构建显卡版镜像时下载，不随项目分发 |
 | exiftool | [exiftool.org](https://exiftool.org)，经 npm 包 `exiftool-vendored` | Artistic 或 GPL，与 Perl 相同 | 随桌面版打包 |
 | Python 运行环境 | [python-build-standalone](https://github.com/astral-sh/python-build-standalone) | PSF 等，具体见各组件 | 随桌面版打包 |
 | 地名数据，含省界和主要城市，经简化并调整归属 | [Natural Earth](https://www.naturalearthdata.com) v5.1.2 | 公有领域 | 随服务端附带 |

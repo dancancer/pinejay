@@ -170,7 +170,9 @@ def test_databases_from_the_first_version_are_upgraded(library, cfg):
     library.store.close()
     for path, added in ((cfg.library_db, "DROP TABLE adjustments; DROP TABLE faces; DROP TABLE face_scans; DROP INDEX photos_copies; ALTER TABLE photos DROP COLUMN copy_of; "
                          "DROP INDEX photos_like; ALTER TABLE photos DROP COLUMN like_of; ALTER TABLE photos DROP COLUMN like_kind; "
-                         "ALTER TABLE contents DROP COLUMN look; ALTER TABLE contents DROP COLUMN sharp"),
+                         "ALTER TABLE contents DROP COLUMN look; ALTER TABLE contents DROP COLUMN sharp; "
+                         "DROP TABLE embeddings; CREATE TABLE embeddings(content_id INTEGER PRIMARY KEY, model TEXT NOT NULL, vec BLOB NOT NULL); "
+                         "INSERT INTO embeddings SELECT id, 'chinese-clip-vit-b16-q8', x'0000803f' FROM contents"),
                         (cfg.user_db, "ALTER TABLE marks DROP COLUMN keep_original; DROP TABLE person_faces; DROP TABLE people; ALTER TABLE albums DROP COLUMN filters")):
         with sqlite3.connect(path) as c:
             c.executescript(added)
@@ -179,4 +181,7 @@ def test_databases_from_the_first_version_are_upgraded(library, cfg):
     library.store = Store(cfg)
     assert library.id("a.jpg")
     assert library.store.conn.execute("SELECT COUNT(*) FROM adjustments").fetchone()[0] == 0
+    # 看过的照片不用重看，搜索接着用原来那个模型的结果
+    assert [tuple(r) for r in library.store.conn.execute("SELECT content_id, model, vec FROM embeddings")] == [(1, "chinese-clip-vit-b16-q8", b"\0\0\x80?")]
+    assert library.store.conn.execute("SELECT value FROM state WHERE key='embed_model'").fetchone()[0] == "chinese-clip-vit-b16-q8"
     assert "keep_original" in [r[1] for r in library.store.conn.execute("PRAGMA u.table_info(marks)")]

@@ -1,0 +1,15 @@
+# 用 NVIDIA 显卡分析画面，只支持 64 位 Intel 或 AMD 处理器的机器。要求见 docs/install.md。
+# 用法：在 .env 里加一行 COMPOSE_FILE=compose.yaml:compose.gpu.yaml，命令不变
+services:
+  pinejay:
+    build:
+      args:
+        GPU: "1"
+    image: pinejay:gpu
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]

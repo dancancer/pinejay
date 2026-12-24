@@ -268,7 +268,7 @@ def test_scan_status_and_problems(lib, client):
 
 
 def test_settings_validation(client):
-    for bad in ({"scan_interval_minutes": 1}, {"scan_interval_minutes": True}, {"home_timezone": "Mars/Base"}, {"camera_clock": "x"},
+    for bad in ({"scan_interval_minutes": 1}, {"scan_interval_minutes": True}, {"home_timezone": "Mars/Base"}, {"camera_clock": "x"}, {"semantic_model": "best"},
                 {"vision_enabled": True}, {"vision_base_url": "file:///etc"}, {"nope": 1}, {"vision_upload_host": "x"}):
         r = client.patch("/api/v1/settings", json=bad)
         assert (r.status_code, r.json()["error"]["code"]) == (400, "invalid_setting"), bad
