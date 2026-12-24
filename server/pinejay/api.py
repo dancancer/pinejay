@@ -2,14 +2,13 @@
 import json
 import re
 import sys
-import threading
 
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route
 
-from . import __version__, adjust, auth, clock, copies, embed, folders, geo, models, people, search, settings, userdata, vision
+from . import __version__, adjust, auth, clock, copies, embed, folders, geo, people, search, settings, userdata, vision
 from .errors import ApiError
 from .indexer import FILE_STEPS
 
@@ -71,8 +70,6 @@ class Views:
     def __init__(self, store, indexer, checker: auth.Auth):
         self.store, self.indexer, self.auth = store, indexer, checker
         self.vectors = embed.VectorIndex()
-        self._embedder: embed.Embedder | None = None
-        self._embedder_lock = threading.Lock()
 
     # ---------- 会话 ----------
 
@@ -181,10 +178,7 @@ class Views:
             if query is None:
                 raise ApiError("photo_not_ready", "这张照片还没有处理完，请稍后再试", 409)
             return lambda found: self.vectors.rank(conn, embed.MODEL, query, [x for x in found if x[0] != similar_to])
-        with self._embedder_lock:  # 同时来几个查询时，模型只载入一份
-            if self._embedder is None:
-                self._embedder = embed.Embedder(models.fetch(self.store.cfg, embed.FILES), threads=4)
-            query = self._embedder.text(text)
+        query = embed.shared(self.store.cfg).text(text)
         return lambda found: self.vectors.rank(conn, embed.MODEL, query, found)
 
     def timeline(self, request):

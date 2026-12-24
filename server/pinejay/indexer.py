@@ -31,15 +31,10 @@ class Context:
         self.since = datetime.now().astimezone().isoformat()
         self.reader = meta.Reader(store.cfg.exiftool)
         self.pool = preview.Pool(store.cfg.workers)
-        self._embedder = self._finder = None
+        self._finder = None
 
     def stopped(self) -> bool:
         return self._stop.is_set()
-
-    def embedder(self) -> embed.Embedder:
-        if self._embedder is None:
-            self._embedder = embed.Embedder(models.fetch(self.cfg, embed.FILES, self.stopped), threads=max(1, self.cfg.workers))
-        return self._embedder
 
     def face_finder(self) -> people.Finder:
         if self._finder is None:

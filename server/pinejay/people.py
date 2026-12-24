@@ -3,13 +3,10 @@
 脸和分组在 library.db，可以重算；用户动过的人（起了名、隐藏、合并、移出照片）在 user.db，
 并记下每张脸在哪份内容的什么位置，library.db 重建后凭它把名字接回来。
 """
-import hashlib
 import importlib.util
 import io
 import logging
-import os
 import threading
-import urllib.request
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
