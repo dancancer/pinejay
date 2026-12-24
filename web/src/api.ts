@@ -94,5 +94,5 @@ export const api = {
   tokens: () => get<{ tokens: Token[] }>("/tokens").then(r => r.tokens),
   createToken: (name: string) => call<{ name: string; token: string }>("POST", "/tokens", { name }),
   deleteToken: (id: number) => call<void>("DELETE", `/tokens/${id}`),
-  testVision: () => call<{ models: string[] }>("POST", "/settings/vision/test", {}),
+  testVision: (model?: string) => call<{ models: string[] }>("POST", "/settings/vision/test", model ? { model } : {}),
 };

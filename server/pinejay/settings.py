@@ -53,7 +53,8 @@ class Settings:
             ip = ipaddress.ip_address(host)
             return not (ip.is_private or ip.is_loopback)
         except ValueError:
-            return bool(host) and not (host == "localhost" or host.endswith((".local", ".lan", ".home.arpa", ".localhost")))
+            # 不带点的名字（localhost、容器名、电脑名）只在家里的网络里有效
+            return bool(host) and not ("." not in host or host.endswith((".local", ".lan", ".home.arpa", ".localhost")))
 
     @property
     def vision_ready(self) -> bool:

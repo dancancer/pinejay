@@ -437,10 +437,17 @@ class Views:
         s = settings.load(self.store.conn)
         if not s.vision_base_url:
             raise ApiError("invalid_setting", "还没有填写模型服务地址", details={"setting": "vision_base_url"})
+        model = only(data, "model").get("model")
+        if model is not None and not (isinstance(model, str) and model.strip()):
+            raise ApiError("invalid_request", "model 应为模型名称", details={"field": "model"})
         try:
+            if model:
+                s.vision_model = model.strip()
+                vision.try_out(s)
+                return {"models": [s.vision_model]}
             return {"models": vision.list_models(s)}
-        except RuntimeError as exc:
-            raise ApiError("model_unreachable", f"连不上模型服务：{exc}", 502) from exc
+        except vision.ModelError as exc:
+            raise ApiError("model_unreachable", f"模型服务不能用：{exc}", 502, {"reason": exc.reason}) from exc
 
     def get_rules(self, request):
         return {"rules": clock.load_rules(self.store.conn)}

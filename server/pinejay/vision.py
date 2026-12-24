@@ -3,6 +3,7 @@ import base64
 import io
 import json
 import logging
+import ssl
 import urllib.error
 import urllib.request
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
@@ -17,7 +18,15 @@ log = logging.getLogger(__name__)
 SEND_EDGE = 1280  # 再大也不会看得更准，只是更慢
 
 
-class ModelUnavailable(RuntimeError):
+class ModelError(RuntimeError):
+    """模型服务给不出可用的回答。reason 供界面说明原因。"""
+
+    def __init__(self, message: str, reason: str = "rejected"):
+        super().__init__(message)
+        self.reason = reason
+
+
+class ModelUnavailable(ModelError):
     """模型服务连不上、正忙或限流：不算照片的错，过一会儿再试。"""
 
 
@@ -37,15 +46,32 @@ def request(s, method: str, path: str, body: dict | None = None, timeout: float 
             return json.load(r)
     except urllib.error.HTTPError as exc:
         detail = exc.read(2000).decode("utf-8", "replace")[:300]
-        kind = ModelUnavailable if exc.code in (401, 403, 409, 429) or exc.code >= 500 else RuntimeError
-        raise kind(f"HTTP {exc.code}: {detail}") from exc
+        kind = ModelUnavailable if exc.code in (401, 403, 409, 429) or exc.code >= 500 else ModelError
+        reason = "refused" if exc.code in (401, 403) else "not_found" if exc.code == 404 else "busy" if kind is ModelUnavailable else "rejected"
+        raise kind(f"HTTP {exc.code}: {detail}", reason) from exc
     except (urllib.error.URLError, OSError) as exc:
-        raise ModelUnavailable(str(exc)) from exc
+        cause = getattr(exc, "reason", exc)
+        reason = "certificate" if isinstance(cause, ssl.SSLCertVerificationError) else "timeout" if isinstance(cause, TimeoutError) else "no_answer"
+        raise ModelUnavailable(str(exc), reason) from exc
+    except ValueError as exc:  # 填成了网页之类的地址，回来的不是 JSON
+        raise ModelError("回答的不是模型服务的格式", "not_found") from exc
 
 
 def list_models(s) -> list[str]:
     data = request(s, "GET", "/models", timeout=15)
-    return [m["id"] for m in data.get("data", []) if isinstance(m, dict) and m.get("id")]
+    found = data.get("data") if isinstance(data, dict) else None
+    return [m["id"] for m in found or [] if isinstance(m, dict) and m.get("id")]
+
+
+def try_out(s) -> None:
+    """拿一张纯色小图试一次，确认这个模型在、并且能收图片。不用用户的照片。"""
+    buf = io.BytesIO()
+    Image.new("RGB", (64, 64), (90, 140, 200)).save(buf, "JPEG")
+    picture = {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()}}
+    try:
+        chat(s, [{"role": "user", "content": [picture, {"type": "text", "text": "这是什么颜色？只回答颜色。"}]}], 0, 16)
+    except (KeyError, IndexError, TypeError, AttributeError) as exc:
+        raise ModelError("回答的不是模型服务的格式", "not_found") from exc
 
 
 def image_part(path) -> dict:

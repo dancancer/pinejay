@@ -12,36 +12,57 @@ const useRun = () => {
 };
 const Problem = ({ children }: { children: ReactNode }) => children ? <p className="err" role="alert">{children}</p> : null;
 
+const NO_THINKING = { chat_template_kwargs: { enable_thinking: false } };
+const noThinking = (s: SettingsData) => (s.vision_extra_body.chat_template_kwargs as { enable_thinking?: boolean } | undefined)?.enable_thinking === false;
+
 /** 看图模型：先连上服务、挑一个模型，再开始；模型在外面时要先同意把照片发过去。 */
 export function Vision({ settings, reread, changed, library, scan }: Common & { library?: Library; scan: Scan | null }) {
-  const [open, show] = useState(false), [url, setUrl] = useState(""), [key, setKey] = useState(""), [models, found] = useState<string[]>(), [model, choose] = useState(""), [busy, work] = useState(false), [host, ask] = useState("");
+  const [open, show] = useState(false), [url, setUrl] = useState(""), [key, setKey] = useState(""), [models, found] = useState<string[]>(), [model, choose] = useState(""), [typed, type] = useState(false), [direct, skip] = useState(false), [busy, work] = useState(false), [host, ask] = useState("");
   const { error, fail, run } = useRun(), on = library?.features.vision === "ready", progress = scan?.progress.vision;
-  useEffect(() => { if (settings) { setUrl(settings.vision_base_url); choose(settings.vision_model); } }, [settings?.vision_base_url, settings?.vision_model]);
+  useEffect(() => { if (settings) { setUrl(settings.vision_base_url); choose(settings.vision_model); skip(noThinking(settings)); } }, [settings?.vision_base_url, settings?.vision_model]);
   if (!settings) return null;
   const done = () => { reread(); changed(); };
+  const why = (e: ApiError) => fail(e.code === "model_unreachable" ? t.visionWhy[String(e.details.reason)] ?? e.message : e.message);
   const connect = async () => {
     work(true); found(undefined);
     try {
       await api.saveSettings({ vision_enabled: false, vision_base_url: url.trim(), ...(key ? { vision_api_key: key } : {}) });
       const list = (await api.testVision()).models;
       found(list); fail(list.length ? "" : t.visionNoModel); setKey("");
-      if (!list.includes(model)) choose(list[0] ?? "");
-    } catch (e) { fail((e as ApiError).code === "model_unreachable" ? t.visionNoAnswer : (e as Error).message); } finally { work(false); done(); }
+      type(!list.length || !!model && !list.includes(model));
+      if (!model) choose(list[0] ?? "");
+    } catch (e) {
+      // 有的服务不给模型列表：名称已经填好就让用户接着走，开始时会真试一次
+      if (model.trim() && (e as ApiError).details?.reason === "not_found") { found([]); type(true); fail(""); setKey(""); } else why(e as ApiError);
+    } finally { work(false); done(); }
   };
-  const begin = (consent = false) => { ask(""); void api.saveSettings({ vision_model: model, vision_enabled: true, ...(consent ? { vision_upload_consent: true } : {}) }).then(() => { fail(""); show(false); found(undefined); done(); }, (e: ApiError) => e.code === "upload_consent_required" ? ask(String(e.details.host)) : fail(e.message)); };
+  const begin = async (consent = false) => {
+    ask(""); work(true);
+    const { chat_template_kwargs: _, ...rest } = settings.vision_extra_body;
+    try {
+      await api.saveSettings({ vision_model: model.trim(), vision_extra_body: direct ? { ...rest, ...NO_THINKING } : noThinking(settings) ? rest : settings.vision_extra_body });
+      await api.testVision(model.trim());
+      await api.saveSettings({ vision_enabled: true, ...(consent ? { vision_upload_consent: true } : {}) });
+      fail(""); show(false); found(undefined);
+    } catch (e) { if ((e as ApiError).code === "upload_consent_required") ask(String((e as ApiError).details.host)); else why(e as ApiError); } finally { work(false); done(); }
+  };
   return <div className="sub"><h3>{t.vision}</h3>
     {on && !open ? <><p className="soft">{t.visionOn(settings.vision_model)}{progress?.total ? ` ${t.visionDone(progress.done ?? 0, progress.total)}` : ""}</p>{scan?.insight.waiting_for_model && <p className="note">{t.visionWaiting}</p>}
       <label className="switch"><input type="checkbox" checked={settings.guess_places} onChange={e => run(api.saveSettings({ guess_places: e.target.checked }), done)} /><span><b>{t.guessPlaces}</b><span className="soft">{t.guessPlacesHint}</span></span></label>
       <div className="acts"><button className="btn" onClick={() => show(true)}>{t.visionChange}</button><button className="btn" onClick={() => run(api.saveSettings({ vision_enabled: false }), done)}>{t.visionStop}</button></div></>
       : <><p className="soft">{t.visionHint}</p>{!open ? <div className="acts"><button className="btn" onClick={() => show(true)}>{t.visionSetUp}</button></div>
-        : <form className="form" onSubmit={e => { e.preventDefault(); if (models?.length) begin(); else void connect(); }}>
+        : <form className="form" onSubmit={e => { e.preventDefault(); if (models) void begin(); else void connect(); }}>
           <label>{t.visionUrl}<input className="field" type="url" required placeholder="http://127.0.0.1:11434/v1" value={url} onChange={e => { setUrl(e.target.value); found(undefined); }} /></label>
           <p className="soft small">{t.visionUrlHint}</p>
           <label>{t.visionKey}<input className="field" type="password" autoComplete="off" placeholder={settings.vision_api_key_set ? t.visionKeySet : t.visionKeyNone} value={key} onChange={e => { setKey(e.target.value); found(undefined); }} /></label>
-          {models && models.length > 0 && <label>{t.visionModel}<select className="field" value={model} onChange={e => choose(e.target.value)}>{models.map(m => <option key={m}>{m}</option>)}</select></label>}
-          <div className="acts"><button className="btn main" disabled={busy}>{models?.length ? t.visionStart : busy ? t.connecting : t.connect}</button><button type="button" className="btn" onClick={() => { show(false); found(undefined); fail(""); }}>{t.cancel}</button></div></form>}</>}
+          <label>{t.visionModel}{models && models.length > 0 && !typed
+            ? <select className="field" value={model} onChange={e => e.target.value ? choose(e.target.value) : (type(true), choose(""))}>{models.map(m => <option key={m}>{m}</option>)}<option value="">{t.visionTyped}…</option></select>
+            : <input className="field" required={!!models} autoComplete="off" spellCheck={false} value={model} onChange={e => choose(e.target.value)} />}</label>
+          {!models && <p className="soft small">{t.visionModelHint}</p>}
+          <label className="switch"><input type="checkbox" checked={direct} onChange={e => skip(e.target.checked)} /><span><b>{t.visionDirect}</b><span className="soft">{t.visionDirectHint}</span></span></label>
+          <div className="acts"><button className="btn main" disabled={busy}>{busy ? models ? t.visionTrying : t.connecting : models ? t.visionStart : t.connect}</button><button type="button" className="btn" onClick={() => { show(false); found(undefined); fail(""); }}>{t.cancel}</button></div></form>}</>}
     <Problem>{error}</Problem>
-    {host && <Ask title={t.visionOutside} text={t.visionOutsideAsk(host)} yes={t.visionAgree} onNo={() => ask("")} onYes={() => begin(true)} />}</div>;
+    {host && <Ask title={t.visionOutside} text={t.visionOutsideAsk(host)} yes={t.visionAgree} onNo={() => ask("")} onYes={() => void begin(true)} />}</div>;
 }
 
 const zones = (): string[] => (Intl as unknown as { supportedValuesOf?(k: string): string[] }).supportedValuesOf?.("timeZone") ?? [];

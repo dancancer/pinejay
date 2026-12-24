@@ -61,7 +61,7 @@ export type Stage = "identify" | "meta" | "preview" | "embed" | "vision" | "peop
 export interface SettingsData {
   scan_interval_minutes: number; home_timezone: string; camera_clock: "local" | "home"; analysis_paused: boolean;
   auto_adjust: boolean; people_enabled: boolean; semantic_enabled: boolean; guess_places: boolean; group_similar: boolean;
-  vision_enabled: boolean; vision_base_url: string; vision_model: string; vision_api_key_set: boolean;
+  vision_enabled: boolean; vision_base_url: string; vision_model: string; vision_api_key_set: boolean; vision_extra_body: Record<string, unknown>;
 }
 export interface ClockRule { model: string; offset_s: number; dir?: string; from?: string; to?: string; numbers?: [number, number][]; note?: string }
 export interface ClockScope { scope: "day" | "folder" | "camera"; photos: number }

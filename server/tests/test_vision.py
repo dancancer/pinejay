@@ -170,3 +170,26 @@ def test_semantic_search_pages_by_similarity(lib, client, monkeypatch):
     similar = client.get("/api/v1/photos", params={"similar_to": rows[0]["id"]}).json()
     assert rows[0]["id"] not in [p["id"] for p in similar["photos"]] and similar["total"] == 3
     assert st.split_tags("|a|b|") == ["a", "b"]
+
+
+def test_setup_says_why_a_model_cannot_be_used(lib, model, client):
+    """连不上时要说清楚原因；没列出来的模型可以自己填，先拿一张纯色小图试过。"""
+    test = lambda **body: client.post("/api/v1/settings/vision/test", json=body)
+    model.requests.clear()
+    assert test(model="自己填的").json() == {"models": ["自己填的"]}
+    (_, _, sent), = model.requests
+    assert sent["model"] == "自己填的" and sent["extra"] == 1 and sent["messages"][0]["content"][0]["type"] == "image_url"
+    assert client.get("/api/v1/settings").json()["vision_model"] == "m"
+    for status, reason in ((403, "refused"), (404, "not_found"), (409, "busy"), (400, "rejected"), (503, "busy")):
+        model.answer = lambda body: (status, "")
+        r = test(model="m")
+        assert (r.status_code, r.json()["error"]["details"]["reason"]) == (502, reason)
+    client.patch("/api/v1/settings", json={"vision_base_url": "http://127.0.0.1:9/v1"})
+    assert test().json()["error"]["details"]["reason"] == "no_answer"
+    assert test(model=" ").status_code == 400
+
+
+def test_names_without_a_dot_are_at_home():
+    remote = lambda url: settings.Settings(vision_base_url=url).vision_remote
+    assert not any(map(remote, ("http://ollama:11434/v1", "http://localhost/v1", "http://192.168.1.5/v1", "http://pc.local/v1")))
+    assert all(map(remote, ("https://api.example.com/v1", "http://8.8.8.8/v1")))
