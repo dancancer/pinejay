@@ -4,11 +4,10 @@
 """
 import json
 import math
-import re
 from collections import Counter, defaultdict
 from datetime import date, timedelta
 
-from . import copies
+from . import copies, places
 
 AWAY_KM = 80         # 离常住地这么远才算出门
 GAP_DAYS = 2         # 中间最多隔几天没有照片
@@ -44,18 +43,12 @@ def _homes(days: dict[date, tuple]) -> dict[int, tuple]:
     return out
 
 
-def short(name: str) -> str:
-    """口头上的叫法：山西省 → 山西，新疆维吾尔自治区 → 新疆。同一处不同写法也因此归到一起。"""
-    cut = re.sub(r"(壮族|回族|维吾尔)?自治区$|特别行政区$|[省市]$", "", name)
-    return cut if len(cut) >= 2 else name
-
-
-def _title(names: Counter, home: tuple) -> str | None:
+def _title(names: Counter, home: tuple, english: bool = False) -> str | None:
     """去了哪里：一两个城市就写城市，多了写省，出国写国家。names 是 (国家, 省, 市) 各有几张，home 是常住地的 (国家, 省, 市)。"""
     count: Counter = Counter()
     for key, n in names.items():
-        count[tuple(x and short(x) for x in key)] += n
-    home = tuple(x and short(x) for x in home)
+        count[tuple(x and places.short(x) for x in key)] += n
+    home = tuple(x and places.short(x) for x in home)
     away = Counter({k: n for k, n in count.items() if k[0] != home[0] or k[1] and k[1] != home[1]}) or count
 
     def most(level: int) -> list[str]:
@@ -66,16 +59,25 @@ def _title(names: Counter, home: tuple) -> str | None:
                 found[key[level]] += n
         return [name for name, n in found.most_common() if n >= found.total() * PASSING]
 
+    def say(level: int, chosen: list[str]) -> str:
+        if english:
+            chosen = [next(places.english(*k)[level] for k in away if k[level] == name) for name in chosen]
+            return " & ".join(x for x in (", ".join(chosen[:-1]), *chosen[-1:]) if x)
+        return "、".join(chosen)
+
     countries, provinces, cities = most(0), most(1), most(2)
     if len(countries) > 1:
-        return "、".join([c for c in countries if c != home[0]][:3])
+        return say(0, [c for c in countries if c != home[0]][:3])
     abroad = bool(countries) and countries[0] != home[0]
     # 有的照片只知道省，光写城市会漏掉别的省
     known = {key[1] for key in away if key[2]}
-    text = "、".join(cities if cities and len(cities) <= 2 and set(provinces) <= known else provinces[:3] if len(provinces) <= 2 or not abroad else ())
+    text = say(2, cities) if cities and len(cities) <= 2 and set(provinces) <= known else say(1, provinces[:3] if len(provinces) <= 2 or not abroad else [])
+    country = say(0, countries[:1])
     if not abroad or not countries:
-        return text or (countries[0] if countries else None)
-    return f"{countries[0]} {text}" if text and countries[0] not in text else countries[0]
+        return text or country or None
+    if not text or country in text:
+        return country
+    return f"{text}, {country}" if english else f"{country} {text}"
 
 
 def find(rows) -> list[dict]:
@@ -101,9 +103,10 @@ def find(rows) -> list[dict]:
         if run and (run[-1] - run[0]).days + 1 >= MIN_DAYS and (run[-1] - run[0]).days < MAX_DAYS:
             during = [r for n in range((run[-1] - run[0]).days + 1) for r in shots.get(run[0] + timedelta(n), ())]
             home = (home_names[run[0].year] or sum(home_names.values(), Counter())).most_common(1)
-            title = _title(sum((names[day] for day in run), Counter()), home[0][0] if home else (None, None, None))
+            went, lives = sum((names[day] for day in run), Counter()), home[0][0] if home else (None, None, None)
+            title = _title(went, lives)
             if len(during) >= MIN_PHOTOS and title:
-                out.append({"title": title, "from": run[0].isoformat(), "to": run[-1].isoformat(), "photos": len(during), "ids": [r[0] for r in during]})
+                out.append({"title": title, "title_en": _title(went, lives, english=True), "from": run[0].isoformat(), "to": run[-1].isoformat(), "photos": len(during), "ids": [r[0] for r in during]})
 
     for day in sorted(days):
         if day in at_home:
@@ -143,4 +146,9 @@ def _stored(conn) -> str | None:
 
 
 def listing(conn) -> list[dict]:
-    return json.loads(_stored(conn) or "[]")
+    found = json.loads(_stored(conn) or "[]")
+    for trip in found:
+        english = trip.pop("title_en", trip["title"])
+        if places.language.get() == "en":
+            trip["title"] = english
+    return found

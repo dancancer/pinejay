@@ -1,13 +1,13 @@
 import { Images, Aperture, CalendarDays, ChevronLeft, ChevronRight, File, Info, MapPin, SlidersHorizontal, Star, UsersRound, X, Copy } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { api } from "./api";
-import { t } from "./i18n";
+import { lang, t } from "./i18n";
 import { go } from "./lib/hooks";
 import { size } from "./lib/size";
 import type { PhotoSource } from "./lib/source";
 import type { ClockScope, AdjustField, Photo, PhotoDetail } from "./types";
 
-const place = (p: PhotoDetail["place"]) => p && [...new Set([p.country, p.province, p.city].filter(Boolean))].join(" ");
+const place = (p: PhotoDetail["place"]) => { if (!p) return ""; const names = [...new Set([p.country, p.province, p.city].filter(Boolean))]; return lang === "en" ? names.reverse().join(", ") : names.join(" "); };
 const shutter = (s: number) => s >= 0.4 ? `${+s.toFixed(1)}s` : `1/${Math.round(1 / s)}s`;
 
 const signed = (n: number) => (n > 0 ? "+" : "−") + Math.abs(n);

@@ -12,7 +12,7 @@ import type { MapPoint } from "../types";
 maplibregl.setWorkerUrl(workerUrl);
 const css = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
-/** 底图只有陆地轮廓，随程序自带：看地图不会向任何网站发请求，也就不会把去过哪里告诉别人。 */
+/** 底图只有陆地轮廓，不画国界；随程序自带：看地图不会向任何网站发请求，也就不会把去过哪里告诉别人。 */
 async function land(): Promise<FeatureCollection> {
   const [{ feature }, { default: topo }] = await Promise.all([import("topojson-client"), import("world-atlas/land-50m.json")]);
   return mend(feature(topo as never, (topo as unknown as { objects: { land: never } }).objects.land) as unknown as FeatureCollection);
