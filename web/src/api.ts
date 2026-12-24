@@ -1,4 +1,4 @@
-import type { Album, Backups, ClockRule, ClockScope, Problems, SettingsData, Token, Facets, Filters, Folder, Library, MapPoint, MonthCount, CopyGroups, Person, PhotoDetail, PhotoPage, Scan } from "./types";
+import type { Trip, Album, Backups, ClockRule, ClockScope, Problems, SettingsData, Token, Facets, Filters, Folder, Library, MapPoint, MonthCount, CopyGroups, Person, PhotoDetail, PhotoPage, Scan } from "./types";
 
 export class ApiError extends Error {
   constructor(readonly code: string, message: string, readonly status: number, readonly details: Record<string, unknown> = {}) {
@@ -58,6 +58,8 @@ export const api = {
 
   albums: () => get<{ albums: Album[] }>("/albums").then(r => r.albums),
   createAlbum: (title: string, photo_ids: number[] = []) => call<Album>("POST", "/albums", { title, photo_ids }),
+  createAutoAlbum: (title: string, filters: Filters) => call<Album>("POST", "/albums", { title, filters }),
+  trips: () => get<{ trips: Trip[] }>("/trips").then(r => r.trips),
   editAlbum: (id: number, change: { title?: string; cover_photo_id?: number | null }) => call<Album>("PATCH", `/albums/${id}`, change),
   deleteAlbum: (id: number) => call<unknown>("DELETE", `/albums/${id}`),
   addToAlbum: (id: number, photo_ids: number[]) => call<Album & { added: number }>("POST", `/albums/${id}/photos`, { photo_ids }),

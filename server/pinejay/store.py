@@ -16,7 +16,7 @@ from datetime import datetime
 log = logging.getLogger(__name__)
 
 LIBRARY_VERSION = 5
-USER_VERSION = 3
+USER_VERSION = 4
 
 ADJUSTMENTS = """
 CREATE TABLE adjustments(       -- 自动修图的结果，挂在 RAW 的内容上；changed=0 表示看过了、不需要调
@@ -51,7 +51,7 @@ SIMILAR = "CREATE INDEX photos_like ON photos(like_of) WHERE like_of IS NOT NULL
 LIBRARY_UPGRADES = {2: ADJUSTMENTS, 3: FACES, 4: "ALTER TABLE photos ADD COLUMN copy_of INTEGER;\n" + COPIES,
                     5: "".join(f"ALTER TABLE {x};\n" for x in ("contents ADD COLUMN look BLOB", "contents ADD COLUMN sharp REAL",
                                                                  "photos ADD COLUMN like_of INTEGER", "photos ADD COLUMN like_kind TEXT")) + SIMILAR}
-USER_UPGRADES = {2: "ALTER TABLE marks ADD COLUMN keep_original INTEGER;", 3: PEOPLE}
+USER_UPGRADES = {2: "ALTER TABLE marks ADD COLUMN keep_original INTEGER;", 3: PEOPLE, 4: "ALTER TABLE albums ADD COLUMN filters TEXT;"}
 
 LIBRARY_SCHEMA = """
 CREATE TABLE contents(          -- 一份文件内容；预览、标注和向量都挂在内容上，与文件放在哪、叫什么无关
@@ -181,7 +181,8 @@ CREATE INDEX links_photo ON links(photo_id);
 CREATE TABLE albums(
   id INTEGER PRIMARY KEY, title TEXT NOT NULL, position INTEGER NOT NULL,
   cover_mark_id INTEGER REFERENCES marks(id) ON DELETE SET NULL,
-  created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+  filters TEXT                  -- 自动相册：一组筛选条件（JSON），里面的照片随时按条件找，不记 album_items
 );
 CREATE TABLE album_items(
   album_id INTEGER NOT NULL REFERENCES albums(id) ON DELETE CASCADE,

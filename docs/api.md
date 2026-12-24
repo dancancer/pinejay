@@ -194,7 +194,8 @@ App 用 `Authorization: Bearer 令牌`。浏览器用 Cookie，修改类请求�
 | 方法与路径 | 说明 |
 | --- | --- |
 | `GET /albums` | `{"albums": […]}` |
-| `POST /albums` | `{"title", "photo_ids"?}` |
+| `POST /albums` | `{"title", "photo_ids"?}`；或 `{"title", "filters"}` 建自动相册：`filters` 是一组 `GET /photos` 的筛选条件（不能用 `album_id`），符合条件的照片随时自动出现，不能手动增减、排序或选封面（409 `conflict`）。`GET /photos?album_id=` 等照常可用 |
+| `GET /trips` | `{"trips": [{"title", "from", "to", "photos", "cover_photo_id"}]}`，近的在前。按时间和地点自动认出：离当年常住的地方 80 公里以上、连着两天以上。照片用 `GET /photos?date_from=&date_to=` 取 |
 | `GET` / `PATCH` / `DELETE /albums/{id}` | 可改 `title`、`cover_photo_id`（`null` 恢复自动）。删除相册不影响照片 |
 | `PUT /albums/order` | `{"album_ids": […]}`，要包含全部相册 |
 | `POST /albums/{id}/photos` | `{"photo_ids"}` 加到末尾，已有的跳过；返回里的 `added` 是新加张数 |

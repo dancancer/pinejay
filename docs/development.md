@@ -34,7 +34,11 @@ uv run pinejay serve --host 0.0.0.0 --port 8686
 | 读全相机参数 | 系统里装有 `exiftool` | 用自带的读法；CR3、RAF 等读不出参数，部分镜头名缺失。以后装上会自动重读 |
 | 用一句话找图、找相似 | 在设置里开启，首次会下载约 191 MB 的模型；Intel 芯片的 Mac 上没有 | 接口返回 `semantic_unavailable`，其余照常 |
 | 照片描述和标签、推测地点 | 任一兼容 OpenAI 接口的视觉模型，在设置里填写 | 没有描述和标签，其余照常 |
-| 坐标换成地名 | `数据目录/geo/places.geojson`，格式见 `pinejay/places.py` | 只有坐标，地图照常 |
+| 坐标换成地名 | 附带到省和主要城市。想要更细的，自己放 `数据目录/geo/places.geojson`，格式见 `pinejay/places.py` | 用附带的 |
+
+### 附带的地名数据
+
+`server/pinejay/data/places.json.gz` 由 `tools/places/build.py` 生成，用法见文件开头。与中国有关的归属一律按中国的口径；其他国家之间有争议的地方只写地区名，不写国家。改动归属后要重新生成，并跑 `tests/test_trips.py`。
 
 ### 环境变量
 

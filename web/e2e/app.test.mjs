@@ -23,6 +23,10 @@ import shutil
 shutil.copytree(root, root / "old", ignore=lambda d, names: [n for n in names if n > "004.jpg"])
 for i in range(4):
     make_photo(root / f"burst/{i}.jpg", seed=999, taken=f"2023-12-31T10:00:{i * 2:02d}", note=str(i))
+for i in range(9):
+    make_photo(root / f"trip/{i}.jpg", seed=2000 + i, taken=f"2022-07-1{i // 3}T1{i % 3}:00:00", gps=(35.01, 135.77))
+for i in range(12):
+    make_photo(root / f"home/{i}.jpg", seed=3000 + i, taken=f"2022-{1 + i:02d}-03T10:00:00", gps=(30.25, 120.17))
 `, join(dir, "photos")], { cwd: SERVER });
   execFileSync("uv", ["run", "pinejay", "--data-dir", join(dir, "data"), "add-folder", join(dir, "photos")], { cwd: SERVER });
   execFileSync("uv", ["run", "pinejay", "--data-dir", join(dir, "data"), "scan"], { cwd: SERVER });
@@ -92,9 +96,10 @@ test("找不到时给出提示，清空后回到全部", async () => {
 
 test("地图和设置能打开，全程没有页面错误", async () => {
   await page.getByRole("link", { name: "地图" }).click();
-  await page.getByRole("heading", { name: "还没有带地点的照片" }).waitFor();
+  await page.locator(".pin").first().waitFor();
+  assert.ok(await page.locator(".pin").count() >= 2); // 杭州和京都
   await page.getByRole("link", { name: "设置" }).click();
-  await page.getByText("已连接，249 张").waitFor();
+  await page.getByText("已连接，270 张").waitFor();
   assert.deepEqual(errors, []);
 });
 
@@ -105,7 +110,7 @@ test("一模一样的照片只显示一张，设置里能看到其他几份在�
   assert.equal(await page.locator(".copies li").count(), 5);
   assert.match(await page.locator(".copies li").first().innerText(), /photos\/old\/00\d\.jpg/);
   const shown = await page.evaluate(async () => (await (await fetch("/api/v1/library")).json()).photos);
-  assert.equal(shown, 241);
+  assert.equal(shown, 262);
 });
 
 test("改一张的时间，同一台相机的一起改；在设置里能撤销", async () => {
@@ -157,4 +162,25 @@ test("连拍收成一叠：大图下面能逐张看，设置里能关掉", async
   await page.getByRole("checkbox", { name: /把相似的照片收到一起/ }).click();
   for (let i = 0; i < 50 && await count() !== before + 3; i++) await page.waitForTimeout(100);
   assert.equal(await count(), before + 3);
+});
+
+test("旅行列在相册页，能存成自动相册；自动相册不出现在“放进相册”里", async () => {
+  await page.goto(`${address.url}/albums`);
+  await page.locator(".trips button", { hasText: "日本 京都" }).click();
+  await page.locator(".tile img").first().waitFor();
+  assert.equal(await page.locator(".tile").count(), 9);
+  await page.getByRole("button", { name: "存成自动相册" }).click();
+  assert.equal(await page.getByLabel("相册名称").inputValue(), "日本 京都");
+  await page.getByLabel("相册名称").fill("那年京都");
+  await page.getByRole("button", { name: "新建", exact: true }).click();
+  await page.locator(".title h1", { hasText: "那年京都" }).waitFor();
+  await page.locator(".tile img").first().waitFor();
+  assert.equal(await page.locator(".tile").count(), 9);
+  await page.locator(".tile").first().hover();
+  await page.locator(".tile .pick").first().click();
+  assert.equal(await page.getByRole("button", { name: "移出相册" }).count(), 0);
+  await page.getByRole("button", { name: "放进相册" }).click();
+  await page.getByRole("button", { name: "新建相册" }).waitFor();
+  assert.equal(await page.locator("dialog button", { hasText: "那年京都" }).count(), 0);
+  await page.keyboard.press("Escape");
 });

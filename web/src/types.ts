@@ -45,7 +45,8 @@ export interface PhotoDetail extends Omit<Photo, "description" | "taken"> {
 
 export interface PhotoPage { photos: Photo[]; next_cursor: string | null; total?: number }
 export interface MonthCount { month: string; count: number }
-export interface Album { id: number; title: string; photos: number; not_found: number; cover_photo_id: number | null; cover_chosen: boolean }
+export interface Album { id: number; title: string; photos: number; not_found: number; cover_photo_id: number | null; cover_chosen: boolean; filters: Filters | null }
+export interface Trip { title: string; from: string; to: string; photos: number; cover_photo_id: number }
 export interface CopyPlace { photo_id: number; path: string; name: string; files: number; bytes: number }
 export interface CopyGroups { groups: { photo: Photo; kept: CopyPlace; copies: CopyPlace[] }[]; total: number; photos: number; bytes: number }
 export interface Person { id: number; name: string | null; hidden: boolean; photos: number; face_url: string | null }

@@ -6,6 +6,7 @@ import { Minus, Plus, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api } from "../api";
 import { t } from "../i18n";
+import { mend } from "../lib/world";
 import type { MapPoint } from "../types";
 
 maplibregl.setWorkerUrl(workerUrl);
@@ -14,7 +15,7 @@ const css = (name: string) => getComputedStyle(document.documentElement).getProp
 /** 底图只有陆地轮廓，随程序自带：看地图不会向任何网站发请求，也就不会把去过哪里告诉别人。 */
 async function land(): Promise<FeatureCollection> {
   const [{ feature }, { default: topo }] = await Promise.all([import("topojson-client"), import("world-atlas/land-50m.json")]);
-  return feature(topo as never, (topo as unknown as { objects: { land: never } }).objects.land) as unknown as FeatureCollection;
+  return mend(feature(topo as never, (topo as unknown as { objects: { land: never } }).objects.land) as unknown as FeatureCollection);
 }
 
 export function MapView({ area, setArea, children, theme }: { area: string | null; setArea(a: string | null): void; children: ReactNode; theme: string }) {

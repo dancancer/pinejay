@@ -195,6 +195,13 @@ def albums(conn, album_id: int | None = None) -> list[dict]:
     where, args = ("WHERE a.id=?", (album_id,)) if album_id is not None else ("", ())
     out = []
     for a in conn.execute(f"SELECT * FROM u.albums a {where} ORDER BY a.position, a.id", args).fetchall():
+        if a["filters"]:
+            from . import search
+            newest = search.page(conn, {"album_id": a["id"]}, "newest", None, 1)
+            out.append({"id": a["id"], "title": a["title"], "photos": newest["total"], "not_found": 0, "filters": json.loads(a["filters"]),
+                        "cover_photo_id": newest["photos"][0]["id"] if newest["photos"] else None, "cover_chosen": False,
+                        "created_at": a["created_at"], "updated_at": a["updated_at"]})
+            continue
         n, total = conn.execute("""SELECT COUNT(DISTINCT l.photo_id), COUNT(*) FROM u.album_items i
                                    LEFT JOIN u.links l ON l.mark_id=i.mark_id WHERE i.album_id=?""", (a["id"],)).fetchone()
         lost = conn.execute("""SELECT COUNT(*) FROM u.album_items i LEFT JOIN u.links l ON l.mark_id=i.mark_id
@@ -203,7 +210,7 @@ def albums(conn, album_id: int | None = None) -> list[dict]:
         first = conn.execute("""SELECT l.photo_id FROM u.album_items i JOIN u.links l ON l.mark_id=i.mark_id
                                 WHERE i.album_id=? ORDER BY i.position LIMIT 1""", (a["id"],)).fetchone()
         cover = chosen or first
-        out.append({"id": a["id"], "title": a["title"], "photos": n, "not_found": lost,
+        out.append({"id": a["id"], "title": a["title"], "photos": n, "not_found": lost, "filters": None,
                     "cover_photo_id": cover[0] if cover else None, "cover_chosen": chosen is not None,
                     "created_at": a["created_at"], "updated_at": a["updated_at"]})
     return out
@@ -216,12 +223,20 @@ def _title(value) -> str:
     return title
 
 
-def create_album(store, title, photo_ids: list[int]) -> int:
+def _by_hand(conn, album_id: int) -> None:
+    if _require(conn, album_id)["filters"]:
+        raise ApiError("conflict", "自动相册里的照片按条件来，不能手动增减", 409)
+
+
+def create_album(store, title, photo_ids: list[int], filters: dict | None = None) -> int:
     title = _title(title)
+    if filters is not None and (photo_ids or not filters or "album_id" in filters):
+        raise ApiError("invalid_request", "自动相册要有至少一个条件，不能同时指定照片，也不能以别的相册为条件", details={"field": "filters"})
     with store.tx() as c:
         t = now()
-        album_id = c.execute("""INSERT INTO u.albums(title, position, created_at, updated_at)
-                                VALUES(?, (SELECT COALESCE(MAX(position), 0) + 1 FROM u.albums), ?, ?)""", (title, t, t)).lastrowid
+        album_id = c.execute("""INSERT INTO u.albums(title, position, created_at, updated_at, filters)
+                                VALUES(?, (SELECT COALESCE(MAX(position), 0) + 1 FROM u.albums), ?, ?, ?)""",
+                             (title, t, t, None if filters is None else json.dumps(filters, ensure_ascii=False))).lastrowid
         if photo_ids:
             add_to_album(store, album_id, photo_ids)
         return album_id
@@ -235,6 +250,7 @@ def update_album(store, album_id: int, changes: dict) -> None:
         if "title" in changes:
             c.execute("UPDATE u.albums SET title=? WHERE id=?", (_title(changes["title"]), album_id))
         if "cover_photo_id" in changes:
+            _by_hand(c, album_id)
             pid, mark = changes["cover_photo_id"], None
             if pid is not None:
                 row = c.execute("""SELECT i.mark_id FROM u.album_items i JOIN u.links l ON l.mark_id=i.mark_id
@@ -263,7 +279,7 @@ def order_albums(store, album_ids: list[int]) -> None:
 def add_to_album(store, album_id: int, photo_ids: list[int]) -> int:
     """加到相册末尾，已在里面的跳过。返回新加的张数。"""
     with store.tx() as c:
-        _require(c, album_id)
+        _by_hand(c, album_id)
         inside = {r[0] for r in c.execute("""SELECT l.photo_id FROM u.album_items i JOIN u.links l ON l.mark_id=i.mark_id
                                              WHERE i.album_id=?""", (album_id,))}
         marks = ensure_marks(store, c, [p for p in photo_ids if p not in inside])
@@ -277,7 +293,7 @@ def add_to_album(store, album_id: int, photo_ids: list[int]) -> int:
 
 def remove_from_album(store, album_id: int, photo_ids: list[int]) -> None:
     with store.tx() as c:
-        _require(c, album_id)
+        _by_hand(c, album_id)
         c.executemany("""DELETE FROM u.album_items WHERE album_id=? AND mark_id IN
                          (SELECT mark_id FROM u.links WHERE photo_id=?)""", [(album_id, p) for p in photo_ids])
         c.execute("""UPDATE u.albums SET cover_mark_id=NULL WHERE id=? AND cover_mark_id NOT IN
@@ -290,7 +306,7 @@ def move_in_album(store, album_id: int, photo_ids: list[int], before: int | None
     if before in photo_ids:
         raise ApiError("invalid_request", "before 不能是正在移动的照片")
     with store.tx() as c:
-        _require(c, album_id)
+        _by_hand(c, album_id)
         items = c.execute("""SELECT i.mark_id, l.photo_id FROM u.album_items i LEFT JOIN u.links l ON l.mark_id=i.mark_id
                              WHERE i.album_id=? ORDER BY i.position""", (album_id,)).fetchall()
         inside = {r["photo_id"] for r in items}
