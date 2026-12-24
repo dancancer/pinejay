@@ -1,6 +1,6 @@
 "use strict";
 const assert = require("node:assert/strict");
-const { mkdtempSync, rmSync } = require("node:fs");
+const { existsSync, mkdtempSync, rmSync } = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
@@ -16,6 +16,34 @@ const alive = (pid) => {
     return false;
   }
 };
+
+test("uses the bundled server only when it is there", () => {
+  const nowhere = path.join(os.tmpdir(), "pinejay-not-bundled");
+  assert.ok(defaultCommand(nowhere).args.includes("--project"));
+  const { file, args, env } = defaultCommand(__dirname); // 任意一个存在的目录
+  assert.ok(file.startsWith(path.join(__dirname, "python")));
+  assert.deepEqual(args.slice(0, 2), ["-I", "-B"]); // 不受用户自己的 Python 影响，也不往应用里写文件
+  assert.ok(env.PINEJAY_WEB_DIR.startsWith(__dirname) && env.PINEJAY_EXIFTOOL.startsWith(__dirname));
+});
+
+const bundled = path.join(__dirname, "..", "build", "server");
+test("the bundled server runs without any developer tools", { skip: !existsSync(bundled) && "先执行 npm run bundle" }, async () => {
+  const data = mkdtempSync(path.join(os.tmpdir(), "pinejay-bundled-"));
+  const command = defaultCommand(bundled);
+  command.env = { ...command.env, PATH: process.platform === "win32" ? process.env.SystemRoot : "/usr/bin:/bin", PINEJAY_DATA_DIR: data };
+  const server = new ServerProcess({ command });
+  try {
+    const { url, token } = await server.start();
+    const get = (at) => fetch(`${url}${at}`, { headers: { Authorization: `Bearer ${token}` } });
+    const { features } = await (await get("/api/v1/library")).json();
+    assert.equal(features.metadata_reader, "exiftool");
+    assert.equal(features.people, "off"); // 不是 not_installed
+    assert.match(await (await get("/")).text(), /<div id="root">/);
+  } finally {
+    await server.stop();
+    rmSync(data, { recursive: true, force: true });
+  }
+});
 
 test("runs the real server and stops it cleanly", async () => {
   const data = mkdtempSync(path.join(os.tmpdir(), "pinejay-desktop-"));

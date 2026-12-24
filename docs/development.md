@@ -94,7 +94,15 @@ npm run smoke      # 用真的 Electron 走一遍，窗口不显示
 
 开发模式下外壳用 `uv run` 运行仓库里的服务端，令牌从子进程的标准输出读取；关掉子进程的标准输入，服务端就会收尾退出，外壳崩溃时也一样。
 
-正式打包还没有做，到时要解决：把 Python 服务端和 exiftool 一起放进安装包（替换 `desktop/src/server-process.js` 里的 `defaultCommand`）、签名与公证、自动更新。
+做安装包（先在 `web/` 里 `npm run build`）：
+
+```sh
+npm run dist        # 出安装包到 desktop/dist；只要应用本身用 npm run bundle && npm run pack
+```
+
+`npm run bundle` 把独立的 Python、依赖、界面文件和 exiftool 放进 `desktop/build/server`，再由 electron-builder 装进应用，用户不用另装任何东西。只能给当前系统和芯片打包。应用里的文件签名后不能再变，所以 Python 文件预先编译好，运行时不写缓存。
+
+现在只做了临时签名，从网上下载后系统会拦一次，要到“系统设置 → 隐私与安全性”里放行。还没有做：Windows 安装包、自动更新。
 
 ## Docker（NAS 版）
 
