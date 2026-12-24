@@ -9,11 +9,11 @@ const SERVER_DIR = path.join(__dirname, "..", "..", "server");
 const READY_TIMEOUT = 60_000;
 const STOP_TIMEOUT = 10_000;
 
-// 安装版用随应用附带的 Python；开发时用 uv 运行仓库里的服务端
+// 安装版用随应用附带的 Python，固定用 UTF-8 输出（Windows 默认按系统编码，报错的中文会变乱码）；开发时用 uv 运行仓库里的服务端
 function defaultCommand(bundled = process.resourcesPath && path.join(process.resourcesPath, "server")) {
   if (bundled && fs.existsSync(bundled)) {
     const python = path.join(bundled, "python", ...(process.platform === "win32" ? ["python.exe"] : ["bin", "python3.12"]));
-    return { file: python, args: ["-I", "-B", "-m", "pinejay", "serve", "--desktop"], env: { ...process.env, PINEJAY_WEB_DIR: path.join(bundled, "web"), PINEJAY_EXIFTOOL: path.join(bundled, "exiftool", process.platform === "win32" ? "exiftool.exe" : "exiftool") } };
+    return { file: python, args: ["-I", "-B", "-X", "utf8", "-m", "pinejay", "serve", "--desktop"], env: { ...process.env, PINEJAY_WEB_DIR: path.join(bundled, "web"), PINEJAY_EXIFTOOL: path.join(bundled, "exiftool", process.platform === "win32" ? "exiftool.exe" : "exiftool") } };
   }
   return { file: process.env.PINEJAY_UV || "uv", args: ["run", "--frozen", "--no-dev", "--project", SERVER_DIR, "pinejay", "serve", "--desktop"] };
 }

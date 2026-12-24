@@ -1,5 +1,5 @@
 "use strict";
-const { app, dialog } = require("electron");
+const { app, dialog, Menu } = require("electron");
 const { ServerProcess } = require("./server-process");
 const { createWindow } = require("./window");
 
@@ -42,6 +42,7 @@ if (!app.requestSingleInstanceLock()) {
     server.stop().finally(() => app.quit());
   });
   app.whenReady().then(async () => {
+    if (process.platform !== "darwin") Menu.setApplicationMenu(null); // 默认菜单是给开发者用的英文菜单
     try {
       address = await server.start();
       if (!quitting) await open();

@@ -18,6 +18,8 @@ from .store import IncompatibleDatabase, Store
 log = logging.getLogger("pinejay")
 
 DEFAULT_PORT = 8686
+# 浏览器出于安全拒绝打开的端口（1024 以上的部分）。有的 Windows 会从这一段里随机分配
+BLOCKED_PORTS = {1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080}
 
 
 def _lock(cfg):
@@ -36,6 +38,17 @@ def _lock(cfg):
     return f
 
 
+def _own_stdin() -> int:
+    """把标准输入（连着桌面外壳的管道）收为自用，子进程改接空设备。
+
+    Windows 上一个线程正在等管道来数据时，别的进程启动时查看同一条管道会一直卡住，照片就永远处理不完。
+    """
+    own, null = os.dup(0), os.open(os.devnull, os.O_RDONLY)
+    os.dup2(null, 0)
+    os.close(null)
+    return own
+
+
 def _password_from_env() -> str | None:
     if path := os.environ.get("PINEJAY_PASSWORD_FILE"):
         return Path(path).read_text(encoding="utf-8").strip()
@@ -52,6 +65,25 @@ def access_mode(store, host: str, desktop: bool) -> str:
     return "token" if desktop or not has_password else "password"
 
 
+def _listen(host: str, port: int) -> socket.socket:
+    """port 为 0 时由系统随机给一个。"""
+    def bind(number):
+        sock = socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET, socket.SOCK_STREAM)
+        if sys.platform != "win32":  # Windows 上这个选项会允许别的程序抢占同一端口
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind((host, number))
+        return sock
+
+    try:
+        sock = bind(port)
+        while not port and sock.getsockname()[1] in BLOCKED_PORTS:
+            refused, sock = sock, bind(0)  # 旧的还占着，系统才会给别的
+            refused.close()
+        return sock
+    except OSError as exc:
+        raise SystemExit(f"无法监听 {host}:{port}：{exc.strerror}") from None
+
+
 def serve(cfg, args) -> int:
     import uvicorn
 
@@ -59,6 +91,8 @@ def serve(cfg, args) -> int:
     from .indexer import Indexer
 
     lock = _lock(cfg)
+    if args.desktop:
+        shell = _own_stdin()
     store = Store(cfg)
     if not args.desktop and (given := _password_from_env()):
         current = auth.stored_password(store.conn)
@@ -72,16 +106,9 @@ def serve(cfg, args) -> int:
         if str(Path(path).resolve()) not in {f["path"] for f in folders.rows(store.conn, include_removed=True)}:
             folders.add(store, path)
 
-    family = socket.AF_INET6 if ":" in host else socket.AF_INET
-    sock = socket.socket(family, socket.SOCK_STREAM)
-    if sys.platform != "win32":  # Windows 上这个选项会允许别的程序抢占同一端口
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    try:
-        sock.bind((host, args.port))
-    except OSError as exc:
-        raise SystemExit(f"无法监听 {host}:{args.port}：{exc.strerror}") from None
+    sock = _listen(host, args.port)
     port = sock.getsockname()[1]
-    shown = f"[{host}]" if family == socket.AF_INET6 else host
+    shown = f"[{host}]" if ":" in host else host
     token = secrets.token_urlsafe(32) if mode == "token" else None
     strict = {f"{h}:{port}" for h in (shown, "127.0.0.1", "localhost")} if token else None
     allowed = [h.strip() for h in os.environ.get("PINEJAY_ALLOWED_HOSTS", "").split(",") if h.strip()]
@@ -113,7 +140,7 @@ def serve(cfg, args) -> int:
     if args.desktop:
         # 外壳退出（包括崩溃）时标准输入会关闭，服务端跟着退出，不留在后台
         def watch():
-            while sys.stdin.buffer.read(4096):
+            while os.read(shell, 4096):
                 pass
             server.should_exit = True
         threading.Thread(target=watch, daemon=True).start()

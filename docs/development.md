@@ -1,5 +1,7 @@
 # 开发与运行
 
+怎么用见 [使用说明](guide.md)。
+
 目录：`server/` 服务端（Python），`web/` 界面，`desktop/` 桌面外壳（Electron），`deploy/docker/` NAS 部署。
 
 ## 服务端
@@ -106,7 +108,9 @@ npm run dist        # 出安装包到 desktop/dist；只要应用本身用 npm r
 
 `npm run bundle` 把独立的 Python、依赖、界面文件和 exiftool 放进 `desktop/build/server`，再由 electron-builder 装进应用，用户不用另装任何东西。只能给当前系统和芯片打包。应用里的文件签名后不能再变，所以 Python 文件预先编译好，运行时不写缓存。
 
-现在只做了临时签名，从网上下载后系统会拦一次，要到“系统设置 → 隐私与安全性”里放行。还没有做：Windows 安装包、自动更新。
+安装包都没有正式签名，用户第一次打开时系统会拦一次，放行办法写在 [使用说明](guide.md) 里。还没有做自动更新。
+
+Windows 的安装包要在 Windows 上做，步骤相同，需要 Node.js 和 uv。在 Windows 上改服务端要注意：开着的文件不能删除、改名或覆盖；子进程会继承标准输入，所以桌面模式启动时就把连着外壳的管道收走（`__main__.py` 的 `_own_stdin`），否则子进程会一直卡住。服务端测试在 Windows 上也要能全部通过。
 
 ## Docker（NAS 版）
 

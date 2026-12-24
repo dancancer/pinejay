@@ -30,8 +30,8 @@ run(uv, [...install, "--no-deps", "--reinstall-package", "pinejay", path.join(ro
 // 用不到的部分：自带的界面库、测试、头文件、装包工具
 const lib = windows ? path.join(home, "Lib") : path.join(home, "lib", "python3.12");
 const drop = (dir, test) => existsSync(dir) && readdirSync(dir).filter(test).forEach((name) => rmSync(path.join(dir, name), { recursive: true, force: true }));
-drop(lib, (n) => ["idlelib", "tkinter", "turtledemo", "turtle.py", "ensurepip", "test", "pydoc_data", "EXTERNALLY-MANAGED"].includes(n) || n.startsWith("config-3"));
-drop(path.join(lib, "site-packages"), (n) => /^pip(-|$)/.test(n));
+drop(lib, (n) => ["idlelib", "tkinter", "turtledemo", "turtle.py", "ensurepip", "venv", "test", "pydoc_data", "EXTERNALLY-MANAGED"].includes(n) || n.startsWith("config-3"));
+drop(path.join(lib, "site-packages"), (n) => /^(pip(-|$)|pythonwin$)/.test(n));
 drop(path.join(lib, "lib-dynload"), (n) => /^_(tkinter|test|ctypes_test|xxtest)/.test(n));
 drop(home, (n) => ["include", "share", "tcl", "libs"].includes(n));
 if (!windows) {

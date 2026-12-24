@@ -380,18 +380,19 @@ def restore(cfg, source: Path) -> None:
         # 先读进内存：下面另存现状时会清理旧备份，可能正好清到要恢复的这一份
         content = sqlite3.connect(":memory:")
         src.backup(content)
-        if cfg.user_db.exists():
-            backup(cfg)
-        dst = sqlite3.connect(cfg.user_db, timeout=30)
-        try:
-            content.backup(dst)
-            # 备份里的对应关系已经过时，强制重新对应
-            dst.execute("DELETE FROM kv WHERE key='library_id'")
-            dst.commit()
-        finally:
-            dst.close()
     finally:
-        src.close()
+        src.close()  # 先关掉：Windows 上文件开着就不能删除或覆盖
+    if cfg.user_db.exists():
+        backup(cfg)
+    dst = sqlite3.connect(cfg.user_db, timeout=30)
+    try:
+        content.backup(dst)
+        # 备份里的对应关系已经过时，强制重新对应
+        dst.execute("DELETE FROM kv WHERE key='library_id'")
+        dst.commit()
+    finally:
+        dst.close()
+        content.close()
 
 
 def place_json(value: dict) -> str:

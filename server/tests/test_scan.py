@@ -1,10 +1,9 @@
 import os
-import sys
 
 from pinejay import config, content, folders, preview, scan
 from pinejay.store import now
 
-from .conftest import make_photo, with_config
+from .conftest import make_photo, make_program, with_config
 
 
 def test_grouping_keeps_renumbered_copies_apart():
@@ -165,8 +164,7 @@ def test_result_is_dropped_if_folder_was_removed_while_scanning(library, monkeyp
 
 
 def test_metadata_is_read_again_once_exiftool_is_available(library, tmp_path):
-    fake = tmp_path / "exiftool"
-    fake.write_text(f"#!{sys.executable}\n" + '''
+    fake = make_program(tmp_path / "exiftool", '''
 import json, sys
 paths = []
 for line in sys.stdin:
@@ -180,12 +178,11 @@ for line in sys.stdin:
     elif not line.startswith("-"):
         paths.append(line)
 ''')
-    fake.chmod(0o755)
     make_photo(library.root / "a.jpg", seed=1)
     library.index()
     model = lambda: library.store.conn.execute("SELECT model, reader FROM meta").fetchone()
     assert tuple(model()) == ("Cam-1", "basic")
-    with_config(library.store, exiftool=str(fake))
+    with_config(library.store, exiftool=fake)
     library.index()
     assert tuple(model()) == ("From exiftool", "exiftool")
     # 反过来，暂时找不到 exiftool 时不能把已经读全的换成简单结果
