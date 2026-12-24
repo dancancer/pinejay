@@ -21,6 +21,8 @@ DERIVATIVE_RE = re.compile(r"^(?P<parent>.+?)-(已增强|enhanced)(-.*)?$", re.I
 # 隐藏目录、NAS 系统目录（@eaDir、#recycle）和 macOS 的 ._ 文件
 SKIP_PREFIXES = (".", "@", "#")
 
+DATE_DIR = re.compile(r"(?<!\d)(\d{4})[-_.]?(\d{2})[-_.]?(\d{2})(?!\d)")
+
 # 一次少掉一半以上的文件，多半是磁盘没挂好而不是用户删的；文件本来就很少时不做这个判断
 SUSPICIOUS_MIN = 20
 
@@ -117,6 +119,30 @@ def file_time(mtime: float) -> str:
         return "1970-01-01T00:00:00"
 
 
+def valid_datetime(y, mo, d, h=0, mi=0, s=0) -> str | None:
+    try:
+        dt = datetime(*(int(x) for x in (y, mo, d, h, mi, s)))
+    except ValueError:  # 相机写了不存在的日期，如 2 月 30 日
+        return None
+    return dt.isoformat() if 1990 <= dt.year <= 2100 else None
+
+
+def folder_date(rel_dir: str) -> str | None:
+    # 离照片最近的目录优先
+    for part in reversed(rel_dir.split("/")):
+        for m in DATE_DIR.finditer(part):
+            if found := valid_datetime(*m.groups()):
+                return found
+    return None
+
+
+def first_guess(rel_dir: str, mtime: float) -> tuple[str, str]:
+    """照片里没写拍摄时间，或还没读到时先用的时间。搬动、拷贝会改掉文件时间，所以文件夹名里的日期优先。"""
+    if found := folder_date(rel_dir):
+        return found, "folder"
+    return file_time(mtime), "file"
+
+
 def _set_state(c, folder_id: int, status: str, message: str | None, files: int | None) -> None:
     c.execute("""INSERT INTO folder_state(folder_id, status, message, files, scanned_at) VALUES(?,?,?,?,?)
                  ON CONFLICT(folder_id) DO UPDATE SET status=excluded.status, message=excluded.message,
@@ -193,9 +219,9 @@ def _regroup(c, fid: int) -> None:
             by_id = {f["id"]: f for f in group}
             pid = c.execute(
                 """INSERT INTO photos(folder_id, dir, stem, meta_file_id, preview_file_id, formats, has_raw, added_at,
-                   taken_at, taken_src) VALUES(?,?,?,?,?,?,?,?,?,'file')""",
+                   taken_at, taken_src) VALUES(?,?,?,?,?,?,?,?,?,?)""",
                 (fid, *key, meta_id, preview_id, formats, int(any(f["kind"] == "raw" for f in group)), seen_at,
-                 file_time(by_id[meta_id]["mtime"]))).lastrowid
+                 *first_guess(key[0], by_id[meta_id]["mtime"]))).lastrowid
         else:
             pid = row["id"]
             if (row["meta_file_id"], row["preview_file_id"], row["formats"]) != (meta_id, preview_id, formats):

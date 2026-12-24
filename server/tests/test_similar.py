@@ -1,7 +1,7 @@
 """连拍收成一叠，压缩过的小图归到原图下面。"""
 from PIL import Image, ImageEnhance
 
-from pinejay import settings
+from pinejay import settings, similar
 from pinejay.indexer import derive
 
 from .conftest import make_photo
@@ -68,3 +68,19 @@ def test_a_compressed_copy_goes_under_the_original(library, client):
     (library.root / "原图.jpg").unlink()
     library.index(accept_missing=[1])
     assert small in shown(client)  # 原图没了，小图就得露出来
+
+
+def test_a_very_long_burst_is_shown_around_the_photo_being_viewed(library, client, monkeypatch):
+    """延时摄影一叠上千张：封面上写全部张数，点开只给前后几张，往后翻能一直翻到底。"""
+    monkeypatch.setattr(similar, "NEARBY", 2)
+    first = make_photo(library.root / "00.jpg", seed=1)
+    for i in range(1, 9):
+        variant(first, library.root / f"{i:02d}.jpg", i * 2)
+    library.index()
+    ids = [library.id(f"{i:02d}.jpg") for i in range(9)]
+    (cover, total), = shown(client).items()
+    assert total == 9
+    for n, expected in ((0, ids[:3]), (4, ids[2:7]), (8, ids[6:])):
+        near = client.get(f"/api/v1/photos/{ids[n]}").json()["similar"]
+        assert [p["id"] for p in near["burst"]] == expected
+        assert (near["burst_start"], near["burst_total"], near["burst_cover"]) == (ids.index(expected[0]), 9, cover)

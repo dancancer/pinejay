@@ -17,6 +17,7 @@ BURST_MIN = 3        # 两张太常见（多按一次保险），不收
 SAME_SCENE = 22      # 128 位里有多少位不同
 SAME_PICTURE = 10
 SAME_SHAPE = 0.03    # 长宽比相差的比例
+NEARBY = 100         # 延时摄影一叠能有上千张，看哪张就只给前后各这么多
 PLAIN = 16           # 明暗走向几乎一边倒的是纯色或渐变画面，互相都像，不拿来认压缩图
 
 
@@ -110,11 +111,16 @@ def refresh(store) -> None:
             c.executemany("UPDATE photos SET like_of=?, like_kind=? WHERE id=?", changed)
 
 
-def of(conn, photo_id: int, fetch, limit: int = 500) -> dict:
-    """和这张归在一起的：burst 是整叠连拍（含自己，按时间），small 是压缩过的那些放在哪。"""
+def of(conn, photo_id: int, fetch) -> dict:
+    """和这张归在一起的：burst 是这一叠里前后相邻的连拍（含自己，按时间），small 是压缩过的那些放在哪。"""
     r = conn.execute("SELECT like_of, like_kind FROM photos WHERE id=?", (photo_id,)).fetchone()
     main = r["like_of"] if r["like_kind"] == "burst" else photo_id
-    others = [x[0] for x in conn.execute("SELECT id FROM photos WHERE like_of=? AND like_kind='burst' ORDER BY id LIMIT ?", (main, limit))]
-    burst = sorted(fetch(conn, [main, *others]), key=lambda p: (p["taken"]["at"], p["id"])) if others else []
-    small = [x[0] for x in conn.execute("SELECT id FROM photos WHERE like_of=? AND like_kind='small' ORDER BY id LIMIT ?", (photo_id, limit))]
-    return {"burst": burst, "small": list(copies.places(conn, small).values()) if small else []}
+    ids = [x[0] for x in conn.execute("SELECT id FROM photos WHERE id=:main OR (like_of=:main AND like_kind='burst') ORDER BY taken_at, id", {"main": main})]
+    if len(ids) == 1:
+        ids = []
+    at = ids.index(photo_id) if ids else 0
+    start = max(0, at - NEARBY)
+    burst = sorted(fetch(conn, ids[start:at + NEARBY + 1]), key=lambda p: (p["taken"]["at"], p["id"])) if ids else []
+    small = [x[0] for x in conn.execute("SELECT id FROM photos WHERE like_of=? AND like_kind='small' ORDER BY id LIMIT 500", (photo_id,))]
+    return {"burst": burst, "burst_start": start, "burst_total": len(ids), "burst_cover": main if ids else None,
+            "small": list(copies.places(conn, small).values()) if small else []}

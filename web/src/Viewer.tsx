@@ -27,7 +27,7 @@ export function Viewer({ id, source, onMove, onClose, onStar }: Props) {
   // 在一叠里换着看时，新的详情到之前先用手上这份，底部那排不闪
   const burst = (p || kept) && detail ? detail.similar.burst : [], shown = p ?? listed ?? kept;
   // 连拍里没列在外面的那几张，前后翻页从这一叠的封面算起
-  const anchor = listed ? id : burst.find(x => source.find(x.id))?.id ?? id;
+  const anchor = listed ? id : burst.length && detail?.similar.burst_cover || id;
 
   useEffect(() => {
     const stop = new AbortController();
@@ -96,16 +96,16 @@ export function Viewer({ id, source, onMove, onClose, onStar }: Props) {
         : <p className="soft">{failed ? t.loadFailed : t.noPreview}</p>}
       <button className="ib turn left" aria-label={t.previous} disabled={!ends.prev} onClick={() => void move(-1)}><ChevronLeft size={30} /></button>
       <button className="ib turn right" aria-label={t.next} disabled={!ends.next} onClick={() => void move(1)}><ChevronRight size={30} /></button>
-      {burst.length > 0 && <Strip burst={burst} id={id} onMove={onMove} />}
+      {burst.length > 0 && <Strip burst={burst} start={detail!.similar.burst_start} total={detail!.similar.burst_total} id={id} onMove={onMove} />}
     </div>
     {showInfo && <aside className="details" aria-label={t.info}>{p && <Details p={p} onChange={d => { setDetail(d); source.patch([d.id], { taken: d.taken, adjusted: d.adjusted, thumb_url: d.thumb_url, preview_url: d.preview_url, width: d.width, height: d.height }); }} />}</aside>}
   </div>;
 }
 
-function Strip({ burst, id, onMove }: { burst: Photo[]; id: number; onMove(id: number): void }) {
+function Strip({ burst, start, total, id, onMove }: { burst: Photo[]; start: number; total: number; id: number; onMove(id: number): void }) {
   const now = useRef<HTMLButtonElement>(null);
-  useEffect(() => { now.current?.scrollIntoView({ inline: "center", block: "nearest" }); }, [id]); // 新版 Chrome 会返回 Promise，不能当清理函数交出去
-  return <div className="strip" role="group" aria-label={t.burstAll} onTouchStart={e => e.stopPropagation()}>{burst.map((x, i) => <button key={x.id} ref={x.id === id ? now : undefined} aria-label={t.burstNth(i + 1, burst.length)} aria-pressed={x.id === id} onClick={() => onMove(x.id)}>
+  useEffect(() => { now.current?.scrollIntoView({ inline: "center", block: "nearest" }); }, [id, start]); // 新版 Chrome 会返回 Promise，不能当清理函数交出去
+  return <div className="strip" role="group" aria-label={t.burstAll} onTouchStart={e => e.stopPropagation()}>{burst.map((x, i) => <button key={x.id} ref={x.id === id ? now : undefined} aria-label={t.burstNth(start + i + 1, total)} aria-pressed={x.id === id} onClick={() => onMove(x.id)}>
     {x.thumb_url && <img src={x.thumb_url} alt="" loading="lazy" draggable={false} />}{x.starred && <Star size={12} />}</button>)}</div>;
 }
 

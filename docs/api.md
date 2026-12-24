@@ -254,7 +254,7 @@
 - `folder` 为 `{"id", "path", "dir"}`。
 - `files` 为关联文件列表 `[{"rel_path", "kind", "role", "size"}]`。
 - `copies` 为内容完全相同的其他照片位置列表，格式同 `/copies`。
-- `similar` 为 `{"burst": [...], "small": [...]}`，其中 `burst` 是按时间排序的整叠连拍照片，`small` 是归在这张下面的压缩小图位置。
+- `similar` 为 `{"burst": [...], "burst_start": 0, "burst_total": 0, "burst_cover": null, "small": [...]}`，其中 `burst` 是这一叠连拍里前后各 100 张以内的照片，按时间排序。`burst_start` 是其中第一张在整叠里的序号，从 0 开始，`burst_total` 是整叠张数，`burst_cover` 是封面照片的编号。`small` 是归在这张下面的压缩小图位置。
 - `album_ids` 为所属相册编号数组。
 - `people` 为画面中认出的人物列表 `[{"id", "name"}]`，从左到右排列。未开启人物功能时为空数组。
 - `problems` 为该照片各步骤的失败记录 `[{"stage", "attempts", "message"}]`。

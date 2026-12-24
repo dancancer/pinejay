@@ -189,3 +189,14 @@ for line in sys.stdin:
     with_config(library.store, exiftool=None)
     library.index()
     assert tuple(model()) == ("From exiftool", "exiftool")
+
+
+def test_folder_dates_are_used_before_photos_are_read(library, client):
+    """照片刚搬过家，文件时间全是今天：还没读到拍摄时间时，先按文件夹名里的日期排。"""
+    from pinejay import folders, scan
+    make_photo(library.root / "2009/2009-05-03/a.jpg", taken="2009-05-03T08:00:00")
+    make_photo(library.root / "随手拍/b.jpg", taken="2010-01-01T08:00:00")
+    scan.run(library.store, folders.rows(library.store.conn)[0])
+    rows = {r["stem"]: r for r in library.store.conn.execute("SELECT stem, taken_at, taken_src FROM photos")}
+    assert (rows["a"]["taken_at"], rows["a"]["taken_src"]) == ("2009-05-03T00:00:00", "folder")
+    assert rows["b"]["taken_src"] == "file"

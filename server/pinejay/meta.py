@@ -6,10 +6,9 @@ import re
 import subprocess
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
 from pathlib import Path
 
-from .scan import RAW_EXT, file_time
+from .scan import RAW_EXT, first_guess, valid_datetime
 from .store import ONLINE, clear_error, record_error, retryable
 
 log = logging.getLogger(__name__)
@@ -30,7 +29,6 @@ TAGS = [
 BAD_LENS = re.compile(r"^(unknown|----|-+|0|n/a|none|\(?unknown.*)$", re.IGNORECASE)
 # 富士用拜耳传感器的机型，其余 RAF 视为 X-Trans
 FUJI_BAYER = re.compile(r"GFX|X-A\d|X-T100|X-T200|XF10|^X100$|FinePix", re.IGNORECASE)
-DATE_DIR = re.compile(r"(?<!\d)(\d{4})[-_.]?(\d{2})[-_.]?(\d{2})(?!\d)")
 
 
 class ExifTool:
@@ -147,26 +145,9 @@ def _text(v):
     return None if not s or s.lower() in ("n/a", "unknown", "none") else s
 
 
-def _datetime(y, mo, d, h=0, mi=0, s=0) -> str | None:
-    try:
-        dt = datetime(*(int(x) for x in (y, mo, d, h, mi, s)))
-    except ValueError:  # 相机写了不存在的日期，如 2 月 30 日
-        return None
-    return dt.isoformat() if 1990 <= dt.year <= 2100 else None
-
-
 def parse_datetime(v) -> str | None:
     m = re.match(r"(\d{4}):(\d{2}):(\d{2})[ T](\d{2}):(\d{2}):(\d{2})", _text(v) or "")
-    return _datetime(*m.groups()) if m else None
-
-
-def folder_date(rel_dir: str) -> str | None:
-    # 离照片最近的目录优先
-    for part in reversed(rel_dir.split("/")):
-        for m in DATE_DIR.finditer(part):
-            if found := _datetime(*m.groups()):
-                return found
-    return None
+    return valid_datetime(*m.groups()) if m else None
 
 
 def sensor_type(ext: str, model: str | None) -> str | None:
@@ -182,10 +163,8 @@ def extract(rec: dict, ext: str, rel_dir: str, mtime: float) -> dict:
     camera = next((t for k in ("SubSecDateTimeOriginal", "DateTimeOriginal", "CreateDate") if (t := parse_datetime(rec.get(k)))), None)
     if camera:
         taken, src = camera, "camera"
-    elif found := folder_date(rel_dir):
-        taken, src = found, "folder"
     else:
-        taken, src = file_time(mtime), "file"
+        taken, src = first_guess(rel_dir, mtime)
     lens = next((v for k in ("LensModel", "LensID", "LensType", "Lens") if (v := _text(rec.get(k))) and not BAD_LENS.match(v)), None)
     model = _text(rec.get("Model"))
     integer = lambda key: None if _num(rec.get(key)) is None else int(_num(rec.get(key)))

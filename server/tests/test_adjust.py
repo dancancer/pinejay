@@ -3,6 +3,7 @@ import io
 import shutil
 import sqlite3
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -14,7 +15,7 @@ from pinejay.store import Store
 
 from .conftest import make_photo, make_program, with_config
 
-FAKE = """import json, sys
+FAKE = """import json, sys, uuid
 from pathlib import Path
 from PIL import Image
 args = sys.argv[1:]
@@ -22,8 +23,10 @@ if "--capabilities" in args:
     print(json.dumps({{"ok": True, "result": {{"commands": ["info"] + ["auto_adjust"] * {supported}}}}}))
     sys.exit()
 path = args[args.index("--auto-adjust") + 1]
-with open(Path(__file__).with_suffix(".log"), "a") as f:
-    f.write(Path(path).name + "\\n")
+# 每次各记一个文件：几个程序同时往一个文件追加，在 Windows 上会丢行
+log = Path(__file__).with_suffix(".log")
+log.mkdir(exist_ok=True)
+(log / f"{{uuid.uuid4().hex}} {{Path(path).name}}").touch()
 if "bad" in path:
     print(json.dumps({{"ok": False, "error": {{"code": "decode_failed", "message": "读不出来"}}}}))
     sys.exit(1)
@@ -55,6 +58,7 @@ def shots(library, rawlab):
 
 
 def run(library) -> int:
+    time.sleep(0.02)  # Windows 的时钟约 16 毫秒才走一格，挨得太近分不出是不是同一轮
     ctx = Context(library.store, threading.Event())
     try:
         return adjust.run(ctx, 100)
@@ -103,7 +107,7 @@ def test_photos_without_raw_or_without_need_stay_as_they_are(shots, client):
 def test_each_photo_is_done_once_and_turning_it_off_shows_originals(shots, client):
     run(shots)
     log = Path(shots.store.cfg.rawlab).with_suffix(".log")
-    assert sorted(open(log).read().split()) == ["bad.arw", "dark.arw", "plain.arw"]
+    assert sorted((f.name.split(" ", 1)[1] for f in log.iterdir())) == ["bad.arw", "dark.arw", "plain.arw"]
     assert run(shots) == 1, "只有失败的那张会再试"
     pid = shots.id("dark.arw")
     settings.update(shots.store, {"auto_adjust": False})

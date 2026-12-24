@@ -40,7 +40,7 @@ export interface PhotoDetail extends Omit<Photo, "description" | "taken"> {
   album_ids: number[];
   people: { id: number; name: string | null }[];
   copies: CopyPlace[];
-  similar: { burst: Photo[]; small: CopyPlace[] };
+  similar: { burst: Photo[]; burst_start: number; burst_total: number; burst_cover: number | null; small: CopyPlace[] };
 }
 
 export interface PhotoPage { photos: Photo[]; next_cursor: string | null; total?: number; less_similar?: number }
