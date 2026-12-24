@@ -1,6 +1,5 @@
 """自动修图：用一个假的 RawLab 程序代替真的，检查结果怎么存、怎么显示、怎么换回原片。"""
 import io
-import json
 import shutil
 import sqlite3
 import sys

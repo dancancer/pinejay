@@ -1,6 +1,7 @@
 """图像向量：支持“用一句话找图”和“找相似照片”。全部在本机完成；没开启时其余功能照常。"""
 import importlib.util
 import logging
+import threading
 import time
 
 import numpy as np
@@ -54,6 +55,19 @@ class Embedder:
         return self._run("text_embeds", ids, np.zeros((1, 3, EDGE, EDGE), dtype=np.float32))[0]
 
 
+_loaded: tuple | None = None
+_load_lock = threading.Lock()
+
+
+def shared(cfg, stopped=lambda: False) -> Embedder:
+    """载入后占几百 MB 内存，后台整理和搜索共用一份。"""
+    global _loaded
+    with _load_lock:
+        if _loaded is None or _loaded[0] != cfg.data_dir:
+            _loaded = (cfg.data_dir, Embedder(models.fetch(cfg, FILES, stopped), threads=max(1, cfg.workers)))
+        return _loaded[1]
+
+
 PENDING_WHERE = f"""FROM photos p JOIN contents c ON c.id=p.content_id LEFT JOIN embeddings e ON e.content_id=c.id
                     WHERE c.preview_edge IS NOT NULL AND (e.content_id IS NULL OR e.model<>:model) AND {retryable('embed')}"""
 
@@ -72,7 +86,7 @@ def run(ctx, limit: int) -> int:
         {"since": ctx.since, "limit": limit, "model": MODEL}).fetchall()
     if not todo:
         return 0
-    emb = ctx.embedder()
+    emb = shared(ctx.cfg, ctx.stopped)
     ok, images = [], []
     for r in todo:
         try:

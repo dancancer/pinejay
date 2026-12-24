@@ -128,7 +128,6 @@ def test_ranking_by_vectors(lib):
 
 
 def test_semantic_search_pages_by_similarity(lib, client, monkeypatch):
-    from pinejay import api
     c = lib.store.conn
     settings.update(lib.store, {"semantic_enabled": True})
     rows = c.execute("SELECT id, content_id FROM photos ORDER BY id").fetchall()
@@ -139,8 +138,8 @@ def test_semantic_search_pages_by_similarity(lib, client, monkeypatch):
     feature = lambda: client.get("/api/v1/library").json()["features"]["semantic_search"]
     waiting = client.get("/api/v1/photos", params={"semantic": "猫"})
     assert feature() == "preparing" and waiting.status_code == 409 and waiting.json()["error"]["details"]["reason"] == "preparing"
-    monkeypatch.setattr(api.models, "present", lambda *_: True)
-    monkeypatch.setattr(api.models, "fetch", lambda *_: [])
+    monkeypatch.setattr(embed.models, "present", lambda *_: True)
+    monkeypatch.setattr(embed.models, "fetch", lambda *_: [])
     monkeypatch.setattr(embed, "Embedder", type("E", (), {"__init__": lambda self, files, threads: None,
                                                           "text": lambda self, t: np.array([0, 1], dtype=np.float32)}))
     assert feature() == "ready"
