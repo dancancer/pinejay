@@ -1,4 +1,4 @@
-import type { Album, Facets, Filters, Folder, Library, MapPoint, MonthCount, CopyGroups, Person, PhotoDetail, PhotoPage, Scan } from "./types";
+import type { Album, Backups, ClockRule, ClockScope, Problems, SettingsData, Token, Facets, Filters, Folder, Library, MapPoint, MonthCount, CopyGroups, Person, PhotoDetail, PhotoPage, Scan } from "./types";
 
 export class ApiError extends Error {
   constructor(readonly code: string, message: string, readonly status: number, readonly details: Record<string, unknown> = {}) {
@@ -77,7 +77,18 @@ export const api = {
 
   scan: () => get<Scan>("/scan"),
   startScan: (accept_missing?: number[]) => call<unknown>("POST", "/scan", accept_missing ? { accept_missing } : {}),
-  settings: () => get<Record<string, unknown>>("/settings"),
-  saveSettings: (change: Record<string, unknown>) => call<Record<string, unknown>>("PATCH", "/settings", change),
-  testVision: () => call<{ models?: string[] }>("POST", "/settings/vision/test", {}),
+  settings: () => get<SettingsData>("/settings"),
+  saveSettings: (change: Record<string, unknown>) => call<SettingsData>("PATCH", "/settings", change),
+  clockScopes: (id: number) => get<{ scopes: ClockScope[] }>(`/photos/${id}/clock`).then(r => r.scopes),
+  fixClock: (id: number, taken_at: string, scope: string) => call<PhotoDetail>("POST", `/photos/${id}/clock`, { taken_at, scope }),
+  clockRules: () => get<{ rules: ClockRule[] }>("/clock-rules").then(r => r.rules),
+  saveClockRules: (rules: ClockRule[]) => call<unknown>("PUT", "/clock-rules", { rules }),
+  problems: () => get<Problems>("/problems?limit=100"),
+  retryProblems: () => call<unknown>("POST", "/problems/retry", {}),
+  backups: () => get<Backups>("/backups"),
+  makeBackup: () => call<unknown>("POST", "/backups", {}),
+  tokens: () => get<{ tokens: Token[] }>("/tokens").then(r => r.tokens),
+  createToken: (name: string) => call<{ name: string; token: string }>("POST", "/tokens", { name }),
+  deleteToken: (id: number) => call<void>("DELETE", `/tokens/${id}`),
+  testVision: () => call<{ models: string[] }>("POST", "/settings/vision/test", {}),
 };

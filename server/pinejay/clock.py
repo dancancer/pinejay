@@ -78,7 +78,7 @@ def save_rules(store, rules) -> list[dict]:
 
 
 def _matches(rule: dict, shot) -> bool:
-    if rule["model"] != shot["model"] or not shot["dir"].startswith(rule.get("dir", "")):
+    if rule["model"] != shot["model"] or not f"{shot['dir']}/".startswith(f"{rule['dir'].rstrip('/')}/" if rule.get("dir") else ""):
         return False
     if not rule.get("from", "") <= shot["camera_at"] <= rule.get("to", "9"):
         return False
@@ -119,15 +119,15 @@ def run(store) -> dict:
         return _run(store)
 
 
-def _run(store) -> dict:
-    conn = store.conn
-    options = settings.load(conn)
-    home, follow_phones = home_zone(options.home_timezone), options.camera_clock == "home"
-    rules, manual = load_rules(conn), userdata.corrections(conn, "taken_at")
-    rows = conn.execute(
+def _rows(conn) -> list:
+    return conn.execute(
         """SELECT m.photo_id, p.dir, p.stem, p.taken_at, p.taken_src, m.model, COALESCE(m.make,'')||' '||COALESCE(m.model,'') AS device,
                   m.camera_at, m.auto_at, m.auto_src, m.utc_at, m.gps_lon, m.utc_offset, m.gps_time
            FROM meta m JOIN photos p ON p.id=m.photo_id""").fetchall()
+
+
+def _with_zones(rows) -> tuple[list, list, list]:
+    """每张照片的相机时间和自带时区，以及手机照片的（世界时、时区）供别的照片参照。"""
     shots, known = [], []
     for r in rows:
         if r["camera_at"] is None:
@@ -139,7 +139,16 @@ def _run(store) -> dict:
             known.append((camera - zone, zone))
         shots.append((r, camera, zone, phone))
     known.sort()
-    times, zones = [k[0] for k in known], [k[1] for k in known]
+    return shots, [k[0] for k in known], [k[1] for k in known]
+
+
+def _run(store) -> dict:
+    conn = store.conn
+    options = settings.load(conn)
+    home, follow_phones = home_zone(options.home_timezone), options.camera_clock == "home"
+    rules, manual = load_rules(conn), userdata.corrections(conn, "taken_at")
+    rows = _rows(conn)
+    shots, times, zones = _with_zones(rows)
 
     auto_changes, taken_changes, days = [], [], set()
     for r, camera, zone, phone in shots:
@@ -178,3 +187,66 @@ def _run(store) -> dict:
             # 当天的照片变了，按旧日期判断出来的地点作废，由 geo 重新判断
             c.executemany("DELETE FROM geo_days WHERE day=?", sorted(days))
     return {"changed": len(taken_changes)}
+
+
+# ---------- 从一张照片改起 ----------
+
+def _correctable(r) -> bool:
+    return bool(r["camera_at"] and r["model"]) and not r["utc_offset"] and not PHONES.search(r["device"])
+
+
+def _scope_rules(rows, shot) -> dict[str, dict]:
+    """同一台相机里还有哪些照片可以一起改：当天的、同一文件夹的、全部。"""
+    day = shot["camera_at"][:10]
+    here = [r["camera_at"] for r in rows if r["dir"] == shot["dir"] and r["model"] == shot["model"] and r["camera_at"]]
+    folder = {"model": shot["model"], "from": min(here), "to": max(here)}
+    if shot["dir"]:
+        folder["dir"] = shot["dir"]
+    return {"day": {"model": shot["model"], "from": f"{day}T00:00:00", "to": f"{day}T23:59:59"}, "folder": folder,
+            "camera": {"model": shot["model"]}}
+
+
+def _find(rows, photo_id: int):
+    shot = next((r for r in rows if r["photo_id"] == photo_id), None)
+    return shot if shot is not None and _correctable(shot) else None
+
+
+def scopes(conn, photo_id: int) -> list[dict]:
+    """改这张照片的时间时，还能一起改哪些；手机和写明时区的照片本来就准，不提供。"""
+    rows = _rows(conn)
+    shot = _find(rows, photo_id)
+    if shot is None:
+        return []
+    usable = [r for r in rows if _correctable(r)]
+    out, last = [], 1
+    for name, rule in _scope_rules(rows, shot).items():
+        n = sum(_matches(rule, r) for r in usable)
+        if n > last:
+            out.append({"scope": name, "photos": n})
+            last = n
+    return out
+
+
+def fix_from(store, photo_id: int, taken_at: str, scope: str) -> dict:
+    """用户说出这张照片的真实当地时间，据此给同一台相机的一批照片加一条校正规则。"""
+    with store.derive_lock:
+        rows = _rows(store.conn)
+        shot = _find(rows, photo_id)
+        if shot is None:
+            raise ApiError("conflict", "这张照片的时间不能用来校正别的照片", 409)
+        span = _scope_rules(rows, shot).get(scope)
+        if span is None:
+            raise ApiError("invalid_request", "scope 应为 day、folder 或 camera", details={"field": "scope"})
+        _, times, zones = _with_zones(rows)
+        camera, local = _sec(shot["camera_at"]), _sec(taken_at)
+        # 与 _run 相反的换算：那时附近有手机照片就用手机的时区，没有就按家里的时区
+        home = home_zone(settings.load(store.conn).home_timezone)(camera)
+        there = _nearest_zone(times, zones, local - home)
+        zone = there if there is not None and _nearest_zone(times, zones, local - there) == there else home
+        rule = {**span, "offset_s": local - zone - camera, "note": f"按 {shot['stem']} 校正"}
+        same = lambda r: {k: v for k, v in r.items() if k not in ("offset_s", "note")} == span
+        with store.tx():
+            save_rules(store, [rule, *(r for r in load_rules(store.conn) if not same(r))])
+            userdata.set_field(store, photo_id, "taken_at", None)
+        _run(store)
+    return rule

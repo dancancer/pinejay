@@ -129,3 +129,53 @@ def test_single_refresh_agrees_with_full_refresh(trip):
         trip.store.conn.execute("DELETE FROM places WHERE photo_id=?", (pid,))
         geo.refresh(trip.store, only=pid)
     assert rows() == full
+
+
+@pytest.fixture
+def reset_camera(trip):
+    """相机没电后回到 2010 年：两天、两个文件夹，外加另一台相机和一部手机。"""
+    for i, (path, at) in enumerate([("a/DSC0001.jpg", "2010-01-01T00:10:00"), ("a/DSC0002.jpg", "2010-01-01T09:00:00"),
+                                    ("a/DSC0003.jpg", "2010-01-02T09:00:00"), ("ab/DSC0004.jpg", "2010-01-03T09:00:00")]):
+        make_photo(trip.root / path, seed=20 + i, taken=at, model="Old")
+    make_photo(trip.root / "a/other.jpg", seed=30, taken="2010-01-01T00:30:00", model="New")
+    trip.index()
+    return trip
+
+
+def test_fixing_one_photo_can_fix_the_rest_of_that_camera(reset_camera, client):
+    lib = reset_camera
+    pid = lib.id("a/DSC0001.jpg")
+    assert client.get(f"/api/v1/photos/{pid}/clock").json()["scopes"] == [
+        {"scope": "day", "photos": 2}, {"scope": "folder", "photos": 3}, {"scope": "camera", "photos": 4}]
+    assert client.get(f"/api/v1/photos/{lib.id('phone.jpg')}/clock").json() == {"scopes": []}
+
+    client.patch(f"/api/v1/photos/{pid}", json={"taken_at": "2011-11-11T11:11:11"})
+    r = client.post(f"/api/v1/photos/{pid}/clock", json={"taken_at": "2024-08-01T08:10:00", "scope": "folder"})
+    assert r.json()["taken"] == {"at": "2024-08-01T08:10:00", "source": "clock", "inferred": True,
+                                 "camera_at": "2010-01-01T00:10:00", "automatic_at": "2024-08-01T08:10:00"}
+    t = times(lib)
+    assert t["dsc0002"][0] == "2024-08-01T17:00:00" and t["dsc0003"][0] == "2024-08-02T17:00:00"
+    assert t["dsc0004"][:2] == ("2010-01-03T09:00:00", "camera") and t["other"][1] == "camera"
+
+    # 再改一次是替换，不是叠加；去掉规则就全部恢复
+    client.post(f"/api/v1/photos/{pid}/clock", json={"taken_at": "2024-08-01T09:10:00", "scope": "folder"})
+    rules = client.get("/api/v1/clock-rules").json()["rules"]
+    assert len(rules) == 1 and times(lib)["dsc0002"][0] == "2024-08-01T18:00:00"
+    client.put("/api/v1/clock-rules", json={"rules": []})
+    derive(lib.store)
+    assert times(lib)["dsc0001"][:2] == ("2010-01-01T00:10:00", "camera")
+
+
+def test_fixing_from_a_photo_taken_abroad_uses_the_phone_zone(reset_camera, client):
+    pid = reset_camera.id("a/DSC0001.jpg")
+    # 手机照片说明当时在 UTC+1，用户填的是当地时间
+    at = client.post(f"/api/v1/photos/{pid}/clock", json={"taken_at": "2024-06-10T13:00:00", "scope": "camera"}).json()["taken"]["at"]
+    assert at == "2024-06-10T13:00:00" and times(reset_camera)["dsc0001"][2] == "2024-06-10T12:00:00"
+
+
+def test_bad_clock_requests(reset_camera, client):
+    pid, phone = reset_camera.id("a/DSC0001.jpg"), reset_camera.id("phone.jpg")
+    for photo, body, status in ((pid, {"taken_at": "2024-06-10", "scope": "year"}, 400), (pid, {"scope": "day"}, 400),
+                                (phone, {"taken_at": "2024-06-10", "scope": "day"}, 409)):
+        assert client.post(f"/api/v1/photos/{photo}/clock", json=body).status_code == status
+    assert client.get("/api/v1/clock-rules").json()["rules"] == []
