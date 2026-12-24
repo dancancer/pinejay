@@ -14,6 +14,8 @@ const PAGE = 300;
 export class PhotoSource {
   sections: Section[] = [];
   total = 0;
+  /** 用一句话找图时，没列出来的不太像的照片有多少张。 */
+  lessSimilar = 0;
   state: "loading" | "ready" | "failed" = "loading";
   error: unknown = null;
   version = 0;
@@ -48,6 +50,7 @@ export class PhotoSource {
     }
     const page = await this.backend.photos({ ...this.filters, limit: PAGE }, this.stop.signal);
     this.total = page.total ?? page.photos.length;
+    this.lessSimilar = page.less_similar ?? 0;
     return [{ ...section("", this.total), photos: page.photos, cursor: page.next_cursor, done: !page.next_cursor }];
   }
 

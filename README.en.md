@@ -10,9 +10,11 @@ Pinejay is a free, open-source photo manager for your own computer or NAS. Photo
 
 ![Photos by date](docs/images/wall-en.webp)
 
-| Trips, sorted for you | Where your photos were taken | One photo and its details |
-| --- | --- | --- |
-| ![Trips](docs/images/trips-en.webp) | ![Map](docs/images/map-en.webp) | ![A photo](docs/images/photo-en.webp) |
+| Find it with a sentence: “sunset by the sea” | Trips, sorted for you |
+| --- | --- |
+| ![Search results](docs/images/search-en.webp) | ![Trips](docs/images/trips-en.webp) |
+| **Where your photos were taken** | **One photo and its details** |
+| ![Map](docs/images/map-en.webp) | ![A photo](docs/images/photo-en.webp) |
 
 - **Find things.** Describe a picture in a sentence, or search by date, place, person or camera. The models run on your own device. Sentences work best in Chinese for now.
 - **Sorted for you.** Trips, people, bursts and duplicates are grouped automatically, and albums can fill themselves with new photos that match.

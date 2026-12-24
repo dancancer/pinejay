@@ -87,7 +87,7 @@ def build(store, indexer):
     ):
         """检索照片，所有条件取交集。
         text：关键词，空格分隔，每个词都要出现在描述、标签、相机、镜头、目录、文件名或地点中。exclude_text：排除含这些词的。
-        semantic：一句话描述想要的画面，按相似程度排序（需要用户开启该功能），给了它就忽略 sort。
+        semantic：一句话描述想要的画面，按相似程度排序（需要用户开启该功能），给了它就忽略 sort；不够像的不返回，张数在 less_similar。
         scene/lighting/traits/color_mood：列表内每一项都要具备。people/time_of_day/weather/place_source：命中任一项即可。
         camera/lens：完整名称，见 library_overview；只记得一部分时写进 text。
         place：国家、省或市名，空格分隔需全部命中。focal_*：等效焦距 mm；shutter_*：秒；日期写 YYYY-MM-DD。
@@ -102,7 +102,7 @@ def build(store, indexer):
         filters = {k: v for k, v in given.items() if v not in (None, "", [])}
         limit = max(1, min(limit, 60))
         if semantic:
-            return respond(lambda conn: search.ranked_page(conn, filters, views.ranker(conn, semantic, None), cursor, limit), contact_sheet)
+            return respond(lambda conn: search.ranked_page(conn, filters, views.ranker(conn, semantic, None), cursor, limit, embed.close_enough), contact_sheet)
         return respond(lambda conn: search.page(conn, filters, sort, cursor, limit), contact_sheet)
 
     @server.tool(structured_output=False)

@@ -127,6 +127,23 @@ def test_ranking_by_vectors(lib):
     assert [i for i, _ in ranked] == [rows[1]["id"], rows[2]["id"], rows[0]["id"]]  # 没有向量的第 4 张不出现
 
 
+def test_only_close_matches_count():
+    assert embed.close_enough([(1, 0.10), (2, 0.08), (3, 0.06)]) == 2
+    assert embed.close_enough([(1, 0.04), (2, 0.03)]) == 0  # 库里没有这种内容，就一张也不算
+    assert embed.close_enough([]) == 0
+
+
+def test_query_removes_what_every_photo_shares():
+    e = object.__new__(embed.Embedder)
+    shared = embed.COMMON / np.linalg.norm(embed.COMMON)
+    own = np.eye(len(shared), dtype=np.float32)[0]
+    own = own - shared * (own @ shared)
+    own /= np.linalg.norm(own)
+    e.text = lambda t: (0.8 * shared + 0.6 * own).astype(np.float32)
+    # 只有“跟谁都像”那部分的照片得分低，真有这个内容的得分高
+    assert e.query("海边的猫") @ shared < 0.1 < e.query("海边的猫") @ own
+
+
 def test_semantic_search_pages_by_similarity(lib, client, monkeypatch):
     c = lib.store.conn
     settings.update(lib.store, {"semantic_enabled": True})
@@ -141,10 +158,14 @@ def test_semantic_search_pages_by_similarity(lib, client, monkeypatch):
     monkeypatch.setattr(embed.models, "present", lambda *_: True)
     monkeypatch.setattr(embed.models, "fetch", lambda *_: [])
     monkeypatch.setattr(embed, "Embedder", type("E", (), {"__init__": lambda self, files, threads: None,
-                                                          "text": lambda self, t: np.array([0, 1], dtype=np.float32)}))
+                                                          "query": lambda self, t: np.array([0, 1], dtype=np.float32)}))
     assert feature() == "ready"
-    first = client.get("/api/v1/photos", params={"semantic": "猫", "limit": 3}).json()
-    second = client.get("/api/v1/photos", params={"semantic": "猫", "limit": 3, "cursor": first["next_cursor"]}).json()
+    # 分数是 3、2、1、0：只有够得上最像那张七成的才列出，要看其余的得明说
+    close = client.get("/api/v1/photos", params={"semantic": "猫"}).json()
+    assert [p["id"] for p in close["photos"]] == [rows[3]["id"]] and close["total"] == 1 and close["less_similar"] == 3
+    ask = {"semantic": "猫", "limit": 3, "loose": "true"}
+    first = client.get("/api/v1/photos", params=ask).json()
+    second = client.get("/api/v1/photos", params={**ask, "cursor": first["next_cursor"]}).json()
     assert [p["id"] for p in first["photos"] + second["photos"]] == [r["id"] for r in reversed(rows)] and first["total"] == 4
     similar = client.get("/api/v1/photos", params={"similar_to": rows[0]["id"]}).json()
     assert rows[0]["id"] not in [p["id"] for p in similar["photos"]] and similar["total"] == 3

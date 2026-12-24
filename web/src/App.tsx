@@ -125,8 +125,8 @@ function PhotoPage({ path, q, albumId, personId, text, smart, byPicture, ...shar
   if (path === "/trip") return <TripPage {...shared} filters={narrowed} keep={keep} />;
   if (albumId) return <PhotoLibrary {...shared} byMonth={!!album?.filters} sort={album?.filters ? undefined : "album"} filters={{ ...narrowed, album_id: albumId }} album={album?.filters ? undefined : album} title={album ? <AlbumTitle album={album} reload={shared.reloadAlbums} /> : null} empty={any ? [t.emptySearch, t.emptyFilterHint] : [t.emptyAlbum, t.emptyAlbumHint]} />;
   if (personId) return <PhotoLibrary key={merged} {...shared} byMonth filters={{ ...narrowed, person_id: personId }} person={personId} title={<PersonTitle id={personId} onMerged={() => again(n => n + 1)} />} empty={any ? [t.emptySearch, t.emptyFilterHint] : [t.noPreview, ""]} />;
-  if (path === "/search") return <PhotoLibrary {...shared} key={text + byPicture} byMonth={!byPicture} filters={{ ...narrowed, ...(byPicture ? { semantic: text } : { q: text }) }} empty={[t.emptySearch, any ? t.emptyFilterHint : t.emptySearchHint]}
-    title={<><h1>{text}</h1>{smart && <div className="seg" role="group">{([["picture", t.byPicture], ["words", t.byWords]] as const).map(([v, name]) => <button key={v} aria-pressed={(v === "picture") === byPicture} onClick={() => setParams({ by: v === "words" ? v : null, photo: null }, true)}>{name}</button>)}</div>}{!byPicture && keep(text, { q: text })}</>} />;
+  if (path === "/search") return <PhotoLibrary {...shared} key={text + byPicture} byMonth={!byPicture} filters={{ ...narrowed, ...(byPicture ? { semantic: text, loose: q.get("loose") === "1" || undefined } : { q: text }) }} empty={[t.emptySearch, any ? t.emptyFilterHint : t.emptySearchHint]}
+    title={<><h1>{text}</h1>{smart && <div className="seg" role="group">{([["picture", t.byPicture], ["words", t.byWords]] as const).map(([v, name]) => <button key={v} aria-pressed={(v === "picture") === byPicture} onClick={() => setParams({ by: v === "words" ? v : null, loose: null, photo: null }, true)}>{name}</button>)}</div>}{!byPicture && keep(text, { q: text })}</>} />;
   return <PhotoLibrary {...shared} byMonth filters={narrowed} title={any ? <><h1>{t.filtered}</h1>{keep("")}</> : null} empty={any ? [t.emptySearch, t.emptyFilterHint] : [t.emptyLibrary, t.emptyLibraryHint]} />;
 }
 
@@ -204,6 +204,7 @@ function PhotoLibrary({ filters, byMonth, sort, title, empty, album, person, pho
     {source.state === "failed" && <div className="empty"><h2>{t.loadFailed}</h2><button className="btn" onClick={() => void source.start()}>{t.retry}</button></div>}
     {none && <div className="empty"><h2>{empty[0]}</h2><p>{empty[1]}</p></div>}
     {source.state === "ready" && !none && <Wall source={source} picked={picked} label={t.photos} onOpen={openPhoto} onPick={pick} onStar={starOne} />}
+    {source.state === "ready" && source.lessSimilar > 0 && <p className="less"><button className="btn" onClick={() => setParams({ loose: "1" })}>{t.lessSimilar(source.lessSimilar)}</button></p>}
     {picked.size > 0 && !photo && <div className="bar" role="toolbar" aria-label={t.selected(picked.size)}><b>{t.selected(picked.size)}</b>
       <button className="btn" onClick={() => void star(ids, !allStarred)}>{allStarred ? <StarOff size={17} /> : <Star size={17} />}{allStarred ? t.unstar : t.star}</button>
       <button className="btn" onClick={() => act("choose")}><AlbumIcon size={17} />{t.addToAlbum}</button>

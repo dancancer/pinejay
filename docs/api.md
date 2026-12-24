@@ -98,7 +98,8 @@ App 用 `Authorization: Bearer 令牌`。浏览器用 Cookie，修改类请求�
 | `limit` | 1~500，默认 100 |
 | `cursor` | 上一页的 `next_cursor` |
 | `sort` | `newest`（默认）、`oldest`、`added` 最近新增、`best` 美观分、`album` 相册里的顺序（要带 `album_id`） |
-| `semantic` | 一句话描述画面，按相似程度排序，忽略 `sort`；每张多一个 `score` |
+| `semantic` | 一句话描述画面，按相似程度排序，忽略 `sort`；每张多一个 `score`。不够像的不列出，第一页的 `less_similar` 是它们的张数 |
+| `loose` | `true` 时与 `semantic` 一起用，不够像的也列出来 |
 | `similar_to` | 照片编号，找相似的 |
 
 筛选参数，全部取交集。`timeline` 和 `map` 也支持同样的参数：
