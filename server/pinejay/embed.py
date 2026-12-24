@@ -3,6 +3,7 @@ import importlib.util
 import logging
 import threading
 import time
+from pathlib import Path
 
 import numpy as np
 
@@ -19,6 +20,12 @@ FILES = (ModelFile(*_REPO, "onnx/model_quantized.onnx", "chinese-clip-vit-b16-q8
 EDGE = 224
 MEAN = np.array([0.48145466, 0.4578275, 0.40821073], dtype=np.float32)
 STD = np.array([0.26862954, 0.26130258, 0.27577711], dtype=np.float32)
+# 同一个意思用几种句式各算一遍取平均，比只算用户写的那几个字稳
+PHRASES = {True: ("{}", "一张{}的照片", "照片里有{}"), False: ("{}", "a photo of {}", "a picture with {} in it")}
+# 有些照片跟什么话都显得像。这是预先算好的“跟谁都像”的那部分（tools/search/common.py），搜索时减掉，剩下的分数才说明像不像
+COMMON = np.load(Path(__file__).parent / "data" / f"common-{MODEL}.npy")
+# 减掉之后，库里没有的内容最高约 0.04，真正相关的大多在 0.056 以上；还要够得上最像那张的七成
+FLOOR, SHARE = 0.05, 0.7
 
 
 def installed() -> bool:
@@ -53,6 +60,18 @@ class Embedder:
     def text(self, text: str) -> np.ndarray:
         ids = np.array([words.encode(text, self.vocab)], dtype=np.int64)
         return self._run("text_embeds", ids, np.zeros((1, 3, EDGE, EDGE), dtype=np.float32))[0]
+
+    def query(self, text: str) -> np.ndarray:
+        """搜索用的向量：与照片向量相乘，得到“比一般内容更像这句话多少”。"""
+        chinese = any("\u3400" <= ch <= "\u9fff" for ch in text)
+        mean = np.mean([self.text(p.format(text)) for p in PHRASES[chinese]], axis=0)
+        return (mean / np.linalg.norm(mean) - COMMON).astype(np.float32)
+
+
+def close_enough(ranked: list[tuple[int, float]]) -> int:
+    """按相似程度排好的结果里，前多少张算得上相关。"""
+    line = max(FLOOR, ranked[0][1] * SHARE) if ranked else 0
+    return sum(score >= line for _, score in ranked)
 
 
 _loaded: tuple | None = None

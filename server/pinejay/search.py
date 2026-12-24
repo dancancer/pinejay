@@ -298,8 +298,8 @@ def page(conn, f: dict, sort: str, cursor: str | None, limit: int) -> dict:
     return out
 
 
-def ranked_page(conn, f: dict, rank, cursor: str | None, limit: int) -> dict:
-    """按相似程度排序。rank([(photo_id, content_id)]) -> [(photo_id, 分数)]。"""
+def ranked_page(conn, f: dict, rank, cursor: str | None, limit: int, enough=None) -> dict:
+    """按相似程度排序。rank([(photo_id, content_id)]) -> [(photo_id, 分数)]；enough(结果) 返回前多少张算相关，其余不列出、只报张数。"""
     if not 1 <= limit <= MAX_LIMIT:
         raise bad("limit", f"应在 1~{MAX_LIMIT} 之间")
     offset = _decode(cursor, "relevance", 1)[0] if cursor else 0
@@ -308,6 +308,10 @@ def ranked_page(conn, f: dict, rank, cursor: str | None, limit: int) -> dict:
     where, args = build_where(_opened(conn, f))
     candidates = [tuple(r) for r in conn.execute(f"SELECT p.id, p.content_id FROM {FROM} WHERE {where} AND p.content_id IS NOT NULL", args)]
     ranked = rank(candidates)
+    rest = 0
+    if enough:
+        n = enough(ranked)
+        ranked, rest = ranked[:n], len(ranked) - n
     scores = dict(ranked[offset:offset + limit])
     photos = _fetch(conn, list(scores))
     for p in photos:
@@ -316,6 +320,8 @@ def ranked_page(conn, f: dict, rank, cursor: str | None, limit: int) -> dict:
     out = {"photos": photos, "next_cursor": _encode(["relevance", end]) if end < len(ranked) else None}
     if not cursor:
         out["total"] = len(ranked)
+        if enough:
+            out["less_similar"] = rest
     return out
 
 

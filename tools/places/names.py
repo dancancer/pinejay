@@ -16,7 +16,7 @@ CITIES = {
     ("湖北省", "Puqi"): ("赤壁", "Chibi"), ("新疆维吾尔自治区", "Hami"): ("哈密", "Hami"), ("新疆维吾尔自治区", "Quiemo"): ("且末", "Qiemo"),
     ("青海省", "Jyekundo"): ("玉树", "Yushu"), ("西藏自治区", "Nagchu"): ("那曲", "Nagqu"), ("西藏自治区", "Gyangze"): ("江孜", "Gyangze"),
     ("安徽省", "Xuanzhou"): ("宣城", "Xuancheng"), ("广东省", "Lianxian"): ("连州", "Lianzhou"), ("江苏省", "Huaiyin"): ("淮安", "Huai'an"),
-    ("湖北省", "Zicheng"): ("枝城", "Zhicheng"),
+    ("湖北省", "Zicheng"): ("枝城", "Zhicheng"), ("湖北省", "Yunxian"): ("郧阳", "Yunyang"), ("新疆维吾尔自治区", "Kuqa"): ("库车", "Kuqa"),
 }
 # 中国城市的英文：拼错的，以及漏了隔音符号的
 SPELLING = {

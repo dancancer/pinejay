@@ -152,14 +152,15 @@ class Views:
 
     def photos(self, request):
         q = request.query_params
-        special = ("sort", "cursor", "limit", "semantic", "similar_to")
+        special = ("sort", "cursor", "limit", "semantic", "similar_to", "loose")
         f = search.parse_filters(_without(q, special))
         conn, cursor, limit = self.store.conn, q.get("cursor"), query_int(q, "limit", 100)
         if q.get("semantic") or q.get("similar_to"):
             if q.get("semantic") and q.get("similar_to"):
                 raise search.bad("similar_to", "不能与 semantic 同时使用")
             similar = query_int(q, "similar_to", 0) if q.get("similar_to") else None
-            return search.ranked_page(conn, f, self.ranker(conn, q.get("semantic"), similar), cursor, limit)
+            return search.ranked_page(conn, f, self.ranker(conn, q.get("semantic"), similar), cursor, limit,
+                                      embed.close_enough if q.get("semantic") and q.get("loose") != "true" else None)
         return search.page(conn, f, q.get("sort") or "newest", cursor, limit)
 
     def copies(self, request):
@@ -179,7 +180,7 @@ class Views:
             if query is None:
                 raise ApiError("photo_not_ready", "这张照片还没有处理完，请稍后再试", 409)
             return lambda found: self.vectors.rank(conn, embed.MODEL, query, [x for x in found if x[0] != similar_to])
-        query = embed.shared(self.store.cfg).text(text)
+        query = embed.shared(self.store.cfg).query(text)
         return lambda found: self.vectors.rank(conn, embed.MODEL, query, found)
 
     def timeline(self, request):
