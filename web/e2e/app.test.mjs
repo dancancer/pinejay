@@ -1,4 +1,5 @@
 // 用合成照片和真实服务端走一遍主要操作：npm run build && npm run e2e（需要本机装有 Chrome）
+import http from "node:http";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -198,4 +199,35 @@ test("英文界面里的地名是英文", async () => {
   await p.waitForTimeout(400);
   if (process.env.SHOT) await p.screenshot({ path: `${process.env.SHOT}/en-photo.png` });
   await context.close();
+});
+
+test("第一次接看图模型：选好的模型、同时看几张和跳过思考都会存下来", async () => {
+  const asked = [], model = http.createServer((req, res) => {
+    let body = "";
+    req.on("data", d => body += d).on("end", () => {
+      if (body) asked.push(JSON.parse(body));
+      res.end(JSON.stringify(req.method === "GET" ? { data: [{ id: "see-1" }, { id: "see-2" }] } : { choices: [{ message: { content: "蓝色" } }] }));
+    });
+  }).listen(0, "127.0.0.1");
+  await new Promise(resolve => model.once("listening", resolve));
+  const save = change => page.evaluate(c => fetch("/api/v1/settings", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(c) }).then(r => r.json()), change);
+  try {
+    await save({ analysis_paused: true });
+    await page.goto(`${address.url}/settings`);
+    await page.getByRole("button", { name: "接上模型" }).click();
+    const form = page.locator("form.form");
+    await form.getByLabel("跳过思考").check();
+    await form.getByLabel("服务地址").fill(`http://127.0.0.1:${model.address().port}/v1`);
+    await form.getByRole("button", { name: "连接" }).click();
+    await form.locator("select").waitFor();
+    await form.getByLabel("同时看几张").fill("8");
+    await form.getByRole("button", { name: "开始看照片" }).click();
+    await page.getByText("正在使用 see-1").waitFor();
+    const s = await save({});
+    assert.deepEqual([s.vision_model, s.vision_concurrency, s.vision_extra_body], ["see-1", 8, { chat_template_kwargs: { enable_thinking: false } }]);
+    assert.equal(asked.length, 1); // 暂停时只有试用的那一次
+  } finally {
+    await save({ vision_enabled: false, analysis_paused: false });
+    model.close();
+  }
 });

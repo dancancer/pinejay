@@ -15,11 +15,24 @@ const Problem = ({ children }: { children: ReactNode }) => children ? <p classNa
 const NO_THINKING = { chat_template_kwargs: { enable_thinking: false } };
 const noThinking = (s: SettingsData) => (s.vision_extra_body.chat_template_kwargs as { enable_thinking?: boolean } | undefined)?.enable_thinking === false;
 
+/** 同时看几张。写完离开输入框才算数，写错了恢复原来的。 */
+function AtOnce({ value, onSet }: { value: number; onSet(n: number): void }) {
+  const [text, type] = useState(String(value));
+  useEffect(() => type(String(value)), [value]);
+  const settle = () => { const n = Math.round(Number(text)); if (n >= 1 && n <= 32) { type(String(n)); if (n !== value) onSet(n); } else type(String(value)); };
+  return <label>{t.visionAtOnce}<input className="field few" type="number" min={1} max={32} step={1} required value={text} onChange={e => type(e.target.value)} onBlur={settle} onKeyDown={e => { if (e.key === "Enter") settle(); }} /><span className="soft small">{t.visionAtOnceHint}</span></label>;
+}
+
 /** 看图模型：先连上服务、挑一个模型，再开始；模型在外面时要先同意把照片发过去。 */
 export function Vision({ settings, reread, changed, library, scan }: Common & { library?: Library; scan: Scan | null }) {
-  const [open, show] = useState(false), [url, setUrl] = useState(""), [key, setKey] = useState(""), [models, found] = useState<string[]>(), [model, choose] = useState(""), [typed, type] = useState(false), [direct, skip] = useState(false), [busy, work] = useState(false), [host, ask] = useState("");
+  const [open, show] = useState(false), [url, setUrl] = useState(""), [key, setKey] = useState(""), [models, found] = useState<string[]>(), [model, choose] = useState(""), [typed, type] = useState(false), [direct, skip] = useState(false), [atOnce, together] = useState(2), [busy, work] = useState(false), [host, ask] = useState("");
   const { error, fail, run } = useRun(), on = library?.features.vision === "ready", progress = scan?.progress.vision;
-  useEffect(() => { if (settings) { setUrl(settings.vision_base_url); choose(settings.vision_model); skip(noThinking(settings)); } }, [settings?.vision_base_url, settings?.vision_model]);
+  // 各管各的：连接时保存了新地址，不能把刚选好的模型和还没保存的选项冲掉
+  const saved = settings && { url: settings.vision_base_url, model: settings.vision_model, direct: noThinking(settings), atOnce: settings.vision_concurrency };
+  useEffect(() => { if (saved) setUrl(saved.url); }, [saved?.url]);
+  useEffect(() => { if (saved?.model) choose(saved.model); }, [saved?.model]);
+  useEffect(() => { if (saved) skip(saved.direct); }, [saved?.direct]);
+  useEffect(() => { if (saved) together(saved.atOnce); }, [saved?.atOnce]);
   if (!settings) return null;
   const done = () => { reread(); changed(); };
   const why = (e: ApiError) => fail(e.code === "model_unreachable" ? t.visionWhy[String(e.details.reason)] ?? e.message : e.message);
@@ -40,7 +53,7 @@ export function Vision({ settings, reread, changed, library, scan }: Common & { 
     ask(""); work(true);
     const { chat_template_kwargs: _, ...rest } = settings.vision_extra_body;
     try {
-      await api.saveSettings({ vision_model: model.trim(), vision_extra_body: direct ? { ...rest, ...NO_THINKING } : noThinking(settings) ? rest : settings.vision_extra_body });
+      await api.saveSettings({ vision_model: model.trim(), vision_concurrency: atOnce, vision_extra_body: direct ? { ...rest, ...NO_THINKING } : noThinking(settings) ? rest : settings.vision_extra_body });
       await api.testVision(model.trim());
       await api.saveSettings({ vision_enabled: true, ...(consent ? { vision_upload_consent: true } : {}) });
       fail(""); show(false); found(undefined);
@@ -49,6 +62,7 @@ export function Vision({ settings, reread, changed, library, scan }: Common & { 
   return <div className="sub"><h3>{t.vision}</h3>
     {on && !open ? <><p className="soft">{t.visionOn(settings.vision_model)}{progress?.total ? ` ${t.visionDone(progress.done ?? 0, progress.total)}` : ""}</p>{scan?.insight.waiting_for_model && <p className="note">{t.visionWaiting}</p>}
       <label className="switch"><input type="checkbox" checked={settings.guess_places} onChange={e => run(api.saveSettings({ guess_places: e.target.checked }), done)} /><span><b>{t.guessPlaces}</b><span className="soft">{t.guessPlacesHint}</span></span></label>
+      <div className="form"><AtOnce value={settings.vision_concurrency} onSet={n => run(api.saveSettings({ vision_concurrency: n }), done)} /></div>
       <div className="acts"><button className="btn" onClick={() => show(true)}>{t.visionChange}</button><button className="btn" onClick={() => run(api.saveSettings({ vision_enabled: false }), done)}>{t.visionStop}</button></div></>
       : <><p className="soft">{t.visionHint}</p>{!open ? <div className="acts"><button className="btn" onClick={() => show(true)}>{t.visionSetUp}</button></div>
         : <form className="form" onSubmit={e => { e.preventDefault(); if (models) void begin(); else void connect(); }}>
@@ -59,6 +73,7 @@ export function Vision({ settings, reread, changed, library, scan }: Common & { 
             ? <select className="field" value={model} onChange={e => e.target.value ? choose(e.target.value) : (type(true), choose(""))}>{models.map(m => <option key={m}>{m}</option>)}<option value="">{t.visionTyped}…</option></select>
             : <input className="field" required={!!models} autoComplete="off" spellCheck={false} value={model} onChange={e => choose(e.target.value)} />}</label>
           {!models && <p className="soft small">{t.visionModelHint}</p>}
+          <AtOnce value={atOnce} onSet={together} />
           <label className="switch"><input type="checkbox" checked={direct} onChange={e => skip(e.target.checked)} /><span><b>{t.visionDirect}</b><span className="soft">{t.visionDirectHint}</span></span></label>
           <div className="acts"><button className="btn main" disabled={busy}>{busy ? models ? t.visionTrying : t.connecting : models ? t.visionStart : t.connect}</button><button type="button" className="btn" onClick={() => { show(false); found(undefined); fail(""); }}>{t.cancel}</button></div></form>}</>}
     <Problem>{error}</Problem>

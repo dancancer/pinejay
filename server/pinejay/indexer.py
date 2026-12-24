@@ -252,7 +252,7 @@ class Indexer:
         if s.analysis_paused:
             return 0
         n = local = 0
-        for name, step, size in (("adjust", adjust.run, ADJUST_BATCH), ("people", people.run, PEOPLE_BATCH), ("embed", embed.run, INSIGHT_BATCH), ("vision", vision.run, INSIGHT_BATCH), ("geo", geo.run, 1)):
+        for name, step, size in (("adjust", adjust.run, ADJUST_BATCH), ("people", people.run, PEOPLE_BATCH), ("embed", embed.run, INSIGHT_BATCH), ("vision", vision.run, max(INSIGHT_BATCH, s.vision_concurrency * 8)), ("geo", geo.run, 1)):
             if ctx.stopped():
                 return 0
             if (name == "adjust" and not s.auto_adjust) or (name == "people" and not s.people_enabled):

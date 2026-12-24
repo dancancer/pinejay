@@ -193,3 +193,25 @@ def test_names_without_a_dot_are_at_home():
     remote = lambda url: settings.Settings(vision_base_url=url).vision_remote
     assert not any(map(remote, ("http://ollama:11434/v1", "http://localhost/v1", "http://192.168.1.5/v1", "http://pc.local/v1")))
     assert all(map(remote, ("https://api.example.com/v1", "http://8.8.8.8/v1")))
+
+
+@pytest.mark.parametrize("at_once", [1, 3])
+def test_looks_at_as_many_photos_at_once_as_set(lib, model, at_once):
+    """按设置的张数同时发请求：不能多发，也要真的一起发。"""
+    settings.update(lib.store, {"vision_concurrency": at_once})
+    lock, now, most, together = threading.Lock(), 0, 0, threading.Barrier(at_once)
+
+    def answer(body):
+        nonlocal now, most
+        with lock:
+            now += 1
+            most = max(most, now)
+            first = now <= at_once and len(model.requests) <= at_once
+        if first:
+            together.wait(10)  # 前几张要同时在路上才能往下走
+        with lock:
+            now -= 1
+        return 200, json.dumps(GOOD, ensure_ascii=False)
+
+    model.answer = answer
+    assert run(lib) == 4 and most == at_once
