@@ -65,7 +65,7 @@ function Main({ mode, theme, now, setTheme }: { mode: string } & ReturnType<type
     <main>
       <TopBar key={text} text={text} filterable={wall} />
       <Guard key={path}>{path === "/map" ? <Suspense><MapView theme={now} area={area} setArea={a => setParams({ area: a, photo: null })}>{area && <PhotoLibrary key={area} filters={{ bbox: area }} byMonth={false} sort="newest" {...{ photo, albums, reloadAlbums, scan }} title={<h1>{t.here}</h1>} empty={["", ""]} />}</MapView></Suspense>
-        : path === "/settings" ? <div className="scroll" data-scroll><Settings {...{ theme, setTheme, mode, library, changed }} scanning={!!scan?.running} /></div>
+        : path === "/settings" ? <div className="scroll" data-scroll><Settings {...{ theme, setTheme, mode, library, changed, scan }} /></div>
         : path === "/copies" ? <div className="scroll" data-scroll><Copies /></div>
         : path === "/people" ? <div className="scroll" data-scroll><People {...{ library, scan, changed }} /></div>
         : path === "/albums" ? <div className="scroll" data-scroll><AlbumsPage albums={albums} reload={reloadAlbums} /></div>

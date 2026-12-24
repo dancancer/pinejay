@@ -5,7 +5,7 @@ import { t } from "./i18n";
 import { go } from "./lib/hooks";
 import { size } from "./lib/size";
 import type { PhotoSource } from "./lib/source";
-import type { AdjustField, Photo, PhotoDetail } from "./types";
+import type { ClockScope, AdjustField, Photo, PhotoDetail } from "./types";
 
 const place = (p: PhotoDetail["place"]) => p && [...new Set([p.country, p.province, p.city].filter(Boolean))].join(" ");
 const shutter = (s: number) => s >= 0.4 ? `${+s.toFixed(1)}s` : `1/${Math.round(1 / s)}s`;
@@ -98,7 +98,9 @@ export function Viewer({ id, source, onMove, onClose, onStar }: Props) {
 function Details({ p, onChange }: { p: PhotoDetail; onChange(d: PhotoDetail): void }) {
   const [editing, edit] = useState(false), [value, set] = useState(""), [error, fail] = useState(""), [adjustError, failAdjust] = useState("");
   const d = new Date(p.taken.at), c = p.camera, where = place(p.place), noTime = p.taken.source === "folder";
-  const save = async (taken_at: string | null) => { try { onChange(await api.edit(p.id, { taken_at })); edit(false); fail(""); } catch (e) { fail((e as Error).message); } };
+  const [scopes, offer] = useState<ClockScope[]>([]), [scope, pick] = useState("");
+  const begin = () => { set(p.taken.at.slice(0, 19)); pick(""); offer([]); edit(true); void api.clockScopes(p.id).then(offer, () => undefined); };
+  const save = async (taken_at: string | null) => { try { onChange(taken_at && scope ? await api.fixClock(p.id, taken_at, scope) : await api.edit(p.id, { taken_at })); edit(false); fail(""); } catch (e) { fail((e as Error).message); } };
   const keep = async (keep_original: boolean) => { try { onChange(await api.edit(p.id, { keep_original })); failAdjust(""); } catch (e) { failAdjust((e as Error).message); } };
   const shot = c && [c.focal_mm && `${+c.focal_mm.toFixed(1)}mm`, c.fnumber && `f/${c.fnumber}`, c.exposure_s && shutter(c.exposure_s), c.iso && `ISO ${c.iso}`].filter(Boolean).join("   ");
   const main = p.files[0];
@@ -106,8 +108,10 @@ function Details({ p, onChange }: { p: PhotoDetail; onChange(d: PhotoDetail): vo
     <header><CalendarDays size={18} /><div>
       <h2>{t.day(d)}</h2><p className="soft">{t.weekday(d)}{!noTime && ` ${p.taken.at.slice(11, 16)}`}{p.taken.inferred && <span className="tag">{t.guessedTime}</span>}</p>
       {editing ? <form onSubmit={e => { e.preventDefault(); void save(value); }}><input type="datetime-local" step="1" required aria-label={t.fixTime} value={value} onChange={e => set(e.target.value)} autoFocus />
+        {scopes.length > 0 && <fieldset><legend>{t.clockScope}</legend>{[{ scope: "", photos: 1 }, ...scopes].map(s => <label key={s.scope}><input type="radio" name="scope" checked={scope === s.scope} onChange={() => pick(s.scope)} />{s.scope ? t[`scope_${s.scope as ClockScope["scope"]}`](s.photos) : t.scope_one}</label>)}</fieldset>}
         <div className="acts"><button className="btn main">{t.save}</button><button type="button" className="btn" onClick={() => edit(false)}>{t.cancel}</button></div>{error && <p className="err" role="alert">{error}</p>}</form>
-        : <p><button className="link" onClick={() => { set(p.taken.at.slice(0, 19)); edit(true); }}>{t.fixTime}</button>{p.taken.source === "manual" && <button className="link" onClick={() => void save(null)}>{t.undoFix}</button>}</p>}
+        : <p><button className="link" onClick={begin}>{t.fixTime}</button>{p.taken.source === "manual" && <button className="link" onClick={() => void save(null)}>{t.undoFix}</button>}</p>}
+      {p.taken.source === "clock" && !editing && <p className="soft small">{t.clockByRule}</p>}
     </div></header>
     <section><MapPin size={18} /><div>{where ? <p>{where}{(p.place!.inferred || p.place!.name_inferred) && <span className="tag">{t.guessedPlace}</span>}</p> : p.place?.lat != null ? <p className="num">{p.place.lat.toFixed(4)}, {p.place.lon!.toFixed(4)}</p> : <p className="soft">{t.noPlace}</p>}</div></section>
     {p.people.length > 0 && <section><UsersRound size={18} /><div><p className="chips">{p.people.map(x => <button key={x.id} className="link" onClick={() => go(`/people/${x.id}`)}>{x.name ?? t.whoIsThis}</button>)}</p></div></section>}

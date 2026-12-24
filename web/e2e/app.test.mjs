@@ -105,3 +105,32 @@ test("一模一样的照片只显示一张，设置里能看到其他几份在�
   const shown = await page.evaluate(async () => (await (await fetch("/api/v1/library")).json()).photos);
   assert.equal(shown, 240);
 });
+
+test("改一张的时间，同一台相机的一起改；在设置里能撤销", async () => {
+  await home();
+  await page.locator(".years button").last().click();
+  await page.locator(".day", { hasText: "2008年" }).first().waitFor();
+  await page.locator(".tile .open").last().click();
+  await page.getByRole("button", { name: "改时间" }).click();
+  await page.getByLabel(/同一文件夹里这台相机的 2\d\d 张/).check();
+  await page.locator('.details input[type="datetime-local"]').fill("2001-02-03T04:05:06");
+  await page.getByRole("button", { name: "保存" }).click();
+  await page.locator(".details h2", { hasText: "2001年2月3日" }).waitFor();
+  await page.goto(`${address.url}/settings`);
+  await page.getByText(/往前调了 \d+/).waitFor();
+  await page.getByRole("button", { name: "撤销" }).click();
+  await page.getByText(/往前调了/).waitFor({ state: "detached" });
+});
+
+test("令牌只显示一次，可以收回；备份能手动做", async () => {
+  await page.getByPlaceholder(/给谁用/).fill("测试助手");
+  await page.getByRole("button", { name: "发一个令牌" }).click();
+  const token = await page.locator(".fresh code").innerText();
+  const status = () => page.evaluate(async key => (await fetch("/api/v1/library", { headers: { Authorization: `Bearer ${key}` }, credentials: "omit" })).status, token);
+  assert.equal(await status(), 200);
+  await page.getByRole("button", { name: "收回" }).click();
+  await page.getByRole("button", { name: "收回" }).waitFor({ state: "detached" });
+  assert.equal(await status(), 401);
+  await page.getByRole("button", { name: "现在备份" }).click();
+  await page.getByText(/最近一份：/).waitFor();
+});

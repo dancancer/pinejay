@@ -4,7 +4,8 @@ import { api, ApiError } from "../api";
 import { Ask, Dialog } from "../Dialog";
 import { t } from "../i18n";
 import { go, useAsync } from "../lib/hooks";
-import type { Folder, Library } from "../types";
+import type { Folder, Library, Scan } from "../types";
+import { Care, Clock, Connections, Vision } from "./More";
 
 declare global { interface Window { pinejayDesktop?: { chooseFolder(): Promise<string | null> } } }
 
@@ -54,10 +55,10 @@ export function SignIn({ onDone }: { onDone(): void }) {
 }
 
 export type Theme = "auto" | "light" | "dark";
-export function Settings({ theme, setTheme, mode, library, changed, scanning }: { theme: Theme; setTheme(v: Theme): void; mode: string; library?: Library; changed(): void; scanning: boolean }) {
+export function Settings({ theme, setTheme, mode, library, changed, scan }: { theme: Theme; setTheme(v: Theme): void; mode: string; library?: Library; changed(): void; scan: Scan | null }) {
   const { data: folders, reload } = useAsync(api.folders, []);
   const { data: settings, reload: reread } = useAsync(api.settings, []);
-  const [removing, remove] = useState<Folder | null>(null), [error, fail] = useState("");
+  const [removing, remove] = useState<Folder | null>(null), [error, fail] = useState(""), scanning = !!scan?.running;
   const again = () => { reload(); changed(); };
   const { start, error: addError, dialog } = useAddFolder(again);
   const run = async (job: Promise<unknown>) => { try { await job; fail(""); again(); } catch (e) { fail((e as Error).message); } };
@@ -70,15 +71,22 @@ export function Settings({ theme, setTheme, mode, library, changed, scanning }: 
         {f.status === "suspicious" && <button className="link" onClick={() => void run(api.startScan([f.id]))}>{t.acceptMissing}</button>}</div>
         <button className="btn" onClick={() => remove(f)}>{t.removeFolder}</button></li>)}</ul>
       <div className="acts"><button className="btn main" onClick={() => void start()}><FolderPlus size={17} />{t.addFolder}</button><button className="btn" disabled={scanning || !folders?.length} onClick={() => void run(api.startScan())}>{t.scanNow}</button></div>
+      <div className="form"><label>{t.scanEvery}<select className="field" disabled={!settings} value={settings?.scan_interval_minutes ?? 30} onChange={e => void run(api.saveSettings({ scan_interval_minutes: +e.target.value }).then(reread))}>
+        {settings && ![0, 30, 360, 1440].includes(settings.scan_interval_minutes) && <option value={settings.scan_interval_minutes}>{t.everyOther(settings.scan_interval_minutes)}</option>}{([30, 360, 1440, 0] as const).map(n => <option key={n} value={n}>{t[`every_${n}`]}</option>)}</select></label></div>
       {(error || addError && !dialog) && <p className="err" role="alert">{error || addError}</p>}</section>
     <section className="set"><h2>{t.smart}</h2><p className="soft">{t.smartHint}</p>
-      <label className="switch"><input type="checkbox" checked={!!settings?.semantic_enabled} disabled={!settings || sem === "not_installed"} onChange={e => void run(api.saveSettings({ semantic_enabled: e.target.checked }).then(reread))} /><span><b>{t.semantic}</b><span className="soft">{sem === "not_installed" ? t.semanticMissing : t.semanticHint}</span></span></label></section>
+      <label className="switch"><input type="checkbox" checked={!!settings?.semantic_enabled} disabled={!settings || sem === "not_installed"} onChange={e => void run(api.saveSettings({ semantic_enabled: e.target.checked }).then(reread))} /><span><b>{t.semantic}</b><span className="soft">{sem === "not_installed" ? t.semanticMissing : t.semanticHint}</span></span></label>
+      <Vision {...{ settings, reread, changed, library, scan }} />
+      <label className="switch"><input type="checkbox" checked={!!settings?.analysis_paused} disabled={!settings} onChange={e => void run(api.saveSettings({ analysis_paused: e.target.checked }).then(reread))} /><span><b>{t.pause}</b><span className="soft">{t.pauseHint}</span></span></label></section>
     <section className="set"><h2>{t.people}</h2>
       <label className="switch"><input type="checkbox" checked={!!settings?.people_enabled && faces !== "not_installed"} disabled={!settings || !faces || faces === "not_installed"} onChange={e => void run(api.saveSettings({ people_enabled: e.target.checked }).then(reread))} /><span><b>{t.peopleOnLabel}</b><span className="soft">{faces === "not_installed" ? t.semanticMissing : faces === "off" ? t.peopleIntroHint : t.peopleOnHint}</span></span></label></section>
     <section className="set"><h2>{t.autoAdjust}</h2>
       <label className="switch"><input type="checkbox" checked={!!settings?.auto_adjust && auto !== "not_installed"} disabled={!settings || !auto || auto === "not_installed"} onChange={e => void run(api.saveSettings({ auto_adjust: e.target.checked }).then(reread))} /><span><b>{t.autoAdjustOn}</b><span className="soft">{auto === "not_installed" ? t.autoAdjustMissing : t.autoAdjustHint}</span></span></label></section>
+    <Clock {...{ settings, reread, changed }} />
     {!!library?.copies && <section className="set"><h2>{t.copies}</h2><p className="soft">{t.copiesAre(library.copies)} <button className="link" onClick={() => go("/copies")}>{t.copiesSee}</button></p></section>}
     <section className="set"><h2>{t.lookAndFeel}</h2><div className="seg" role="group" aria-label={t.lookAndFeel}>{(["auto", "light", "dark"] as const).map(v => <button key={v} aria-pressed={theme === v} onClick={() => setTheme(v)}>{t[`theme_${v}`]}</button>)}</div></section>
+    <Care {...{ scan, changed }} />
+    <Connections />
     {mode === "password" && <section className="set"><button className="btn" onClick={() => void api.signOut().finally(() => location.assign("/"))}>{t.signOut}</button></section>}
     {dialog}
     {removing && <Ask title={t.removeFolder} text={t.removeFolderAsk(removing.name || removing.path)} yes={t.removeFolder} onNo={() => remove(null)} onYes={() => { void run(api.removeFolder(removing.id)); remove(null); }} />}

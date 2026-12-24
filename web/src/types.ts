@@ -54,6 +54,17 @@ export interface Scan {
   progress: { photos: number } & Record<"identify" | "meta" | "preview" | "embed" | "vision" | "adjust" | "people", Progress>;
   insight: { running: boolean; stage: string | null; paused: boolean; waiting_for_model: string | null; people_problem: string | null };
 }
+export type Stage = "identify" | "meta" | "preview" | "embed" | "vision" | "people" | "adjust";
+export interface SettingsData {
+  scan_interval_minutes: number; home_timezone: string; camera_clock: "local" | "home"; analysis_paused: boolean;
+  auto_adjust: boolean; people_enabled: boolean; semantic_enabled: boolean; guess_places: boolean;
+  vision_enabled: boolean; vision_base_url: string; vision_model: string; vision_api_key_set: boolean;
+}
+export interface ClockRule { model: string; offset_s: number; dir?: string; from?: string; to?: string; numbers?: [number, number][]; note?: string }
+export interface ClockScope { scope: "day" | "folder" | "camera"; photos: number }
+export interface Problems { problems: { photo_id: number; stage: Stage; message: string | null; rel_path: string | null }[]; total: number }
+export interface Backups { folder: string; backups: { name: string; size: number }[] }
+export interface Token { id: number; name: string; created_at: string; seen_at: string }
 export interface MapPoint { count: number; lat: number; lon: number; inferred: boolean; photo_id: number; bbox: string }
 export interface Facets { cameras: Facet[]; lenses: Facet[]; years: Facet[] }
 export interface Facet { value: string | number; count: number }

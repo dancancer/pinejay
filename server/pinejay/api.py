@@ -235,6 +235,17 @@ class Views:
             search.refresh_texts(store, pid)
         return search.detail(store.conn, pid)
 
+    def clock_scopes(self, request):
+        return {"scopes": clock.scopes(self.store.conn, request.path_params["id"])}
+
+    def fix_clock(self, request, data):
+        pid, at = request.path_params["id"], _taken_at(only(data, "taken_at", "scope").get("taken_at"))
+        if at is None:
+            raise ApiError("invalid_request", "要写明这张照片的真实时间", details={"field": "taken_at"})
+        clock.fix_from(self.store, pid, at, data.get("scope"))
+        self.indexer.trigger()  # 地点和搜索文字随后更新
+        return search.detail(self.store.conn, pid)
+
     def star(self, request, data):
         ids, starred = id_list(only(data, "photo_ids", "starred"), "photo_ids"), boolean(data, "starred")
         userdata.set_star(self.store, ids, starred)
@@ -392,7 +403,8 @@ class Views:
             """SELECT e.photo_id, e.stage, e.attempts, e.message, e.updated_at, p.folder_id, f.rel_path FROM errors e
                JOIN photos p ON p.id=e.photo_id LEFT JOIN files f ON f.id=p.preview_file_id
                ORDER BY e.updated_at DESC, e.photo_id LIMIT ?""", (max(1, min(query_int(request.query_params, "limit", 100), 1000)),))
-        return {"problems": [dict(r) for r in rows]}
+        total = self.store.conn.execute("SELECT COUNT(*) FROM errors").fetchone()[0]
+        return {"problems": [dict(r) for r in rows], "total": total}
 
     def retry(self, request, data):
         stage = only(data, "stage").get("stage")
@@ -431,7 +443,7 @@ class Views:
         return {"rules": rules}
 
     def backups(self, request):
-        return {"backups": [{"name": p.name, "size": p.stat().st_size} for p in reversed(userdata.backups(self.store.cfg))]}
+        return {"folder": str(self.store.cfg.backup_dir), "backups": [{"name": p.name, "size": p.stat().st_size} for p in reversed(userdata.backups(self.store.cfg))]}
 
     def make_backup(self, request, data):
         return {"name": userdata.backup(self.store.cfg).name}, 201
@@ -521,6 +533,7 @@ def routes(store, indexer, checker: auth.Auth) -> list[Route]:
         *table("/photos/map", GET=read(v.map)),
         *table("/photos/star", POST=write(v.star)),
         *table("/photos/{id:int}", GET=read(v.photo), PATCH=write(v.update_photo)),
+        *table("/photos/{id:int}/clock", GET=read(v.clock_scopes), POST=write(v.fix_clock)),
         *table("/photos/{id:int}/thumb", GET=v.image("thumb")),
         *table("/photos/{id:int}/preview", GET=v.image("preview")),
         *table("/albums", GET=read(v.albums), POST=write(v.create_album)),
