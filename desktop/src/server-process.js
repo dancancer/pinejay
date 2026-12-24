@@ -1,6 +1,7 @@
 "use strict";
 // 启动和关闭服务端子进程。不依赖 Electron，可以单独测试。
 const { spawn } = require("node:child_process");
+const fs = require("node:fs");
 const path = require("node:path");
 const readline = require("node:readline");
 
@@ -8,8 +9,12 @@ const SERVER_DIR = path.join(__dirname, "..", "..", "server");
 const READY_TIMEOUT = 60_000;
 const STOP_TIMEOUT = 10_000;
 
-// 开发时用 uv 运行仓库里的服务端；正式打包时换成随安装包附带的可执行文件
-function defaultCommand() {
+// 安装版用随应用附带的 Python；开发时用 uv 运行仓库里的服务端
+function defaultCommand(bundled = process.resourcesPath && path.join(process.resourcesPath, "server")) {
+  if (bundled && fs.existsSync(bundled)) {
+    const python = path.join(bundled, "python", ...(process.platform === "win32" ? ["python.exe"] : ["bin", "python3.12"]));
+    return { file: python, args: ["-I", "-B", "-m", "pinejay", "serve", "--desktop"], env: { ...process.env, PINEJAY_WEB_DIR: path.join(bundled, "web"), PINEJAY_EXIFTOOL: path.join(bundled, "exiftool", process.platform === "win32" ? "exiftool.exe" : "exiftool") } };
+  }
   return { file: process.env.PINEJAY_UV || "uv", args: ["run", "--frozen", "--no-dev", "--project", SERVER_DIR, "pinejay", "serve", "--desktop"] };
 }
 
@@ -23,7 +28,7 @@ class ServerProcess {
   // 返回 { url, token }；服务端没起来就抛错，并带上它最后的输出
   start() {
     const detached = process.platform !== "win32"; // 自成一组，必要时能连同子进程一起结束
-    const child = spawn(this.command.file, this.command.args, { stdio: ["pipe", "pipe", "pipe"], detached, windowsHide: true });
+    const child = spawn(this.command.file, this.command.args, { env: this.command.env, stdio: ["pipe", "pipe", "pipe"], detached, windowsHide: true });
     this.child = child;
     let errors = "";
     child.stderr.on("data", (chunk) => {

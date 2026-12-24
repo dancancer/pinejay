@@ -2,15 +2,88 @@
   "name": "pinejay-desktop",
   "version": "0.1.0",
   "private": true,
-  "description": "Pinejay desktop shell",
+  "description": "Private photo library for your own computer",
   "license": "GPL-3.0-only",
   "main": "src/main.js",
   "scripts": {
     "start": "electron .",
     "test": "node --test test/server-process.test.js",
-    "smoke": "electron test/smoke.js"
+    "smoke": "electron test/smoke.js",
+    "bundle": "node scripts/bundle.mjs",
+    "pack": "electron-builder --dir",
+    "dist": "npm run bundle && electron-builder"
   },
   "devDependencies": {
-    "electron": "^45.8.2"
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0"
+  },
+  "productName": "Pinejay",
+  "author": "Pinejay contributors",
+  "build": {
+    "appId": "app.pinejay.desktop",
+    "electronDist": "node_modules/electron/dist",
+    "directories": {
+      "output": "dist",
+      "buildResources": "assets"
+    },
+    "files": [
+      "src/**/*",
+      "package.json",
+      "!node_modules"
+    ],
+    "extraResources": [
+      {
+        "from": "build/server",
+        "to": "server"
+      }
+    ],
+    "artifactName": "${productName}-${version}-${os}-${arch}.${ext}",
+    "electronLanguages": [
+      "zh_CN",
+      "en"
+    ],
+    "mac": {
+      "target": [
+        "dmg"
+      ],
+      "category": "public.app-category.photography",
+      "identity": "-",
+      "hardenedRuntime": false,
+      "minimumSystemVersion": "13.0",
+      "icon": "assets/icon-mac.png",
+      "extraResources": [
+        {
+          "from": "assets/mac",
+          "to": "."
+        }
+      ],
+      "extendInfo": {
+        "CFBundleLocalizations": [
+          "en",
+          "zh_CN"
+        ],
+        "CFBundleDevelopmentRegion": "en",
+        "LSHasLocalizedDisplayName": true
+      }
+    },
+    "dmg": {
+      "title": "${productName}"
+    },
+    "win": {
+      "target": [
+        "nsis"
+      ],
+      "icon": "assets/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    },
+    "publish": null,
+    "afterPack": "scripts/after-pack.cjs"
+  },
+  "optionalDependencies": {
+    "exiftool-vendored.exe": "^13.69.0",
+    "exiftool-vendored.pl": "^13.69.0"
   }
 }
