@@ -2271,3 +2271,128 @@ s.close()
   }
   assert.deepEqual(errors, []);
 });
+
+test("时间线后退按照片墙锚点恢复：两套主题、1280 与 390 宽、三档深度回来仍在同一行且误差不超过 50 像素", async () => {
+  const tallDir = join(dir, "anchor-restore");
+  execFileSync("uv", ["run", "python", "-c", `
+import sys
+from pathlib import Path
+from tests.conftest import make_photo
+root = Path(sys.argv[1])
+make_photo(root / "seed_tall.jpg", seed=950, taken="2025-12-01T10:00:00", size=(160, 240))
+make_photo(root / "seed_wide.jpg", seed=951, taken="2025-11-01T10:00:00", size=(360, 160))
+`, tallDir], { cwd: SERVER });
+
+  const req = (path, init) => page.evaluate(async ([p, opt]) => {
+    const r = await fetch(p, { headers: { "Content-Type": "application/json" }, ...opt });
+    return { status: r.status, body: r.status === 204 ? null : await r.json().catch(() => null) };
+  }, [path, init]);
+
+  const waitIdle = async () => {
+    for (let i = 0; i < 80; i++) {
+      const s = (await req("/api/v1/scan")).body;
+      if (!s.running && s.last_finished) return;
+      await page.waitForTimeout(100);
+    }
+    throw new Error("扫描超时");
+  };
+
+  let fid = null;
+  try {
+    const added = await req("/api/v1/folders", { method: "POST", body: JSON.stringify({ path: tallDir, name: "锚点恢复测试" }) });
+    assert.equal(added.status, 201);
+    fid = added.body.id;
+    await waitIdle();
+
+    // 构造 18 个月：奇数月 24 张竖图分散在 24 天（远高于估算），偶数月 24 张宽图挤在 1 天（明显低于估算）
+    execFileSync("uv", ["run", "python", "-c", `
+import sys
+from pathlib import Path
+from pinejay import config, store
+s = store.Store(config.Config(Path(sys.argv[1])))
+fid = int(sys.argv[2])
+tall_cid = s.conn.execute("SELECT content_id FROM photos WHERE folder_id=? AND stem='seed_tall'", (fid,)).fetchone()[0]
+wide_cid = s.conn.execute("SELECT content_id FROM photos WHERE folder_id=? AND stem='seed_wide'", (fid,)).fetchone()[0]
+with s.tx() as c:
+    for m in range(18):
+        year = 2025 - (m // 12)
+        month = 12 - (m % 12)
+        spread = (m % 2 == 1)
+        cid = tall_cid if spread else wide_cid
+        for i in range(24):
+            day = (i + 1) if spread else 15
+            taken = f"{year}-{month:02d}-{day:02d}T10:{i:02d}:00"
+            stem = f"m{m:02d}_{i:02d}"
+            pid = c.execute(
+                "INSERT INTO photos(folder_id, dir, stem, content_id, formats, has_raw, added_at, taken_at, taken_src) "
+                "VALUES(?, '', ?, ?, 'jpg', 0, ?, ?, 'camera')",
+                (fid, stem, cid, taken, taken)).lastrowid
+            c.execute(
+                "INSERT INTO files(folder_id, rel_path, dir, name, ext, kind, size, mtime, content_id, photo_id, role) "
+                "VALUES(?, ?, '', ?, 'jpg', 'jpeg', 100, 1, ?, ?, 'primary')",
+                (fid, f"{stem}.jpg", f"{stem}.jpg", cid, pid))
+s.close()
+`, join(dir, "data"), String(fid)], { cwd: SERVER });
+
+    const firstRow = p => p.evaluate(() => {
+      const sc = document.querySelector("[data-scroll]");
+      const sr = sc.getBoundingClientRect();
+      const tiles = [...document.querySelectorAll(".tile[data-id]")].map(el => {
+        const r = el.getBoundingClientRect();
+        return { id: el.dataset.id, top: r.top - sr.top, bottom: r.bottom - sr.top };
+      }).filter(t => t.bottom > 1 && t.top < sr.height).sort((a, b) => a.top - b.top);
+      const first = tiles[0] ?? null;
+      const rowIds = first ? tiles.filter(t => Math.abs(t.top - first.top) < 8).map(t => t.id) : [];
+      return { scrollTop: Math.round(sc.scrollTop), scrollHeight: sc.scrollHeight, firstTop: first ? Math.round(first.top) : null, rowIds };
+    });
+
+    let maxHeightDrift = 0;
+    const storageState = await page.context().storageState();
+    for (const [look, width] of [["tabs", 1280], ["calendar", 1280], ["tabs", 390], ["calendar", 390]]) {
+      const ctx = await browser.newContext({ viewport: { width, height: 800 }, locale: "zh-CN", storageState });
+      await ctx.addInitScript(l => localStorage.setItem("look", l), look);
+      const p = await ctx.newPage();
+      const pageErrors = [];
+      p.on("pageerror", e => pageErrors.push(e.message));
+      try {
+        for (const ratio of [0.18, 0.5, 0.8]) {
+          await p.goto(`${address.url}/`);
+          await p.locator(".tile img").first().waitFor();
+          await p.waitForTimeout(200);
+          const initH = await p.evaluate(() => document.querySelector("[data-scroll]").scrollHeight);
+          await p.evaluate(r => {
+            const sc = document.querySelector("[data-scroll]");
+            sc.scrollTop = Math.round((sc.scrollHeight - sc.clientHeight) * r);
+          }, ratio);
+          await p.waitForTimeout(450);
+          const before = await firstRow(p);
+          assert.ok(before.scrollTop >= 800, `${look} ${width} r=${ratio} 未滚动到足够深度：${before.scrollTop}`);
+          assert.ok(before.rowIds.length > 0, `${look} ${width} r=${ratio} 离开前屏幕首行应有照片`);
+          maxHeightDrift = Math.max(maxHeightDrift, Math.abs(before.scrollHeight - initH));
+
+          // 前往相册页再后退，验证后退不会归零且回到离开时的同一行照片
+          await p.evaluate(() => [...document.querySelectorAll("a")].find(a => a.getAttribute("href") === "/albums").click());
+          await p.waitForURL(u => u.pathname === "/albums");
+          await p.waitForTimeout(250);
+          await p.goBack();
+          await p.waitForURL(u => u.pathname === "/");
+          await p.locator(".tile[data-id]").first().waitFor();
+          await p.waitForTimeout(500);
+          const after = await firstRow(p);
+          const sameRow = before.rowIds.some(id => after.rowIds.includes(id));
+          const dy = before.firstTop != null && after.firstTop != null ? Math.abs(after.firstTop - before.firstTop) : 9999;
+          assert.ok(after.scrollTop > 0, `${look} ${width} r=${ratio} 后退归零：${JSON.stringify({ before, after })}`);
+          assert.ok(sameRow && dy <= 50, `${look} ${width} r=${ratio} 后退首行错位或超 50px：${JSON.stringify({ before, after, dy })}`);
+        }
+        assert.deepEqual(pageErrors, []);
+      } finally {
+        await ctx.close();
+      }
+    }
+    assert.ok(maxHeightDrift > 200, `模拟月份真实高度应明显偏离估算高度，实际最大差值=${maxHeightDrift}`);
+  } finally {
+    if (fid !== null) await req(`/api/v1/folders/${fid}`, { method: "DELETE" });
+    rmSync(tallDir, { recursive: true, force: true });
+  }
+  assert.deepEqual(errors, []);
+});

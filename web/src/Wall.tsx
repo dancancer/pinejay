@@ -2,6 +2,7 @@ import { Layers, Check, Star } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { t } from "./i18n";
+import { claimWallRestore, registerHistoryView, type WallAnchor } from "./lib/hooks";
 import { estimateMonth, layoutDays, layoutFlat, ratio, visible, type Block, type Metrics } from "./lib/layout";
 import type { PhotoSource, Section } from "./lib/source";
 import { useLookSpec, type LookSpec } from "./looks";
@@ -24,18 +25,6 @@ export function Wall({ source, picked, label, flat, compact, hideYears, onYearCh
   const [width, setWidth] = useState(0), [view, setView] = useState({ top: 0, height: 900 });
   const isFlat = flat ?? !source.byMonth;
   const { m, useSide } = useMemo(() => spec.metrics(width, isFlat, !!compact), [spec, width, isFlat, compact]);
-
-  useLayoutEffect(() => {
-    const el = box.current!, sc = scroller.current = el.closest<HTMLElement>("[data-scroll]")!;
-    const measure = () => { setWidth(Math.floor(el.clientWidth)); setView({ top: sc.scrollTop - el.offsetTop, height: sc.clientHeight }); };
-    let frame = 0;
-    const onScroll = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(() => setView({ top: sc.scrollTop - el.offsetTop, height: sc.clientHeight })); };
-    measure();
-    const watch = new ResizeObserver(measure);
-    watch.observe(el); watch.observe(sc);
-    sc.addEventListener("scroll", onScroll, { passive: true });
-    return () => { watch.disconnect(); sc.removeEventListener("scroll", onScroll); cancelAnimationFrame(frame); };
-  }, []);
 
   // 按“这批照片 + 这个宽度”缓存排版，滚动时不重算
   const cache = useRef(new WeakMap<Photo[], { m: Metrics; laid: Laid }>());
@@ -63,43 +52,157 @@ export function Wall({ source, picked, label, flat, compact, hideYears, onYearCh
   }, [source, source.version, m, width, isFlat, useSide, spec]);
   const total = placed.length ? placed.at(-1)!.top + placed.at(-1)!.height : 0;
 
-  // 记住屏幕顶上那一行是谁；上方高度变了就把滚动位置补回来
-  const anchor = useRef<{ key: string; photo: number; offset: number } | null>(null);
-  useLayoutEffect(() => {
-    const a = anchor.current, sc = scroller.current, el = box.current;
-    if (!a || !sc || !el || sc.scrollTop <= 0) return;
-    const p = placed.find(p => p.s.key === a.key);
-    if (!p) return;
-    const b = a.photo < 0 ? undefined : p.laid.blocks.find(b => b.kind === "row" && b.start <= a.photo && a.photo < b.end);
-    const want = p.top + (b ? p.yearHead + b.top : 0) + a.offset;
-    const now = sc.scrollTop - el.offsetTop;
-    if (Math.abs(want - now) > 1) {
-      const target = Math.max(0, Math.round(want + el.offsetTop));
-      sc.scrollTop = target;
-      setView(v => ({ ...v, top: sc.scrollTop - el.offsetTop }));
+  type PlacedItem = (typeof placed)[number];
+  const placedRef = useRef(placed);
+  placedRef.current = placed;
+  const layoutRef = useRef({ m, useSide });
+  layoutRef.current = { m, useSide };
+
+  // 记住屏幕顶上那一行是谁；上方高度变了、窗口改宽或后退返回时都靠它保持位置
+  const anchor = useRef<WallAnchor | null>(null);
+  const restoring = useRef<{ anchor: WallAnchor; done(): void } | null>(null);
+  const applyingAnchor = useRef(false);
+  const applyRaf = useRef(0);
+
+  const findRow = (p: PlacedItem, a: WallAnchor, allowIndexFallback: boolean): Extract<Block, { kind: "row" }> | undefined => {
+    if (a.photo < 0 && a.photoId == null) return undefined;
+    if (a.photoId != null) {
+      const idx = p.s.photos.findIndex(x => x.id === a.photoId);
+      if (idx >= 0) return p.laid.blocks.find((b): b is Extract<Block, { kind: "row" }> => b.kind === "row" && b.start <= idx && idx < b.end);
+      if (!allowIndexFallback) return undefined;
     }
-  }, [placed]);
+    if (a.photo >= 0) return p.laid.blocks.find((b): b is Extract<Block, { kind: "row" }> => b.kind === "row" && b.start <= a.photo && a.photo < b.end);
+    return undefined;
+  };
+
+  const captureAnchor = useCallback((): WallAnchor | null => {
+    const sc = scroller.current, el = box.current, list = placedRef.current;
+    if (!sc || !el || !list.length) return null;
+    const top = sc.scrollTop - el.offsetTop;
+    // 在顶部或照片墙上方（例如上方的子文件夹卡片里）时不记照片墙锚点，交给页面像素恢复
+    if (sc.scrollTop <= 0 || top < 0) return null;
+    const p = list.find(p => p.top + p.height > top + 1) ?? list.at(-1);
+    if (!p) return null;
+    const { m: metrics, useSide: side } = layoutRef.current;
+    // 停在段首标题附近（含跳转留白）时直接锚定段首，避免上方加载或窗口变宽后偏移
+    const contentStart = p.top + p.yearHead + (side ? 0 : metrics.head);
+    if (top < contentStart) return { key: p.s.key, photo: -1, offset: top - p.top };
+    const row = visible(p.laid.blocks, top - p.top - p.yearHead, Infinity).find(b => b.kind === "row");
+    return row?.kind === "row"
+      ? { key: p.s.key, photo: row.start, photoId: p.s.photos[row.start]?.id, offset: top - p.top - p.yearHead - row.top }
+      : { key: p.s.key, photo: -1, offset: top - p.top };
+  }, []);
+
+  const applyScroll = (sc: HTMLElement, el: HTMLElement, target: number) => {
+    cancelAnimationFrame(applyRaf.current);
+    applyingAnchor.current = true;
+    sc.scrollTop = target;
+    setView(v => ({ ...v, top: sc.scrollTop - el.offsetTop }));
+    applyRaf.current = requestAnimationFrame(() => { applyingAnchor.current = false; });
+  };
+
+  useLayoutEffect(() => {
+    const el = box.current!, sc = scroller.current = el.closest<HTMLElement>("[data-scroll]")!;
+    const measure = () => { setWidth(Math.floor(el.clientWidth)); setView({ top: sc.scrollTop - el.offsetTop, height: sc.clientHeight }); };
+    let frame = 0;
+    const onScroll = () => {
+      // 滚动时同步刷新锚点，避免宽度变化或月份加载赶在下一帧前用旧锚点把位置拉回去
+      if (!restoring.current && !applyingAnchor.current) anchor.current = captureAnchor();
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => setView({ top: sc.scrollTop - el.offsetTop, height: sc.clientHeight }));
+    };
+    measure();
+    const watch = new ResizeObserver(measure);
+    watch.observe(el); watch.observe(sc);
+    sc.addEventListener("scroll", onScroll, { passive: true });
+    return () => { watch.disconnect(); sc.removeEventListener("scroll", onScroll); cancelAnimationFrame(frame); cancelAnimationFrame(applyRaf.current); };
+  }, [captureAnchor]);
+
+  // 挂载或切换数据源时认领历史后退/刷新带回来的照片墙锚点
+  useLayoutEffect(() => {
+    const claimed = claimWallRestore(() => { restoring.current = null; });
+    if (claimed) {
+      restoring.current = claimed;
+      anchor.current = claimed.anchor;
+    } else {
+      restoring.current = null;
+    }
+    return () => {
+      if (restoring.current) {
+        const r = restoring.current;
+        restoring.current = null;
+        r.done();
+      }
+    };
+  }, [source]);
+
+  // 离开页面或滚动停稳时把当前照片墙锚点写入历史条目
+  useEffect(() => registerHistoryView(() => ({ wall: restoring.current ? restoring.current.anchor : captureAnchor() })), [captureAnchor]);
+
   useLayoutEffect(() => {
     const sc = scroller.current, el = box.current;
     if (!sc || !el) return;
-    const top = sc.scrollTop - el.offsetTop;
-    const p = placed.find(p => p.top + p.height > Math.max(0, top) + 1) ?? placed.at(-1);
-    if (!p) { anchor.current = null; return; }
-    // 停在段首标题附近（含跳转留白）时直接锚定段首，避免上方加载或窗口变宽后偏移
-    const contentStart = p.top + p.yearHead + (useSide ? 0 : m.head);
-    if (top < contentStart) {
-      anchor.current = { key: p.s.key, photo: -1, offset: top - p.top };
+    const r = restoring.current;
+    if (r) {
+      if (!placed.length) return;
+      const a = r.anchor;
+      const p = placed.find(x => x.s.key === a.key);
+      if (!p) {
+        restoring.current = null;
+        r.done();
+        return;
+      }
+      if (a.photo >= 0 || a.photoId != null) {
+        const b = findRow(p, a, p.s.done || p.s.failed);
+        if (b) {
+          const target = Math.max(0, Math.round(el.offsetTop + p.top + p.yearHead + b.top + a.offset));
+          applyScroll(sc, el, target);
+          anchor.current = { key: a.key, photo: b.start, photoId: p.s.photos[b.start]?.id, offset: a.offset };
+          restoring.current = null;
+          r.done();
+          return;
+        }
+        if (!p.s.done && !p.s.failed) {
+          const approx = p.s.count > 0 && a.photo >= 0
+            ? Math.min(Math.max(0, p.height - p.yearHead), Math.round((a.photo / p.s.count) * Math.max(0, p.height - p.yearHead)))
+            : 0;
+          const target = Math.max(0, Math.round(el.offsetTop + p.top + p.yearHead + approx + a.offset));
+          if (Math.abs(sc.scrollTop - target) > 1) applyScroll(sc, el, target);
+          anchor.current = a;
+          return;
+        }
+      }
+      const target = Math.max(0, Math.round(el.offsetTop + p.top + a.offset));
+      applyScroll(sc, el, target);
+      anchor.current = { key: a.key, photo: -1, offset: a.offset };
+      restoring.current = null;
+      r.done();
       return;
     }
-    const row = visible(p.laid.blocks, top - p.top - p.yearHead, Infinity).find(b => b.kind === "row");
-    anchor.current = row?.kind === "row"
-      ? { key: p.s.key, photo: row.start, offset: top - p.top - p.yearHead - row.top }
-      : { key: p.s.key, photo: -1, offset: top - p.top };
-  }, [placed, view, m.head, useSide]);
 
-  // 多画一屏，多取两屏
+    const a = anchor.current;
+    if (!a || sc.scrollTop <= 0) return;
+    const p = placed.find(p => p.s.key === a.key);
+    if (!p) return;
+    const b = findRow(p, a, true);
+    const want = p.top + (b ? p.yearHead + b.top : 0) + a.offset;
+    const now = sc.scrollTop - el.offsetTop;
+    if (Math.abs(want - now) > 1) applyScroll(sc, el, Math.max(0, Math.round(want + el.offsetTop)));
+  }, [placed]);
+
+  useLayoutEffect(() => {
+    if (restoring.current) return;
+    anchor.current = captureAnchor();
+  }, [placed, view, m.head, useSide, captureAnchor]);
+
+  // 多画一屏，多取两屏；正在按历史锚点恢复时立刻拉取目标段不等防抖
   const near = placed.filter(p => p.top + p.height > view.top - view.height && p.top < view.top + view.height * 2);
   useEffect(() => {
+    const r = restoring.current;
+    if (r && (r.anchor.photo >= 0 || r.anchor.photoId != null)) {
+      const target = placed.find(p => p.s.key === r.anchor.key);
+      if (target && !target.s.done && !target.s.loading && !target.s.failed) void source.more(target.s);
+    }
     const ask = () => {
       for (const p of placed) {
         if (p.s.done || p.s.loading || p.s.failed) continue;
@@ -114,14 +217,18 @@ export function Wall({ source, picked, label, flat, compact, hideYears, onYearCh
 
   const oldest = source.filters.sort === "oldest";
   const jump = useCallback((key: string) => {
+    if (restoring.current) {
+      const r = restoring.current;
+      restoring.current = null;
+      r.done();
+    }
     const p = placed.find(p => oldest ? p.s.key >= key : p.s.key <= key) ?? placed.at(-1);
     const el = box.current, sc = scroller.current;
     if (p && el && sc) {
       const offset = -spec.jumpOffset;
       const target = p.top === 0 ? 0 : Math.max(0, Math.round(p.top + el.offsetTop + offset));
       anchor.current = { key: p.s.key, photo: -1, offset: target - el.offsetTop - p.top };
-      sc.scrollTop = target;
-      setView(v => ({ ...v, top: sc.scrollTop - el.offsetTop }));
+      applyScroll(sc, el, target);
     }
   }, [placed, oldest, spec.jumpOffset]);
   const current = placed.findLast(p => p.top <= view.top + view.height * 0.25)?.s.key ?? placed[0]?.s.key ?? "";
