@@ -3342,7 +3342,98 @@ test("全屏轮播：多入口、顺序/随机、暂停、键盘、刷新直播�
     const after300Imgs = await sp.locator(".slideshow img").count();
     assert.equal(after300Imgs, initialImgs, `放 300 张后图片节点数不应增长：${initialImgs} -> ${after300Imgs}`);
 
-    // 按需拍摄视觉验收截图（两套主题 × 深浅 × 手机/横屏平板）
+    // 4）四种屏幕（1920×1080、844×390、1024×768、390×844）× 横图、小图、单张竖图、全景长图、并排竖图：
+    //    用与 slide3.mjs 相同的量法验证不超出屏幕、不变形裁切，且宽或高有一边贴满所在区域
+    const fitFixtures = [
+      { id: 9201, w: 1500, h: 1000, label: "3:2横图", color: "#356a96", place: "大理", inferred: true },
+      { id: 9202, w: 360, h: 270, label: "4:3小图", color: "#4e7c59", place: "丽江", inferred: false },
+      { id: 9203, w: 800, h: 1200, label: "2:3单张竖图", color: "#9c6244", place: "香格里拉", inferred: false },
+      { id: 9204, w: 2400, h: 600, label: "4:1全景长图", color: "#5f528c", place: "茶卡盐湖", inferred: false },
+      { id: 9205, w: 800, h: 1200, label: "并排竖图A", color: "#2f6a9e", place: "大理", inferred: true },
+      { id: 9206, w: 900, h: 1350, label: "并排竖图B", color: "#3f7d58", place: "大理", inferred: true },
+    ];
+    const fitById = new Map(fitFixtures.map(x => [x.id, x]));
+    const fitList = fitFixtures.map(x => ({
+      id: x.id,
+      taken: { at: "2024-06-01T10:00:00+08:00", source: "camera", inferred: false },
+      width: x.w, height: x.h, starred: false, available: true, has_raw: false, adjusted: false, edited: false, burst: 0,
+      description: x.label, place_name: x.place, place_inferred: x.inferred,
+      small_url: `/ss-fit/${x.id}.svg`, thumb_url: `/ss-fit/${x.id}.svg`, preview_url: `/ss-fit/${x.id}.svg`, color: x.color,
+    }));
+    for (const [vw, vh] of [[1920, 1080], [844, 390], [1024, 768], [390, 844]]) {
+      const fctx = await browser.newContext({ viewport: { width: vw, height: vh }, locale: "zh-CN", storageState, reducedMotion: "reduce" });
+      const fp = await fctx.newPage();
+      const fErrors = [];
+      fp.on("pageerror", e => fErrors.push(e.message));
+      try {
+        await fp.addInitScript(() => {
+          localStorage.setItem("slideshow.interval", "30");
+          localStorage.setItem("slideshow.shuffle", "0");
+          localStorage.setItem("slideshow.caption", "1");
+          localStorage.setItem("slideshow.video", "0");
+        });
+        await fp.route("**/ss-fit/*.svg", async route => {
+          const id = Number(/\/(\d+)\.svg/.exec(route.request().url())?.[1] ?? 0);
+          const item = fitById.get(id);
+          const w = item?.w ?? 800, h = item?.h ?? 600, c = item?.color ?? "#356a96";
+          await route.fulfill({
+            status: 200, contentType: "image/svg+xml",
+            body: `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><rect width="${w}" height="${h}" fill="${c}"/><rect x="16" y="16" width="${w - 32}" height="${h - 32}" fill="none" stroke="#ffffff" stroke-width="6" opacity="0.65"/></svg>`,
+          });
+        });
+        await fp.route("**/api/v1/photos/timeline*", async route => {
+          await route.fulfill({ json: { total: fitList.length, months: [{ month: "2024-06", count: fitList.length }] } });
+        });
+        await fp.route("**/api/v1/photos?*", async route => {
+          await route.fulfill({ json: { photos: fitList, next_cursor: null, total: fitList.length } });
+        });
+        await fp.goto(`${address.url}/starred?play=1`);
+        const isLandscape = vw > vh * 1.15;
+        const expectedSlides = isLandscape
+          ? ["9201", "9202", "9203", "9204", "9205,9206"]
+          : ["9201", "9202", "9203", "9204", "9205", "9206"];
+        for (let i = 0; i < expectedSlides.length; i++) {
+          const wantIds = expectedSlides[i];
+          if (i > 0) await fp.keyboard.press("ArrowRight");
+          await fp.locator(`.slideshow .ss-layer[data-slide-ids="${wantIds}"] img`).first().waitFor();
+          await fp.waitForFunction(ids => {
+            const imgs = [...document.querySelectorAll(`.slideshow .ss-layer[data-slide-ids="${ids}"] img`)];
+            return imgs.length === ids.split(",").length && imgs.every(im => im.complete && im.naturalWidth > 0);
+          }, wantIds);
+          const metrics = await fp.evaluate(ids => {
+            const imgs = [...document.querySelectorAll(`.slideshow .ss-layer[data-slide-ids="${ids}"] img`)];
+            const regionW = imgs.length === 2 ? (innerWidth - 12) / 2 : innerWidth;
+            const regionH = innerHeight;
+            return imgs.map(im => {
+              const r = im.getBoundingClientRect();
+              const k = im.naturalWidth / im.naturalHeight;
+              const f = getComputedStyle(im).objectFit;
+              const over = r.right > innerWidth + 1 || r.bottom > innerHeight + 1 || r.top < -1 || r.left < -1;
+              const ratioErr = Math.abs(r.width / r.height - k);
+              const fills = Math.abs(r.width - regionW) <= 2 || Math.abs(r.height - regionH) <= 2;
+              return { over, ratioErr, fills, objectFit: f, left: r.left, right: r.right, w: Math.round(r.width), h: Math.round(r.height), regionW: Math.round(regionW), regionH };
+            });
+          }, wantIds);
+          for (const m of metrics) {
+            assert.equal(m.over, false, `${vw}x${vh} [${wantIds}] 图片超出屏幕：${JSON.stringify(m)}`);
+            assert.ok(m.ratioErr <= 0.02, `${vw}x${vh} [${wantIds}] 图片比例变形：${JSON.stringify(m)}`);
+            assert.equal(m.fills, true, `${vw}x${vh} [${wantIds}] 未贴满所在区域的宽或高：${JSON.stringify(m)}`);
+          }
+          if (metrics.length === 2) {
+            assert.ok(metrics[0].right <= metrics[1].left + 1, `${vw}x${vh} 并排竖图重叠：${JSON.stringify(metrics)}`);
+          }
+          if (process.env.SLIDESHOW_SHOT && i === expectedSlides.length - 1) {
+            mkdirSync(process.env.SLIDESHOW_SHOT, { recursive: true });
+            await fp.screenshot({ path: join(process.env.SLIDESHOW_SHOT, `fit-${vw}x${vh}.png`) });
+          }
+        }
+      } finally {
+        await fctx.close();
+      }
+      assert.deepEqual(fErrors, []);
+    }
+
+    // 按需拍摄视觉验收截图（两套主题 × 深浅 × 手机/横屏平板 + 白色底边高对比测试）
     if (process.env.SLIDESHOW_SHOT) {
       const shotDir = process.env.SLIDESHOW_SHOT;
       mkdirSync(shotDir, { recursive: true });
@@ -3390,7 +3481,7 @@ test("全屏轮播：多入口、顺序/随机、暂停、键盘、刷新直播�
               const isFirst = route.request().url().includes("9001");
               const bg = isFirst ? "#2f6a9e" : "#3f7d58";
               const accent = isFirst ? "#f4c97a" : "#e8b47c";
-              await route.fulfill({ status: 200, contentType: "image/svg+xml", body: `<svg xmlns="http://www.w3.org/2000/svg" width="600" height="900"><rect width="600" height="900" fill="${bg}"/><circle cx="300" cy="340" r="140" fill="${accent}" opacity="0.88"/><rect x="80" y="560" width="440" height="220" rx="24" fill="#18222c" opacity="0.35"/></svg>` });
+              await route.fulfill({ status: 200, contentType: "image/svg+xml", body: `<svg xmlns="http://www.w3.org/2000/svg" width="600" height="900"><rect width="600" height="900" fill="${bg}"/><circle cx="300" cy="340" r="140" fill="${accent}" opacity="0.88"/><rect x="80" y="560" width="440" height="220" rx="24" fill="#18222c" opacity="0.35"/><rect x="12" y="12" width="576" height="876" fill="none" stroke="#ffffff" stroke-width="4" opacity="0.5"/></svg>` });
             });
             await vpPage.route("**/api/v1/photos/timeline*", async route => {
               await route.fulfill({ json: { total: fixturePhotos.length, months: [{ month: "2024-06", count: fixturePhotos.length }] } });
@@ -3418,6 +3509,46 @@ test("全屏轮播：多入口、顺序/随机、暂停、键盘、刷新直播�
           } finally {
             await vctx.close();
           }
+        }
+        // 底部纯白色照片截图：验证字幕与控制条压在亮白底部上的清晰对比度
+        const wctx = await browser.newContext({ viewport: vp, locale: "zh-CN", storageState });
+        const wp = await wctx.newPage();
+        try {
+          await wp.addInitScript(() => {
+            localStorage.setItem("slideshow.interval", "30");
+            localStorage.setItem("slideshow.shuffle", "0");
+            localStorage.setItem("slideshow.caption", "1");
+            localStorage.setItem("slideshow.video", "0");
+          });
+          const wPhoto = {
+            id: 9301, taken: { at: "2024-12-20T10:00:00+08:00", source: "camera", inferred: false },
+            width: kind === "tablet" ? 1200 : 800, height: kind === "tablet" ? 900 : 1200,
+            starred: false, available: true, has_raw: false, adjusted: false, edited: false, burst: 0,
+            description: "雪地白色底边", place_name: "哈尔滨", place_inferred: true,
+            small_url: "/ss-white.svg", thumb_url: "/ss-white.svg", preview_url: "/ss-white.svg", color: "#e8eef5",
+          };
+          await wp.route("**/ss-white.svg", async route => {
+            const w = wPhoto.width, h = wPhoto.height;
+            await route.fulfill({
+              status: 200, contentType: "image/svg+xml",
+              body: `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><rect width="${w}" height="${Math.round(h * 0.45)}" fill="#8ab8e6"/><rect y="${Math.round(h * 0.45)}" width="${w}" height="${h - Math.round(h * 0.45)}" fill="#ffffff"/></svg>`,
+            });
+          });
+          await wp.route("**/api/v1/photos/timeline*", async route => {
+            await route.fulfill({ json: { total: 1, months: [{ month: "2024-12", count: 1 }] } });
+          });
+          await wp.route("**/api/v1/photos?*", async route => {
+            await route.fulfill({ json: { photos: [wPhoto], next_cursor: null, total: 1 } });
+          });
+          await wp.goto(`${address.url}/starred?play=1`);
+          await wp.locator(".slideshow .ss-layer img").waitFor();
+          await wp.mouse.move(160, 180);
+          await wp.mouse.move(220, 210);
+          await wp.locator(".ss-controls.visible").waitFor();
+          await wp.waitForTimeout(250);
+          await wp.screenshot({ path: join(shotDir, `play-white-bottom-${kind}.png`) });
+        } finally {
+          await wctx.close();
         }
       }
     }

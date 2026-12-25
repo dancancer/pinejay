@@ -192,20 +192,22 @@
   .slideshow { position: fixed; inset: 0; z-index: 40; width: 100vw; height: 100dvh; overflow: hidden; outline: 0; color: #f4f6f8; transition: background-color .5s ease-out; user-select: none; }
   .slideshow.idle { cursor: none; }
   .ss-stage { position: relative; width: 100%; height: 100%; }
-  .ss-layer { position: absolute; inset: 0; display: grid; place-items: center; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+  .ss-layer { position: absolute; inset: 0; box-sizing: border-box; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
   .ss-layer.entering { animation: pj-fade-in .5s ease-out both; }
   .ss-layer.exiting { animation: pj-fade-out .5s ease-out both; pointer-events: none; }
-  .ss-img, .ss-video { display: block; max-width: 100%; max-height: 100%; width: auto; height: auto; object-fit: contain; }
-  .ss-pair { display: flex; align-items: center; justify-content: center; gap: 14px; width: 100%; height: 100%; padding: 12px 16px; box-sizing: border-box; }
-  .ss-pair > img { display: block; max-width: calc(50% - 7px); max-height: 100%; width: auto; height: auto; object-fit: contain; }
-  .ss-empty { display: grid; justify-items: center; gap: 14px; color: #f4f6f8; font-size: 16px; }
-  .ss-status { position: absolute; z-index: 3; top: max(18px, calc(10px + env(safe-area-inset-top))); left: 50%; transform: translateX(-50%); max-width: calc(100vw - 32px); padding: 6px 14px; border-radius: 999px; border: 1px solid rgb(255 255 255 / 0.18); background: rgb(14 16 20 / 0.8); color: #fff; font-size: 13px; line-height: 1.4; text-align: center; backdrop-filter: blur(10px); }
-  .ss-caption { position: absolute; z-index: 2; left: max(24px, env(safe-area-inset-left)); bottom: max(20px, env(safe-area-inset-bottom)); max-width: min(62vw, 560px); display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 6px 12px; border-radius: 10px; background: rgb(12 14 18 / 0.56); color: #f4f6f8; font-size: 13px; line-height: 1.4; backdrop-filter: blur(8px); pointer-events: none; transition: bottom .2s ease-out; }
+  /* 用容器尺寸单位 cqw/cqh 按原比例放大到贴满宽或高，避免 grid auto 行高撑破屏幕 */
+  .ss-fit { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; container-type: size; overflow: hidden; }
+  .ss-img, .ss-video { display: block; width: min(100cqw, calc(100cqh * var(--ar, 1))); height: min(100cqh, calc(100cqw / var(--ar, 1))); max-width: 100cqw; max-height: 100cqh; object-fit: contain; }
+  .ss-pair { display: flex; align-items: center; justify-content: center; gap: 12px; width: 100cqw; height: 100cqh; }
+  .ss-pair > img { display: block; width: min(calc((100cqw - 12px) / 2), calc(100cqh * var(--ar, 0.75))); height: min(100cqh, calc((100cqw - 12px) / 2 / var(--ar, 0.75))); max-width: calc((100cqw - 12px) / 2); max-height: 100cqh; object-fit: contain; }
+  .ss-empty { display: grid; place-content: center; justify-items: center; gap: 14px; height: 100%; color: #f4f6f8; font-size: 16px; }
+  .ss-status { position: absolute; z-index: 3; top: max(18px, calc(10px + env(safe-area-inset-top))); left: 50%; transform: translateX(-50%); max-width: calc(100vw - 32px); padding: 6px 14px; border-radius: 999px; border: 1px solid rgb(255 255 255 / 0.22); background: rgb(14 16 20 / 0.84); color: #fff; font-size: 13px; line-height: 1.4; text-align: center; box-shadow: 0 4px 16px rgb(0 0 0 / 0.32); backdrop-filter: blur(10px); }
+  .ss-caption { position: absolute; z-index: 2; left: max(24px, env(safe-area-inset-left)); bottom: max(20px, env(safe-area-inset-bottom)); max-width: min(62vw, 560px); display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 6px 12px; border-radius: 10px; border: 1px solid rgb(255 255 255 / 0.16); background: rgb(12 14 18 / 0.8); color: #ffffff; font-size: 13px; line-height: 1.4; text-shadow: 0 1px 2px rgb(0 0 0 / 0.35); box-shadow: 0 4px 16px rgb(0 0 0 / 0.3); backdrop-filter: blur(10px); pointer-events: none; transition: bottom .2s ease-out; }
   .ss-caption-item { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-  .ss-caption-sep { opacity: .65; }
-  .ss-place.guess { border-bottom: 1px dashed rgb(255 255 255 / 0.72); }
-  .ss-guess { display: inline-flex; align-items: center; padding: 0 6px; border-radius: 999px; border: 1px dashed rgb(255 255 255 / 0.65); color: #f4f6f8; font-size: 12px; line-height: 1.45; }
-  .ss-controls { position: absolute; z-index: 3; left: 50%; bottom: max(20px, env(safe-area-inset-bottom)); transform: translateX(-50%); display: inline-flex; align-items: center; gap: 4px; padding: 6px 8px; border-radius: 999px; border: 1px solid rgb(255 255 255 / 0.18); background: rgb(14 16 20 / 0.78); backdrop-filter: blur(14px); opacity: 0; pointer-events: none; transition: opacity .2s ease-out; }
+  .ss-caption-sep { opacity: .75; }
+  .ss-place.guess { border-bottom: 1px dashed rgb(255 255 255 / 0.82); }
+  .ss-guess { display: inline-flex; align-items: center; padding: 0 6px; border-radius: 999px; border: 1px dashed rgb(255 255 255 / 0.78); color: #ffffff; font-size: 12px; line-height: 1.45; }
+  .ss-controls { position: absolute; z-index: 3; left: 50%; bottom: max(20px, env(safe-area-inset-bottom)); transform: translateX(-50%); display: inline-flex; align-items: center; gap: 4px; padding: 6px 8px; border-radius: 999px; border: 1px solid rgb(255 255 255 / 0.22); background: rgb(14 16 20 / 0.86); box-shadow: 0 6px 24px rgb(0 0 0 / 0.38); backdrop-filter: blur(14px); opacity: 0; pointer-events: none; transition: opacity .2s ease-out; }
   .ss-controls.visible { opacity: 1; pointer-events: auto; }
 
   /* 人物、相册、重复照片、设置、登录共用 */
