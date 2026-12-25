@@ -2,6 +2,8 @@
 
 所有接口都在 `/api/v1` 路径下，请求和响应体都使用 UTF-8 编码的 JSON。网页界面、桌面版和后续手机 App 共用这一套接口。小版本更新只会新增字段，不会修改或删除已有字段。需要做不兼容改动时，会另开 `/api/v2`。
 
+当请求头带有 `Accept-Encoding: gzip` 且 JSON 响应体不小于 500 字节时，服务端自动启用 gzip 压缩并返回 `Vary: Accept-Encoding`；图片接口以及登录、改密码、令牌相关接口（`/session`、`/password`、`/tokens`、`/open`）从不压缩。
+
 ## 身份验证和会话
 
 服务端支持两种登录模式，客户端可以通过 `GET /session` 查询当前模式：
@@ -130,8 +132,10 @@
     "has_raw": true,
     "burst": 0,
     "description": "窗台上的猫",
+    "small_url": "/api/v1/photos/42/small?view=original&v=…",
     "thumb_url": "/api/v1/photos/42/thumb?view=original&v=…",
     "preview_url": "/api/v1/photos/42/preview?view=original&v=…",
+    "color": "#5d6e7b",
     "place_name": "丽江",
     "place_inferred": false
   }],
@@ -143,7 +147,7 @@
 返回字段说明如下：
 
 - `width` 和 `height` 已按照片方向转正，用于在加载图片前计算排版比例。生成预览后给出预览图宽高，之前给出原片宽高，未知时为 `null`。请不要把它们当作原片分辨率，原片分辨率在详情接口的 `camera` 对象里。
-- `thumb_url` 和 `preview_url` 包含内容指纹 `v` 和视图标记 `view`，应当原样请求而不要自行拼接。预览尚未生成时两者为 `null`。
+- `small_url`、`thumb_url` 和 `preview_url` 包含内容指纹 `v` 和视图标记 `view`，应当原样请求而不要自行拼接。预览尚未生成时三者为 `null`。`color` 是照片的平均色（`#rrggbb`），图片未加载完前可用作格子底色，未算好时为 `null`。
 - `burst` 在一叠连拍的封面照片上等于整叠张数，其余照片为 `0`。
 - `place_name` 是最具体的一级地名，可能是市、省或国家，未知时为 `null`。`place_inferred` 为 `true` 表示地点或地名是推测的。
 - `available: false` 表示照片所在文件夹目前未连接，缩略图和预览图仍可访问。
@@ -259,6 +263,7 @@
     "lon": 100.23,
     "inferred": false,
     "photo_id": 42,
+    "thumb_url": "/api/v1/photos/42/small?view=original&v=…",
     "bbox": "26.80000,100.10000,26.90000,100.30000"
   }]
 }
@@ -303,8 +308,9 @@
 | --- | --- |
 | `GET /places` | 查询参数 `q` 为地名关键词，中英文均可；为空时返回库里最常用的地点。返回 `{"places": [{"country", "province", "city", "name"}]}`，最多 8 条。结合照片库已有地点与附带地名数据；`country`、`province`、`city` 可直接传给 `PATCH /photos/{id}` 的 `place`，`name` 按 `Accept-Language` 返回展示用的地名 |
 | `POST /photos/star` | 传 `{"photo_ids": […], "starred": bool}`，最多 10000 张，全部成功或全部回滚 |
-| `GET /photos/{id}/thumb` | 返回长边 480 像素的 JPEG。可传 `view=original` 或 `view=adjusted`，不传时按当前设置返回。传入正确的 `v` 参数时允许长期缓存，支持 `ETag` 和 304 |
-| `GET /photos/{id}/preview` | 返回长边 1600 像素的 JPEG，参数和缓存行为同上 |
+| `GET /photos/{id}/small` | 返回长边 320 像素的 WebP（旧图转换完成前可能临时返回旧版 JPEG）。可传 `view=original` 或 `view=adjusted`，不传时按当前设置返回。传入正确的 `v` 参数时允许长期缓存，支持 `ETag` 和 304 |
+| `GET /photos/{id}/thumb` | 返回长边 480 像素的 WebP，参数和缓存行为同上 |
+| `GET /photos/{id}/preview` | 返回长边 1600 像素的 AVIF；当请求头 `Accept` 不含 `image/avif` 时临时转为 JPEG，响应始终带 `Vary: Accept`，参数和缓存行为同上 |
 
 照片编号在重建 `library.db` 或文件搬动后可能会发生变化，客户端不要长期保存数字编号。
 
@@ -333,14 +339,14 @@
 | --- | --- |
 | `GET /people` | 可传 `hidden=true` 看隐藏人物。返回 `{"people": [{"id", "name", "hidden", "photos", "face_url"}]}`，起过名字的在前，其余按张数降序 |
 | `GET /people/{id}` | 返回单个人物对象 |
-| `GET /people/{id}/face` | 返回 240 像素见方的 JPEG 头像。带有 `v` 参数时缓存 7 天，否则不缓存 |
+| `GET /people/{id}/face` | 返回 240 像素见方的 JPEG 头像。传入正确的 `v` 参数时允许长期缓存（`immutable`），支持 `ETag` 和 304，否则不缓存 |
 | `PATCH /people/{id}` | 可改 `name` 和 `hidden`。`name` 最多 80 字，传 `null` 清除。如果与其他人物重名，返回 409 `name_taken` 并在 `details.person_id` 给出对方编号 |
 | `POST /people/{id}/merge` | 传 `{"person_ids": […]}` 将指定人物并入 `{id}`，名字优先保留 `{id}` 的。返回更新后的人物对象 |
 | `POST /people/{id}/remove` | 传 `{"photo_ids": […]}` 标记这些照片里不是这个人，以后不会再自动归入。返回更新后的人物对象 |
 
 ## 相册与旅行
 
-相册对象格式为 `{"id", "title", "photos", "not_found", "filters", "cover_photo_id", "cover_chosen", "created_at", "updated_at"}`。`not_found` 是目前文件缺失或离线的照片数。未指定封面时使用第一张，自动相册返回最新一张且 `filters` 不为 `null`。
+相册对象格式为 `{"id", "title", "photos", "not_found", "filters", "cover_photo_id", "cover_url", "cover_chosen", "created_at", "updated_at"}`。`not_found` 是目前文件缺失或离线的照片数。未指定封面时使用第一张，自动相册返回最新一张且 `filters` 不为 `null`。`cover_url` 是带版本号的封面图地址，没有封面或预览未生成时为 `null`。
 
 | 方法与路径 | 说明 |
 | --- | --- |
@@ -353,7 +359,7 @@
 | `POST /albums/{id}/photos` | 传 `{"photo_ids"}` 追加到相册末尾，已在相册里的跳过，返回相册对象并附带新加张数 `added` |
 | `POST /albums/{id}/photos/remove` | 传 `{"photo_ids"}` 从相册移出，返回更新后的相册对象 |
 | `POST /albums/{id}/photos/move` | 传 `{"photo_ids", "before": 照片编号 \| null}` 将照片按给定顺序移动到 `before` 之前，为 `null` 时移到末尾。`before` 不能出现在 `photo_ids` 中 |
-| `GET /trips` | 返回 `{"trips": [{"title", "from", "to", "photos", "cover_photo_id"}]}`，最近的在前。识别规则为离开当年常住地 80 公里以上、时间跨度 2 到 60 天且间隔不超过 2 天、带准确日期且总数不少于 8 张。行程照片可用 `GET /photos?date_from=&date_to=` 获取 |
+| `GET /trips` | 返回 `{"trips": [{"title", "from", "to", "photos", "cover_photo_id", "cover_url"}]}`，最近的在前。识别规则为离开当年常住地 80 公里以上、时间跨度 2 到 60 天且间隔不超过 2 天、带准确日期且总数不少于 8 张。行程照片可用 `GET /photos?date_from=&date_to=` 获取 |
 
 ## 照片文件夹
 
@@ -396,6 +402,7 @@
     "waiting_for_model": null,
     "people_problem": null,
     "semantic_problem": null,
+    "preview_problem": null,
     "semantic_download": null,
     "semantic_device": null
   },
@@ -403,7 +410,9 @@
 }
 ```
 
-文件整理线 `stage` 依次为 `scan`、`identify`、`meta`、`preview`、`similar` 和 `finish`。分析线 `insight.stage` 依次为 `adjust`、`people`、`embed`、`vision` 和 `geo`。照片刚扫描到时就会出现在列表里，缩略图随后补上。
+文件整理线 `stage` 依次为 `scan`、`identify`、`meta`、`preview`、`similar` 和 `finish`。分析线 `insight.stage` 依次为 `preview_migrate`（仅存在旧版 `previews/` 目录时）、`adjust`、`people`、`embed`、`vision` 和 `geo`。照片刚扫描到时就会出现在列表里，缩略图随后补上。
+
+- `insight.preview_problem` 是后台转换旧预览图时遇到的环境问题（如硬盘空间不足），正常时为 `null`。
 
 - `relief` 是地图的地形：`top` 同 `GET /photos/map` 的 `relief`；`download` 在下载时为 `{"done", "total"}`，单位是字节，其余时候为 `null`；`problem` 是下载不了的原因，每隔 10 分钟自动重试。
 - `progress.embed` 只数当前选用的模型看过的照片，刚换模型时从 0 开始。
