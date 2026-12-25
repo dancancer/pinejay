@@ -3,20 +3,135 @@ import { api } from "../api";
 import type { Album, Filters, Scan } from "../types";
 import { PhotoSource } from "./source";
 
-/* ---- 地址 ---- */
-export interface Place { path: string; query: URLSearchParams }
-const read = (): Place => ({ path: location.pathname, query: new URLSearchParams(location.search) });
+/* ---- 地址与滚动恢复 ---- */
+export interface Place { path: string; query: URLSearchParams; kind: "init" | "push" | "replace" | "pop" }
+export interface WallAnchor { key: string; photo: number; photoId?: number; offset: number }
+interface HistoryExtra { inside?: boolean; scroll?: number; view?: Record<string, unknown> }
+type ViewSnapshot = () => Record<string, unknown> | null;
+
+/** 去掉 photo 参数后的页面标识：开关大图不算换页，离开当前页才算换页。 */
+export function pageKey(pathname = location.pathname, search = location.search): string {
+  const q = new URLSearchParams(search);
+  q.delete("photo");
+  const s = q.toString();
+  return s ? `${pathname}?${s}` : pathname;
+}
+
+const currentState = (): HistoryExtra => (history.state && typeof history.state === "object" ? history.state as HistoryExtra : {});
+const scroller = () => document.querySelector<HTMLElement>("[data-scroll]");
+let lastKind: Place["kind"] = "init";
+let activePageKey = pageKey();
+let restoringScroll = false;
+const viewProviders = new Set<ViewSnapshot>();
+let pendingWallRestore: { key: string; anchor: WallAnchor } | null = null;
+let wallRestoreCancel: (() => void) | null = null;
+let wallRestoreDone: (() => void) | null = null;
+const read = (): Place => ({ path: location.pathname, query: new URLSearchParams(location.search), kind: lastKind });
 const moved = new EventTarget();
+
+/** 刷新页面时若历史条目带照片墙锚点，提前挂起给随后挂载的 Wall 认领。 */
+{
+  const initWall = currentState().view?.wall as WallAnchor | null | undefined;
+  if (initWall) {
+    pendingWallRestore = { key: activePageKey, anchor: initWall };
+    restoringScroll = true;
+  }
+}
+
+/** 注册当前页面的轻量视图快照（如照片墙锚点），离开或滚动时自动写入历史条目。 */
+export function registerHistoryView(fn: ViewSnapshot): () => void {
+  viewProviders.add(fn);
+  return () => { viewProviders.delete(fn); };
+}
+
+function collectHistoryView(base?: Record<string, unknown>): Record<string, unknown> | undefined {
+  let out = base ? { ...base } : undefined;
+  for (const fn of viewProviders) {
+    const patch = fn();
+    if (!patch) continue;
+    out = { ...out, ...patch };
+  }
+  return out;
+}
+
+/** 照片墙挂载后认领当前历史条目的锚点恢复权；返回 null 表示本次不按锚点恢复。 */
+export function claimWallRestore(onCancel: () => void): { anchor: WallAnchor; done(): void } | null {
+  if (!pendingWallRestore || pendingWallRestore.key !== pageKey()) return null;
+  const anchor = pendingWallRestore.anchor;
+  pendingWallRestore = null;
+  wallRestoreCancel = onCancel;
+  const done = () => {
+    if (wallRestoreCancel === onCancel) wallRestoreCancel = null;
+    const cb = wallRestoreDone;
+    wallRestoreDone = null;
+    cb?.();
+    requestAnimationFrame(() => { restoringScroll = false; });
+  };
+  return { anchor, done };
+}
+
+/** 把页面级轻量状态（例如已展开的子文件夹数量）合并写入当前历史条目。 */
+export function saveHistoryView(patch: Record<string, unknown>) {
+  const prev = currentState();
+  history.replaceState({ ...prev, view: { ...prev.view, ...patch } }, "", location.href);
+}
+
+/** 读取当前历史条目里保存的页面级状态。 */
+export function readHistoryView<T = unknown>(key: string): T | undefined {
+  return currentState().view?.[key] as T | undefined;
+}
+
 export function go(url: string, replace = false) {
-  history[replace ? "replaceState" : "pushState"]({ inside: true }, "", url);
+  const next = new URL(url, location.href);
+  const leaving = pageKey(location.pathname, location.search);
+  const entering = pageKey(next.pathname, next.search);
+  const scroll = scroller()?.scrollTop ?? 0;
+  const prev = currentState();
+  const view = collectHistoryView(prev.view);
+  if (!replace) {
+    // 离开当前历史条目前先记下它的滚动位置与视图锚点，后退时可原位恢复
+    history.replaceState({ ...prev, inside: prev.inside ?? true, scroll, ...(view && { view }) }, "", location.href);
+    // 同页开关大图沿用原页滚动位置和视图状态，在大图里跳去别页再后退时不丢失原页位置
+    const nextState: HistoryExtra = leaving === entering ? { ...prev, inside: true, scroll, ...(view && { view }) } : { inside: true };
+    history.pushState(nextState, "", url);
+    lastKind = "push";
+  } else {
+    const nextState: HistoryExtra = leaving === entering ? { ...prev, inside: true, scroll, ...(view && { view }) } : { inside: true };
+    history.replaceState(nextState, "", url);
+    lastKind = "replace";
+  }
+  activePageKey = entering;
+  if (leaving !== entering) {
+    pendingWallRestore = null;
+    const cancel = wallRestoreCancel;
+    wallRestoreCancel = null;
+    cancel?.();
+    const cb = wallRestoreDone;
+    wallRestoreDone = null;
+    cb?.();
+    restoringScroll = false;
+  }
   moved.dispatchEvent(new Event("move"));
 }
 export function useLocation(): Place {
   const [at, set] = useState(read);
   useEffect(() => {
-    const on = () => set(read());
-    addEventListener("popstate", on); moved.addEventListener("move", on);
-    return () => { removeEventListener("popstate", on); moved.removeEventListener("move", on); };
+    const onPop = () => {
+      const nextKey = pageKey();
+      // 跨页后退/前进且目标历史条目记有锚点或滚动位置时，立即上锁并挂起锚点，防止旧页延迟滚动写回清零
+      if (nextKey !== activePageKey) {
+        const wall = readHistoryView<WallAnchor>("wall") ?? null;
+        const scroll = Number(currentState().scroll ?? 0);
+        pendingWallRestore = wall ? { key: nextKey, anchor: wall } : null;
+        restoringScroll = !!wall || scroll > 0;
+      }
+      activePageKey = nextKey;
+      lastKind = "pop";
+      set(read());
+    };
+    const onMove = () => set(read());
+    addEventListener("popstate", onPop); moved.addEventListener("move", onMove);
+    return () => { removeEventListener("popstate", onPop); moved.removeEventListener("move", onMove); };
   }, []);
   return at;
 }
@@ -25,6 +140,135 @@ export function setParams(change: Record<string, string | null>, replace = false
   const q = new URLSearchParams(location.search);
   for (const [k, v] of Object.entries(change)) if (v === null || v === "") q.delete(k); else q.set(k, v);
   go(location.pathname + (q.size ? `?${q}` : ""), replace);
+}
+
+/** 全站通用的滚动位置记录与恢复：前进到新页回顶部；后退/前进历史条目有照片墙锚点时交由 Wall 按锚点恢复，其余页面按像素恢复。 */
+export function useScrollRestore(loc: Place) {
+  const key = pageKey(loc.path, loc.query.toString());
+  const prevKey = useRef(key);
+
+  useEffect(() => {
+    let timer = 0;
+    const cancel = () => { clearTimeout(timer); timer = 0; };
+    const onScroll = (e: Event) => {
+      if (restoringScroll) return;
+      const target = e.target as HTMLElement | null;
+      if (!target || !target.hasAttribute("data-scroll")) return;
+      const atHref = location.href;
+      cancel();
+      timer = window.setTimeout(() => {
+        if (restoringScroll || location.href !== atHref) return;
+        const prev = currentState();
+        const view = collectHistoryView(prev.view);
+        history.replaceState({ ...prev, scroll: target.scrollTop, ...(view && { view }) }, "", location.href);
+      }, 120);
+    };
+    document.addEventListener("scroll", onScroll, { capture: true, passive: true });
+    addEventListener("popstate", cancel);
+    moved.addEventListener("move", cancel);
+    return () => {
+      cancel();
+      document.removeEventListener("scroll", onScroll, { capture: true });
+      removeEventListener("popstate", cancel);
+      moved.removeEventListener("move", cancel);
+    };
+  }, []);
+
+  useEffect(() => {
+    const changed = prevKey.current !== key;
+    prevKey.current = key;
+    if (!changed && loc.kind !== "init") return;
+    const sc = scroller();
+    if (!sc) return;
+
+    const hasWall = !!readHistoryView<WallAnchor>("wall");
+    const want = Number(currentState().scroll ?? 0);
+    if (loc.kind === "push" || (!hasWall && want <= 0)) {
+      if (changed) sc.scrollTop = 0;
+      restoringScroll = false;
+      return;
+    }
+
+    const scrollKeys = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
+    if (hasWall) {
+      let done = false;
+      restoringScroll = true;
+      const cleanup = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(deadline);
+        for (const ev of ["wheel", "touchstart", "pointerdown", "keydown"] as const) window.removeEventListener(ev, onInput, { capture: true });
+      };
+      const abort = () => {
+        if (done) return;
+        pendingWallRestore = null;
+        const cancel = wallRestoreCancel;
+        wallRestoreCancel = null;
+        wallRestoreDone = null;
+        cancel?.();
+        cleanup();
+        restoringScroll = false;
+      };
+      const onInput = (e: Event) => {
+        if ((e.target as Element | null)?.closest?.(".viewer")) return;
+        if (e.type === "keydown" && !scrollKeys.has((e as KeyboardEvent).key)) return;
+        abort();
+      };
+      wallRestoreDone = cleanup;
+      for (const ev of ["wheel", "touchstart", "pointerdown", "keydown"] as const) window.addEventListener(ev, onInput, { capture: true, passive: true });
+      const deadline = window.setTimeout(abort, 3000);
+      return () => {
+        if (wallRestoreDone === cleanup) wallRestoreDone = null;
+        cleanup();
+      };
+    }
+
+    let done = false, raf = 0;
+    restoringScroll = true;
+    const onInput = (e: Event) => {
+      if ((e.target as Element | null)?.closest?.(".viewer")) return;
+      if (e.type === "keydown" && !scrollKeys.has((e as KeyboardEvent).key)) return;
+      finish();
+    };
+    const finish = () => {
+      if (done) return;
+      done = true;
+      restoringScroll = false;
+      cancelAnimationFrame(raf);
+      clearTimeout(deadline);
+      ro.disconnect();
+      mo.disconnect();
+      for (const ev of ["wheel", "touchstart", "pointerdown", "keydown"] as const) window.removeEventListener(ev, onInput, { capture: true });
+    };
+    const tryRestore = () => {
+      if (done) return;
+      const el = scroller();
+      if (!el) return;
+      if (el.scrollHeight - el.clientHeight >= want - 2) {
+        el.scrollTop = want;
+        finish();
+      }
+    };
+    const schedule = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(tryRestore); };
+
+    const ro = new ResizeObserver(schedule);
+    ro.observe(sc);
+    if (sc.firstElementChild) ro.observe(sc.firstElementChild);
+    const mo = new MutationObserver(() => {
+      if (sc.firstElementChild) ro.observe(sc.firstElementChild);
+      schedule();
+    });
+    mo.observe(sc, { childList: true, subtree: true });
+    for (const ev of ["wheel", "touchstart", "pointerdown", "keydown"] as const) window.addEventListener(ev, onInput, { capture: true, passive: true });
+    const deadline = window.setTimeout(() => {
+      const el = scroller();
+      if (!done && el && el.scrollHeight - el.clientHeight > 0) el.scrollTop = Math.min(want, el.scrollHeight - el.clientHeight);
+      finish();
+    }, 3000);
+
+    tryRestore();
+    return finish;
+  }, [key, loc.kind]);
 }
 
 /* ---- 数据 ---- */

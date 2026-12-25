@@ -21,13 +21,18 @@ def paths(conn) -> dict[int, Path]:
 
 
 def listing(conn) -> list[dict]:
-    counts = dict(conn.execute("SELECT folder_id, COUNT(*) FROM photos GROUP BY 1").fetchall())
+    from . import search
+
+    stats = {r[0]: (r[1], r[2]) for r in conn.execute("SELECT folder_id, COUNT(*), MAX(id) FROM photos GROUP BY 1")}
+    thumbs = search.thumb_urls(conn, [cover for _, cover in stats.values() if cover])
     states = {r["folder_id"]: r for r in conn.execute("SELECT * FROM folder_state")}
     out = []
     for f in rows(conn):
         s = states.get(f["id"])
+        count, cover = stats.get(f["id"], (0, None))
         out.append({"id": f["id"], "path": f["path"], "name": f["name"], "exclude": f["exclude"],
-                    "added_at": f["added_at"], "photos": counts.get(f["id"], 0),
+                    "added_at": f["added_at"], "photos": count,
+                    "cover_photo_id": cover, "cover_thumb_url": thumbs.get(cover) if cover else None,
                     "status": s["status"] if s else "pending", "message": s["message"] if s else None,
                     "scanned_at": s["scanned_at"] if s else None})
     return out

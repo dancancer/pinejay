@@ -1,4 +1,4 @@
-import { CalendarDays, Images } from "lucide-react";
+import { CalendarDays, Folder as FolderIcon, Images } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -7,7 +7,7 @@ import { go } from "../lib/hooks";
 import type { Metrics } from "../lib/layout";
 import { yearHue } from "../lib/theme";
 import type { Album, Trip } from "../types";
-import { pickDayPlace, type AlbumCoverProps, type DayHeaderProps, type LookSpec, type TileMetaProps, type TripsListProps, type ViewerDateProps, type YearsProps } from "./index";
+import { pickDayPlace, type AlbumCoverProps, type DayHeaderProps, type FolderCoverProps, type LookSpec, type TileMetaProps, type TripsListProps, type ViewerDateProps, type YearsProps } from "./index";
 
 const FIRST_TRIPS = 6;
 const day = (s: string) => new Date(`${s.slice(0, 10)}T12:00`);
@@ -348,6 +348,19 @@ function TabsAlbumCover({ id, album }: AlbumCoverProps) {
   return <TabsCover id={id} year={albumYear(album)} />;
 }
 
+function TabsFolderCover({ url, name }: FolderCoverProps) {
+  const year = name && /^(19|20)\d\d$/.test(name) ? name : null;
+  const hue = yearHue(year);
+  return (
+    <span className="cover-wrap">
+      {year && hue != null && <span className="cover-tab digits" data-hue={hue}>{year}</span>}
+      <span className="cover">
+        {url ? <img src={url} alt="" loading="lazy" decoding="async" onError={e => { e.currentTarget.style.visibility = "hidden"; }} /> : <FolderIcon size={30} strokeWidth={1.4} />}
+      </span>
+    </span>
+  );
+}
+
 function TabsTripsList({ trips, all, onToggleAll }: TripsListProps) {
   return <>
     <header className="title">
@@ -404,4 +417,5 @@ export const tabsLook: LookSpec = {
   ViewerDate: TabsViewerDate,
   TripsList: TabsTripsList,
   AlbumCover: TabsAlbumCover,
+  FolderCover: TabsFolderCover,
 };
