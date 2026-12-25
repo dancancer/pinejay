@@ -79,6 +79,7 @@ function Main({ mode, theme, now, palette, setTheme, setPalette }: { mode: strin
 
   const albumId = Number(/^\/albums\/(\d+)$/.exec(path)?.[1] ?? 0);
   const personId = Number(/^\/people\/(\d+)$/.exec(path)?.[1] ?? 0);
+  const similarId = Number(/^\/similar\/(\d+)$/.exec(path)?.[1] ?? 0);
   const text = path === "/search" ? q.get("q") ?? "" : "";
   const smart = library?.features.semantic_search === "ready";
   const scope = readScope(path, q);
@@ -88,7 +89,7 @@ function Main({ mode, theme, now, palette, setTheme, setPalette }: { mode: strin
 
   const open = path === "/" ? "photos" : path.startsWith("/albums") || path === "/trip" ? "albums" : path.startsWith("/people") ? "people" : path === "/copies" ? "settings" : path.slice(1);
   const area = q.get("area");
-  const wall = path === "/" || path === "/trip" || path === "/starred" || path === "/similar" || albumId > 0 || personId > 0 || path === "/search" && !!text;
+  const wall = path === "/" || path === "/trip" || path === "/starred" || similarId > 0 || albumId > 0 || personId > 0 || path === "/search" && !!text;
   return <div className="app">
     <nav className="side" aria-label={t.mainNav}>
       <a className="brand" href="/" onClick={e => { e.preventDefault(); go("/"); }}><img src="/icon-64.png" width={30} height={30} alt="" /><b>{t.photos === "照片" ? "松鸦" : "Pinejay"}</b></a>
@@ -104,7 +105,7 @@ function Main({ mode, theme, now, palette, setTheme, setPalette }: { mode: strin
         : path === "/copies" ? <div className="scroll" data-scroll><Copies /></div>
         : path === "/people" ? <div className="scroll" data-scroll><People {...{ library, scan, changed }} /></div>
         : path === "/albums" ? <div className="scroll" data-scroll><AlbumsPage albums={albums} reload={reloadAlbums} /></div>
-        : <div className="scroll" data-scroll><PhotoPage key={path} {...{ path, q, albumId, personId, text, smart, scope, scopeName, photo, albums, reloadAlbums, scan }} /></div>}</Suspense></Guard>
+        : <div className="scroll" data-scroll><PhotoPage key={path} {...{ path, q, albumId, personId, similarId, text, smart, scope, scopeName, photo, albums, reloadAlbums, scan }} /></div>}</Suspense></Guard>
     </main>
   </div>;
 }
@@ -189,15 +190,14 @@ function FilterPanel({ q, n }: { q: URLSearchParams; n: number }) {
 }
 
 interface Shared { photo: number; albums: Album[] | undefined; reloadAlbums(): void; scan: Scan | null; smart: boolean }
-function PhotoPage({ path, q, albumId, personId, text, scope, scopeName, ...shared }: Shared & { path: string; q: URLSearchParams; albumId: number; personId: number; text: string; scope: SearchScope | null; scopeName: string | null }) {
+function PhotoPage({ path, q, albumId, personId, similarId, text, scope, scopeName, ...shared }: Shared & { path: string; q: URLSearchParams; albumId: number; personId: number; similarId: number; text: string; scope: SearchScope | null; scopeName: string | null }) {
   const narrowed: Filters = { camera: q.get("camera") ?? undefined, lens: q.get("lens") ?? undefined, has_raw: q.get("raw") === "1" || undefined, date_from: q.get("from") ?? undefined, date_to: q.get("to") ?? undefined };
   const any = Object.values(narrowed).some(Boolean), album = shared.albums?.find(a => a.id === albumId);
   const [merged, again] = useState(0); // 合并后照片变多了，重新取一遍
   if (path === "/starred") return <PhotoLibrary {...shared} byMonth filters={{ ...narrowed, starred: true }} title={<h1>{t.starred}</h1>} empty={any ? [t.emptySearch, t.emptyFilterHint] : [t.emptyStar, t.emptyStarHint]} leaveOnUnstar />;
   const keep = (title: string, more: Filters = {}) => <KeepAlbum title={title} filters={Object.fromEntries(Object.entries({ ...narrowed, ...more }).filter(([, v]) => v !== undefined))} reload={shared.reloadAlbums} />;
   if (path === "/trip") return <TripPage {...shared} filters={narrowed} keep={keep} />;
-  const similarTo = path === "/similar" ? Number(q.get("to") ?? 0) : 0;
-  if (similarTo > 0) return <SimilarPage {...shared} to={similarTo} filters={narrowed} />;
+  if (similarId > 0) return <SimilarPage {...shared} to={similarId} filters={narrowed} />;
   if (albumId) return <PhotoLibrary {...shared} byMonth={!!album?.filters} sort={album?.filters ? undefined : "album"} filters={{ ...narrowed, album_id: albumId }} album={album?.filters ? undefined : album} title={album ? <AlbumTitle album={album} reload={shared.reloadAlbums} /> : null} empty={any ? [t.emptySearch, t.emptyFilterHint] : [t.emptyAlbum, t.emptyAlbumHint]} />;
   if (personId) return <PhotoLibrary key={merged} {...shared} byMonth filters={{ ...narrowed, person_id: personId }} person={personId} title={<PersonTitle id={personId} onMerged={() => again(n => n + 1)} />} empty={any ? [t.emptySearch, t.emptyFilterHint] : [t.noPreview, ""]} />;
   if (path === "/search") return <SearchPage {...shared} q={q} text={text} scope={scope} scopeName={scopeName} narrowed={narrowed} any={any} />;
