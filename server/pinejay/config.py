@@ -29,6 +29,7 @@ class Config:
     rawlab: str | None = None
     # 生成预览用的进程数；0 表示不开子进程，在当前线程里做（测试用）
     workers: int = field(default_factory=_default_workers)
+    small_edge: int = 320
     thumb_edge: int = 480
     preview_edge: int = 1600
     backups_keep: int = 14
@@ -40,6 +41,10 @@ class Config:
     @property
     def user_db(self) -> Path:
         return self.data_dir / "user.db"
+
+    @property
+    def previews_db(self) -> Path:
+        return self.data_dir / "previews.db"
 
     @property
     def backup_dir(self) -> Path:

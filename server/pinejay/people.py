@@ -55,10 +55,10 @@ class Finder:
                                 cv2.FaceRecognizerSF.create(str(self.files[1]), ""))
         return self._local.nets
 
-    def faces(self, path: Path) -> list[dict]:
+    def faces(self, source: Path | bytes) -> list[dict]:
         """位置用占画面的比例表示，换了预览尺寸也不用重算。"""
         detector, recognizer = self._nets()
-        with Image.open(path) as im:
+        with Image.open(io.BytesIO(source) if isinstance(source, (bytes, bytearray)) else source) as im:
             pixels = np.asarray(im.convert("RGB"))[:, :, ::-1].copy()
         h, w = pixels.shape[:2]
         detector.setInputSize((w, h))
@@ -91,7 +91,10 @@ def run(ctx, limit: int, finder=None) -> int:
 
     def work(r):
         try:
-            return finder.faces(ctx.cfg.image_path(r["fingerprint"], "preview"))
+            found = store.read_preview(r["fingerprint"], "preview")
+            if found is None:
+                raise OSError("找不到这张照片的预览图")
+            return finder.faces(found[1])
         except Exception as exc:
             return exc
 
@@ -307,8 +310,14 @@ def remove(store, person_id: int, photo_ids: list[int]) -> None:
 
 # ---------- 查询 ----------
 
+# 选头像用同一段查询：只从有预览图的照片里挑最清楚的一张，保证列表、304 与头像一致
+BEST_FACE = """SELECT a.id FROM faces a JOIN contents ct ON ct.id=a.content_id
+               WHERE a.person_id={pid} AND ct.preview_edge IS NOT NULL
+               ORDER BY a.w*a.h*a.score DESC, a.id LIMIT 1"""
+
+
 def listing(conn, hidden: bool = False, only: int | None = None) -> list[dict]:
-    rows = conn.execute(f"""SELECT k.id, k.name, k.hidden, COUNT(DISTINCT p.id) AS photos, MAX(a.w*a.h*a.score) AS best, a.id AS face_id
+    rows = conn.execute(f"""SELECT k.id, k.name, k.hidden, COUNT(DISTINCT p.id) AS photos, ({BEST_FACE.format(pid='k.id')}) AS face_id
                             FROM u.people k LEFT JOIN faces a ON a.person_id=k.id LEFT JOIN photos p ON p.content_id=a.content_id AND {copies.SHOWN}
                             WHERE {'k.id=:only' if only else 'k.hidden=:hidden'} GROUP BY k.id
                             HAVING photos>0 OR k.name IS NOT NULL OR :only IS NOT NULL
@@ -323,19 +332,26 @@ def in_photo(conn, content_id: int | None) -> list[dict]:
            WHERE a.content_id=? AND k.hidden=0 GROUP BY k.id ORDER BY x""", (content_id,))]
 
 
-def face(conn, cfg, person_id: int, edge: int = 240) -> bytes:
-    """最清楚的那张脸，四周留一点头发和下巴。"""
+def face_id(conn, person_id: int) -> int | None:
+    """只查最清楚且有预览图那张脸的编号，不读预览图也不裁剪，供 304 快速校验。"""
     _require(conn, person_id)
-    r = conn.execute("""SELECT a.*, ct.fingerprint, MAX(a.w*a.h*a.score) FROM faces a JOIN contents ct ON ct.id=a.content_id
-                        WHERE a.person_id=?""", (person_id,)).fetchone()
-    path = cfg.image_path(r["fingerprint"], "preview") if r["fingerprint"] else None
-    if path is None or not path.is_file():
+    r = conn.execute(BEST_FACE.format(pid="?"), (person_id,)).fetchone()
+    return r[0] if r else None
+
+
+def face(store, person_id: int, edge: int = 240) -> tuple[bytes, int]:
+    """最清楚且有预览图的那张脸，四周留一点头发和下巴。返回 (JPEG 字节, 脸部编号)。"""
+    conn = store.conn
+    fid = face_id(conn, person_id)
+    r = conn.execute("SELECT a.*, ct.fingerprint FROM faces a JOIN contents ct ON ct.id=a.content_id WHERE a.id=?", (fid,)).fetchone() if fid else None
+    found = store.read_preview(r["fingerprint"], "preview") if r else None
+    if found is None:
         raise ApiError("photo_not_ready", "这个人物还没有可用的照片", 404)
-    with Image.open(path) as im:
+    with Image.open(io.BytesIO(found[1])) as im:
         w, h = im.size
         half = min(max(r["w"] * w, r["h"] * h) * 0.8, w / 2, h / 2)
         cx = min(max((r["x"] + r["w"] / 2) * w, half), w - half)
         cy = min(max((r["y"] + r["h"] / 2) * h, half), h - half)
         buf = io.BytesIO()
         im.convert("RGB").resize((edge, edge), Image.Resampling.LANCZOS, box=(cx - half, cy - half, cx + half, cy + half)).save(buf, "JPEG", quality=88)
-    return buf.getvalue()
+    return buf.getvalue(), fid

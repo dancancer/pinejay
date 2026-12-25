@@ -204,8 +204,11 @@ def pick(shots: list, rng) -> list:
 def ask(ctx, s, shots: list) -> dict:
     content = []
     for i, shot in enumerate(shots, 1):
+        found = ctx.store.read_preview(shot["fingerprint"], "preview")
+        if found is None:
+            raise OSError("找不到这张照片的预览图")
         content += [{"type": "text", "text": f"照片{i}，拍摄时间 {shot['taken_at'].replace('T', ' ')[:16]}"},
-                    image_part(ctx.cfg.image_path(shot["fingerprint"], "preview"))]
+                    image_part(found[1])]
     content.append({"type": "text", "text": TASK})
     messages = [{"role": "system", "content": RULES}, {"role": "user", "content": content}]
     try:

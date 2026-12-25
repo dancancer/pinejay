@@ -218,6 +218,10 @@ def albums(conn, album_id: int | None = None) -> list[dict]:
         out.append({"id": a["id"], "title": a["title"], "photos": n, "not_found": lost, "filters": None,
                     "cover_photo_id": cover[0] if cover else None, "cover_chosen": chosen is not None,
                     "created_at": a["created_at"], "updated_at": a["updated_at"]})
+    from . import search
+    covers = search.cover_urls(conn, [a["cover_photo_id"] for a in out])
+    for a in out:
+        a["cover_url"] = covers.get(a["cover_photo_id"]) if a["cover_photo_id"] is not None else None
     return out
 
 

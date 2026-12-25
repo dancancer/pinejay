@@ -968,7 +968,7 @@ requires-dist = [
     { name = "onnxruntime", marker = "platform_machine == 'arm64' or sys_platform != 'darwin'", specifier = ">=1.20,<2" },
     { name = "onnxruntime-gpu", extras = ["cuda", "cudnn"], marker = "platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'gpu'", specifier = "==1.26.0" },
     { name = "opencv-python-headless", specifier = ">=4.10,<6" },
-    { name = "pillow", specifier = ">=11,<13" },
+    { name = "pillow", specifier = ">=11.3,<13" },
     { name = "pillow-heif", specifier = ">=0.18" },
     { name = "rawpy", specifier = ">=0.23" },
     { name = "starlette", specifier = ">=0.45,<2" },

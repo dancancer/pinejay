@@ -146,9 +146,12 @@ def _stored(conn) -> str | None:
 
 
 def listing(conn) -> list[dict]:
+    from . import search
     found = json.loads(_stored(conn) or "[]")
+    covers = search.cover_urls(conn, [trip.get("cover_photo_id") for trip in found])
     for trip in found:
         english = trip.pop("title_en", trip["title"])
         if places.language.get() == "en":
             trip["title"] = english
+        trip["cover_url"] = covers.get(trip.get("cover_photo_id"))
     return found

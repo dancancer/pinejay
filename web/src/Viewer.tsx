@@ -22,6 +22,7 @@ import { useLookSpec } from "./looks";
 import type { AdjustField, ClockScope, Photo, PhotoDetail, PhotoFile, PlaceCandidate } from "./types";
 import { folderUrl } from "./views/Folders";
 
+const USE_SMALL = typeof matchMedia === "function" && matchMedia("(max-width: 760px) and (orientation: portrait)").matches;
 const place = (p: PhotoDetail["place"]) => { if (!p) return ""; const names = [...new Set([p.country, p.province, p.city].filter(Boolean))]; return lang === "en" ? names.reverse().join(", ") : names.join(" "); };
 /** 库里一律用 / 分隔；Windows 的文件夹（C:\\… 或 \\\\NAS\\…）显示成那边习惯的 \\。 */
 const asPath = (p: string) => /^([a-z]:|\\\\)/i.test(p) ? p.replace(/\//g, "\\") : p;
@@ -303,13 +304,13 @@ export function Viewer({ id, source, canFindSimilar, singleFolder, onMove, onClo
         <Button variant="ghost" size="icon" className="size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15 aria-pressed:bg-white/20" aria-label={t.info} title={`${t.info}  I`} aria-pressed={showInfo} onClick={() => setInfo(v => !v)}><Info className="size-6" /></Button>
       </div>
       {shown?.preview_url
-        ? <img ref={pic} key={shown.preview_url} src={shown.preview_url} alt={listed?.description ?? p?.description?.text ?? ""} data-scale={zoom.scale.toFixed(2)} style={{ ...(shown.thumb_url && { backgroundImage: `url("${shown.thumb_url}")` }), ...(zoomed && { transform: `translate3d(${zoom.x}px, ${zoom.y}px, 0) scale(${zoom.scale})`, cursor: dragging ? "grabbing" : "grab" }) }} width={shown.width ?? undefined} height={shown.height ?? undefined} draggable={false} />
+        ? <img ref={pic} key={shown.preview_url} src={shown.preview_url} alt={listed?.description ?? p?.description?.text ?? ""} data-scale={zoom.scale.toFixed(2)} style={{ ...((USE_SMALL ? shown.small_url ?? shown.thumb_url : shown.thumb_url) && { backgroundImage: `url("${USE_SMALL ? shown.small_url ?? shown.thumb_url : shown.thumb_url}")` }), ...(zoomed && { transform: `translate3d(${zoom.x}px, ${zoom.y}px, 0) scale(${zoom.scale})`, cursor: dragging ? "grabbing" : "grab" }) }} width={shown.width ?? undefined} height={shown.height ?? undefined} draggable={false} />
         : <p className="soft">{failed ? t.loadFailed : t.noPreview}</p>}
       <Button variant="ghost" size="icon" className="turn left size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15 disabled:opacity-0 max-[760px]:hidden" aria-label={t.previous} disabled={!ends.prev} onClick={() => void move(-1)}><ChevronLeft className="size-[30px]" /></Button>
       <Button variant="ghost" size="icon" className="turn right size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15 disabled:opacity-0 max-[760px]:hidden" aria-label={t.next} disabled={!ends.next} onClick={() => void move(1)}><ChevronRight className="size-[30px]" /></Button>
       {burst.length > 0 && <Strip burst={burst} start={detail!.similar.burst_start} total={detail!.similar.burst_total} id={id} onMove={onMove} />}
     </div>
-    {showInfo && <aside className="details" aria-label={t.info}>{p && <Details key={p.id} p={p} singleFolder={singleFolder} onChange={d => { setDetail(d); source.patch([d.id], { taken: d.taken, adjusted: d.adjusted, thumb_url: d.thumb_url, preview_url: d.preview_url, width: d.width, height: d.height, place_name: d.place_name, place_inferred: d.place_inferred, description: d.description?.text ?? null }); }} />}</aside>}
+    {showInfo && <aside className="details" aria-label={t.info}>{p && <Details key={p.id} p={p} singleFolder={singleFolder} onChange={d => { setDetail(d); source.patch([d.id], { taken: d.taken, adjusted: d.adjusted, small_url: d.small_url, thumb_url: d.thumb_url, preview_url: d.preview_url, color: d.color, width: d.width, height: d.height, place_name: d.place_name, place_inferred: d.place_inferred, description: d.description?.text ?? null }); }} />}</aside>}
   </div>;
 }
 
@@ -341,7 +342,7 @@ function Strip({ burst, start, total, id, onMove }: { burst: Photo[]; start: num
   const now = useRef<HTMLButtonElement>(null);
   useEffect(() => { now.current?.scrollIntoView({ inline: "center", block: "nearest" }); }, [id, start]); // 新版 Chrome 会返回 Promise，不能当清理函数交出去
   return <div className="strip" role="group" aria-label={t.burstAll} onTouchStart={e => e.stopPropagation()}>{burst.map((x, i) => <button key={x.id} ref={x.id === id ? now : undefined} aria-label={t.burstNth(start + i + 1, total)} aria-pressed={x.id === id} onClick={() => onMove(x.id)}>
-    {x.thumb_url && <img src={x.thumb_url} alt="" loading="lazy" draggable={false} />}{x.starred && <Star size={12} />}</button>)}</div>;
+    {(x.small_url ?? x.thumb_url) && <img src={(x.small_url ?? x.thumb_url)!} alt="" loading="lazy" draggable={false} />}{x.starred && <Star size={12} />}</button>)}</div>;
 }
 
 function Details({ p, singleFolder, onChange }: { p: PhotoDetail; singleFolder?: boolean; onChange(d: PhotoDetail): void }) {
