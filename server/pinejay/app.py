@@ -144,14 +144,14 @@ class Gate:
             raise ApiError("cross_site_request", "拒绝来自其他网站的请求", 403)
         if method in UNSAFE:
             ctype = request.headers.get("content-type", "").split(";")[0].strip().lower()
+            has_body = int(request.headers.get("content-length") or 0) or "transfer-encoding" in request.headers
             if _is_render_upload(method, path):
-                if ctype != "image/jpeg":
+                if has_body and ctype != "image/jpeg":
                     raise ApiError("unsupported_media_type", "修好的图应以 image/jpeg 上传", 415)
                 raw_len = request.headers.get("content-length")
                 if raw_len and raw_len.isdigit() and int(raw_len) > MAX_RENDER_BODY:
                     raise ApiError("request_too_large", "修好的图不能超过 80 MB", 413)
-            elif ctype != "application/json" and (
-                    int(request.headers.get("content-length") or 0) or "transfer-encoding" in request.headers):
+            elif has_body and ctype != "application/json":
                 # 网页表单能不经询问就跨站提交，但发不出这个类型
                 raise ApiError("unsupported_media_type", "请求内容应为 application/json", 415)
         if (method, path) in PUBLIC:

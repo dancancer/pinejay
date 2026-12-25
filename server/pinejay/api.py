@@ -344,6 +344,8 @@ class Views:
         return edits.lookup_files(self.store.conn, data.get("fingerprints"))
 
     async def put_render(self, request):
+        if request.headers.get("content-type", "").split(";")[0].strip().lower() != "image/jpeg":
+            raise ApiError("unsupported_media_type", "修好的图应以 image/jpeg 上传", 415)
         q = request.query_params
         if unknown := set(q.keys()) - {"version", "full"}:
             raise search.bad(sorted(unknown)[0], "没有这个参数")
