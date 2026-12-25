@@ -7,7 +7,6 @@ import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Separator } from "@/components/ui/separator";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { api } from "./api";
 import { lang, t } from "./i18n";
 import { go } from "./lib/hooks";
@@ -23,9 +22,6 @@ const shutter = (s: number) => s >= 0.4 ? `${+s.toFixed(1)}s` : `1/${Math.round(
 
 const signed = (n: number) => (n > 0 ? "+" : "−") + Math.abs(n);
 const amount = (field: AdjustField, v: number) => field === "temperature" ? `${v}K` : field === "exposure" ? `${signed(v)} EV` : signed(field === "tint" ? v : Math.round(v * 100));
-
-// 大图内再开弹窗或下拉时，把 Esc、方向键和焦点留给浮层本身
-const OVERLAY_SEL = '[data-slot="dialog-content"],[data-slot="alert-dialog-content"],[data-slot="popover-content"],[data-slot="dropdown-menu-content"],[data-slot="select-content"]';
 
 interface Props { id: number; source: PhotoSource; onMove(id: number): void; onClose(): void; onStar(p: { id: number; starred: boolean }): void }
 
@@ -66,8 +62,11 @@ export function Viewer({ id, source, onMove, onClose, onStar }: Props) {
     const back = from.current;
     box.current?.focus();
     const key = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || document.querySelector(OVERLAY_SEL)) return;
-      if ((e.target as HTMLElement).closest('input,textarea,select,dialog,[role="radiogroup"],[role="combobox"],[role="listbox"],[role="menu"]') || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.defaultPrevented) return;
+      const target = e.target as Node | null;
+      // 浮层挂在 body 下的 Portal 里，事件来源在大图外部控件上时放行
+      if (target instanceof HTMLElement && target !== document.body && target !== document.documentElement && !box.current?.contains(target)) return;
+      if ((target as HTMLElement | null)?.closest('input,textarea,select,dialog,[role="radiogroup"],[role="combobox"],[role="listbox"],[role="menu"]') || e.metaKey || e.ctrlKey || e.altKey) return;
       const a = act.current;
       if (e.key === "Escape") a.onClose();
       else if (e.key === "ArrowLeft") void a.move(-1);
@@ -75,7 +74,8 @@ export function Viewer({ id, source, onMove, onClose, onStar }: Props) {
       else if (e.key.toLowerCase() === "s") a.star();
       else if (e.key.toLowerCase() === "i") setInfo(v => !v);
       else if (e.key === "Tab") {
-        const f = [...box.current!.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),select:not(:disabled),a[href],[tabindex="0"]')], i = f.indexOf(document.activeElement as HTMLElement);
+        const f = [...box.current!.querySelectorAll<HTMLElement>('button:not(:disabled):not([tabindex="-1"]),input:not(:disabled):not([tabindex="-1"]),select:not(:disabled):not([tabindex="-1"]),a[href]:not([tabindex="-1"]),[tabindex]:not([tabindex="-1"])')].filter(el => el.getClientRects().length > 0);
+        const i = f.indexOf(document.activeElement as HTMLElement);
         if (e.shiftKey ? i <= 0 : i === f.length - 1) { e.preventDefault(); f[e.shiftKey ? f.length - 1 : 0]?.focus(); }
         return;
       } else return;
@@ -99,16 +99,10 @@ export function Viewer({ id, source, onMove, onClose, onStar }: Props) {
   return <div ref={box} className={showInfo ? "viewer with-info" : "viewer"} role="dialog" aria-modal="true" aria-label={t.photos} tabIndex={-1}>
     <div className={burst.length ? "stage has-strip" : "stage"} onTouchStart={e => { const c = e.touches[0]!; touch.current = e.touches.length === 1 ? { x: c.clientX, y: c.clientY } : null; }} onTouchEnd={e => { const c = e.changedTouches[0]!; end(c.clientX, c.clientY); }}>
       <div className="vbar">
-        <Tooltip><TooltipTrigger asChild>
-          <Button variant="ghost" size="icon" className="size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15" aria-label={t.back} onClick={onClose}><X className="size-6" /></Button>
-        </TooltipTrigger><TooltipContent>{t.back}</TooltipContent></Tooltip>
+        <Button variant="ghost" size="icon" className="size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15" aria-label={t.back} title={t.back} onClick={onClose}><X className="size-6" /></Button>
         <span className="grow" />
-        <Tooltip><TooltipTrigger asChild>
-          <Button variant="ghost" size="icon" className="star size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15" aria-label={shown?.starred ? t.unstar : t.star} aria-pressed={!!shown?.starred} onClick={star}><Star className="size-6" /></Button>
-        </TooltipTrigger><TooltipContent>{`${shown?.starred ? t.unstar : t.star}  S`}</TooltipContent></Tooltip>
-        <Tooltip><TooltipTrigger asChild>
-          <Button variant="ghost" size="icon" className="size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15 aria-pressed:bg-white/20" aria-label={t.info} aria-pressed={showInfo} onClick={() => setInfo(v => !v)}><Info className="size-6" /></Button>
-        </TooltipTrigger><TooltipContent>{`${t.info}  I`}</TooltipContent></Tooltip>
+        <Button variant="ghost" size="icon" className="star size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15" aria-label={shown?.starred ? t.unstar : t.star} title={`${shown?.starred ? t.unstar : t.star}  S`} aria-pressed={!!shown?.starred} onClick={star}><Star className="size-6" /></Button>
+        <Button variant="ghost" size="icon" className="size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15 aria-pressed:bg-white/20" aria-label={t.info} title={`${t.info}  I`} aria-pressed={showInfo} onClick={() => setInfo(v => !v)}><Info className="size-6" /></Button>
       </div>
       {shown?.preview_url
         ? <img key={shown.preview_url} src={shown.preview_url} alt={listed?.description ?? p?.description?.text ?? ""} style={shown.thumb_url ? { backgroundImage: `url("${shown.thumb_url}")` } : undefined} width={shown.width ?? undefined} height={shown.height ?? undefined} draggable={false} />

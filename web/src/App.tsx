@@ -11,7 +11,6 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Progress } from "@/components/ui/progress";
 import { Toaster } from "@/components/ui/sonner";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { api, signedOut } from "./api";
 import { Ask, ChooseAlbum, NameAlbum } from "./Dialog";
 import { Guard } from "./Guard";
@@ -30,7 +29,6 @@ import { Wall } from "./Wall";
 
 const MapView = lazy(() => import("./views/MapView").then(m => ({ default: m.MapView })));
 const dark = matchMedia("(prefers-color-scheme: dark)");
-const OVERLAY_SEL = '[data-slot="dialog-content"],[data-slot="alert-dialog-content"],[data-slot="popover-content"],[data-slot="dropdown-menu-content"],[data-slot="select-content"]';
 
 function useTheme() {
   const [theme, set] = useState<Theme>(readTheme);
@@ -53,9 +51,9 @@ export function App() {
   useEffect(() => { signedOut.addEventListener("change", reload); return () => signedOut.removeEventListener("change", reload); }, [reload]);
   if (!session) return null;
   const content = !session.authenticated
-    ? (session.mode === "password" ? <SignIn onDone={reload} /> : <div className="welcome"><img src="/icon-256.png" width={96} height={96} alt="" /><h1>Pinejay</h1><p>{t.offline}</p></div>)
+    ? (session.mode === "password" ? <SignIn onDone={reload} /> : <div className="welcome outline-none" tabIndex={-1}><img src="/icon-256.png" width={96} height={96} alt="" /><h1>Pinejay</h1><p>{t.offline}</p></div>)
     : <Main mode={session.mode} {...theme} />;
-  return <TooltipProvider delayDuration={400}>{content}<Toaster theme={theme.now} position="bottom-center" /></TooltipProvider>;
+  return <>{content}<Toaster theme={theme.now} position="bottom-center" /></>;
 }
 
 const NAV = [["/", "photos", Images], ["/map", "map", MapIcon], ["/people", "people", UsersRound], ["/albums", "albums", AlbumIcon], ["/starred", "starred", Star]] as const;
@@ -86,7 +84,7 @@ function Main({ mode, theme, now, palette, setTheme, setPalette }: { mode: strin
       <Status scan={scan} lost={lost} />
       <a href="/settings" aria-current={open === "settings" ? "page" : undefined} onClick={e => { e.preventDefault(); go("/settings"); }}><Gear size={20} strokeWidth={1.8} /><span>{t.settings}</span></a>
     </nav>
-    <main>
+    <main tabIndex={-1} className="outline-none">
       <TopBar key={text} text={text} filterable={wall} />
       <Guard key={path}>{path === "/map" ? <Suspense><MapView theme={now} relief={scan ? scan.relief.top : lost === null ? undefined : 0} area={area} setArea={a => setParams({ area: a, photo: null })}>{area && <PhotoLibrary key={area} filters={{ bbox: area }} byMonth={false} sort="newest" {...{ photo, albums, reloadAlbums, scan }} title={<h1>{t.here}</h1>} empty={["", ""]} />}</MapView></Suspense>
         : path === "/settings" ? <div className="scroll" data-scroll><Settings {...{ theme, setTheme, palette, setPalette, mode, library, changed, scan }} /></div>
@@ -200,11 +198,11 @@ function KeepAlbum({ title, filters, reload }: { title: string; filters: Filters
 function AlbumTitle({ album, reload }: { album: Album; reload(): void }) {
   const [doing, act] = useState<"name" | "delete" | null>(null);
   return <><h1>{album.title}</h1><span className="tools">
-    <Tooltip><TooltipTrigger asChild><Button variant="ghost" size="icon" className="size-10 rounded-full" aria-label={t.rename} onClick={() => act("name")}><Pencil className="size-[18px]" /></Button></TooltipTrigger><TooltipContent>{t.rename}</TooltipContent></Tooltip>
-    <Tooltip><TooltipTrigger asChild><Button variant="ghost" size="icon" className="size-10 rounded-full" aria-label={t.deleteAlbum} onClick={() => act("delete")}><Trash2 className="size-[18px]" /></Button></TooltipTrigger><TooltipContent>{t.deleteAlbum}</TooltipContent></Tooltip>
+    <Button variant="ghost" size="icon" className="size-10 rounded-full" aria-label={t.rename} title={t.rename} onClick={() => act("name")}><Pencil className="size-[18px]" /></Button>
+    <Button variant="ghost" size="icon" className="size-10 rounded-full" aria-label={t.deleteAlbum} title={t.deleteAlbum} onClick={() => act("delete")}><Trash2 className="size-[18px]" /></Button>
   </span>
     {doing === "name" && <NameAlbum title={t.rename} value={album.title} yes={t.save} onNo={() => act(null)} onYes={title => { act(null); void api.editAlbum(album.id, { title }).then(reload); }} />}
-    {doing === "delete" && <Ask title={t.deleteAlbum} text={t.deleteAlbumAsk(album.title)} yes={t.deleteAlbum} onNo={() => act(null)} onYes={() => { act(null); void api.deleteAlbum(album.id).then(() => { reload(); go("/albums", true); }); }} />}</>;
+    {doing === "delete" && <Ask title={t.deleteAlbum} text={t.deleteAlbumAsk(album.title)} yes={t.deleteAlbum} onNo={() => act(null)} onYes={() => { act(null); void api.deleteAlbum(album.id).then(() => { reload(); go("/albums", true); document.querySelector<HTMLElement>("main")?.focus({ preventScroll: true }); }); }} />}</>;
 }
 
 function AlbumsPage({ albums, reload }: { albums: Album[] | undefined; reload(): void }) {
@@ -250,7 +248,7 @@ function PhotoLibrary({ filters, byMonth, sort, title, empty, album, person, pho
   const starOne = useCallback((p: Photo) => void star([p.id], !p.starred), [star]);
   useEffect(() => {
     if (!picked.size || photo) return;
-    const key = (e: KeyboardEvent) => { if (e.key === "Escape" && !document.querySelector(OVERLAY_SEL)) setPicked(new Set()); };
+    const key = (e: KeyboardEvent) => { if (e.key === "Escape" && !e.defaultPrevented) setPicked(new Set()); };
     addEventListener("keydown", key);
     return () => removeEventListener("keydown", key);
   }, [picked.size, photo]);

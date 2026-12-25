@@ -46,8 +46,8 @@ function Browse({ onChoose, onClose, error }: { onChoose(path: string): void; on
   const { data, error: failed } = useAsync(() => api.browse(path), [path]);
   return <Dialog title={t.addFolder} onClose={onClose} wide>
     <p className="path here-path">{data?.path}</p>
-    <ul className="browse">{data?.parent && <li><Button variant="ghost" className="w-full justify-start min-h-[42px] px-3 font-normal" onClick={() => set(data.parent!)}><FolderIcon className="size-[18px] text-primary" />{t.up}</Button></li>}
-      {data?.folders.map(f => <li key={f.path}><Button variant="ghost" className="w-full justify-start min-h-[42px] px-3 font-normal" onClick={() => set(f.path)}><FolderIcon className="size-[18px] text-primary" />{f.name}</Button></li>)}
+    <ul className="browse">{data?.parent && <li><Button variant="ghost" className="w-full min-w-0 justify-start gap-2.5 min-h-[42px] px-3 font-normal" onClick={() => set(data.parent!)}><FolderIcon className="size-[18px] shrink-0 text-primary" />{t.up}</Button></li>}
+      {data?.folders.map(f => <li key={f.path}><Button variant="ghost" className="w-full min-w-0 justify-start gap-2.5 min-h-[42px] px-3 font-normal" title={f.name} onClick={() => set(f.path)}><FolderIcon className="size-[18px] shrink-0 text-primary" /><span className="min-w-0 flex-1 truncate text-left">{f.name}</span></Button></li>)}
       {data && !data.folders.length && <li className="soft px-3 py-2.5">{t.noSubfolders}</li>}</ul>
     {(error || failed) ? <p className="err" role="alert">{error || (failed as Error).message}</p> : null}
     <DialogFooter className="mt-4"><Button variant="secondary" onClick={onClose}>{t.cancel}</Button><Button disabled={!data} onClick={() => onChoose(data!.path)}>{t.chooseHere}</Button></DialogFooter>
@@ -56,7 +56,7 @@ function Browse({ onChoose, onClose, error }: { onChoose(path: string): void; on
 
 export function Welcome({ onDone }: { onDone(): void }) {
   const { start, error, dialog } = useAddFolder(onDone);
-  return <div className="welcome"><img src="/icon-256.png" width={112} height={112} alt="" /><h1>{t.welcome}</h1><p>{t.welcomeHint}</p>
+  return <div className="welcome outline-none" tabIndex={-1}><img src="/icon-256.png" width={112} height={112} alt="" /><h1>{t.welcome}</h1><p>{t.welcomeHint}</p>
     <Button size="lg" className="mt-3 h-12 rounded-xl px-6 text-[17px]" onClick={() => void start()}><FolderPlus className="size-5" />{t.addFolder}</Button>{error && !dialog && <p className="err" role="alert">{error}</p>}{dialog}</div>;
 }
 

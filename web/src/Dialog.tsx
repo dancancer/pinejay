@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -21,10 +21,29 @@ import { Input } from "@/components/ui/input";
 import { t } from "./i18n";
 import type { Album } from "./types";
 
+/** 打开弹窗前记住焦点，关掉后还给原按钮；原按钮不在页面上时落到主区域，不丢到 body。 */
+function useRestoreFocus() {
+  const [from] = useState<HTMLElement | null>(() => (document.activeElement instanceof HTMLElement ? document.activeElement : null));
+  useEffect(() => () => {
+    const restore = () => {
+      if (document.querySelector('[data-slot="dialog-content"],[data-slot="alert-dialog-content"]')) return;
+      if (from && from !== document.body && from.isConnected) {
+        from.focus({ preventScroll: true });
+        if (document.activeElement === from) return;
+      }
+      const fallback = document.querySelector<HTMLElement>(".viewer, main, .welcome");
+      fallback?.focus({ preventScroll: true });
+    };
+    restore();
+    queueMicrotask(restore);
+  }, [from]);
+}
+
 export function Dialog({ title, onClose, children, wide }: { title: string; onClose(): void; children: ReactNode; wide?: boolean }) {
+  useRestoreFocus();
   return (
     <ShadcnDialog open onOpenChange={open => { if (!open) onClose(); }}>
-      <DialogContent showCloseButton={false} className={wide ? "sm:max-w-[560px]" : "sm:max-w-[420px]"}>
+      <DialogContent showCloseButton={false} onCloseAutoFocus={e => e.preventDefault()} className={wide ? "sm:max-w-[560px]" : "sm:max-w-[420px]"}>
         <DialogHeader>
           <DialogTitle className="text-[19px]">{title}</DialogTitle>
         </DialogHeader>
@@ -35,6 +54,7 @@ export function Dialog({ title, onClose, children, wide }: { title: string; onCl
 }
 
 export function Ask({ title, text, yes, onYes, onNo }: { title: string; text: string; yes: string; onYes(): void; onNo(): void }) {
+  useRestoreFocus();
   const confirmed = useRef(false);
   return (
     <AlertDialog open onOpenChange={open => { if (!open && !confirmed.current) onNo(); }}>
@@ -71,12 +91,12 @@ export function ChooseAlbum({ albums, onChoose, onNew, onNo }: { albums: Album[]
   return (
     <Dialog title={t.addToAlbum} onClose={onNo}>
       <ul className="browse">
-        <li><Button variant="ghost" className="w-full justify-start min-h-[42px] px-3 text-primary font-medium" onClick={onNew}>{t.newAlbum}</Button></li>
+        <li><Button variant="ghost" className="w-full min-w-0 justify-start min-h-[42px] px-3 text-primary font-medium" onClick={onNew}>{t.newAlbum}</Button></li>
         {albums.map(a => (
           <li key={a.id}>
-            <Button variant="ghost" className="w-full justify-start min-h-[42px] px-3 font-normal" onClick={() => onChoose(a)}>
-              <span>{a.title}</span>
-              <span className="ml-auto text-sm text-muted-foreground">{t.count(a.photos)}</span>
+            <Button variant="ghost" className="w-full min-w-0 justify-start gap-3 min-h-[42px] px-3 font-normal" title={a.title} onClick={() => onChoose(a)}>
+              <span className="min-w-0 flex-1 truncate text-left">{a.title}</span>
+              <span className="shrink-0 text-sm text-muted-foreground">{t.count(a.photos)}</span>
             </Button>
           </li>
         ))}

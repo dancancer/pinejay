@@ -1,7 +1,6 @@
 import { EyeOff, GitMerge, Pencil, UserRound } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { api, ApiError } from "../api";
 import { Ask, Dialog, NameAlbum } from "../Dialog";
 import { t } from "../i18n";
@@ -35,14 +34,14 @@ export function PersonTitle({ id, onMerged }: { id: number; onMerged(): void }) 
   const name = (value: string) => { act(null); fail(""); api.editPerson(id, { name: value }).then(reload, (e: ApiError) => e.code === "name_taken" ? setSame({ id: e.details.person_id as number, text: value }) : fail(e.message)); };
   return <><Face p={p} />{p.name ? <h1>{p.name}</h1> : <Button onClick={() => act("name")}>{t.nameThis}</Button>}
     <span className="tools">
-      {p.name && <Tooltip><TooltipTrigger asChild><Button variant="ghost" size="icon" className="size-10 rounded-full" aria-label={t.rename} onClick={() => act("name")}><Pencil className="size-[18px]" /></Button></TooltipTrigger><TooltipContent>{t.rename}</TooltipContent></Tooltip>}
-      <Tooltip><TooltipTrigger asChild><Button variant="ghost" size="icon" className="size-10 rounded-full" aria-label={t.mergePerson} onClick={() => act("merge")}><GitMerge className="size-[18px]" /></Button></TooltipTrigger><TooltipContent>{t.mergePerson}</TooltipContent></Tooltip>
+      {p.name && <Button variant="ghost" size="icon" className="size-10 rounded-full" aria-label={t.rename} title={t.rename} onClick={() => act("name")}><Pencil className="size-[18px]" /></Button>}
+      <Button variant="ghost" size="icon" className="size-10 rounded-full" aria-label={t.mergePerson} title={t.mergePerson} onClick={() => act("merge")}><GitMerge className="size-[18px]" /></Button>
       {p.hidden ? <Button variant="secondary" onClick={() => void run(api.editPerson(id, { hidden: false }))}>{t.unhide}</Button>
-        : <Tooltip><TooltipTrigger asChild><Button variant="ghost" size="icon" className="size-10 rounded-full" aria-label={t.hidePerson} onClick={() => act("hide")}><EyeOff className="size-[18px]" /></Button></TooltipTrigger><TooltipContent>{t.hidePerson}</TooltipContent></Tooltip>}
+        : <Button variant="ghost" size="icon" className="size-10 rounded-full" aria-label={t.hidePerson} title={t.hidePerson} onClick={() => act("hide")}><EyeOff className="size-[18px]" /></Button>}
     </span>
     {error && <p className="err" role="alert">{error}</p>}
     {doing === "name" && <NameAlbum title={p.name ? t.rename : t.whoIsThis} label={t.personName} value={p.name ?? ""} yes={t.save} onNo={() => act(null)} onYes={name} />}
-    {doing === "hide" && <Ask title={t.hidePerson} text={t.hidePersonAsk} yes={t.hidePerson} onNo={() => act(null)} onYes={() => void run(api.editPerson(id, { hidden: true }), () => go("/people", true))} />}
+    {doing === "hide" && <Ask title={t.hidePerson} text={t.hidePersonAsk} yes={t.hidePerson} onNo={() => act(null)} onYes={() => void run(api.editPerson(id, { hidden: true }), () => { go("/people", true); document.querySelector<HTMLElement>("main")?.focus({ preventScroll: true }); })} />}
     {doing === "merge" && <Choose except={id} onNo={() => act(null)} onChoose={other => p.name || !other.name ? merge(id, other.id) : merge(other.id, id)} />}
     {same && <Ask title={t.mergePerson} text={t.samePersonAsk(same.text)} yes={t.mergeYes} onNo={() => setSame(null)} onYes={() => merge(same.id, id)} />}</>;
 }
@@ -53,10 +52,10 @@ function Choose({ except, onChoose, onNo }: { except: number; onChoose(p: Person
     <ul className="browse faces">
       {data?.filter(p => p.id !== except).map(p => (
         <li key={p.id}>
-          <Button variant="ghost" className="w-full justify-start min-h-[48px] px-3 gap-3 font-normal" onClick={() => onChoose(p)}>
+          <Button variant="ghost" className="w-full min-w-0 justify-start min-h-[48px] px-3 gap-3 font-normal" title={p.name ?? t.whoIsThis} onClick={() => onChoose(p)}>
             <Face p={p} />
-            <span>{p.name ?? t.whoIsThis}</span>
-            <span className="ml-auto text-sm text-muted-foreground">{t.count(p.photos)}</span>
+            <span className="min-w-0 flex-1 truncate text-left">{p.name ?? t.whoIsThis}</span>
+            <span className="shrink-0 text-sm text-muted-foreground">{t.count(p.photos)}</span>
           </Button>
         </li>
       ))}
