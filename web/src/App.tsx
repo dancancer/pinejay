@@ -166,7 +166,7 @@ function FilterPanel({ q, n }: { q: URLSearchParams; n: number }) {
 }
 
 const SEG_CLASS = "rounded-[10px] bg-secondary p-[3px] gap-0.5";
-const SEG_ITEM = "h-[30px] !rounded-[7px] px-3.5 text-sm font-normal text-muted-foreground hover:bg-transparent hover:text-foreground data-[state=on]:bg-popover data-[state=on]:text-foreground data-[state=on]:font-medium data-[state=on]:shadow-xs";
+const SEG_ITEM = "h-[30px] !rounded-[7px] px-3.5 text-sm font-normal text-muted-foreground hover:bg-transparent hover:text-foreground data-[state=on]:bg-background data-[state=on]:text-foreground data-[state=on]:font-medium data-[state=on]:shadow-xs";
 
 interface Shared { photo: number; albums: Album[] | undefined; reloadAlbums(): void; scan: Scan | null }
 function PhotoPage({ path, q, albumId, personId, text, smart, byPicture, ...shared }: Shared & { path: string; q: URLSearchParams; albumId: number; personId: number; text: string; smart: boolean; byPicture: boolean }) {

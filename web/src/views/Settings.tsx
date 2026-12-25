@@ -75,7 +75,7 @@ export function SignIn({ onDone }: { onDone(): void }) {
 }
 
 const SEG_CLASS = "mt-2.5 rounded-[10px] bg-secondary p-[3px] gap-0.5";
-const SEG_ITEM = "h-[30px] !rounded-[7px] px-3.5 text-sm font-normal text-muted-foreground hover:bg-transparent hover:text-foreground data-[state=on]:bg-popover data-[state=on]:text-foreground data-[state=on]:font-medium data-[state=on]:shadow-xs";
+const SEG_ITEM = "h-[30px] !rounded-[7px] px-3.5 text-sm font-normal text-muted-foreground hover:bg-transparent hover:text-foreground data-[state=on]:bg-background data-[state=on]:text-foreground data-[state=on]:font-medium data-[state=on]:shadow-xs";
 
 export function Settings({ theme, setTheme, palette, setPalette, mode, library, changed, scan }: { theme: Theme; setTheme(v: Theme): void; palette: Palette; setPalette(v: Palette): void; mode: string; library?: Library; changed(): void; scan: Scan | null }) {
   const { data: folders, reload } = useAsync(api.folders, []);

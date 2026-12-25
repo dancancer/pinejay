@@ -4,6 +4,7 @@
 
 | 内容 | 来源 | 许可 | 获取方式 |
 | --- | --- | --- | --- |
+| 界面组件 shadcn/ui | [shadcn-ui/ui](https://github.com/shadcn-ui/ui) | MIT | 代码放在仓库 `web/src/components/ui/` 中 |
 | YuNet 找脸模型 `face_detection_yunet_2023mar.onnx` | [opencv/face_detection_yunet](https://huggingface.co/opencv/face_detection_yunet) | MIT | 开启“人物”时下载，不在仓库里 |
 | SFace 认脸模型 `face_recognition_sface_2021dec.onnx` | [opencv/face_recognition_sface](https://huggingface.co/opencv/face_recognition_sface) | Apache-2.0 | 开启“人物”时下载，不在仓库里 |
 | 中文 CLIP 找图模型压缩版 `model_quantized.onnx` 和词表 | [Xenova/chinese-clip-vit-base-patch16](https://huggingface.co/Xenova/chinese-clip-vit-base-patch16)，转换自 [OFA-Sys/Chinese-CLIP](https://github.com/OFA-Sys/Chinese-CLIP) | Apache-2.0，见官方 [ModelScope 页面](https://www.modelscope.cn/models/iic/multi-modal_clip-vit-base-patch16_zh)，2026 年 12 月 24 日查看，代码部分为 MIT | 开启“用一句话找图”时下载，不在仓库里 |
