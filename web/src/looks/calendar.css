@@ -243,7 +243,7 @@
 
     @media (max-width: 760px) {
       .app { grid-template: minmax(0, 1fr) auto / minmax(0, 1fr); }
-      .side { background: var(--sidebar); border-top: 1px solid rgb(255 255 255 / 0.08); }
+      .side { gap: 0; padding: 5px 4px calc(5px + env(safe-area-inset-bottom)); background: var(--sidebar); border-top: 1px solid rgb(255 255 255 / 0.08); }
       .side > a:not(.brand) { gap: 2px; height: 50px; font-size: 12px; color: var(--sidebar-muted); }
       .side > a:not(.brand):hover { background: none; color: var(--sidebar-foreground); }
       .side > a[aria-current] { background: none !important; color: #ff6a60 !important; font-weight: 600; }
@@ -260,6 +260,10 @@
       .years { right: 2px; top: 74px; bottom: 74px; }
       .years button { flex: 1; min-height: 0; min-width: 0; max-height: 26px; padding: 0 6px; font-size: 12px; color: transparent; text-shadow: none; }
       .years [aria-current] { font-size: 12px; }
+      .bar { left: 8px; right: 8px; bottom: calc(70px + env(safe-area-inset-bottom)); transform: none; padding-left: 14px; }
+      .details { border-left: 0; border-top: 1px solid var(--border); padding-bottom: calc(32px + env(safe-area-inset-bottom)); }
+      .mapview.split { grid-template: minmax(0, 1fr) minmax(0, 1fr) / minmax(0, 1fr); }
+      .here { border-left: 0; border-top: 1px solid var(--border); }
       .here .library { padding: 0 0 40px; }
       .here .title { padding-left: 14px; padding-right: 48px; }
       .trips-groups { display: grid; gap: 24px; }

@@ -259,7 +259,7 @@
       .app, .app.with-rail { grid-template: minmax(0, 1fr) auto / minmax(0, 1fr); }
       .app.with-rail main { border-right: 0; }
       .rail-board { display: none; }
-      .side { border-right: 0; border-top: 1px solid var(--sidebar-border); }
+      .side { gap: 0; padding: 5px 4px calc(5px + env(safe-area-inset-bottom)); border-right: 0; border-top: 1px solid var(--sidebar-border); }
       .side > a:not(.brand) { gap: 2px; height: 50px; font-size: 12px; }
       .side > a[aria-current] { background: none !important; color: var(--sidebar-foreground); }
       .side > a[aria-current] svg { color: var(--primary); }
@@ -288,7 +288,10 @@
       .years.dragging .year-tab[aria-current] span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
       .year-drag-bubble { display: inline-flex; align-items: center; justify-content: center; position: absolute; right: 20px; transform: translateY(-50%); height: 36px; padding: 0 12px; border-radius: 8px; background: var(--y); color: var(--y-on); font-size: 18px; font-weight: 700; box-shadow: var(--shade); pointer-events: none; z-index: 20; }
 
-      .bar { right: 16px; }
+      .bar { left: 8px; right: 16px; bottom: calc(70px + env(safe-area-inset-bottom)); transform: none; padding-left: 14px; }
+      .details { border-left: 0; border-top: 1px solid var(--border); padding-bottom: calc(32px + env(safe-area-inset-bottom)); }
+      .mapview.split { grid-template: minmax(0, 1fr) minmax(0, 1fr) / minmax(0, 1fr); }
+      .here { border-left: 0; border-top: 1px solid var(--border); }
       .albums { grid-template-columns: 1fr 1fr; gap: 22px 12px; }
       .albums b { font-size: 15px; }
       .people { grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 20px 14px; }
@@ -297,5 +300,6 @@
   }
 
   :root[data-theme="dark"][data-look="tabs"] .pin { border-color: #2e333a; box-shadow: 0 3px 12px #0009; }
-  :root[data-theme="dark"][data-look="tabs"] [data-slot="button"][data-variant="default"]:disabled { opacity: 1; background: var(--secondary); color: var(--muted-foreground); }
 }
+
+:root[data-theme="dark"][data-look="tabs"] [data-slot="button"][data-variant="default"]:disabled { opacity: 1; background: var(--secondary); color: var(--muted-foreground); }
