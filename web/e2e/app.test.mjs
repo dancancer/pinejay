@@ -3693,6 +3693,9 @@ test("全屏轮播：多入口、顺序/随机、暂停、键盘、刷新直播�
     await sp.keyboard.press("Enter");
     assert.equal(await sp.getByRole("button", { name: "继续播放" }).getAttribute("aria-pressed"), "true", "隐藏后按 Enter 应暂停播放而非误触隐藏按钮");
     assert.equal(await sp.getByRole("radio", { name: "10 秒" }).count(), 0, "按 Enter 不应误打开设置浮层");
+    await sp.waitForTimeout(3300);
+    await sp.keyboard.press("Tab");
+    await sp.waitForFunction(() => document.activeElement?.closest(".ss-controls"), null, { timeout: 2000 });
 
     // 目录同时有直属照片与子文件夹时，点播放包含子文件夹（include_subfolders=true）
     let folderPlayUrl = "";

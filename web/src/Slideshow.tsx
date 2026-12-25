@@ -322,7 +322,8 @@ export function Slideshow({ filters, onClose }: Props) {
       if (e.key === "Tab") {
         const buttons = [...(rootRef.current?.querySelectorAll<HTMLElement>('button:not(:disabled):not([tabindex="-1"])') ?? [])]
           .filter(el => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== "hidden");
-        if (!buttons.length) return;
+        // 控制条刚从隐藏变为显示，按钮要等下一帧才能接焦点；不拦下来焦点会跑到后面的页面
+        if (!buttons.length) { e.preventDefault(); requestAnimationFrame(() => pauseBtnRef.current?.focus({ preventScroll: true })); return; }
         const i = buttons.indexOf(document.activeElement as HTMLElement);
         if (i < 0 || (e.shiftKey ? i <= 0 : i === buttons.length - 1)) {
           e.preventDefault();
