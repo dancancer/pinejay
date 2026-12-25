@@ -101,7 +101,12 @@ def _fmt(row, files: list, snaps: int, epoch: str, fp: str | None = None) -> dic
 
 def get(conn, file_id: int) -> dict:
     f = conn.execute(
-        "SELECT f.id, f.photo_id, f.folder_id, f.rel_path, f.name, c.fingerprint, c.gone_at FROM files f LEFT JOIN contents c ON c.id=f.content_id WHERE f.id=?",
+        """SELECT f.id, f.photo_id, f.folder_id, f.rel_path, f.name, f.content_id, c.fingerprint, c.gone_at,
+                  a.recipe AS auto_recipe,
+                  COALESCE((SELECT json_extract(value, '$.auto_adjust') FROM u.kv WHERE key='settings'), 0) AS auto_adjust,
+                  EXISTS (SELECT 1 FROM u.links l JOIN u.marks k ON k.id=l.mark_id WHERE l.photo_id=f.photo_id AND k.keep_original=1) AS keep_original
+           FROM files f LEFT JOIN contents c ON c.id=f.content_id
+           LEFT JOIN adjustments a ON a.content_id=f.content_id AND a.changed=1 WHERE f.id=?""",
         (file_id,)).fetchone()
     if f is None:
         raise ApiError("not_found", f"没有编号 {file_id} 的文件", 404, {"file_id": file_id})
@@ -122,8 +127,9 @@ def get(conn, file_id: int) -> dict:
                     "updated_at": p["updated_at"]}
     snaps = conn.execute("SELECT COUNT(*) FROM u.edit_snapshots WHERE fingerprint=?", (fp,)).fetchone()[0] if row else 0
     epoch = conn.execute("SELECT value FROM u.kv WHERE key='edits_epoch'").fetchone()[0]
+    auto_recipe = json.loads(f["auto_recipe"]) if f["auto_recipe"] and f["auto_adjust"] and not f["keep_original"] else None
     return {"epoch": epoch, "file_id": f["id"], "photo_id": f["photo_id"], "file_name": f["name"],
-            "fingerprint": fp, "previous": prev, **_body(row, snaps)}
+            "fingerprint": fp, "previous": prev, "auto_recipe": auto_recipe, **_body(row, snaps)}
 
 
 def _write(store, fingerprint: str, expected_version, save_snapshot: bool, expected_epoch,

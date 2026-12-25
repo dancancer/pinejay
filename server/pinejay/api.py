@@ -140,6 +140,7 @@ class Views:
             "photos": photos, "first_taken_at": first, "last_taken_at": last,
             "copies": conn.execute("SELECT COUNT(*) FROM photos WHERE copy_of IS NOT NULL").fetchone()[0],
             "starred": search.count(conn, {"starred": True}), "albums": conn.execute("SELECT COUNT(*) FROM u.albums").fetchone()[0],
+            "todo_album_id": s.todo_album_id,
             "features": {
                 "semantic_search": self._semantic_state(s, embed.usable(self.store.cfg, conn)), "vision": "ready" if s.vision_ready else "off",
                 "people": "not_installed" if not people.installed() else "ready" if s.people_enabled else "off",
@@ -157,16 +158,20 @@ class Views:
 
     def photos(self, request):
         q = request.query_params
-        special = ("sort", "cursor", "limit", "semantic", "similar_to", "loose")
+        special = ("sort", "cursor", "limit", "semantic", "similar_to", "loose", "include")
         f = search.parse_filters(_without(q, special))
+        raw_inc = q.get("include")
+        if raw_inc not in (None, "", "file"):
+            raise search.bad("include", "只支持 file")
+        include_file = raw_inc == "file"
         conn, cursor, limit = self.store.conn, q.get("cursor"), query_int(q, "limit", 100)
         if q.get("semantic") or q.get("similar_to"):
             if q.get("semantic") and q.get("similar_to"):
                 raise search.bad("similar_to", "不能与 semantic 同时使用")
             similar = query_int(q, "similar_to", 0) if q.get("similar_to") else None
             rank, enough = self.ranker(conn, q.get("semantic"), similar)
-            return search.ranked_page(conn, f, rank, cursor, limit, enough, pin=q.get("semantic"), loose=q.get("loose") == "true")
-        return search.page(conn, f, q.get("sort") or "newest", cursor, limit)
+            return search.ranked_page(conn, f, rank, cursor, limit, enough, pin=q.get("semantic"), loose=q.get("loose") == "true", include_file=include_file)
+        return search.page(conn, f, q.get("sort") or "newest", cursor, limit, include_file=include_file)
 
     def copies(self, request):
         q, conn = request.query_params, self.store.conn

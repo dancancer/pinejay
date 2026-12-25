@@ -266,9 +266,32 @@ def item(r) -> dict:
             "place_inferred": r["place_source"] in ("nearby", "model") or bool(r["name_inferred"])}
 
 
-def _fetch(conn, ids: list[int]) -> list[dict]:
+def _file_rank(f, edited: bool) -> tuple:
+    """一张照片有多个文件时选主要文件的唯一规则：有编辑记录的优先，其次 RAW，再次主文件。"""
+    return (not edited, f["kind"] != "raw", f["role"] == "derivative", f["rel_path"], f["id"])
+
+
+def _file_summary(f) -> dict:
+    return {"id": f["id"], "name": f["name"], "kind": f["kind"], "size": f["size"],
+            "fingerprint": f["fingerprint"], "download_url": f"/api/v1/files/{f['id']}/original"}
+
+
+def _primary_files(conn, photo_ids: list[int]) -> dict[int, dict]:
+    if not photo_ids:
+        return {}
+    by_photo: dict[int, list] = {}
+    for r in conn.execute(
+        f"""SELECT f.id, f.photo_id, f.name, f.rel_path, f.kind, f.role, f.size, c.fingerprint,
+                   EXISTS (SELECT 1 FROM u.edits e WHERE e.fingerprint=c.fingerprint AND e.cleared=0) AS edited
+            FROM files f LEFT JOIN contents c ON c.id=f.content_id WHERE f.photo_id IN ({','.join('?' * len(photo_ids))})""", photo_ids):
+        by_photo.setdefault(r["photo_id"], []).append(r)
+    return {pid: _file_summary(min(grp, key=lambda r: _file_rank(r, bool(r["edited"])))) for pid, grp in by_photo.items()}
+
+
+def _fetch(conn, ids: list[int], include_file: bool = False) -> list[dict]:
     rows = {r["id"]: r for r in conn.execute(f"{ITEM} FROM {FROM}{ADJUSTED} WHERE p.id IN ({','.join('?' * len(ids))})", ids)}
-    return [item(rows[i]) for i in ids if i in rows]
+    files = _primary_files(conn, ids) if include_file else None
+    return [item(rows[i]) | ({"file": files.get(i)} if files is not None else {}) for i in ids if i in rows]
 
 
 def thumb_urls(conn, photo_ids: list[int]) -> dict[int, str | None]:
@@ -643,7 +666,7 @@ def count(conn, f: dict) -> int:
     return conn.execute(f"SELECT COUNT(*) FROM {_source(where)} WHERE {where}", args).fetchone()[0]
 
 
-def page(conn, f: dict, sort: str, cursor: str | None, limit: int) -> dict:
+def page(conn, f: dict, sort: str, cursor: str | None, limit: int, include_file: bool = False) -> dict:
     """按排序键翻页（不用 OFFSET）：翻到第十万张和第一张一样快，中途有新照片入库也不会错位。"""
     if sort not in SORTS:
         raise bad("sort", "没有这种排序")
@@ -670,7 +693,7 @@ def page(conn, f: dict, sort: str, cursor: str | None, limit: int) -> dict:
     rows = conn.execute(f"SELECT {', '.join(keys)} FROM {source} WHERE {where} ORDER BY {order} LIMIT ?",
                         [*first, *args, *after, limit + 1]).fetchall()
     more, rows = len(rows) > limit, rows[:limit]
-    out = {"photos": _fetch(conn, [r[-1] for r in rows]), "next_cursor": _encode([sort, *rows[-1]]) if more else None}
+    out = {"photos": _fetch(conn, [r[-1] for r in rows], include_file=include_file), "next_cursor": _encode([sort, *rows[-1]]) if more else None}
     if not cursor:
         out["total"] = count(conn, f) if more else len(rows)
     return out
@@ -702,7 +725,7 @@ def _text_matches(conn, where: str, args: list, text: str) -> list[int]:
         f"SELECT p.id FROM {FROM} WHERE {where} AND {extra} ORDER BY p.taken_at DESC, p.id DESC", [*args, *terms])]
 
 
-def ranked_page(conn, f: dict, rank, cursor: str | None, limit: int, enough=None, pin: str | None = None, loose: bool = False) -> dict:
+def ranked_page(conn, f: dict, rank, cursor: str | None, limit: int, enough=None, pin: str | None = None, loose: bool = False, include_file: bool = False) -> dict:
     """按相似程度排序。rank([(photo_id, content_id)]) -> [(photo_id, 分数)]；enough(结果) 返回前多少张算相关，其余不列出、只报张数。
     传了 pin 时分三段排：用户自己写过的内容排最前，画面过线的在中间，texts.text 包含全部词但画面未过线的兜底在最后。"""
     if not 1 <= limit <= MAX_LIMIT:
@@ -725,7 +748,7 @@ def ranked_page(conn, f: dict, rank, cursor: str | None, limit: int, enough=None
     tail = [pid for pid, _ in visual[n:] if pid not in seen]
     strict = pinned + close + extra
     ordered = strict + tail if loose or not enough else strict
-    photos = _fetch(conn, ordered[offset:offset + limit])
+    photos = _fetch(conn, ordered[offset:offset + limit], include_file=include_file)
     for p in photos:
         if p["id"] in visual_scores:
             p["score"] = round(visual_scores[p["id"]], 4)
@@ -851,6 +874,8 @@ def detail(conn, photo_id: int) -> dict:
            LEFT JOIN contents c ON c.id=f.content_id WHERE f.photo_id=?
            ORDER BY f.role='derivative', f.kind<>'raw', f.rel_path""", (photo_id,))]
     out["edits"] = edits.for_photo(conn, photo_id)
+    edited_ids = {e["file_id"] for e in out["edits"]}
+    out["file"] = _file_summary(min(out["files"], key=lambda x: _file_rank(x, x["id"] in edited_ids))) if out["files"] else None
     out["copies"] = copies.of(conn, photo_id)
     out["similar"] = similar.of(conn, photo_id, _fetch)
     out["album_ids"] = [x[0] for x in conn.execute(
