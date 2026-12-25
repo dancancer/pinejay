@@ -10,16 +10,16 @@ import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Progress } from "@/components/ui/progress";
 import { Toaster } from "@/components/ui/sonner";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { api, ApiError, signedOut } from "./api";
 import { Ask, ChooseAlbum, NameAlbum } from "./Dialog";
 import { Guard } from "./Guard";
 import { t } from "./i18n";
 import { go, setParams, useAlbums, useAsync, useLocation, useScan, useSource } from "./lib/hooks";
+import { buildSearch, exitSearchUrl, readScope, searchUrl, withoutScopeUrl, withPlainUrl, type SearchScope } from "./lib/search";
 import { size } from "./lib/size";
 import { readPalette, readTheme, resolveTheme, savePalette, saveTheme, type Palette, type Theme } from "./lib/theme";
 import { cn } from "./lib/utils";
-import type { Album, Facets, Filters, Photo, Scan } from "./types";
+import type { Album, Facets, Filters, Photo, Scan, UnderstandPart, UnderstandResult } from "./types";
 import { span, Albums } from "./views/Albums";
 import { Wall } from "./Wall";
 
@@ -80,7 +80,9 @@ function Main({ mode, theme, now, palette, setTheme, setPalette }: { mode: strin
   const albumId = Number(/^\/albums\/(\d+)$/.exec(path)?.[1] ?? 0);
   const personId = Number(/^\/people\/(\d+)$/.exec(path)?.[1] ?? 0);
   const text = path === "/search" ? q.get("q") ?? "" : "";
-  const smart = library?.features.semantic_search === "ready", byPicture = smart && q.get("by") !== "words";
+  const smart = library?.features.semantic_search === "ready";
+  const scope = readScope(path, q);
+  const scopeName = useScopeName(scope, albums);
   const photo = Number(q.get("photo") ?? 0);
   if (folders && !folders.length && path !== "/settings") return <Suspense><Welcome onDone={() => { changed(); go("/"); }} /></Suspense>;
 
@@ -96,15 +98,27 @@ function Main({ mode, theme, now, palette, setTheme, setPalette }: { mode: strin
       <a href="/settings" aria-current={open === "settings" ? "page" : undefined} onClick={e => { e.preventDefault(); go("/settings"); }}><Gear size={20} strokeWidth={1.8} /><span>{t.settings}</span></a>
     </nav>
     <main tabIndex={-1} className="outline-none">
-      <TopBar key={text} text={text} filterable={wall} />
+      <TopBar key={text} text={text} filterable={wall} scopeName={scopeName} />
       <Guard key={path}><Suspense>{path === "/map" ? <MapView theme={now} relief={scan ? scan.relief.top : lost === null ? undefined : 0} area={area} setArea={a => setParams({ area: a, photo: null })}>{area && <PhotoLibrary key={area} filters={{ bbox: area }} byMonth={false} sort="newest" {...{ photo, albums, reloadAlbums, scan, smart }} title={<h1>{t.here}</h1>} empty={["", ""]} />}</MapView>
         : path === "/settings" ? <div className="scroll" data-scroll><Settings {...{ theme, setTheme, palette, setPalette, mode, library, changed, scan }} /></div>
         : path === "/copies" ? <div className="scroll" data-scroll><Copies /></div>
         : path === "/people" ? <div className="scroll" data-scroll><People {...{ library, scan, changed }} /></div>
         : path === "/albums" ? <div className="scroll" data-scroll><AlbumsPage albums={albums} reload={reloadAlbums} /></div>
-        : <div className="scroll" data-scroll><PhotoPage key={path} {...{ path, q, albumId, personId, text, smart, byPicture, photo, albums, reloadAlbums, scan }} /></div>}</Suspense></Guard>
+        : <div className="scroll" data-scroll><PhotoPage key={path} {...{ path, q, albumId, personId, text, smart, scope, scopeName, photo, albums, reloadAlbums, scan }} /></div>}</Suspense></Guard>
     </main>
   </div>;
+}
+
+function useScopeName(scope: SearchScope | null, albums: Album[] | undefined): string | null {
+  const personId = scope?.kind === "person" ? scope.id : 0;
+  const needTrips = scope?.kind === "trip";
+  const { data: person } = useAsync(() => personId ? api.person(personId) : Promise.resolve(null), [personId]);
+  const { data: trips } = useAsync(() => needTrips ? api.trips() : Promise.resolve(null), [needTrips]);
+  if (!scope) return null;
+  if (scope.kind === "starred") return t.starred;
+  if (scope.kind === "album") return albums?.find(a => a.id === scope.id)?.title ?? null;
+  if (scope.kind === "person") return person ? (person.name ?? t.whoIsThis) : null;
+  return trips?.find(x => x.from === scope.from && x.to === scope.to)?.title ?? t.trip;
 }
 
 function Status({ scan, lost }: { scan: Scan | null; lost: boolean | null }) {
@@ -118,9 +132,9 @@ function Status({ scan, lost }: { scan: Scan | null; lost: boolean | null }) {
   return <div className="status" role="status"><b>{label}</b>{!!p?.total && <><Progress value={pct} aria-label={label} className="my-1 h-1" /><span className="num">{say(p.done ?? 0)} / {say(p.total)}</span></>}<span>{t.usable}</span></div>;
 }
 
-function TopBar({ text, filterable }: { text: string; filterable: boolean }) {
+function TopBar({ text, filterable, scopeName }: { text: string; filterable: boolean; scopeName: string | null }) {
   const [value, set] = useState(text), input = useRef<HTMLInputElement>(null);
-  const { query: q } = useLocation();
+  const { path, query: q } = useLocation();
   const n = ["camera", "lens", "raw", "from", "to"].filter(k => q.get(k)).length;
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
@@ -132,9 +146,9 @@ function TopBar({ text, filterable }: { text: string; filterable: boolean }) {
     return () => removeEventListener("keydown", key);
   }, []);
   return <div className="top">
-    <form className="search" role="search" onSubmit={e => { e.preventDefault(); const v = value.trim(); go(v ? `/search?q=${encodeURIComponent(v)}` : "/"); input.current?.blur(); }}>
-      <Search size={19} aria-hidden="true" /><input ref={input} type="search" enterKeyHint="search" aria-label={t.searchLabel} placeholder={t.searchHint} value={value} onChange={e => set(e.target.value)} />
-      {value && <Button type="button" variant="ghost" size="icon-sm" className="size-[30px] rounded-full text-muted-foreground hover:bg-well hover:text-foreground" aria-label={t.clear} onClick={() => { set(""); if (text) go("/"); else input.current?.focus(); }}><X className="size-[17px]" /></Button>}
+    <form className="search" role="search" onSubmit={e => { e.preventDefault(); go(searchUrl(value, path, q)); input.current?.blur(); }}>
+      <Search size={19} aria-hidden="true" /><input ref={input} type="search" enterKeyHint="search" aria-label={t.searchLabel} placeholder={scopeName ? t.searchIn(scopeName) : t.searchHint} value={value} onChange={e => set(e.target.value)} />
+      {value && <Button type="button" variant="ghost" size="icon-sm" className="size-[30px] rounded-full text-muted-foreground hover:bg-well hover:text-foreground" aria-label={t.clear} title={t.clear} onClick={() => { set(""); if (text) go(exitSearchUrl(path, q)); else input.current?.focus(); }}><X className="size-[17px]" /></Button>}
     </form>
     {filterable && <Popover>
       <PopoverTrigger asChild>
@@ -175,8 +189,7 @@ function FilterPanel({ q, n }: { q: URLSearchParams; n: number }) {
 }
 
 interface Shared { photo: number; albums: Album[] | undefined; reloadAlbums(): void; scan: Scan | null; smart: boolean }
-function PhotoPage({ path, q, albumId, personId, text, byPicture, ...shared }: Shared & { path: string; q: URLSearchParams; albumId: number; personId: number; text: string; byPicture: boolean }) {
-  const { smart } = shared;
+function PhotoPage({ path, q, albumId, personId, text, scope, scopeName, ...shared }: Shared & { path: string; q: URLSearchParams; albumId: number; personId: number; text: string; scope: SearchScope | null; scopeName: string | null }) {
   const narrowed: Filters = { camera: q.get("camera") ?? undefined, lens: q.get("lens") ?? undefined, has_raw: q.get("raw") === "1" || undefined, date_from: q.get("from") ?? undefined, date_to: q.get("to") ?? undefined };
   const any = Object.values(narrowed).some(Boolean), album = shared.albums?.find(a => a.id === albumId);
   const [merged, again] = useState(0); // 合并后照片变多了，重新取一遍
@@ -187,12 +200,56 @@ function PhotoPage({ path, q, albumId, personId, text, byPicture, ...shared }: S
   if (similarTo > 0) return <SimilarPage {...shared} to={similarTo} filters={narrowed} />;
   if (albumId) return <PhotoLibrary {...shared} byMonth={!!album?.filters} sort={album?.filters ? undefined : "album"} filters={{ ...narrowed, album_id: albumId }} album={album?.filters ? undefined : album} title={album ? <AlbumTitle album={album} reload={shared.reloadAlbums} /> : null} empty={any ? [t.emptySearch, t.emptyFilterHint] : [t.emptyAlbum, t.emptyAlbumHint]} />;
   if (personId) return <PhotoLibrary key={merged} {...shared} byMonth filters={{ ...narrowed, person_id: personId }} person={personId} title={<PersonTitle id={personId} onMerged={() => again(n => n + 1)} />} empty={any ? [t.emptySearch, t.emptyFilterHint] : [t.noPreview, ""]} />;
-  if (path === "/search") return <PhotoLibrary {...shared} key={text + byPicture} byMonth={!byPicture} filters={{ ...narrowed, ...(byPicture ? { semantic: text } : { q: text }) }} empty={[t.emptySearch, any ? t.emptyFilterHint : t.emptySearchHint]}
-    title={<><h1>{text}</h1>{smart && <ToggleGroup type="single" variant="segmented" value={byPicture ? "picture" : "words"} onValueChange={v => { if (v) setParams({ by: v === "words" ? v : null, photo: null }, true); }}>
-      <ToggleGroupItem value="picture">{t.byPicture}</ToggleGroupItem>
-      <ToggleGroupItem value="words">{t.byWords}</ToggleGroupItem>
-    </ToggleGroup>}{!byPicture && keep(text, { q: text })}</>} />;
+  if (path === "/search") return <SearchPage {...shared} q={q} text={text} scope={scope} scopeName={scopeName} narrowed={narrowed} any={any} />;
   return <PhotoLibrary {...shared} byMonth filters={narrowed} title={any ? <><h1>{t.filtered}</h1>{keep("")}</> : null} empty={any ? [t.emptySearch, t.emptyFilterHint] : [t.emptyLibrary, t.emptyLibraryHint]} />;
+}
+
+const partLabel = (p: UnderstandPart) => ({ person: t.tagPerson, place: t.tagPlace, year: t.tagYear, camera: t.tagCamera, file: t.tagFile }[p.kind](p.label));
+
+function SearchPage({ q, text, scope, scopeName, narrowed, any, ...shared }: Shared & { q: URLSearchParams; text: string; scope: SearchScope | null; scopeName: string | null; narrowed: Filters; any: boolean }) {
+  const { smart } = shared;
+  const plainKey = q.getAll("plain").join("\0");
+  const [understood, setUnderstood] = useState<{ key: string; data: UnderstandResult } | null>(null);
+  const reqKey = `${text}\0${plainKey}`;
+  useEffect(() => {
+    if (!text) { go(exitSearchUrl("/search", q), true); return; }
+    const stop = new AbortController();
+    const plain = plainKey ? plainKey.split("\0") : [];
+    api.understand(text, plain, stop.signal).then(
+      data => { if (!stop.signal.aborted) setUnderstood({ key: reqKey, data }); },
+      () => { if (!stop.signal.aborted) setUnderstood({ key: reqKey, data: { parts: [], rest: text } }); },
+    );
+    return () => stop.abort();
+  }, [text, plainKey, reqKey]);
+
+  const ready = understood?.key === reqKey ? understood.data : null;
+  if (!ready) return <div className="library"><header className="title"><h1>{text}</h1></header></div>;
+
+  const plan = buildSearch(ready, scope, narrowed, smart);
+  const revertHint = smart ? t.asPicture : t.asPlainWord;
+  const clearScope = () => go(withoutScopeUrl(q));
+  const chips = (scope || plan.parts.length > 0) ? <div className="flex flex-wrap items-center gap-2 pb-3 max-[760px]:px-3.5" role="group" aria-label={t.filter}>
+    {scope && scopeName && <Button type="button" variant="secondary" size="sm" className="h-7 rounded-full bg-accent px-3 text-[13px] font-medium text-accent-foreground hover:bg-accent/80" aria-label={t.removeScope(scopeName)} title={t.searchEverywhere} onClick={clearScope}>
+      <span>{t.onlyIn(scopeName)}</span><X className="size-3.5" aria-hidden="true" />
+    </Button>}
+    {plan.parts.map(p => <Button key={`${p.kind}:${p.text}`} type="button" variant="secondary" size="sm" className="h-7 rounded-full px-3 text-[13px] font-normal" aria-label={`${partLabel(p)} (${revertHint})`} title={revertHint} onClick={() => go(withPlainUrl(q, p.text))}>
+      <span>{partLabel(p)}</span><X className="size-3.5 text-muted-foreground" aria-hidden="true" />
+    </Button>)}
+  </div> : null;
+
+  if (plan.empty) {
+    return <div className="library">
+      <header className="title"><h1>{text}</h1></header>
+      {chips}
+      <div className="empty"><h2>{t.emptySearch}</h2><p>{any ? t.emptyFilterHint : t.emptySearchHint}</p>{scope && <Button className="mt-2" onClick={clearScope}>{t.searchEverywhere}</Button>}</div>
+    </div>;
+  }
+
+  return <PhotoLibrary {...shared} key={JSON.stringify([plan.filters, plan.byMonth])} byMonth={plan.byMonth} filters={plan.filters}
+    title={<><h1>{text}</h1>{plan.canKeepAlbum && <KeepAlbum title={text} filters={plan.filters} reload={shared.reloadAlbums} />}</>}
+    belowTitle={chips}
+    empty={[t.emptySearch, any ? t.emptyFilterHint : t.emptySearchHint]}
+    emptyAction={scope ? <Button className="mt-2" onClick={clearScope}>{t.searchEverywhere}</Button> : undefined} />;
 }
 
 function TripPage({ filters, keep, ...shared }: Shared & { filters: Filters; keep(title: string): React.ReactNode }) {
@@ -230,8 +287,8 @@ function AlbumsPage({ albums, reload }: { albums: Album[] | undefined; reload():
   return <><Albums albums={albums} onOpen={id => go(`/albums/${id}`)} onNew={() => name(true)} />{naming && <NameAlbum title={t.newAlbum} yes={t.create} onNo={() => name(false)} onYes={title => { name(false); void api.createAlbum(title).then(a => { reload(); go(`/albums/${a.id}`); }); }} />}</>;
 }
 
-interface LibraryProps extends Shared { filters: Filters; byMonth: boolean; sort?: string; title: React.ReactNode; empty: [string, string]; album?: Album; person?: number; leaveOnUnstar?: boolean }
-function PhotoLibrary({ filters, byMonth, sort, title, empty, album, person, photo, albums, reloadAlbums, scan, smart, leaveOnUnstar }: LibraryProps) {
+interface LibraryProps extends Shared { filters: Filters; byMonth: boolean; sort?: string; title: React.ReactNode; belowTitle?: React.ReactNode; empty: [string, string]; emptyAction?: React.ReactNode; album?: Album; person?: number; leaveOnUnstar?: boolean }
+function PhotoLibrary({ filters, byMonth, sort, title, belowTitle, empty, emptyAction, album, person, photo, albums, reloadAlbums, scan, smart, leaveOnUnstar }: LibraryProps) {
   const source = useSource(useMemo(() => ({ ...filters, ...(sort && { sort }) }), [JSON.stringify(filters), sort]), byMonth);
   const [picked, setPicked] = useState<Set<number>>(() => new Set()), last = useRef(0);
   const [doing, act] = useState<"choose" | "new" | null>(null);
@@ -279,8 +336,9 @@ function PhotoLibrary({ filters, byMonth, sort, title, empty, album, person, pho
     : source.error instanceof ApiError && source.error.code === "semantic_unavailable" ? t.semanticPreparing : t.loadFailed;
   return <div className="library">
     {title && <header className="title">{title}{source.state === "ready" && !none && <span className="soft">{t.count(source.total)}</span>}</header>}
+    {belowTitle}
     {source.state === "failed" && <div className="empty"><h2>{failText}</h2><Button variant="secondary" onClick={() => void source.start()}>{t.retry}</Button></div>}
-    {none && <div className="empty"><h2>{empty[0]}</h2><p>{empty[1]}</p></div>}
+    {none && <div className="empty"><h2>{empty[0]}</h2><p>{empty[1]}</p>{emptyAction}</div>}
     {source.state === "ready" && !none && <Wall source={source} picked={picked} label={t.photos} onOpen={openPhoto} onPick={pick} onStar={starOne} />}
     {source.state === "ready" && source.lessSimilar > 0 && <p className="less"><Button variant="secondary" onClick={() => source.showLessSimilar()}>{t.lessSimilar(source.lessSimilar)}</Button></p>}
     {picked.size > 0 && !photo && <div className="bar" role="toolbar" aria-label={t.selected(picked.size)}><b>{t.selected(picked.size)}</b>

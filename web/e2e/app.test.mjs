@@ -485,6 +485,91 @@ test("提示条避开多选工具条与手机底栏；超长相册名一行截�
   assert.deepEqual(errors, []);
 });
 
+test("搜索认出地点和年份成标签，可点回普通词；相册和旅行里搜索只限范围，清空回原页", async () => {
+  // 1. 全库搜索：识别出“京都”和“2022”，点标签可退回普通词，刷新保留状态，条件可存成自动相册
+  await home();
+  await page.getByRole("searchbox").fill("京都 2022");
+  await page.keyboard.press("Enter");
+  const placeChip = page.getByRole("button", { name: /地点：京都/ });
+  const yearChip = page.getByRole("button", { name: /2022 年/ });
+  await placeChip.waitFor();
+  await yearChip.waitFor();
+  await page.locator(".tile").nth(8).waitFor();
+  assert.equal(await page.locator(".tile").count(), 9);
+  assert.equal(await page.getByRole("button", { name: "存成自动相册" }).count(), 1);
+  assert.equal(await page.getByRole("radio", { name: "按画面" }).count(), 0);
+  await placeChip.click();
+  await placeChip.waitFor({ state: "detached" });
+  assert.match(page.url(), /plain=/);
+  await page.reload();
+  await yearChip.waitFor();
+  assert.equal(await placeChip.count(), 0);
+
+  // 2. 在普通相册里搜索：默认只在相册里找，不带出相册外照片，不显示“存成自动相册”，没找到时可一键去全部照片找，清空回相册页
+  await page.goto(`${address.url}/albums`);
+  await page.getByRole("button", { name: /测试相册.*3 张/ }).click();
+  await page.locator(".tile").nth(2).waitFor();
+  const albumPath = new URL(page.url()).pathname;
+  await page.getByRole("searchbox").fill("京都");
+  await page.keyboard.press("Enter");
+  const scopeChip = page.getByRole("button", { name: /不再只限“测试相册”/ });
+  await scopeChip.waitFor();
+  assert.equal(await page.getByRole("button", { name: "存成自动相册" }).count(), 0);
+  await page.getByRole("heading", { name: "没有找到" }).waitFor();
+  // 清空搜索回到原来的相册页
+  await page.getByRole("button", { name: "清除" }).click();
+  await page.waitForFunction(p => location.pathname === p, albumPath);
+  await page.locator(".tile").nth(2).waitFor();
+  // 再搜一次点“去全部照片找”，立即搜出全库的 9 张京都照片
+  await page.getByRole("searchbox").fill("京都");
+  await page.keyboard.press("Enter");
+  await page.getByRole("button", { name: "去全部照片找", exact: true }).click();
+  await page.locator(".tile").nth(8).waitFor();
+  assert.equal(await page.locator(".tile").count(), 9);
+  assert.equal(await scopeChip.count(), 0);
+
+  // 3. 自动相册里搜索不带出相册外照片（“那年京都”只有 2022 年京都的 9 张）
+  await page.goto(`${address.url}/albums`);
+  await page.getByRole("button", { name: /那年京都.*9 张/ }).click();
+  await page.locator(".tile").nth(8).waitFor();
+  await page.getByRole("searchbox").fill("杭州");
+  await page.keyboard.press("Enter");
+  await page.getByRole("button", { name: /不再只限“那年京都”/ }).waitFor();
+  await page.getByRole("heading", { name: "没有找到" }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "存成自动相册" }).count(), 0);
+
+  // 4. 开启“用一句话找图”时无按画面/按文字切换，点标签改回普通词后走 semantic 且隐藏“存成自动相册”
+  const semanticUrls = [];
+  await page.route("**/api/v1/library", async route => {
+    const data = await (await route.fetch()).json();
+    data.features.semantic_search = "ready";
+    await route.fulfill({ json: data });
+  });
+  await page.route("**/api/v1/photos?*", async route => {
+    const url = route.request().url();
+    if (url.includes("semantic=")) {
+      semanticUrls.push(url);
+      return route.fulfill({ json: { photos: [], next_cursor: null, total: 0, less_similar: 0, less_similar_cursor: null } });
+    }
+    return route.continue();
+  });
+  try {
+    await home();
+    await page.getByRole("searchbox").fill("京都");
+    await page.keyboard.press("Enter");
+    await page.getByRole("button", { name: /地点：京都.*当成画面找/ }).waitFor();
+    assert.equal(await page.getByRole("button", { name: "存成自动相册" }).count(), 1);
+    await page.getByRole("button", { name: /地点：京都.*当成画面找/ }).click();
+    await page.getByRole("heading", { name: "没有找到" }).waitFor();
+    assert.ok(semanticUrls.some(u => u.includes("semantic=")), "点回普通词后应走按画面搜索");
+    assert.equal(await page.getByRole("button", { name: "存成自动相册" }).count(), 0);
+  } finally {
+    await page.unroute("**/api/v1/library");
+    await page.unroute("**/api/v1/photos?*");
+  }
+  assert.deepEqual(errors, []);
+});
+
 test("看大图缩放：双击、按钮、键盘，放大后滑动不翻页，切图还原", async () => {
   await home();
   await page.locator(".tile .open").first().click();
@@ -606,7 +691,7 @@ test("信息页改地点：中英文候选保存、支持自定义城市名和�
   assert.deepEqual(errors, []);
 });
 
-test("找相似：未开启不显示，开启后可打开并返回原图，未分析完时给出提示", async () => {
+test("找相似：未开启不显示，开启后可打开并返回原图，搜索页打开的大图也能找相似", async () => {
   await home();
   await page.locator(".tile .open").first().click();
   await page.locator(".details h2").waitFor();
@@ -645,6 +730,14 @@ test("找相似：未开启不显示，开启后可打开并返回原图，未�
     await page.getByRole("button", { name: "回到原来那张" }).click();
     await page.waitForURL(originUrl);
     await page.locator(".viewer").waitFor();
+    await page.keyboard.press("Escape");
+
+    // 从搜索结果页点开的大图同样有“找相似”按钮且能正常跳转
+    await page.goto(`${address.url}/search?q=${encodeURIComponent("京都")}`);
+    await page.locator(".tile .open").first().click();
+    await page.getByRole("button", { name: "找相似" }).click();
+    await page.locator(".title h1", { hasText: "和这张相似的" }).waitFor();
+    await page.locator(".tile img").first().waitFor();
   } finally {
     await page.unrouteAll({ behavior: "wait" });
   }

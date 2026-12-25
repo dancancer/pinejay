@@ -78,3 +78,6 @@ export interface Library { photos: number; copies: number; features: { semantic_
 
 /** 与接口的筛选参数同名；数组表示可重复的参数。 */
 export type Filters = Record<string, string | number | boolean | string[] | undefined>;
+export type UnderstandKind = "person" | "place" | "year" | "camera" | "file";
+export interface UnderstandPart { text: string; kind: UnderstandKind; label: string; filters: Filters }
+export interface UnderstandResult { parts: UnderstandPart[]; rest: string }
