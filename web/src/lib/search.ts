@@ -106,6 +106,7 @@ export interface SearchPlan {
   parts: UnderstandPart[];
   byMonth: boolean;
   canKeepAlbum: boolean;
+  empty: boolean;
 }
 
 /** 合并筛选面板、范围、understand 拆出的条件与剩余词，得到传给接口的最终筛选条件。 */
@@ -117,21 +118,31 @@ export function buildSearch(understood: UnderstandResult, scope: SearchScope | n
     if (v !== undefined && v !== "") filters[k] = v;
   }
 
+  let from = typeof filters.date_from === "string" ? filters.date_from : undefined;
+  let to = typeof filters.date_to === "string" ? filters.date_to : undefined;
+  const intersectDate = (a?: string, b?: string) => {
+    if (a && (!from || a > from)) from = a;
+    if (b && (!to || b < to)) to = b;
+  };
+
   if (scope?.kind === "person") filters.person_id = scope.id;
   else if (scope?.kind === "album") filters.album_id = scope.id;
   else if (scope?.kind === "starred") filters.starred = true;
-  else if (scope?.kind === "trip") {
-    const curFrom = typeof filters.date_from === "string" ? filters.date_from : undefined;
-    const curTo = typeof filters.date_to === "string" ? filters.date_to : undefined;
-    filters.date_from = curFrom && curFrom > scope.from ? curFrom : scope.from;
-    filters.date_to = curTo && curTo < scope.to ? curTo : scope.to;
-  }
+  else if (scope?.kind === "trip") intersectDate(scope.from, scope.to);
 
   for (const part of understood.parts) {
     for (const [k, v] of Object.entries(part.filters)) {
       if (v === undefined || v === "") continue;
       if (k === "q" && typeof v === "string") {
         qWords.push(v);
+      } else if (k === "year" && typeof v === "number") {
+        // 与旅行或筛选面板的日期范围同时存在时取交集，避免互相覆盖或忽略年份
+        if (from !== undefined || to !== undefined) {
+          const y = String(v).padStart(4, "0");
+          intersectDate(`${y}-01-01`, `${y}-12-31`);
+        } else {
+          filters.year = v;
+        }
       } else if (filters[k] === undefined) {
         filters[k] = v;
       } else if (k === "person_id" && filters.person_id !== v) {
@@ -141,6 +152,10 @@ export function buildSearch(understood: UnderstandResult, scope: SearchScope | n
     }
   }
 
+  const empty = Boolean(from && to && from > to);
+  if (from !== undefined) filters.date_from = from;
+  if (to !== undefined) filters.date_to = to;
+
   const rest = understood.rest.trim();
   if (rest) {
     if (smart) filters.semantic = rest;
@@ -149,6 +164,6 @@ export function buildSearch(understood: UnderstandResult, scope: SearchScope | n
   if (qWords.length) filters.q = qWords.join(" ");
 
   const byMonth = !filters.semantic;
-  const canKeepAlbum = !filters.semantic && filters.album_id === undefined && Object.keys(filters).length > 0;
-  return { filters, parts: understood.parts, byMonth, canKeepAlbum };
+  const canKeepAlbum = !empty && !filters.semantic && filters.album_id === undefined && Object.keys(filters).length > 0;
+  return { filters, parts: understood.parts, byMonth, canKeepAlbum, empty };
 }

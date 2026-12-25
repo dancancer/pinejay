@@ -234,6 +234,14 @@ function SearchPage({ q, text, smart, scope, scopeName, narrowed, any, ...shared
     </Button>)}
   </div> : null;
 
+  if (plan.empty) {
+    return <div className="library">
+      <header className="title"><h1>{text}</h1></header>
+      {chips}
+      <div className="empty"><h2>{t.emptySearch}</h2><p>{any ? t.emptyFilterHint : t.emptySearchHint}</p>{scope && <Button className="mt-2" onClick={clearScope}>{t.searchEverywhere}</Button>}</div>
+    </div>;
+  }
+
   return <PhotoLibrary {...shared} key={JSON.stringify([plan.filters, plan.byMonth])} byMonth={plan.byMonth} filters={plan.filters}
     title={<><h1>{text}</h1>{plan.canKeepAlbum && <KeepAlbum title={text} filters={plan.filters} reload={shared.reloadAlbums} />}</>}
     belowTitle={chips}

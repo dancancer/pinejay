@@ -95,4 +95,36 @@ describe("buildSearch", () => {
     );
     expect(plan.filters).toEqual({ person_id: 3, q: "小明" });
   });
+
+  it("returns empty when recognized year has no overlap with trip dates", () => {
+    const plan = buildSearch(
+      { parts: [{ text: "2020", kind: "year", label: "2020", filters: { year: 2020 } }], rest: "" },
+      { kind: "trip", from: "2019-01-29", to: "2019-02-08" },
+      {},
+      true,
+    );
+    expect(plan.empty).toBe(true);
+    expect(plan.canKeepAlbum).toBe(false);
+  });
+
+  it("intersects recognized year with existing date filters and cross-year trips", () => {
+    const fromFilter = buildSearch(
+      { parts: [{ text: "2020", kind: "year", label: "2020", filters: { year: 2020 } }], rest: "" },
+      null,
+      { date_from: "2019-06-01" },
+      true,
+    );
+    expect(fromFilter.empty).toBe(false);
+    expect(fromFilter.filters).toEqual({ date_from: "2020-01-01", date_to: "2020-12-31" });
+    expect(fromFilter.canKeepAlbum).toBe(true);
+
+    const crossTrip = buildSearch(
+      { parts: [{ text: "2020", kind: "year", label: "2020", filters: { year: 2020 } }], rest: "" },
+      { kind: "trip", from: "2019-12-28", to: "2020-01-05" },
+      {},
+      true,
+    );
+    expect(crossTrip.empty).toBe(false);
+    expect(crossTrip.filters).toEqual({ date_from: "2020-01-01", date_to: "2020-01-05" });
+  });
 });
