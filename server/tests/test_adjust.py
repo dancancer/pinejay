@@ -172,18 +172,18 @@ def test_databases_from_the_first_version_are_upgraded(library, cfg):
     library.store.close()
     for path, added in ((cfg.library_db, "DROP TABLE adjustments; DROP TABLE faces; DROP TABLE face_scans; DROP INDEX photos_copies; ALTER TABLE photos DROP COLUMN copy_of; "
                          "DROP INDEX photos_like; ALTER TABLE photos DROP COLUMN like_of; ALTER TABLE photos DROP COLUMN like_kind; "
-                         "DROP INDEX photos_video; DROP TABLE videos; ALTER TABLE photos DROP COLUMN is_video; ALTER TABLE meta DROP COLUMN apple_id; "
+                         "DROP INDEX photos_video; DROP TABLE videos; ALTER TABLE photos DROP COLUMN is_video; ALTER TABLE photos DROP COLUMN tucked; ALTER TABLE meta DROP COLUMN apple_id; "
                          "ALTER TABLE contents DROP COLUMN look; ALTER TABLE contents DROP COLUMN sharp; ALTER TABLE contents DROP COLUMN color; "
                          "DROP TABLE embeddings; CREATE TABLE embeddings(content_id INTEGER PRIMARY KEY, model TEXT NOT NULL, vec BLOB NOT NULL); "
                          "INSERT INTO embeddings SELECT id, 'chinese-clip-vit-b16-q8', x'0000803f' FROM contents"),
-                        (cfg.user_db, "ALTER TABLE marks DROP COLUMN keep_original; DROP TABLE person_faces; DROP TABLE people; ALTER TABLE albums DROP COLUMN filters; DROP TABLE IF EXISTS renders; DROP TABLE edit_snapshots; DROP TABLE edits; DROP TABLE shares; ALTER TABLE sessions DROP COLUMN role; ALTER TABLE folders DROP COLUMN family_hidden")):
+                        (cfg.user_db, "ALTER TABLE marks DROP COLUMN keep_original; ALTER TABLE marks DROP COLUMN tucked; DROP TABLE person_faces; DROP TABLE people; ALTER TABLE albums DROP COLUMN filters; DROP TABLE IF EXISTS renders; DROP TABLE edit_snapshots; DROP TABLE edits; DROP TABLE shares; ALTER TABLE sessions DROP COLUMN role; ALTER TABLE folders DROP COLUMN family_hidden")):
         with sqlite3.connect(path) as c:
             c.executescript(added)
             c.execute("PRAGMA user_version=1")
         c.close()
     library.store = Store(cfg)
-    assert library.store.conn.execute("PRAGMA user_version").fetchone()[0] == 8
-    assert library.store.conn.execute("PRAGMA u.user_version").fetchone()[0] == 7
+    assert library.store.conn.execute("PRAGMA user_version").fetchone()[0] == 9
+    assert library.store.conn.execute("PRAGMA u.user_version").fetchone()[0] == 8
     assert library.id("a.jpg")
     assert library.store.conn.execute("SELECT COUNT(*) FROM adjustments").fetchone()[0] == 0
     assert library.store.conn.execute("SELECT COUNT(*) FROM u.edits").fetchone()[0] == 0

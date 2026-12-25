@@ -20,8 +20,8 @@ from . import places
 
 log = logging.getLogger(__name__)
 
-LIBRARY_VERSION = 8
-USER_VERSION = 7
+LIBRARY_VERSION = 9
+USER_VERSION = 8
 PREVIEWS_VERSION = 1
 
 PREVIEWS_SCHEMA = """
@@ -144,7 +144,8 @@ LIBRARY_UPGRADES = {2: ADJUSTMENTS_V2, 3: FACES, 4: "ALTER TABLE photos ADD COLU
                     6: "ALTER TABLE embeddings RENAME TO embeddings_5;" + EMBEDDINGS + "INSERT INTO embeddings SELECT content_id, model, vec FROM embeddings_5;\n"
                        "INSERT INTO state(key, value) SELECT 'embed_model', model FROM embeddings_5 LIMIT 1;\nDROP TABLE embeddings_5;\n",
                     7: "ALTER TABLE contents ADD COLUMN color TEXT;\nALTER TABLE adjustments ADD COLUMN color TEXT;\n",
-                    8: "ALTER TABLE photos ADD COLUMN is_video INTEGER NOT NULL DEFAULT 0;\nALTER TABLE meta ADD COLUMN apple_id TEXT;\n" + VIDEOS}
+                    8: "ALTER TABLE photos ADD COLUMN is_video INTEGER NOT NULL DEFAULT 0;\nALTER TABLE meta ADD COLUMN apple_id TEXT;\n" + VIDEOS,
+                    9: "ALTER TABLE photos ADD COLUMN tucked INTEGER NOT NULL DEFAULT 0;\n"}
 USER_UPGRADES = {
     2: "ALTER TABLE marks ADD COLUMN keep_original INTEGER;",
     3: PEOPLE,
@@ -153,6 +154,7 @@ USER_UPGRADES = {
     6: RENDERS,
     7: "ALTER TABLE sessions ADD COLUMN role TEXT NOT NULL DEFAULT 'owner';\n"
        "ALTER TABLE folders ADD COLUMN family_hidden INTEGER NOT NULL DEFAULT 0;\n" + SHARES,
+    8: "ALTER TABLE marks ADD COLUMN tucked INTEGER;",
 }
 
 LIBRARY_SCHEMA = """
@@ -180,6 +182,7 @@ CREATE TABLE photos(            -- 一张照片 = 同一目录下同名主干的
   description TEXT,             -- 用户改写的描述，优先于模型给出的
   copy_of INTEGER,              -- 与这张照片内容完全相同，平时只显示那张，见 copies
   like_of INTEGER, like_kind TEXT,  -- 归在哪张下面：burst 连拍的其余几张 / small 压缩过的小图，见 similar
+  tucked INTEGER NOT NULL DEFAULT 0,  -- 自动判断为截图或证件单据（随时可重算），见 tuck
   UNIQUE(folder_id, dir, stem)
 );
 CREATE INDEX photos_taken ON photos(taken_at, id);
@@ -261,7 +264,8 @@ CREATE TABLE folders(
 CREATE TABLE marks(             -- 用户动过的照片：打过星、进过相册或改过信息
   id INTEGER PRIMARY KEY, created_at TEXT NOT NULL,
   starred_at TEXT, taken_at TEXT, place TEXT, description TEXT,
-  keep_original INTEGER         -- 1：这张不用自动修图的结果
+  keep_original INTEGER,        -- 1：这张不用自动修图的结果
+  tucked INTEGER                -- 1：用户手动收起；0：用户手动放回照片墙；NULL：跟自动判断走
 );
 CREATE INDEX marks_starred ON marks(starred_at) WHERE starred_at IS NOT NULL;
 

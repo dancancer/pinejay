@@ -10,7 +10,7 @@ import threading
 import time
 from datetime import datetime, timedelta
 
-from . import adjust, clock, content, copies, edits, embed, folders, geo, meta, models, people, places, preview, relief, scan, search, similar, settings, trips, userdata, vision
+from . import adjust, clock, content, copies, edits, embed, folders, geo, meta, models, people, places, preview, relief, scan, search, similar, settings, trips, tuck, userdata, vision
 from .store import now
 from .vision import ModelUnavailable
 
@@ -62,6 +62,7 @@ def derive(store) -> None:
     edits.rebuild_missing_renders(store)
     copies.refresh(store)
     similar.refresh(store)
+    tuck.refresh(store)
     clock.run(store)
     geo.refresh(store)
     search.refresh_texts(store)
@@ -294,6 +295,8 @@ class Indexer:
 
     def _files_loop(self) -> None:
         while not self.closing.is_set():
+            if self._guard(lambda: tuck.pending(self.store.conn), False):
+                self._guard(lambda: tuck.refresh(self.store))
             minutes = self._guard(lambda: settings.load(self.store.conn).scan_interval_minutes, 30)
             due = self._due(minutes)
             left = (due - datetime.now().astimezone()).total_seconds() if due else 3600

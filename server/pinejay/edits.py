@@ -176,7 +176,11 @@ def _write(store, fingerprint: str, expected_version, save_snapshot: bool, expec
                   (fp, folder_id, rel_path, ver + 1, _next_seq(c), cleared, state_json, unk_json, summary_json, now()))
         saved = c.execute("SELECT * FROM u.edits WHERE fingerprint=?", (fp,)).fetchone()
         snaps = c.execute("SELECT COUNT(*) FROM u.edit_snapshots WHERE fingerprint=?", (fp,)).fetchone()[0]
-        return _fmt(saved, files, snaps, epoch), {f["photo_id"] for f in files}
+        touched = {f["photo_id"] for f in files}
+    if touched:
+        from . import tuck
+        tuck.refresh(store, photo_ids=list(touched))
+    return _fmt(saved, files, snaps, epoch), touched
 
 
 def put(store, fingerprint: str, expected_version, state, unknown_slices=None, summary=None, save_snapshot: bool = False, expected_epoch=None) -> tuple[dict, set[int]]:
@@ -490,6 +494,9 @@ def import_batch(store, items) -> tuple[dict, set[int]]:
                       (fp, folder_id, rel_path, 1, seq, state_json, unk_json, summary_json, t))
             imported.append({"fingerprint": fp, "version": 1, "seq": seq, "files": [{"file_id": f["id"], "photo_id": f["photo_id"]} for f in files]})
             touched.update(f["photo_id"] for f in files)
+    if touched:
+        from . import tuck
+        tuck.refresh(store, photo_ids=list(touched))
     return {"imported": imported, "skipped": skipped}, touched
 
 

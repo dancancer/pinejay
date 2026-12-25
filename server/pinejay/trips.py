@@ -7,7 +7,7 @@ import math
 from collections import Counter, defaultdict
 from datetime import date, timedelta
 
-from . import copies, places
+from . import places, tuck
 from .access import OWNER, Access
 
 AWAY_KM = 80         # 离常住地这么远才算出门
@@ -125,9 +125,10 @@ def find(rows) -> list[dict]:
 def _compute(conn, access: Access = OWNER) -> list[dict]:
     f_sql, f_args = access.folder_clause("p")
     extra = f" AND {f_sql}" if f_sql else ""
+    shown = tuck.shown(conn)
     rows = conn.execute(
         f"""SELECT p.id, p.taken_at, g.lat, g.lon, g.country, g.province, g.city FROM photos p LEFT JOIN places g ON g.photo_id=p.id
-            WHERE {copies.SHOWN} AND p.taken_src NOT IN ('folder','file'){extra}""",
+            WHERE {shown} AND p.taken_src NOT IN ('folder','file'){extra}""",
         f_args,
     ).fetchall()
     found = find([tuple(r) for r in rows]) if any(r["lat"] is not None for r in rows) else []

@@ -13,7 +13,7 @@ from typing import NamedTuple
 
 from PIL import Image, ImageDraw, ImageFont
 
-from . import copies, edits, geo, people, places, scan, settings, similar, video, vocab
+from . import copies, edits, geo, people, places, scan, settings, similar, tuck, video, vocab
 from .access import OWNER, Access
 from .errors import ApiError
 from .store import split_tags
@@ -49,7 +49,7 @@ SORTS = {
     "album": (("a.position", "p.id"), "ASC"),
 }
 
-TEXT = ("q", "exclude", "camera", "lens", "dir", "date_from", "date_to", "month", "added_since", "place", "bbox", "media")
+TEXT = ("q", "exclude", "camera", "lens", "dir", "date_from", "date_to", "month", "added_since", "place", "bbox", "media", "tucked")
 LISTS = ("scene", "lighting", "traits", "color_mood", "people", "time_of_day", "weather", "formats", "place_source")
 INTS = ("person_id", "album_id", "folder_id", "iso_min", "iso_max", "min_aesthetic", "year")
 FLOATS = ("focal_min", "focal_max", "aperture_max", "shutter_min", "shutter_max")
@@ -125,13 +125,27 @@ def _date(name: str, text: str, length: int = 10) -> str:
         raise bad(name, "日期不对") from None
 
 
-def build_where(f: dict, access: Access = OWNER) -> tuple[str, list]:
+def build_where(f: dict, access: Access = OWNER, *, tuck_enabled: bool = False) -> tuple[str, list]:
     # 指定了文件夹时照实列出那里的全部照片
     conds, args = ["1" if f.get("include_copies") or "folder_id" in f or "dir" in f else copies.SHOWN], []
 
     def add(sql, *values):
         conds.append(sql)
         args.extend(values)
+
+    raw_tucked = f.get("tucked")
+    if raw_tucked is not None and raw_tucked not in ("hide", "only", "all"):
+        raise bad("tucked", "应为 hide、only 或 all")
+    if raw_tucked is not None:
+        tuck_mode = raw_tucked
+    elif not tuck_enabled or f.get("include_copies") or "folder_id" in f or "dir" in f or "album_id" in f or "inside" in f or f.get("q"):
+        tuck_mode = "all"
+    else:
+        tuck_mode = "hide"
+    if tuck_mode == "hide" and tuck_enabled:
+        add("p.tucked=0")
+    elif tuck_mode == "only":
+        add(tuck.TUCKED if tuck_enabled else "0")
 
     for term in f.get("q", "").casefold().split():
         add("instr(x.text, ?) > 0", term)
@@ -243,6 +257,7 @@ ITEM = f"""SELECT p.id, p.is_video, rc.fingerprint AS raw_fp, a.engine, a.width 
   COALESCE(c.width, CASE WHEN m.orientation>=5 THEN m.height ELSE m.width END) AS w,
   COALESCE(c.height, CASE WHEN m.orientation>=5 THEN m.width ELSE m.height END) AS h,
   {STARRED} AS starred, {EDITED_ONE} AS edited, {AVAILABLE} AS available, {DESCRIPTION} AS description, p.description IS NOT NULL AS described,
+  {tuck.TUCKED} AS eff_tucked,
   (SELECT COUNT(*) FROM photos b WHERE b.like_of=p.id AND b.like_kind='burst') AS burst"""
 
 INFERRED_TIME = ("clock", "zone", "folder", "file")
@@ -368,7 +383,7 @@ def _video_infos(conn, video_ids: list[int]) -> dict[int, dict]:
     return out
 
 
-def item(r, video_info: dict | None = None, ren=None) -> dict:
+def item(r, video_info: dict | None = None, ren=None, *, tuck_enabled: bool = True) -> dict:
     """列表里的一张照片或一条视频，只带排版和显示要用的。"""
     if not r["is_video"] and ren is not None:
         rv = render_version(ren["fingerprint"], ren["version"], ren["full"], ren["digest"])
@@ -384,6 +399,7 @@ def item(r, video_info: dict | None = None, ren=None) -> dict:
         w, h = (r["aw"], r["ah"]) if adjusted else (r["w"], r["h"])
         color = r["acolor"] if adjusted else r["color"]
     return {"id": r["id"], "taken": taken(r), "width": w, "height": h, "adjusted": adjusted, "edited": bool(r["edited"]) and not r["is_video"], "starred": bool(r["starred"]),
+            "tucked": bool(r["eff_tucked"]) and tuck_enabled,
             "available": bool(r["available"]), "has_raw": bool(r["has_raw"]),
             "burst": r["burst"] + 1 if r["burst"] else 0,  # 这一叠连拍共几张
             "description": r["description"], "small_url": url("small"), "thumb_url": url("thumb"), "preview_url": url("preview"),
@@ -444,7 +460,8 @@ def _fetch(conn, ids: list[int], include_file: bool = False, access: Access = OW
     vids = _video_infos(conn, [i for i in ids if i in rows and rows[i]["is_video"]])
     renders = _photo_renders(conn, [i for i in ids if i in rows and not rows[i]["is_video"]])
     files = _primary_files(conn, ids) if include_file and access.is_owner else None
-    return [item(rows[i], vids.get(i), renders.get(i)) | ({"file": files.get(i)} if files is not None else {}) for i in ids if i in rows]
+    tuck_on = tuck.enabled(conn)
+    return [item(rows[i], vids.get(i), renders.get(i), tuck_enabled=tuck_on) | ({"file": files.get(i)} if files is not None else {}) for i in ids if i in rows]
 
 
 def thumb_urls(conn, photo_ids: list[int], size: str = "small") -> dict[int, str | None]:
@@ -847,7 +864,7 @@ def _source(where: str, keys=()) -> str:
 
 
 def count(conn, f: dict, access: Access = OWNER) -> int:
-    where, args = build_where(_opened(conn, f, access), access)
+    where, args = build_where(_opened(conn, f, access), access, tuck_enabled=tuck.enabled(conn))
     return conn.execute(f"SELECT COUNT(*) FROM {_source(where)} WHERE {where}", args).fetchone()[0]
 
 
@@ -871,7 +888,7 @@ def page(conn, f: dict, sort: str, cursor: str | None, limit: int, include_file:
     if sort == "album" and "inside" in f:
         sort = "newest"  # 自动相册没有手排的顺序
     keys, direction = SORTS[sort]
-    where, args = build_where(f, access)
+    where, args = build_where(f, access, tuck_enabled=tuck.enabled(conn))
     source, first = _source(where, keys), []
     if sort == "album":
         # 两份标记对应同一张照片时只出现一次
@@ -929,7 +946,8 @@ def ranked_page(conn, f: dict, rank, cursor: str | None, limit: int, enough=None
     if not isinstance(offset, int) or offset < 0:
         raise ApiError("invalid_cursor", "翻页位置无效，请从头加载")
     opened = _opened(conn, f, access)
-    where, args = build_where(opened, access)
+    # 按画面或相似照片找图默认不藏截图和证件；显式传了 tucked 参数时按参数筛
+    where, args = build_where(opened, access, tuck_enabled=tuck.enabled(conn) if "tucked" in opened else False)
     pinned = _user_text_matches(conn, where, args, pin) if pin else []
     fallback = _text_matches(conn, where, args, pin) if pin else []
     candidates = [tuple(r) for r in conn.execute(f"SELECT p.id, p.content_id FROM {FROM} WHERE {where} AND p.content_id IS NOT NULL", args)]
@@ -964,7 +982,7 @@ def ranked_page(conn, f: dict, rank, cursor: str | None, limit: int, enough=None
 def timeline(conn, f: dict, access: Access = OWNER) -> dict:
     """每个月有多少张，新的在前。界面据此画时间轴、预留滚动高度，再按月取照片。"""
     opened = _opened(conn, f, access)
-    where, args = build_where(opened, access)
+    where, args = build_where(opened, access, tuck_enabled=tuck.enabled(conn))
     months = [{"month": r[0], "count": r[1]} for r in conn.execute(
         f"SELECT substr(p.taken_at,1,7), COUNT(*) FROM {_source(where)} WHERE {where} GROUP BY 1 ORDER BY 1 DESC", args)]
     total = sum(m["count"] for m in months)
@@ -977,7 +995,7 @@ CLUSTER_PX = 56  # 地图上相距不到这么多像素的照片合成一个点
 def map_points(conn, f: dict, zoom: int, view: str | None, access: Access = OWNER) -> dict:
     """地图当前范围内的照片，按屏幕上的格子聚合。推测的只有大致位置，单独成点。"""
     south, west, north, east = parse_bbox(view) if view else (-90, -180, 90, 180)
-    where, args = build_where(_opened(conn, f, access), access)
+    where, args = build_where(_opened(conn, f, access), access, tuck_enabled=tuck.enabled(conn))
     total = count(conn, f, access)
     scale = 256 * 2 ** max(0, min(zoom, 19)) / CLUSTER_PX
     cells: dict[tuple, list] = {}
@@ -1009,26 +1027,28 @@ def facets(conn, access: Access = OWNER) -> dict:
     """筛选项：有哪些相机、镜头、地点、格式、标签，各多少张。"""
     f_sql, f_args = access.folder_clause("p")
     extra = f" AND {f_sql}" if f_sql else ""
+    shown = tuck.shown(conn)
     counts = lambda sql: [{"value": r[0], "count": r[1]} for r in conn.execute(sql, f_args) if r[0] not in (None, "")]
-    meta = f"FROM photos p JOIN meta m ON m.photo_id=p.id WHERE {copies.SHOWN}{extra} GROUP BY 1 ORDER BY 2 DESC, 1"
+    meta = f"FROM photos p JOIN meta m ON m.photo_id=p.id WHERE {shown}{extra} GROUP BY 1 ORDER BY 2 DESC, 1"
     formats: dict[str, int] = {}
-    for combo, n in conn.execute(f"SELECT formats, COUNT(*) FROM photos p WHERE {copies.SHOWN}{extra} GROUP BY 1", f_args):
+    for combo, n in conn.execute(f"SELECT formats, COUNT(*) FROM photos p WHERE {shown}{extra} GROUP BY 1", f_args):
         for ext in filter(None, combo.split(",")):
             formats[ext] = formats.get(ext, 0) + n
     tags: dict[str, dict] = {k: dict.fromkeys(values, 0) for k, values in vocab.VOCAB.items()}
     keys = [k for k in tags if k != "defects"]
-    for r in conn.execute(f"SELECT {', '.join('v.' + k for k in keys)} FROM photos p JOIN vision v ON v.content_id=p.content_id WHERE {copies.SHOWN}{extra}", f_args):
+    for r in conn.execute(f"SELECT {', '.join('v.' + k for k in keys)} FROM photos p JOIN vision v ON v.content_id=p.content_id WHERE {shown}{extra}", f_args):
         for k, value in zip(keys, r):
             for tag in split_tags(value):
                 if tag in tags[k]:
                     tags[k][tag] += 1
     return {
         "cameras": counts(f"SELECT {CAMERA}, COUNT(*) {meta}"), "lenses": counts(f"SELECT m.lens, COUNT(*) {meta}"),
-        "years": counts(f"SELECT CAST(substr(taken_at,1,4) AS INTEGER), COUNT(*) FROM photos p WHERE {copies.SHOWN}{extra} GROUP BY 1 ORDER BY 1 DESC"),
+        "years": counts(f"SELECT CAST(substr(taken_at,1,4) AS INTEGER), COUNT(*) FROM photos p WHERE {shown}{extra} GROUP BY 1 ORDER BY 1 DESC"),
         "formats": [{"value": k, "count": n} for k, n in sorted(formats.items(), key=lambda x: (-x[1], x[0]))],
         "places": [dict(zip(geo.LEVELS, places.shown(*r[:3])), count=r[3]) for r in conn.execute(
-            f"SELECT country, province, city, COUNT(*) FROM places g JOIN photos p ON p.id=g.photo_id WHERE country IS NOT NULL AND {copies.SHOWN}{extra} GROUP BY 1,2,3 ORDER BY 4 DESC", f_args)],
+            f"SELECT country, province, city, COUNT(*) FROM places g JOIN photos p ON p.id=g.photo_id WHERE country IS NOT NULL AND {shown}{extra} GROUP BY 1,2,3 ORDER BY 4 DESC", f_args)],
         "tags": {k: [{"value": t, "count": n} for t, n in tags[k].items()] for k in keys},
+        "tucked": tuck.count(conn, access=access),
     }
 
 
@@ -1055,7 +1075,7 @@ def detail(conn, photo_id: int, access: Access = OWNER) -> dict:
     if r is None or not access.can_see_folder(r["folder_id"]):
         raise ApiError("not_found", f"没有编号 {photo_id} 的照片", 404, {"photo_id": photo_id})
     ren = None if r["is_video"] else _photo_renders(conn, [photo_id]).get(photo_id)
-    out = item(r, _video_infos(conn, [photo_id]).get(photo_id) if r["is_video"] else None, ren)
+    out = item(r, _video_infos(conn, [photo_id]).get(photo_id) if r["is_video"] else None, ren, tuck_enabled=tuck.enabled(conn))
     out["taken"].update(camera_at=r["camera_at"], automatic_at=r["auto_at"] or r["taken_at"])
     out["added_at"] = r["added_at"]
     out["adjustment"] = None if r["recipe"] is None or not r["auto_adjust"] or r["preview_edge"] is None else {

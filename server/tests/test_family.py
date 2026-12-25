@@ -861,12 +861,14 @@ def test_family_70k_performance_overhead_under_10ms(library, tmp_path):
     assert fam_pg - owner_pg <= 10.0, f"7 万张首页家人比主人慢 {fam_pg - owner_pg:.2f}ms (owner={owner_pg:.2f}ms, family={fam_pg:.2f}ms)"
 
 
-@pytest.mark.parametrize("from_ver", [5, 6])
+@pytest.mark.parametrize("from_ver", [5, 6, 7])
 def test_user_db_upgrades_from_v5_and_v6_to_v7(library, cfg, from_ver):
     make_photo(library.root / "u.jpg")
     library.index()
     library.store.close()
-    downgrade = "DROP TABLE shares; ALTER TABLE sessions DROP COLUMN role; ALTER TABLE folders DROP COLUMN family_hidden;"
+    downgrade = "ALTER TABLE marks DROP COLUMN tucked;"
+    if from_ver <= 6:
+        downgrade = "DROP TABLE shares; ALTER TABLE sessions DROP COLUMN role; ALTER TABLE folders DROP COLUMN family_hidden; " + downgrade
     if from_ver == 5:
         downgrade = "DROP TABLE renders; " + downgrade
     with sqlite3.connect(cfg.user_db) as c:
@@ -876,10 +878,11 @@ def test_user_db_upgrades_from_v5_and_v6_to_v7(library, cfg, from_ver):
 
     library.store = Store(cfg)
     conn = library.store.conn
-    assert conn.execute("PRAGMA u.user_version").fetchone()[0] == 7
+    assert conn.execute("PRAGMA u.user_version").fetchone()[0] == 8
     assert conn.execute("SELECT COUNT(*) FROM u.renders").fetchone()[0] == 0
     assert conn.execute("SELECT COUNT(*) FROM u.shares").fetchone()[0] == 0
     assert "role" in [r[1] for r in conn.execute("PRAGMA u.table_info(sessions)")]
     assert "family_hidden" in [r[1] for r in conn.execute("PRAGMA u.table_info(folders)")]
+    assert "tucked" in [r[1] for r in conn.execute("PRAGMA u.table_info(marks)")]
     # 原有文件夹默认对家人可见
     assert conn.execute("SELECT family_hidden FROM u.folders WHERE id=?", (library.folder_id,)).fetchone()[0] == 0

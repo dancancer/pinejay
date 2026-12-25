@@ -26,6 +26,8 @@ class Settings:
     people_enabled: bool = False
     # 连拍收成一叠、压缩过的小图归到原图下面
     group_similar: bool = True
+    # 把截图和证件单据默认从照片墙收起来（文件夹、相册和搜索里照常出现）
+    tuck_screenshots: bool = True
     # 用一句话找图、找相似；全部在本机完成，开启后首次使用会下载约 191 MB 的模型
     semantic_enabled: bool = False
     # standard：上面那个；accurate：找得更全更准，约 1.6 GB，能用 NVIDIA 显卡，见 embed.MODELS
