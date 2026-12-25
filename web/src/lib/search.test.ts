@@ -22,9 +22,9 @@ describe("readScope", () => {
 
 describe("searchUrl / exitSearchUrl / withoutScopeUrl / withPlainUrl", () => {
   it("keeps scope and active filters when searching from scoped pages and returns on clear", () => {
-    const u1 = searchUrl("海边", "/people/3", new URLSearchParams("camera=X-T3&raw=1"));
-    expect(u1).toBe(`/search?q=${encodeURIComponent("海边")}&person=3&camera=X-T3&raw=1`);
-    expect(exitSearchUrl("/search", new URLSearchParams(u1.split("?")[1]))).toBe("/people/3?camera=X-T3&raw=1");
+    const u1 = searchUrl("海边", "/people/3", new URLSearchParams("camera=X-T3&raw=1&edited=1"));
+    expect(u1).toBe(`/search?q=${encodeURIComponent("海边")}&person=3&camera=X-T3&raw=1&edited=1`);
+    expect(exitSearchUrl("/search", new URLSearchParams(u1.split("?")[1]))).toBe("/people/3?camera=X-T3&raw=1&edited=1");
 
     const u2 = searchUrl("日落", "/trip", new URLSearchParams("from=2022-07-10&to=2022-07-12&camera=X-T3"));
     expect(u2).toBe(`/search?q=${encodeURIComponent("日落")}&trip=2022-07-10..2022-07-12&camera=X-T3`);

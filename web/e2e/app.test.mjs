@@ -2931,3 +2931,146 @@ synth("20250501_140000.avi", "purple", avi=True)
   }
   assert.deepEqual(errors, []);
 });
+
+test("修图成片：角标、筛选“修过的”、大图原片切换、RawLab 信息与下载修好的图（真服务端）", async () => {
+  const req = (path, init) => page.evaluate(async ([p, opt]) => {
+    const r = await fetch(p, { headers: { "Content-Type": "application/json" }, ...opt });
+    return { status: r.status, body: r.status === 204 ? null : await r.json().catch(() => null) };
+  }, [path, init]);
+
+  const jpegB64 = execFileSync("uv", ["run", "python", "-c",
+    "import base64, io; from PIL import Image; b = io.BytesIO(); Image.new('RGB', (600, 400), (35, 190, 90)).save(b, 'JPEG', quality=92); print(base64.b64encode(b.getvalue()).decode())"
+  ], { cwd: SERVER, encoding: "utf8" }).trim();
+
+  await home();
+  const list = (await req("/api/v1/photos?include=file&limit=2")).body.photos;
+  const target = list[0];
+  const unedited = list[1];
+  const fp = target.file.fingerprint;
+  assert.ok(fp, "目标照片应有内容指纹");
+
+  let editVer = 0;
+  try {
+    // 1）先只写编辑参数，不传成片：列表带已修角标、筛选“修过的”只剩这一张、下载菜单提示“修好的图正在准备”且不能点
+    const saved = await req(`/api/v1/edits/${fp}`, {
+      method: "PUT",
+      body: JSON.stringify({
+        expected_version: 0,
+        state: { exposure: 0.4 },
+        summary: { look: "Classic Chrome", monochrome: false, hdr: false, local_adjustments: false },
+      }),
+    });
+    assert.equal(saved.status, 200);
+    editVer = saved.body.version;
+
+    await home();
+    await page.locator(`.tile[data-id="${target.id}"] .edited-mark[data-edited="true"]`).waitFor();
+    assert.equal(await page.locator(`.tile[data-id="${unedited.id}"] .edited-mark`).count(), 0);
+
+    await page.getByRole("button", { name: "筛选" }).click();
+    await page.getByLabel("修过的").click();
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(id => {
+      const tiles = [...document.querySelectorAll(".tile")];
+      return tiles.length === 1 && tiles[0].getAttribute("data-id") === String(id);
+    }, target.id);
+    await page.getByRole("button", { name: /筛选/ }).click();
+    await page.getByRole("button", { name: "全部清除" }).click();
+    await page.keyboard.press("Escape");
+
+    // 看大图：信息栏写“在 RawLab 修过”和外观名称，下载菜单里“修好的图正在准备”不可点
+    await page.goto(`${address.url}/?photo=${target.id}`);
+    await page.locator(".details", { hasText: "在 RawLab 修过" }).waitFor();
+    await page.locator(".details", { hasText: "Classic Chrome" }).waitFor();
+    await page.getByRole("button", { name: "下载原图" }).click();
+    const prepItem = page.getByRole("menuitem", { name: "修好的图正在准备" });
+    await prepItem.waitFor();
+    assert.equal(await prepItem.getAttribute("aria-disabled"), "true");
+    await page.keyboard.press("Escape");
+
+    // 2）上传全尺寸裁切修图成片（400x400）：看大图默认显示 view=edited，放大后切“原片”回到适合窗口大小，再切回“修过的”也还原缩放
+    const cropB64 = execFileSync("uv", ["run", "python", "-c",
+      "import base64, io; from PIL import Image; b = io.BytesIO(); Image.new('RGB', (400, 400), (35, 190, 90)).save(b, 'JPEG', quality=92); print(base64.b64encode(b.getvalue()).decode())"
+    ], { cwd: SERVER, encoding: "utf8" }).trim();
+    const upStatus = await page.evaluate(async ([url, b64]) => {
+      const bin = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+      const r = await fetch(url, { method: "PUT", headers: { "Content-Type": "image/jpeg" }, body: bin });
+      return r.status;
+    }, [`/api/v1/edits/${fp}/render?version=${editVer}&full=true`, cropB64]);
+    assert.equal(upStatus, 200);
+
+    // 拦截一次详情返回 UTC 跨日时间，确认信息栏日期与时分都按浏览器本地时间算（不会拼出“本地日期 + UTC 时分”）
+    const utcIso = "2026-12-25T19:40:26+00:00";
+    const expectedLocal = await page.evaluate(iso => {
+      const d = new Date(iso);
+      return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日 ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+    }, utcIso);
+    let spoofOnce = true;
+    await page.route(`**/api/v1/photos/${target.id}`, async route => {
+      const resp = await route.fetch();
+      const body = await resp.json();
+      if (spoofOnce && body.edits?.[0]) {
+        spoofOnce = false;
+        body.edits[0].updated_at = utcIso;
+      }
+      await route.fulfill({ response: resp, json: body });
+    });
+    try {
+      await page.goto(`${address.url}/?photo=${target.id}`);
+      await page.locator('.stage > img[src*="view=edited"]').waitFor();
+      await page.locator(".details", { hasText: expectedLocal }).waitFor();
+      // 放大后再切“原片”，应回到 1.00 适合窗口，且原图不套裁切后的宽高属性
+      await page.getByRole("button", { name: "放大" }).click();
+      await page.waitForFunction(() => Number(document.querySelector(".stage > img")?.getAttribute("data-scale")) > 1.2);
+      const toggle = page.locator('.details [aria-label="在 RawLab 修过"]');
+      await toggle.getByRole("radio", { name: "原片" }).click();
+      await page.locator('.stage > img[src*="view=original"]').waitFor();
+      assert.equal(await page.locator(".stage > img").getAttribute("data-scale"), "1.00");
+      assert.equal(await page.locator(".stage > img").getAttribute("width"), null);
+      // 放大后再切回“修过的”，同样回到 1.00 适合窗口
+      await page.getByRole("button", { name: "放大" }).click();
+      await page.waitForFunction(() => Number(document.querySelector(".stage > img")?.getAttribute("data-scale")) > 1.2);
+      await toggle.getByRole("radio", { name: "修过的" }).click();
+      await page.locator('.stage > img[src*="view=edited"]').waitFor();
+      assert.equal(await page.locator(".stage > img").getAttribute("data-scale"), "1.00");
+    } finally {
+      await page.unroute(`**/api/v1/photos/${target.id}`);
+    }
+
+    await page.getByRole("button", { name: "下载原图" }).click();
+    const dlItem = page.getByRole("menuitem", { name: /下载修好的图/ });
+    await dlItem.waitFor();
+    assert.ok((await dlItem.textContent()).includes("KB") || (await dlItem.textContent()).includes("MB"));
+    const dlPromise = page.waitForEvent("download");
+    await dlItem.click();
+    const dl = await dlPromise;
+    assert.ok(dl.suggestedFilename().endsWith("-已修.jpg"), `下载文件名应以 -已修.jpg 结尾，实际 ${dl.suggestedFilename()}`);
+
+    // 没修过的照片不出现“下载修好的图”或“修好的图正在准备”
+    await page.goto(`${address.url}/?photo=${unedited.id}`);
+    await page.locator(".viewer").waitFor();
+    assert.equal(await page.locator(".details", { hasText: "在 RawLab 修过" }).count(), 0);
+    assert.equal(await page.locator("text=下载修好的图").count(), 0);
+
+    // 3）两套主题 × 手机宽度：照片墙角标与大图信息面板均无横向溢出
+    const storageState = await page.context().storageState();
+    for (const look of ["tabs", "calendar"]) {
+      const mctx = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: "zh-CN", storageState });
+      await mctx.addInitScript(l => localStorage.setItem("look", l), look);
+      const mp = await mctx.newPage();
+      try {
+        await mp.goto(`${address.url}/`);
+        await mp.locator(`.tile[data-id="${target.id}"] .edited-mark[data-edited="true"]`).waitFor();
+        assert.ok(await mp.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `${look} 手机列表横向溢出`);
+        await mp.goto(`${address.url}/?photo=${target.id}`);
+        await mp.locator('.stage > img[src*="view=edited"]').waitFor();
+        assert.ok(await mp.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `${look} 手机大图横向溢出`);
+      } finally {
+        await mctx.close();
+      }
+    }
+  } finally {
+    if (editVer > 0) await req(`/api/v1/edits/${fp}?expected_version=${editVer}`, { method: "DELETE" });
+  }
+  assert.deepEqual(errors, []);
+});

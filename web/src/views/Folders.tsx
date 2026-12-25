@@ -6,7 +6,7 @@ import { readHistoryView, saveHistoryView } from "../lib/hooks";
 import { useLookSpec } from "../looks";
 import type { Folder, FolderChild } from "../types";
 
-const FILTER_KEYS = ["media", "camera", "lens", "raw", "from", "to"] as const;
+const FILTER_KEYS = ["media", "camera", "lens", "raw", "edited", "from", "to"] as const;
 const BATCH = 80;
 
 /** 生成文件夹视图网址，保留筛选条件；dir 走 URLSearchParams 编码，兼容空格、中文与 %。 */

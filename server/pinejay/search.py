@@ -253,9 +253,38 @@ def version(fingerprint: str, engine: str | None = None) -> str:
     return fingerprint[:12] + (f"-{engine}" if engine else "")
 
 
+def render_version(fingerprint: str, ver: int, full: int, digest: str) -> str:
+    """修图成片的版本号：内容编号、编辑版本或是否全尺寸任一变化都会换新地址，防浏览器显示旧图。"""
+    return version(fingerprint, f"e{ver}-{int(bool(full))}-{digest}")
+
+
 def image_url(r, size: str, adjusted: bool) -> str:
     v = version(r["raw_fp"], r["engine"]) if adjusted else version(r["fingerprint"])
     return f"/api/v1/photos/{r['id']}/{size}?view={'adjusted' if adjusted else 'original'}&v={v}"
+
+
+def _photo_renders(conn, photo_ids: list[int]) -> dict[int, object]:
+    """先按 _file_rank 定出每张照片以哪个已编辑文件为准，只用那个文件的成片；视频没有修好的图。"""
+    ids = list(dict.fromkeys(i for i in photo_ids if i is not None))
+    if not ids or conn.execute("SELECT 1 FROM u.renders LIMIT 1").fetchone() is None:
+        return {}
+    by_photo: dict[int, list] = {}
+    for i in range(0, len(ids), 900):
+        chunk = ids[i:i + 900]
+        for r in conn.execute(
+            f"""SELECT f.photo_id, f.id, f.id AS file_id, f.kind, f.role, f.rel_path, e.fingerprint, e.version AS edit_version,
+                       r.version, r.full, r.width, r.height, r.size, r.color, r.digest
+                FROM photos p JOIN files f ON f.photo_id=p.id JOIN contents c ON c.id=f.content_id
+                JOIN u.edits e ON e.fingerprint=c.fingerprint AND e.cleared=0
+                LEFT JOIN u.renders r ON r.fingerprint=e.fingerprint
+                WHERE p.id IN ({','.join('?' * len(chunk))}) AND p.is_video=0""", chunk):
+            by_photo.setdefault(r["photo_id"], []).append(r)
+    out: dict[int, object] = {}
+    for pid, grp in by_photo.items():
+        winner = min(grp, key=lambda r: _file_rank(r, True))
+        if winner["digest"] is not None:
+            out[pid] = winner
+    return out
 
 
 def _pick_playable(seg, proxies: list, seg_count: int):
@@ -335,20 +364,26 @@ def _video_infos(conn, video_ids: list[int]) -> dict[int, dict]:
     return out
 
 
-def item(r, video_info: dict | None = None) -> dict:
+def item(r, video_info: dict | None = None, ren=None) -> dict:
     """列表里的一张照片或一条视频，只带排版和显示要用的。"""
-    full = r["preview_edge"] is not None
-    # 离线照片丢了 1600 大图但小档和平均色还在时，列表照样能显示小图，重连后再补大图
-    has_small = full or r["color"] is not None
-    adjusted = has_small and bool(r["adjusted"])
-    url = lambda size: image_url(r, size, adjusted) if (full if size == "preview" else has_small) else None
-    # RAW 调出来的画面可能比相机 JPEG 宽一点或窄一点，排版按实际显示的那张算
-    w, h = (r["aw"], r["ah"]) if adjusted else (r["w"], r["h"])
-    return {"id": r["id"], "taken": taken(r), "width": w, "height": h, "adjusted": adjusted, "edited": bool(r["edited"]), "starred": bool(r["starred"]),
+    if not r["is_video"] and ren is not None:
+        rv = render_version(ren["fingerprint"], ren["version"], ren["full"], ren["digest"])
+        url = lambda size: f"/api/v1/photos/{r['id']}/{size}?view=edited&v={rv}"
+        adjusted, w, h, color = False, ren["width"], ren["height"], ren["color"] or r["color"]
+    else:
+        full = r["preview_edge"] is not None
+        # 离线照片丢了 1600 大图但小档和平均色还在时，列表照样能显示小图，重连后再补大图
+        has_small = full or r["color"] is not None
+        adjusted = has_small and bool(r["adjusted"])
+        url = lambda size: image_url(r, size, adjusted) if (full if size == "preview" else has_small) else None
+        # RAW 调出来的画面可能比相机 JPEG 宽一点或窄一点，排版按实际显示的那张算
+        w, h = (r["aw"], r["ah"]) if adjusted else (r["w"], r["h"])
+        color = r["acolor"] if adjusted else r["color"]
+    return {"id": r["id"], "taken": taken(r), "width": w, "height": h, "adjusted": adjusted, "edited": bool(r["edited"]) and not r["is_video"], "starred": bool(r["starred"]),
             "available": bool(r["available"]), "has_raw": bool(r["has_raw"]),
             "burst": r["burst"] + 1 if r["burst"] else 0,  # 这一叠连拍共几张
             "description": r["description"], "small_url": url("small"), "thumb_url": url("thumb"), "preview_url": url("preview"),
-            "color": r["acolor"] if adjusted else r["color"],
+            "color": color,
             "video": video_info if r["is_video"] else None,
             # 日期标题要显示去了哪里：给最具体的一级，界面不必为此逐张查详情
             "place_name": next(filter(None, reversed(places.shown(r["country"], r["province"], r["city"]))), None),
@@ -382,12 +417,17 @@ def cover_urls(conn, photo_ids: list[int], size: str = "small") -> dict[int, str
     ids = list(dict.fromkeys(i for i in photo_ids if i is not None))
     if not ids:
         return {}
+    renders = _photo_renders(conn, ids)
     rows = conn.execute(
         f"""SELECT p.id, c.fingerprint, c.preview_edge, rc.fingerprint AS raw_fp, a.engine, {SHOW_ADJUSTED} AS adjusted
             FROM photos p LEFT JOIN contents c ON c.id=p.content_id{ADJUSTED}
             WHERE p.id IN ({','.join('?' * len(ids))})""", ids)
     out: dict[int, str | None] = {}
     for r in rows:
+        if ren := renders.get(r["id"]):
+            rv = render_version(ren["fingerprint"], ren["version"], ren["full"], ren["digest"])
+            out[r["id"]] = f"/api/v1/photos/{r['id']}/{size}?view=edited&v={rv}"
+            continue
         ready = r["preview_edge"] is not None
         out[r["id"]] = image_url(r, size, ready and bool(r["adjusted"])) if ready else None
     return out
@@ -398,14 +438,16 @@ def _fetch(conn, ids: list[int], include_file: bool = False) -> list[dict]:
         return []
     rows = {r["id"]: r for r in conn.execute(f"{ITEM} FROM {FROM}{ADJUSTED} WHERE p.id IN ({','.join('?' * len(ids))})", ids)}
     vids = _video_infos(conn, [i for i in ids if i in rows and rows[i]["is_video"]])
+    renders = _photo_renders(conn, [i for i in ids if i in rows and not rows[i]["is_video"]])
     files = _primary_files(conn, ids) if include_file else None
-    return [item(rows[i], vids.get(i)) | ({"file": files.get(i)} if files is not None else {}) for i in ids if i in rows]
+    return [item(rows[i], vids.get(i), renders.get(i)) | ({"file": files.get(i)} if files is not None else {}) for i in ids if i in rows]
 
 
 def thumb_urls(conn, photo_ids: list[int], size: str = "small") -> dict[int, str | None]:
     """批量取多张照片的封面小图地址；避免逐行重复查 u.kv/u.links，未开自动修图时跳过修图表。"""
     if not photo_ids:
         return {}
+    renders = _photo_renders(conn, photo_ids)
     use_adjusted = settings.load(conn).auto_adjust and conn.execute(
         "SELECT 1 FROM adjustments WHERE changed=1 AND width IS NOT NULL LIMIT 1").fetchone() is not None
     kept_original = ({r[0] for r in conn.execute(
@@ -423,7 +465,10 @@ def thumb_urls(conn, photo_ids: list[int], size: str = "small") -> dict[int, str
                    f"LEFT JOIN contents rc ON rc.id=a.content_id "
                    f"WHERE p.id IN ({marks})")
             for pid, fp, edge, raw_fp, engine in conn.execute(sql, chunk):
-                if edge is None:
+                if ren := renders.get(pid):
+                    rv = render_version(ren["fingerprint"], ren["version"], ren["full"], ren["digest"])
+                    out[pid] = f"/api/v1/photos/{pid}/{size}?view=edited&v={rv}"
+                elif edge is None:
                     out[pid] = None
                 elif engine and pid not in kept_original:
                     out[pid] = f"/api/v1/photos/{pid}/{size}?view=adjusted&v={version(raw_fp, engine)}"
@@ -432,7 +477,11 @@ def thumb_urls(conn, photo_ids: list[int], size: str = "small") -> dict[int, str
         else:
             sql = f"SELECT p.id, c.fingerprint, c.preview_edge FROM photos p LEFT JOIN contents c ON c.id=p.content_id WHERE p.id IN ({marks})"
             for pid, fp, edge in conn.execute(sql, chunk):
-                out[pid] = f"/api/v1/photos/{pid}/{size}?view=original&v={version(fp)}" if edge is not None else None
+                if ren := renders.get(pid):
+                    rv = render_version(ren["fingerprint"], ren["version"], ren["full"], ren["digest"])
+                    out[pid] = f"/api/v1/photos/{pid}/{size}?view=edited&v={rv}"
+                else:
+                    out[pid] = f"/api/v1/photos/{pid}/{size}?view=original&v={version(fp)}" if edge is not None else None
     return out
 
 
@@ -972,7 +1021,8 @@ def detail(conn, photo_id: int) -> dict:
         FROM {FROM}{ADJUSTED} JOIN u.folders f ON f.id=p.folder_id WHERE p.id=?""", (photo_id,)).fetchone()
     if r is None:
         raise ApiError("not_found", f"没有编号 {photo_id} 的照片", 404, {"photo_id": photo_id})
-    out = item(r, _video_infos(conn, [photo_id]).get(photo_id) if r["is_video"] else None)
+    ren = None if r["is_video"] else _photo_renders(conn, [photo_id]).get(photo_id)
+    out = item(r, _video_infos(conn, [photo_id]).get(photo_id) if r["is_video"] else None, ren)
     out["taken"].update(camera_at=r["camera_at"], automatic_at=r["auto_at"] or r["taken_at"])
     out["added_at"] = r["added_at"]
     out["adjustment"] = None if r["recipe"] is None or not r["auto_adjust"] or r["preview_edge"] is None else {
@@ -1001,6 +1051,11 @@ def detail(conn, photo_id: int) -> dict:
                     CASE f.kind WHEN 'video' THEN 0 WHEN 'raw' THEN 1 WHEN 'proxy' THEN 3 WHEN 'thumb' THEN 4 WHEN 'sidecar' THEN 5 ELSE 2 END,
                     f.role<>'primary', f.rel_path""", (photo_id,))]
     out["edits"] = edits.for_photo(conn, photo_id)
+    out["render"] = None if ren is None else {
+        "version": ren["version"], "current": ren["version"] == ren["edit_version"], "full": bool(ren["full"]),
+        "width": ren["width"], "height": ren["height"], "size": ren["size"],
+        "download_url": f"/api/v1/files/{ren['file_id']}/edited" if ren["full"] else None,
+    }
     edited_ids = {e["file_id"] for e in out["edits"]}
     out["file"] = _file_summary(min(out["files"], key=lambda x: _file_rank(x, x["id"] in edited_ids))) if out["files"] else None
     out["copies"] = copies.of(conn, photo_id)
@@ -1021,19 +1076,27 @@ class ImageInfo(NamedTuple):
     online: bool = True
     orig_id: int | None = None
     orig_fingerprint: str | None = None
+    edited: bool = False
+    raw_fingerprint: str | None = None
+    raw_engine: str | None = None
 
 
 _ADJUSTED_KIND = {"small": "adjusted-small", "thumb": "adjusted-thumb", "preview": "adjusted"}
+_EDITED_KIND = {"small": "edited-small", "thumb": "edited-thumb", "preview": "edited"}
 
 
 def image_info(conn, photo_id: int, size: str, view: str | None = None) -> ImageInfo:
-    """view 为 original / adjusted 时指定要哪一张；不指定就给当前应该显示的。"""
-    r = conn.execute(f"""SELECT c.id, c.fingerprint, c.preview_edge, c.color, rc.id AS raw_id, rc.fingerprint AS raw_fp, a.engine,
+    """view 为 original / adjusted / edited 时指定要哪一张；不指定按手动修图 → 自动修图 → 原图。"""
+    r = conn.execute(f"""SELECT p.is_video, c.id, c.fingerprint, c.preview_edge, c.color, rc.id AS raw_id, rc.fingerprint AS raw_fp, a.engine,
                                 {SHOW_ADJUSTED} AS adjusted, {AVAILABLE} AS available
                          FROM photos p LEFT JOIN contents c ON c.id=p.content_id{ADJUSTED} WHERE p.id=?""", (photo_id,)).fetchone()
     if r is None:
         raise ApiError("not_found", f"没有编号 {photo_id} 的照片", 404, {"photo_id": photo_id})
     online = bool(r["available"])
+    if not r["is_video"] and view in (None, "edited") and (ren := _photo_renders(conn, [photo_id]).get(photo_id)):
+        rv = render_version(ren["fingerprint"], ren["version"], ren["full"], ren["digest"])
+        return ImageInfo(r["id"], edits.render_preview_key(ren["fingerprint"], ren["digest"]), _EDITED_KIND[size], rv, False, online,
+                         r["id"], r["fingerprint"], True, r["raw_fp"], r["engine"] if r["adjusted"] else None)
     ready = r["preview_edge"] is not None or (size != "preview" and r["color"] is not None)
     if not ready:
         return ImageInfo(r["id"], None, None, None, False, online, r["id"], r["fingerprint"])

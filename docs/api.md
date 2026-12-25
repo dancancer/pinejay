@@ -300,6 +300,7 @@
 - `files` 为关联文件列表 `[{"id", "rel_path", "name", "kind", "role", "size", "fingerprint", "download_url"}]`。
 - `file` 为按与 `GET /photos?include=file` 同一规则选出的主要文件 `{"id", "name", "kind", "size", "fingerprint", "download_url"}`（无文件时为 `null`）。
 - `edits` 为这张照片上未清除的 RawLab 手动编辑摘要列表 `[{"file_id", "file_name", "version", "seq", "fingerprint", "summary", "updated_at"}]`，按最近修改排序；没有时为空数组。
+- `render` 为这张照片当前已传到松鸦的 RawLab 修图成片摘要 `{"version", "current", "full", "width", "height", "size", "download_url"}`，没有时为 `null`。同一张照片有多个文件（如 RAW + JPEG）时，先按与 `file` 相同的优先级定出主编辑文件，只用那个文件的成片，不借用另一文件的成片。其中 `current` 表示成片对应的编辑版本是否与当前编辑版本一致；`full` 为 `true` 时是全尺寸图、`download_url` 指向 `/api/v1/files/{id}/edited`，`false` 时为 `null`。
 - `copies` 为内容完全相同的其他照片位置列表，格式同 `/copies`。
 - `similar` 为 `{"burst": [...], "burst_start": 0, "burst_total": 0, "burst_cover": null, "small": [...]}`，其中 `burst` 是这一叠连拍里前后各 100 张以内的照片，按时间排序。`burst_start` 是其中第一张在整叠里的序号，从 0 开始，`burst_total` 是整叠张数，`burst_cover` 是封面照片的编号。`small` 是归在这张下面的压缩小图位置。
 - `album_ids` 为所属相册编号数组。
@@ -324,11 +325,12 @@
 | --- | --- |
 | `GET /places` | 查询参数 `q` 为地名关键词，中英文均可；为空时返回库里最常用的地点。返回 `{"places": [{"country", "province", "city", "name"}]}`，最多 8 条。结合照片库已有地点与附带地名数据；`country`、`province`、`city` 可直接传给 `PATCH /photos/{id}` 的 `place`，`name` 按 `Accept-Language` 返回展示用的地名 |
 | `POST /photos/star` | 传 `{"photo_ids": […], "starred": bool}`，最多 10000 张，全部成功或全部回滚 |
-| `GET /photos/{id}/small` | 返回长边 320 像素的 WebP（旧图转换完成前可能临时返回旧版 JPEG）。可传 `view=original` 或 `view=adjusted`，不传时按当前设置返回。传入正确的 `v` 参数时允许长期缓存，支持 `ETag` 和 304 |
+| `GET /photos/{id}/small` | 返回长边 320 像素的 WebP（旧图转换完成前可能临时返回旧版 JPEG）。可传 `view=original`、`view=adjusted` 或 `view=edited`，不传时按“手动修图成片 → 自动修图 → 原图”的顺序返回。传入正确的 `v` 参数时允许长期缓存，支持 `ETag` 和 304 |
 | `GET /photos/{id}/thumb` | 返回长边 480 像素的 WebP，参数和缓存行为同上 |
 | `GET /photos/{id}/preview` | 返回长边 1600 像素的 AVIF；当请求头 `Accept` 不含 `image/avif` 时临时转为 JPEG，响应始终带 `Vary: Accept`，参数和缓存行为同上 |
 | `GET /photos/{id}/video` | 播放视频流（可选查询参数 `part`，从 0 开始，默认 0，对应分段视频的各段；可选 `source=original` 按原片分段读取 `.mp4`/`.mov` 原文件）。不传 `source` 时优先返回小副本（`Content-Type: video/mp4`），其次返回浏览器可直接播放的原片，都没有返回 404 `not_playable`；`source=original` 在原片不是 `.mp4`/`.mov` 时返回 404 `not_playable`，非法 `source` 返回 400。复用原文件校验与分段读取（`Range`、`ETag`、304、离线 503、越权 403） |
 | `GET /files/{id}/original` | 流式下载已登记的原文件（支持 `GET` 和 `HEAD`），以 `Content-Disposition: attachment` 返回正确的中英文文件名。支持 `Range`、`If-Range`、`ETag` 与 `If-None-Match`（304）。文件夹断开返回 503 `folder_offline`，文件不存在返回 404 `file_missing`，文件在磁盘上被改动返回 409 `file_changed`，符号链接或越界路径返回 403 `path_not_allowed` |
+| `GET /files/{id}/edited` | 流式下载该文件对应的 RawLab 全尺寸修图成片（支持 `GET`、`HEAD`、`Range`、`ETag` 与 304），`Content-Type: image/jpeg`，下载文件名固定为 `原名-已修.jpg`。尚未传全尺寸图或编辑已清除时返回 404 `not_ready` |
 
 照片编号在重建 `library.db` 或文件搬动后可能会发生变化，客户端不要长期保存数字编号。
 
@@ -344,7 +346,8 @@
 | --- | --- |
 | `GET /files/{id}/edit` | 读取这个文件当前指纹对应的编辑，返回 `{"epoch", "file_id", "photo_id", "file_name", "fingerprint", "version", "seq", "cleared", "state", "unknown_slices", "summary", "updated_at", "snapshots", "previous", "auto_recipe"}`。从未修过时 `version` 为 `0`、`cleared` 为 `false`、`state` 为 `null`；`previous` 平时为 `null`，同位置有未清除的旧编辑可沿用时返回 `{"fingerprint", "version", "state", "unknown_slices", "summary", "updated_at"}`；`auto_recipe` 在该文件有自动修图（`auto_adjust` 开启且已调整）且未设“保留原样”时返回原始自动修图参数，否则为 `null` |
 | `PUT /edits/{fingerprint}` | 按 32 位小写十六进制指纹写入编辑，不要求文件已在库里（`files` 可为空，文件出现后自然对上）；传 `{"expected_version", "expected_epoch"?, "state", "unknown_slices"?, "summary"?, "save_snapshot"?}`。返回 `{"epoch", "fingerprint", "files": [{"file_id", "photo_id"}], "version", "seq", "cleared", "state", "unknown_slices", "summary", "updated_at", "snapshots"}`。指纹格式不对返回 400；`expected_epoch` 或 `expected_version` 不符返回 409 `conflict`，并在 `details` 中给出 `reason`（`epoch_changed` 或 `version_mismatch`）、`epoch` 和 `current`；`save_snapshot: true` 时会把被替换的旧版本存成快照（每个指纹最多留 3 份） |
-| `DELETE /edits/{fingerprint}` | 按 32 位小写十六进制指纹清除编辑，同样不要求文件已在库里；通过查询参数或请求体传 `expected_version`（必选）、`expected_epoch`（可选）和 `save_snapshot`（可选；作为查询参数时支持 `true`/`false`/`1`/`0`，非法或未知查询参数返回 400）。清除会保留记录（`cleared: true`）并递增版本号与序号 |
+| `DELETE /edits/{fingerprint}` | 按 32 位小写十六进制指纹清除编辑，同样不要求文件已在库里；通过查询参数或请求体传 `expected_version`（必选）、`expected_epoch`（可选）和 `save_snapshot`（可选；作为查询参数时支持 `true`/`false`/`1`/`0`，非法或未知查询参数返回 400）。清除会保留记录（`cleared: true`）并递增版本号与序号，同时删除已上传的成片文件与三档修图预览 |
+| `PUT /edits/{fingerprint}/render` | 由 RawLab 上传修好的 JPEG 成片，查询参数 `version=N`（正整数，必选）与 `full=true\|false`（默认 `true`），请求头须为 `Content-Type: image/jpeg`，正文上限 80 MB、边收边写临时文件并计算 16 位内容编号（`digest`），按“校验临时文件 → 改名为 `renders/ab/<指纹>-<digest>.jpg` → 写入 `previews.db` 的 `edited` / `edited-thumb` / `edited-small`（键为 `<指纹>-<digest>`）→ 更新 `u.renders` → 清理旧文件与旧预览”顺序提交；任一步中断都不会破坏旧图或污染缓存。整理和恢复备份后会对账清理缺失文件的记录及超 1 小时的无主文件与预览。无编辑记录返回 404，版本不符或已清除返回 409，非法/损坏/像素超限图片返回 400，超 80 MB 返回 413。返回 `{"fingerprint", "version", "full", "width", "height", "size", "color", "digest", "created_at"}` |
 | `GET /edits/{fingerprint}/snapshots` | 列出该指纹的冲突快照（最多 3 份，新的在前）：`{"snapshots": [{"id", "version", "summary", "created_at"}]}`；没有时返回空列表 |
 | `POST /edits/{fingerprint}/snapshots` | 保存一份本地冲突版本作为快照，传 `{"version", "state", "unknown_slices"?, "summary"?}`，返回 201；该指纹还没有编辑记录时返回 404；超过 3 份自动删掉最旧的 |
 | `GET /edits/{fingerprint}/snapshots/{snapshot_id}` | 读取指定快照完整内容（含 `fingerprint`、`state`、`unknown_slices`、`summary`） |
