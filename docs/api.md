@@ -157,9 +157,9 @@
 | `limit` | 每页张数，范围 1 到 500，默认 100 |
 | `cursor` | 上一页返回的 `next_cursor` |
 | `sort` | 排序方式，可取默认 `newest`，以及 `oldest`、`added`、`best` 或 `album`。选 `album` 时必须同时传 `album_id` |
-| `semantic` | 一句话描述画面，按相似程度排序并忽略 `sort`。每条结果附加 `score`。只列出足够像的照片，第一页附加 `less_similar` 表示其余张数，`less_similar_cursor` 是其余照片的开头位置，配合 `loose` 使用。不能与 `similar_to` 同时使用 |
-| `loose` | 设为 `true` 时与 `semantic` 配合使用，把不太像的照片也一起列出。同时传入 `less_similar_cursor` 的值作为 `cursor`，就只取其余的照片 |
-| `similar_to` | 照片编号，返回画面相似的照片。不能与 `semantic` 同时使用 |
+| `semantic` | 一句话描述画面，按相似程度排序并忽略 `sort`。结果分三段：用户自己写过的内容（手动描述、文件夹名、文件名）包含全部搜索词的照片排在最前面；其次是画面足够像的照片；最后是模型描述、标签等文字包含全部搜索词但画面未过线的照片。有向量的结果附加 `score`。其余不够像的照片不直接列出，第一页附加 `less_similar` 表示其余张数，`less_similar_cursor` 是其余照片的开头位置，配合 `loose` 使用。不能与 `similar_to` 同时使用 |
+| `loose` | 设为 `true` 时与 `semantic` 或 `similar_to` 配合使用，把不太像的照片也一起列出。同时传入 `less_similar_cursor` 的值作为 `cursor`，就只取其余的照片 |
+| `similar_to` | 照片编号，返回画面相似的照片（不含目标照片本身）并忽略 `sort`，结果附加 `score`。默认先列最像的前 100 张，其余不直接列出；第一页附加 `less_similar` 表示其余张数，`less_similar_cursor` 是其余照片的开头位置，配合 `loose` 使用。不足或等于 100 张时全部列出且 `less_similar` 为 `0`、`less_similar_cursor` 为 `null`。不能与 `semantic` 同时使用 |
 
 以下筛选参数对所有条件取交集，`GET /photos/timeline` 和 `GET /photos/map` 也支持这组参数。传入不认识的参数名会返回 400 `invalid_parameter`。布尔参数接受 `true`、`false`、`1` 和 `0`。
 
@@ -218,6 +218,31 @@
 
 返回全库的筛选维度和对应张数，包含 `cameras`、`lenses`、`years`、`formats`、`places` 和 `tags`。
 
+### `GET /photos/understand`
+
+只读，不查照片列表。把搜索框里的输入按空格拆开，识别出其中能直接变成 `GET /photos` 筛选条件的部分，其余词留在 `rest` 里供按画面或按文字查找。
+
+| 参数 | 说明 |
+| --- | --- |
+| `q` | 搜索框里的原文 |
+| `plain` | 可重复，用户要求改回普通词处理的片段，不再按条件识别 |
+
+返回格式如下：
+
+```json
+{
+  "parts": [
+    {"text": "朵朵", "kind": "person", "label": "朵朵", "filters": {"person_id": 3}},
+    {"text": "2019", "kind": "year", "label": "2019", "filters": {"year": 2019}}
+  ],
+  "rest": "海边"
+}
+```
+
+- `kind` 取值为 `person`、`place`、`year`、`camera` 或 `file`。`person`、`place`、`year` 每种最多识别一个，同类的其余词留在 `rest` 里；人名与地名重名时人名优先。
+- `filters` 可直接与现有筛选参数合并后传给 `GET /photos`、`GET /photos/timeline` 或 `GET /photos/map`。其中 `camera` 和 `file` 使用 `q` 参数。
+- 地名按 `Accept-Language` 返回中文或英文 `label`，匹配时中英文及带不带“省、市”都识别。中文两个字以上的人名和地名出现在词的开头或结尾、去掉后只剩虚字或仍剩至少两个字时也会拆出。
+
 ### `GET /photos/map`
 
 接受全部照片筛选参数，另加 `zoom` 和 `view` 参数。`zoom` 为 0 到 19 的整数，默认 2。`view` 为当前可视区域，格式同 `bbox`。返回按屏幕 56 像素格子聚类的点位列表：
@@ -239,7 +264,7 @@
 }
 ```
 
-其中 `bbox` 可直接传给 `GET /photos` 查看该点位下的照片。`relief` 是地形图块画到了第几级，没有图块或者设置里关掉了地形时是 0。图块的地址是 `/relief/{light 或 dark}/{z}/{x}/{y}.webp`，里面没有照片数据，不用登录，海上没有图块的地方返回 404。
+其中 `bbox` 可直接传给 `GET /photos` 查看该点位下的照片。`inferred: true` 表示只有大致位置（视觉模型推测，或用户只填了地名未填坐标时按城市或地区中心点标出）。`relief` 是地形图块画到了第几级，没有图块或者设置里关掉了地形时是 0。图块的地址是 `/relief/{light 或 dark}/{z}/{x}/{y}.webp`，里面没有照片数据，不用登录，海上没有图块的地方返回 404。
 
 ### `GET /photos/{id}`
 
@@ -249,7 +274,7 @@
 - `added_at` 为入库时间，带时区。
 - `adjustment` 为 `{"keep_original": bool, "changes": [{"field", "value"}]}`。没有修图、无需调整或开关关闭时为 `null`。
 - `place` 为包含 `source`、`inferred`、`name_inferred`、`lat`、`lon`、`country`、`province`、`city`、`from_photo_id` 和 `minutes_apart` 的对象，无地点时为 `null`。后两项只在 `source` 为 `nearby` 时有值。
-- `description` 为 `{"text", "source", "inferred"}` 或 `null`。
+- `description` 为 `{"text", "source", "inferred", "model_text"}` 或 `null`。`model_text` 是视觉模型给出的原始描述（未看过时为 `null`）；用户手写描述后 `text` 为手写内容，模型原话仍可通过 `q` 搜到。
 - `camera` 包含 `name`、`lens`、`focal_mm`、`focal35_mm`、`fnumber`、`exposure_s`、`iso`、`ev_comp`、`flash`、`white_balance`、`picture_style`、`sensor`、`width`、`height` 和 `altitude_m`。
 - `tags` 在视觉模型看过后返回 `{"inferred": true, "model", "people", "time_of_day", "weather", "aesthetic", "keywords", "subjects", "scene", "lighting", "color_mood", "colors", "traits", "defects"}`，未看过时为 `null`。
 - `folder` 为 `{"id", "path", "dir"}`。
@@ -268,7 +293,7 @@
 | --- | --- |
 | `starred` | 布尔值，设置或取消星标 |
 | `taken_at` | 当地时间 `YYYY-MM-DDTHH:MM[:SS]` 或 `YYYY-MM-DD`，传 `null` 撤销手动修改 |
-| `place` | `{"lat", "lon"}` 或 `{"country", "province", "city"}`，两者也可同时提供。传 `null` 撤销手动修改 |
+| `place` | `{"lat", "lon"}` 或 `{"country", "province", "city"}`，两者也可同时提供。只提供地名且能匹配到内置或自定义地名数据时，会自动填入城市或地区的大致中心点并在地图上按推测位置标出。传 `null` 撤销手动修改 |
 | `description` | 5000 字以内的文字，传 `null` 或空字符串撤销手动修改 |
 | `keep_original` | 布尔值，`true` 表示这张照片显示原片，`false` 表示使用自动修图结果 |
 
@@ -276,6 +301,7 @@
 
 | 方法与路径 | 说明 |
 | --- | --- |
+| `GET /places` | 查询参数 `q` 为地名关键词，中英文均可；为空时返回库里最常用的地点。返回 `{"places": [{"country", "province", "city", "name"}]}`，最多 8 条。结合照片库已有地点与附带地名数据；`country`、`province`、`city` 可直接传给 `PATCH /photos/{id}` 的 `place`，`name` 按 `Accept-Language` 返回展示用的地名 |
 | `POST /photos/star` | 传 `{"photo_ids": […], "starred": bool}`，最多 10000 张，全部成功或全部回滚 |
 | `GET /photos/{id}/thumb` | 返回长边 480 像素的 JPEG。可传 `view=original` 或 `view=adjusted`，不传时按当前设置返回。传入正确的 `v` 参数时允许长期缓存，支持 `ETag` 和 304 |
 | `GET /photos/{id}/preview` | 返回长边 1600 像素的 JPEG，参数和缓存行为同上 |

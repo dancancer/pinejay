@@ -14,6 +14,8 @@ from .errors import ApiError
 from .indexer import FILE_STEPS
 
 MAX_IDS = 10_000
+# 找相似只先列最像的这么多张，其余靠“看看不太像的”展开。不同照片、不同模型、图库大小差别都很大，按分数划线不合适。
+SIMILAR_TOP = 100
 
 
 def set_cookie(response: Response, token: str, secure: bool) -> None:
@@ -160,7 +162,7 @@ class Views:
                 raise search.bad("similar_to", "不能与 semantic 同时使用")
             similar = query_int(q, "similar_to", 0) if q.get("similar_to") else None
             rank, enough = self.ranker(conn, q.get("semantic"), similar)
-            return search.ranked_page(conn, f, rank, cursor, limit, None if q.get("loose") == "true" else enough)
+            return search.ranked_page(conn, f, rank, cursor, limit, enough, pin=q.get("semantic"), loose=q.get("loose") == "true")
         return search.page(conn, f, q.get("sort") or "newest", cursor, limit)
 
     def copies(self, request):
@@ -185,7 +187,8 @@ class Views:
             query = self.vectors.vector(conn, model.name, row[0])
             if query is None:
                 raise ApiError("photo_not_ready", "这张照片还没有处理完，请稍后再试", 409)
-            return lambda found: self.vectors.rank(conn, model.name, query, [x for x in found if x[0] != similar_to]), None
+            return (lambda found: self.vectors.rank(conn, model.name, query, [x for x in found if x[0] != similar_to]),
+                    lambda ranked: min(len(ranked), SIMILAR_TOP))
         query = reader.query(text)
         return lambda found: self.vectors.rank(conn, model.name, query, found), lambda ranked: embed.close_enough(model, ranked)
 
@@ -195,10 +198,18 @@ class Views:
     def facets(self, request):
         return search.facets(self.store.conn)
 
+    def understand(self, request):
+        q = request.query_params
+        return search.understand(self.store.conn, q.get("q") or "", q.getlist("plain"))
+
     def map(self, request):
         q = request.query_params
         found = search.map_points(self.store.conn, search.parse_filters(_without(q, ("zoom", "view"))), query_int(q, "zoom", 2), q.get("view"))
         return found | {"relief": relief.top(self.store.cfg, settings.load(self.store.conn))}
+
+    def places(self, request):
+        q = (request.query_params.get("q") or "").strip()
+        return {"places": places.suggest(self.store.conn, q, places.load(self.store.cfg.places_file))}
 
     def photo(self, request):
         return search.detail(self.store.conn, request.path_params["id"])
@@ -237,6 +248,7 @@ class Views:
                                  FROM meta WHERE photo_id=photos.id) WHERE id=?""", (pid,))
             if {"taken_at", "place"} & set(fields):
                 geo.refresh(store, only=pid)
+                search.refresh_vocab(store, places_only=True)
             search.refresh_texts(store, pid)
         return search.detail(store.conn, pid)
 
@@ -397,6 +409,7 @@ class Views:
 
     def remove_folder(self, request):
         folders.remove(self.store, request.path_params["id"])
+        search.refresh_vocab(self.store)
 
     def browse(self, request):
         return folders.browse(self.store, request.query_params.get("path"))
@@ -560,7 +573,9 @@ def routes(store, indexer, checker: auth.Auth) -> list[Route]:
         *table("/photos", GET=read(v.photos)),
         *table("/photos/timeline", GET=read(v.timeline)),
         *table("/photos/facets", GET=read(v.facets)),
+        *table("/photos/understand", GET=read(v.understand)),
         *table("/photos/map", GET=read(v.map)),
+        *table("/places", GET=read(v.places)),
         *table("/photos/star", POST=write(v.star)),
         *table("/photos/{id:int}", GET=read(v.photo), PATCH=write(v.update_photo)),
         *table("/photos/{id:int}/clock", GET=read(v.clock_scopes), POST=write(v.fix_clock)),
