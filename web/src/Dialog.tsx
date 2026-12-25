@@ -22,8 +22,8 @@ import { t } from "./i18n";
 import type { Album } from "./types";
 
 /** 打开弹窗前记住焦点，关掉后还给原按钮；原按钮不在页面上时落到主区域，不丢到 body。 */
-function useRestoreFocus() {
-  const [from] = useState<HTMLElement | null>(() => (document.activeElement instanceof HTMLElement ? document.activeElement : null));
+function useRestoreFocus(target?: HTMLElement | null) {
+  const [from] = useState<HTMLElement | null>(() => target ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null));
   useEffect(() => () => {
     const restore = () => {
       if (document.querySelector('[data-slot="dialog-content"],[data-slot="alert-dialog-content"]')) return;
@@ -39,8 +39,8 @@ function useRestoreFocus() {
   }, [from]);
 }
 
-export function Dialog({ title, onClose, children, wide }: { title: string; onClose(): void; children: ReactNode; wide?: boolean }) {
-  useRestoreFocus();
+export function Dialog({ title, onClose, children, wide, returnFocus }: { title: string; onClose(): void; children: ReactNode; wide?: boolean; returnFocus?: HTMLElement | null }) {
+  useRestoreFocus(returnFocus);
   return (
     <ShadcnDialog open onOpenChange={open => { if (!open) onClose(); }}>
       <DialogContent showCloseButton={false} onCloseAutoFocus={e => e.preventDefault()} className={wide ? "sm:max-w-[560px]" : "sm:max-w-[420px]"}>
@@ -53,12 +53,12 @@ export function Dialog({ title, onClose, children, wide }: { title: string; onCl
   );
 }
 
-export function Ask({ title, text, yes, onYes, onNo }: { title: string; text: string; yes: string; onYes(): void; onNo(): void }) {
-  useRestoreFocus();
+export function Ask({ title, text, yes, onYes, onNo, returnFocus }: { title: string; text: string; yes: string; onYes(): void; onNo(): void; returnFocus?: HTMLElement | null }) {
+  useRestoreFocus(returnFocus);
   const confirmed = useRef(false);
   return (
     <AlertDialog open onOpenChange={open => { if (!open && !confirmed.current) onNo(); }}>
-      <AlertDialogContent className="sm:max-w-[420px]">
+      <AlertDialogContent onCloseAutoFocus={e => e.preventDefault()} className="sm:max-w-[420px]">
         <AlertDialogHeader>
           <AlertDialogTitle className="text-[19px]">{title}</AlertDialogTitle>
           <AlertDialogDescription className="text-[15px] text-foreground">{text}</AlertDialogDescription>
@@ -72,10 +72,10 @@ export function Ask({ title, text, yes, onYes, onNo }: { title: string; text: st
   );
 }
 
-export function NameAlbum({ title, value = "", label = t.albumName, yes, onYes, onNo }: { title: string; value?: string; label?: string; yes: string; onYes(name: string): void; onNo(): void }) {
+export function NameAlbum({ title, value = "", label = t.albumName, yes, onYes, onNo, returnFocus }: { title: string; value?: string; label?: string; yes: string; onYes(name: string): void; onNo(): void; returnFocus?: HTMLElement | null }) {
   const [name, set] = useState(value);
   return (
-    <Dialog title={title} onClose={onNo}>
+    <Dialog title={title} onClose={onNo} returnFocus={returnFocus}>
       <form onSubmit={e => { e.preventDefault(); if (name.trim()) onYes(name.trim()); }}>
         <Input autoFocus aria-label={label} placeholder={label} value={name} onChange={e => set(e.target.value)} maxLength={200} />
         <DialogFooter className="mt-5">

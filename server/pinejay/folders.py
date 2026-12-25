@@ -1,10 +1,14 @@
 """照片文件夹的添加、修改和移除。这里只记路径，从不改动文件夹里的任何东西。"""
 import json
 import os
-from pathlib import Path
+import stat
+from pathlib import Path, PureWindowsPath
 
 from .errors import ApiError
 from .store import now
+
+CHECK_SAMPLE = 50
+CHECK_MISSING = 5
 
 
 def rows(conn, include_removed: bool = False) -> list[dict]:
@@ -30,7 +34,7 @@ def listing(conn) -> list[dict]:
 
 
 def _check(store, raw: str, own_id: int | None = None) -> Path:
-    if not isinstance(raw, str) or not raw.strip():
+    if not isinstance(raw, str) or not raw.strip() or "\x00" in raw:
         raise ApiError("invalid_request", "缺少文件夹路径")
     path = Path(raw).expanduser()
     if not path.is_absolute():
@@ -46,7 +50,9 @@ def _check(store, raw: str, own_id: int | None = None) -> Path:
     for f in rows(store.conn):
         other = Path(f["path"])
         if f["id"] != own_id and (other == path or other in path.parents or path in other.parents):
-            raise ApiError("folder_overlaps", "与已添加的照片文件夹重叠", 409, {"folder_id": f["id"], "path": f["path"]})
+            label = f["name"] or f["path"]
+            raise ApiError("folder_overlaps", f"这个位置和已添加的“{label}”重叠，请选别的文件夹", 409,
+                           {"folder_id": f["id"], "path": f["path"], "name": f["name"]})
     return path
 
 
@@ -55,8 +61,13 @@ def _excludes(value) -> str:
         raise ApiError("invalid_request", "exclude 应为相对路径的列表")
     out = []
     for v in value:
-        parts = [p for p in v.replace("\\", "/").split("/") if p]
-        if ".." in parts:
+        if "\x00" in v:
+            raise ApiError("invalid_request", "exclude 只能写文件夹里面的相对路径")
+        norm = v.replace("\\", "/")
+        if norm.startswith("/") or PureWindowsPath(v).drive:
+            raise ApiError("invalid_request", "exclude 只能写文件夹里面的相对路径")
+        parts = [p for p in norm.split("/") if p]
+        if ".." in parts or "." in parts:
             raise ApiError("invalid_request", "exclude 只能写文件夹里面的相对路径")
         if parts:
             out.append("/".join(parts))
@@ -82,9 +93,9 @@ def update(store, folder_id: int, changes: dict) -> None:
         # 换了盘符或挂载位置时只改路径，编号不变，星标和相册不受影响
         fields["path"] = str(_check(store, changes["path"], own_id=folder_id))
     if "name" in changes:
-        fields["name"] = str(changes["name"] or "").strip()
-        if not fields["name"]:
+        if not isinstance(changes["name"], str) or not changes["name"].strip():
             raise ApiError("invalid_request", "名称不能为空")
+        fields["name"] = changes["name"].strip()
     if "exclude" in changes:
         fields["exclude"] = _excludes(changes["exclude"])
     if unknown := set(changes) - {"path", "name", "exclude"}:
@@ -109,16 +120,84 @@ def remove(store, folder_id: int) -> None:
         c.execute("DELETE FROM folder_state WHERE folder_id=?", (folder_id,))
 
 
-def browse(store, raw: str | None) -> dict:
+def _match_file(root: Path, rel: str, expected_size: int) -> bool:
+    """逐级检查路径：与 scan.walk 一致，不跟随任何软链接，也不越出 root。"""
+    parts = [p for p in rel.split("/") if p]
+    if not parts or any(p in (".", "..") for p in parts):
+        return False
+    cur = root
+    try:
+        for part in parts[:-1]:
+            cur = cur / part
+            if not stat.S_ISDIR(cur.lstat().st_mode):
+                return False
+        st = (cur / parts[-1]).lstat()
+        return stat.S_ISREG(st.st_mode) and st.st_size == expected_size
+    except OSError:
+        return False
+
+
+def check_path(store, folder_id: int, raw_path: str) -> dict:
+    """换位置前抽样核对新目录里有没有原来的文件，不改任何数据。"""
+    if folder_id not in paths(store.conn):
+        raise ApiError("not_found", "没有这个照片文件夹", 404)
+    root = _check(store, raw_path, own_id=folder_id)
+    known = store.conn.execute("SELECT rel_path, size FROM files WHERE folder_id=? ORDER BY rel_path", (folder_id,)).fetchall()
+    n = len(known)
+    # 均匀抽样，覆盖头尾和各个子目录
+    sample = known if n <= CHECK_SAMPLE else [known[i * (n - 1) // (CHECK_SAMPLE - 1)] for i in range(CHECK_SAMPLE)]
+    found, missing = 0, []
+    for row in sample:
+        rel = row["rel_path"]
+        if _match_file(root, rel, row["size"]):
+            found += 1
+        elif len(missing) < CHECK_MISSING:
+            missing.append(rel)
+    return {"checked": len(sample), "found": found, "missing": missing}
+
+
+def add_exclude(store, folder_id: int, raw_path: str) -> None:
+    """把选中的真实路径（含软链接或映射网络盘）解析后加入该文件夹的 exclude。"""
+    folder = next((f for f in rows(store.conn) if f["id"] == folder_id), None)
+    if folder is None:
+        raise ApiError("not_found", "没有这个照片文件夹", 404)
+    if not isinstance(raw_path, str) or not raw_path.strip() or "\x00" in raw_path:
+        raise ApiError("invalid_request", "缺少文件夹路径")
+    raw = Path(raw_path).expanduser()
+    if not raw.is_absolute():
+        raise ApiError("invalid_request", "文件夹路径要写完整路径")
+    root = Path(folder["path"]).resolve()
+    target = raw.resolve()
+    if not target.is_dir():
+        raise ApiError("folder_not_found", "找不到这个文件夹", details={"path": str(target)})
+    if target == root or not target.is_relative_to(root):
+        raise ApiError("invalid_request", "只能排除这个照片文件夹里面的子文件夹")
+    rel = target.relative_to(root).as_posix()
+    update(store, folder_id, {"exclude": [*folder["exclude"], rel]})
+
+
+def browse(store, raw: str | None, parent: bool = False) -> dict:
     """列出服务端某个目录下的子目录，供 NAS 版在网页上选照片文件夹。只给目录名，不列文件。"""
+    if raw is not None and (not isinstance(raw, str) or "\x00" in raw):
+        raise ApiError("invalid_request", "路径不对")
     path = Path(raw).expanduser() if raw else Path.home()
     if not path.is_absolute():
         raise ApiError("invalid_request", "路径要写完整路径")
+    if parent:
+        # 选新位置时从旧位置最近一个还存在的上级目录开始
+        path = path.parent
+        while not path.is_dir() and path.parent != path:
+            path = path.parent
     path = path.resolve()
-    try:
-        with os.scandir(path) as it:
-            names = sorted((e.name for e in it if not e.name.startswith((".", "@", "#")) and e.is_dir()), key=str.casefold)
-    except OSError as exc:
-        raise ApiError("folder_not_found", "打不开这个文件夹", details={"path": str(path)}) from exc
+    while True:
+        try:
+            with os.scandir(path) as it:
+                names = sorted((e.name for e in it if not e.name.startswith((".", "@", "#")) and e.is_dir()), key=str.casefold)
+            break
+        except OSError as exc:
+            if parent and path.parent != path:
+                path = path.parent
+                continue
+            raise ApiError("folder_not_found", "打不开这个文件夹", details={"path": str(path)}) from exc
     return {"path": str(path), "parent": str(path.parent) if path.parent != path else None,
             "folders": [{"name": n, "path": str(path / n)} for n in names]}

@@ -238,7 +238,7 @@
     .here .shut { top: 8px; right: 12px; }
     .pin span { font: 600 12px/19px var(--font-digits); }
     .pin.on { outline: 3px solid var(--cal-red-fill); }
-    .zoom { border-radius: 12px; }
+    .zoom, .map-btn { border-radius: 12px; }
   }
 }
 
