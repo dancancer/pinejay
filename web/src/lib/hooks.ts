@@ -51,10 +51,10 @@ export function useAsync<T>(load: () => Promise<T>, deps: unknown[]): { data: T 
   return { data: state.data, error: state.error, reload: useCallback(() => bump(n => n + 1), []) };
 }
 
-/** 整理进度：忙时两秒看一次，闲时二十秒。 */
-export function useScan(): { scan: Scan | null; lost: boolean; poke: () => void } {
+/** 整理进度：忙时两秒看一次，闲时二十秒。lost 是连不上服务端，还没问到时是 null。 */
+export function useScan(): { scan: Scan | null; lost: boolean | null; poke: () => void } {
   const [scan, set] = useState<Scan | null>(null);
-  const [lost, setLost] = useState(false);
+  const [lost, setLost] = useState<boolean | null>(null);
   const timer = useRef(0);
   const tick = useCallback(async () => {
     clearTimeout(timer.current);

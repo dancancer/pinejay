@@ -1,11 +1,14 @@
+import errno
 import hashlib
 import io
+import shutil
 import tarfile
+import threading
 import time
 
 import pytest
 
-from pinejay import models, relief, settings
+from pinejay import indexer, models, relief, settings
 from pinejay.indexer import Indexer
 
 TILES = [f"{theme}/{z}/1/2.webp" for theme in ("light", "dark") for z in range(3)]
@@ -100,6 +103,25 @@ def test_nothing_is_downloaded_without_room(cfg, pack, monkeypatch):
     assert not pack.asked
 
 
+def test_a_disk_that_fills_up_while_unpacking_is_given_back(cfg, pack, monkeypatch):
+    cfg.data_dir.mkdir()
+
+    def full(_):
+        raise OSError(errno.ENOSPC, "No space left on device")
+    monkeypatch.setattr(relief.os, "fsync", full)
+    with pytest.raises(models.ModelMissing, match="硬盘满了"):
+        relief.fetch(cfg)
+    assert not list(cfg.data_dir.iterdir())
+
+
+def test_a_leftover_pack_is_removed(cfg, pack):
+    cfg.data_dir.mkdir()
+    relief.fetch(cfg)
+    (cfg.data_dir / "relief.tar").write_bytes(b"x")
+    relief.fetch(cfg)
+    assert [p.name for p in cfg.data_dir.iterdir()] == ["relief"]
+
+
 def test_the_switch(library, client, pack):
     """没动过开关：有图块就画，没有也不下载；打开才下载，暂停分析时也一样；关掉就不画，文件留着。"""
     store, state, drawn = library.store, lambda: client.get("/api/v1/scan").json()["relief"], lambda: client.get("/api/v1/photos/map").json()["relief"]
@@ -136,4 +158,44 @@ def test_a_failed_download_is_reported_and_can_be_tried_again(library, pack):
         worker.settings_changed({"map_relief"})  # 关掉再打开，不用等下一次重试
         wait(lambda: worker.status()["relief"]["top"] == 2)
     finally:
+        assert worker.close()
+
+
+def test_deleted_relief_is_downloaded_again(library, pack, monkeypatch):
+    """打开着却被删掉的，到时间重新下；没在下载时不能说正在下载。"""
+    monkeypatch.setattr(indexer, "RELIEF_EVERY", 1)
+    worker, state = Indexer(library.store), lambda: worker.status()["relief"]
+    settings.update(library.store, {"map_relief": "on"})
+    worker.start()
+    try:
+        wait(lambda: state()["top"] == 2 and not worker._relief_busy)
+        shutil.rmtree(library.store.cfg.relief_dir)
+        assert state() == {"top": 0, "download": None, "problem": None}
+        wait(lambda: state()["top"] == 2)
+    finally:
+        assert worker.close()
+
+
+def test_a_retry_does_not_show_the_old_problem(library, pack, monkeypatch):
+    monkeypatch.setattr(indexer, "RELIEF_EVERY", 0.2)
+    turns, again, enough, real = [], threading.Event(), threading.Event(), relief.fetch
+
+    def fetch(cfg, stopped):
+        turns.append(1)
+        if len(turns) == 1:
+            raise models.ModelMissing("连不上")
+        again.set()
+        assert enough.wait(10)
+        real(cfg, stopped)
+    monkeypatch.setattr(relief, "fetch", fetch)
+    worker, state = Indexer(library.store), lambda: worker.status()["relief"]
+    settings.update(library.store, {"map_relief": "on"})
+    worker.start()
+    try:
+        assert again.wait(10)
+        assert state()["problem"] is None and state()["download"]
+        enough.set()
+        wait(lambda: state()["top"] == 2)
+    finally:
+        enough.set()
         assert worker.close()

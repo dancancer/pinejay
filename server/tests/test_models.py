@@ -31,6 +31,13 @@ def test_a_broken_download_continues_where_it_stopped(cfg, site, monkeypatch):
     assert models.fetch(cfg, [FILE]) == [path] and len(site.asked) == asked  # 有了就不再下载
 
 
+def test_a_wrong_address_does_not_matter_once_the_file_is_there(cfg, site, monkeypatch):
+    monkeypatch.setenv("PINEJAY_MODEL_URL", site.url)
+    path, = models.fetch(cfg, [FILE])
+    monkeypatch.setenv("PINEJAY_MODEL_URL", "http://127.0.0.1:1/{nothing}")
+    assert models.fetch(cfg, [FILE]) == [path]
+
+
 def test_stopping_does_not_wait_for_the_download(cfg, site, monkeypatch):
     monkeypatch.setenv("PINEJAY_MODEL_URL", site.url)
     with pytest.raises(models.ModelMissing, match="接着下"):

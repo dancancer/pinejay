@@ -297,3 +297,15 @@ test("打开地形：说清下到哪了；下好以后地图自己重画，关�
     await page.unrouteAll({ behavior: "wait" });
   }
 });
+
+test("问不到整理进度时，地图的底图照样画", async () => {
+  try {
+    await page.route("**/api/v1/scan", route => route.fulfill({ status: 500, json: { error: { code: "internal_error", message: "服务端出错了" } } }));
+    const drawn = page.waitForRequest(/\/assets\/cities-.*\.json$/);
+    await page.goto(`${address.url}/map`);
+    await drawn;
+    await page.locator(".pin").first().waitFor();
+  } finally {
+    await page.unrouteAll({ behavior: "wait" });
+  }
+});

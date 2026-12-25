@@ -379,7 +379,7 @@
 
 文件整理线 `stage` 依次为 `scan`、`identify`、`meta`、`preview`、`similar` 和 `finish`。分析线 `insight.stage` 依次为 `adjust`、`people`、`embed`、`vision` 和 `geo`。照片刚扫描到时就会出现在列表里，缩略图随后补上。
 
-- `relief` 是地图的地形：`top` 同 `GET /photos/map` 的 `relief`；`download` 在下载时为 `{"done", "total"}`，单位是字节，其余时候为 `null`；`problem` 是下载不了的原因，10 分钟后自动重试。
+- `relief` 是地图的地形：`top` 同 `GET /photos/map` 的 `relief`；`download` 在下载时为 `{"done", "total"}`，单位是字节，其余时候为 `null`；`problem` 是下载不了的原因，每隔 10 分钟自动重试。
 - `progress.embed` 只数当前选用的模型看过的照片，刚换模型时从 0 开始。
 - `insight.semantic_problem` 是找图模型下载不了、存不下或打不开的原因，换模型期间 `features.semantic_search` 为 `ready` 时也可能有。
 - `insight.semantic_download` 在下载找图模型时为 `{"done", "total"}`，单位是字节，其余时候为 `null`。

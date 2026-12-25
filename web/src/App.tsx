@@ -65,7 +65,7 @@ function Main({ mode, theme, now, setTheme }: { mode: string } & ReturnType<type
     </nav>
     <main>
       <TopBar key={text} text={text} filterable={wall} />
-      <Guard key={path}>{path === "/map" ? <Suspense><MapView theme={now} relief={scan ? scan.relief.top : lost ? 0 : undefined} area={area} setArea={a => setParams({ area: a, photo: null })}>{area && <PhotoLibrary key={area} filters={{ bbox: area }} byMonth={false} sort="newest" {...{ photo, albums, reloadAlbums, scan }} title={<h1>{t.here}</h1>} empty={["", ""]} />}</MapView></Suspense>
+      <Guard key={path}>{path === "/map" ? <Suspense><MapView theme={now} relief={scan ? scan.relief.top : lost === null ? undefined : 0} area={area} setArea={a => setParams({ area: a, photo: null })}>{area && <PhotoLibrary key={area} filters={{ bbox: area }} byMonth={false} sort="newest" {...{ photo, albums, reloadAlbums, scan }} title={<h1>{t.here}</h1>} empty={["", ""]} />}</MapView></Suspense>
         : path === "/settings" ? <div className="scroll" data-scroll><Settings {...{ theme, setTheme, mode, library, changed, scan }} /></div>
         : path === "/copies" ? <div className="scroll" data-scroll><Copies /></div>
         : path === "/people" ? <div className="scroll" data-scroll><People {...{ library, scan, changed }} /></div>
@@ -75,7 +75,7 @@ function Main({ mode, theme, now, setTheme }: { mode: string } & ReturnType<type
   </div>;
 }
 
-function Status({ scan, lost }: { scan: Scan | null; lost: boolean }) {
+function Status({ scan, lost }: { scan: Scan | null; lost: boolean | null }) {
   if (lost) return <p className="status" role="status">{t.offline}</p>;
   if (!scan) return null;
   const stage = scan.running ? scan.stage : scan.insight.running ? scan.insight.stage : scan.relief.download ? "relief" : null;

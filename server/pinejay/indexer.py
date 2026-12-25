@@ -23,7 +23,7 @@ PEOPLE_BATCH = 64
 ADJUST_BATCH = 16      # 一张要一两秒，批小一点，别的步骤不用久等
 DERIVE_EVERY = 60      # 整理期间每隔这么多秒统一校正一次时间和地点
 MODEL_RETRY = 120      # 模型连不上时，过这么多秒再试
-RELIEF_RETRY = 600     # 地形不急着用，隔久一点再试
+RELIEF_EVERY = 600     # 每隔这么多秒看一次缺不缺地形：上次没下成的再试，被删掉的重新下
 
 
 class Context:
@@ -130,6 +130,7 @@ class Indexer:
         self._waiting: str | None = None   # 模型连不上的原因
         self._problems: dict[str, str] = {}  # 哪一步因为模型还没下载好而停着
         self._relief_problem: str | None = None  # 地形下载不了的原因
+        self._relief_busy = False          # 正在下载地形，或者马上就要开始
         self._device: dict = {}            # 最近一次看图用的是显卡还是处理器，见 embed.Looker
         self._counts: tuple | None = None
 
@@ -171,7 +172,7 @@ class Indexer:
         if {"home_timezone", "camera_clock", "scan_interval_minutes", "group_similar"} & set(keys):
             self.files.wake.set()  # 重算时间和归拢；扫描没有变化时很快
         if "map_relief" in keys:
-            self._relief_problem = None
+            self._relief_problem, self._relief_busy = None, True
             self.relief.stop.set()  # 正在下载时先停下，按新的设置重来；下了一半的留着接着下
             self.relief.wake.set()
         self.insight.wake.set()
@@ -190,7 +191,7 @@ class Indexer:
             files, insight, last, waiting = dict(self._state["files"]), dict(self._state["insight"]), self._last, self._waiting
         s, device, looking = settings.load(conn), dict(self._device), insight["stage"] == "embed"
         due, model = self._due(s.scan_interval_minutes), embed.MODELS[s.semantic_model]
-        top, problem = relief.top(self.store.cfg, s), self._relief_problem
+        top, wanted = relief.top(self.store.cfg, s), s.map_relief == "on"
         return {
             "running": files["stage"] is not None, "stage": files["stage"], "folder_id": files.get("folder_id"),
             "started_at": files.get("started_at"), "last_finished": last,
@@ -200,7 +201,8 @@ class Indexer:
                         "people_problem": self._problems.get("people"), "semantic_problem": None if looking else self._problems.get("embed"),  # 正在重试或已经好了，就不再说上次的问题
                         "semantic_download": embed.downloading(self.store.cfg, model) if looking else None,
                         "semantic_device": device if device.pop("model", None) == model.name else None},
-            "relief": {"top": top, "download": relief.progress(self.store.cfg) if s.map_relief == "on" and not top and not problem else None, "problem": problem},
+            "relief": {"top": top, "download": relief.progress(self.store.cfg) if wanted and not top and self._relief_busy else None,
+                       "problem": self._relief_problem if wanted else None},
         }
 
     def _progress(self, conn, s) -> dict:
@@ -305,9 +307,14 @@ class Indexer:
             # 先清掉再读设置：读过之后才改的，会再把它们设上
             self.relief.wake.clear()
             self.relief.stop.clear()
+            if self.closing.is_set():
+                return
+            problem = None
             if self._guard(lambda: settings.load(self.store.conn).map_relief) == "on":
-                self._relief_problem = self._guard(self._fetch_relief, "下载地形时出错了，详情见日志")
-            self.relief.wake.wait(RELIEF_RETRY if self._relief_problem else None)
+                self._relief_problem, self._relief_busy = None, True
+                problem = self._guard(self._fetch_relief, "下载地形时出错了，详情见日志")
+            self._relief_problem, self._relief_busy = problem, False
+            self.relief.wake.wait(RELIEF_EVERY)
 
     def _fetch_relief(self) -> str | None:
         """返回没成功的原因。"""

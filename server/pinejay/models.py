@@ -102,5 +102,5 @@ def fetch(cfg, files, stopped=lambda: False) -> list[Path]:
     out, own = [], os.environ.get("PINEJAY_MODEL_URL")
     for f in files:
         out.append(cfg.data_dir / "models" / f.name)
-        download(out[-1], [source.format(repo=f.repo, revision=f.revision, path=f.path, name=f.name) for source in ((own,) if own else SOURCES)], f.digest, stopped)
+        download(out[-1], (source.format(repo=f.repo, revision=f.revision, path=f.path, name=f.name) for source in ((own,) if own else SOURCES)), f.digest, stopped)
     return out
