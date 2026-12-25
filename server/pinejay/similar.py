@@ -11,6 +11,7 @@ import numpy as np
 from PIL import Image
 
 from . import copies, edits, settings, video
+from .access import OWNER, Access
 
 BURST_GAP = 3        # 秒；相机记的时间只到秒
 BURST_MIN = 3        # 两张太常见（多按一次保险），不收
@@ -168,16 +169,20 @@ def refresh(store) -> None:
             c.executemany("UPDATE photos SET like_of=?, like_kind=? WHERE id=?", changed)
 
 
-def of(conn, photo_id: int, fetch) -> dict:
+def of(conn, photo_id: int, fetch, access: Access = OWNER) -> dict:
     """和这张归在一起的：burst 是这一叠里前后相邻的连拍（含自己，按时间），small 是压缩过的那些放在哪。"""
     r = conn.execute("SELECT like_of, like_kind FROM photos WHERE id=?", (photo_id,)).fetchone()
     main = r["like_of"] if r["like_kind"] == "burst" else photo_id
-    ids = [x[0] for x in conn.execute("SELECT id FROM photos WHERE id=:main OR (like_of=:main AND like_kind='burst') ORDER BY taken_at, id", {"main": main})]
+    f_sql, f_args = access.folder_clause("p")
+    extra = f" AND {f_sql}" if f_sql else ""
+    ids = [x[0] for x in conn.execute(
+        f"SELECT p.id FROM photos p WHERE (p.id=? OR (p.like_of=? AND p.like_kind='burst')){extra} ORDER BY p.taken_at, p.id",
+        [main, main, *f_args])]
     if len(ids) == 1:
         ids = []
-    at = ids.index(photo_id) if ids else 0
+    at = ids.index(photo_id) if ids and photo_id in ids else 0
     start = max(0, at - NEARBY)
     burst = sorted(fetch(conn, ids[start:at + NEARBY + 1]), key=lambda p: (p["taken"]["at"], p["id"])) if ids else []
-    small = [x[0] for x in conn.execute("SELECT id FROM photos WHERE like_of=? AND like_kind='small' ORDER BY id LIMIT 500", (photo_id,))]
+    small = [x[0] for x in conn.execute("SELECT id FROM photos WHERE like_of=? AND like_kind='small' ORDER BY id LIMIT 500", (photo_id,))] if access.is_owner else []
     return {"burst": burst, "burst_start": start, "burst_total": len(ids), "burst_cover": main if ids else None,
             "small": list(copies.places(conn, small).values()) if small else []}

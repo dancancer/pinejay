@@ -4,6 +4,7 @@ import os
 import stat
 from pathlib import Path, PureWindowsPath
 
+from .access import OWNER, Access
 from .errors import ApiError
 from .store import now
 
@@ -20,21 +21,29 @@ def paths(conn) -> dict[int, Path]:
     return {f["id"]: Path(f["path"]) for f in rows(conn)}
 
 
-def listing(conn) -> list[dict]:
+def listing(conn, access: Access = OWNER) -> list[dict]:
     from . import search
 
     stats = {r[0]: (r[1], r[2], bool(r[3])) for r in conn.execute("SELECT folder_id, COUNT(*), MAX(id), MAX(is_video) FROM photos GROUP BY 1")}
-    thumbs = search.thumb_urls(conn, [cover for _, cover, _ in stats.values() if cover])
+    visible = [f for f in rows(conn) if access.can_see_folder(f["id"])]
+    thumbs = search.thumb_urls(conn, [stats[f["id"]][1] for f in visible if f["id"] in stats and stats[f["id"]][1]])
     states = {r["folder_id"]: r for r in conn.execute("SELECT * FROM folder_state")}
     out = []
-    for f in rows(conn):
+    for f in visible:
         s = states.get(f["id"])
         count, cover, has_videos = stats.get(f["id"], (0, None, False))
-        out.append({"id": f["id"], "path": f["path"], "name": f["name"], "exclude": f["exclude"],
-                    "added_at": f["added_at"], "photos": count, "has_videos": has_videos,
-                    "cover_photo_id": cover, "cover_thumb_url": thumbs.get(cover) if cover else None,
-                    "status": s["status"] if s else "pending", "message": s["message"] if s else None,
-                    "scanned_at": s["scanned_at"] if s else None})
+        item = {
+            "id": f["id"], "name": f["name"], "photos": count, "has_videos": has_videos,
+            "cover_photo_id": cover, "cover_thumb_url": thumbs.get(cover) if cover else None,
+            "status": s["status"] if s else "pending",
+        }
+        if access.is_owner:
+            item.update(
+                path=f["path"], exclude=f["exclude"], family_hidden=bool(f["family_hidden"]),
+                added_at=f["added_at"], message=s["message"] if s else None,
+                scanned_at=s["scanned_at"] if s else None,
+            )
+        out.append(item)
     return out
 
 
@@ -103,7 +112,11 @@ def update(store, folder_id: int, changes: dict) -> None:
         fields["name"] = changes["name"].strip()
     if "exclude" in changes:
         fields["exclude"] = _excludes(changes["exclude"])
-    if unknown := set(changes) - {"path", "name", "exclude"}:
+    if "family_hidden" in changes:
+        if type(changes["family_hidden"]) is not bool:
+            raise ApiError("invalid_request", "family_hidden 应为 true 或 false", details={"field": "family_hidden"})
+        fields["family_hidden"] = int(changes["family_hidden"])
+    if unknown := set(changes) - {"path", "name", "exclude", "family_hidden"}:
         raise ApiError("invalid_request", f"不支持修改 {sorted(unknown)[0]}")
     with store.tx() as c:
         if "path" in fields:
@@ -208,10 +221,12 @@ def browse(store, raw: str | None, parent: bool = False) -> dict:
             "folders": [{"name": n, "path": str(path / n)} for n in names]}
 
 
-def children(conn, folder_id: int, raw_dir: str = "", media: str | None = None) -> dict:
+def children(conn, folder_id: int, raw_dir: str = "", media: str | None = None, access: Access = OWNER) -> dict:
     """按层级列出某个照片文件夹某一层的直接子文件夹、各含照片数和封面；不查磁盘，离线时照常可用。"""
     from . import search
 
+    if not access.can_see_folder(folder_id):
+        raise ApiError("not_found", "没有这个照片文件夹", 404)
     if media not in (None, "", "photo", "video"):
         raise search.bad("media", "应为 photo 或 video")
     media_sql = " AND is_video=0" if media == "photo" else " AND is_video=1" if media == "video" else ""

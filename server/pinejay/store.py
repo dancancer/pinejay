@@ -21,7 +21,7 @@ from . import places
 log = logging.getLogger(__name__)
 
 LIBRARY_VERSION = 8
-USER_VERSION = 5
+USER_VERSION = 7
 PREVIEWS_VERSION = 1
 
 PREVIEWS_SCHEMA = """
@@ -101,6 +101,17 @@ CREATE TABLE edit_snapshots(    -- 冲突时被替换下来的版本快照，每
 );
 CREATE INDEX edit_snapshots_fp ON edit_snapshots(fingerprint, id DESC);
 """
+SHARES = """
+CREATE TABLE shares(            -- 相册分享链接，直接存原文供再次复制，可随时收回
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  token TEXT NOT NULL UNIQUE,
+  album_id INTEGER NOT NULL REFERENCES albums(id) ON DELETE CASCADE,
+  allow_download INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  expires_at TEXT
+);
+CREATE INDEX shares_album ON shares(album_id);
+"""
 # 从旧版本升上来要补的语句：键是升到的版本
 COPIES = "CREATE INDEX photos_copies ON photos(copy_of) WHERE copy_of IS NOT NULL;\n"
 SIMILAR = "CREATE INDEX photos_like ON photos(like_of) WHERE like_of IS NOT NULL;\n"
@@ -120,7 +131,15 @@ LIBRARY_UPGRADES = {2: ADJUSTMENTS_V2, 3: FACES, 4: "ALTER TABLE photos ADD COLU
                        "INSERT INTO state(key, value) SELECT 'embed_model', model FROM embeddings_5 LIMIT 1;\nDROP TABLE embeddings_5;\n",
                     7: "ALTER TABLE contents ADD COLUMN color TEXT;\nALTER TABLE adjustments ADD COLUMN color TEXT;\n",
                     8: "ALTER TABLE photos ADD COLUMN is_video INTEGER NOT NULL DEFAULT 0;\nALTER TABLE meta ADD COLUMN apple_id TEXT;\n" + VIDEOS}
-USER_UPGRADES = {2: "ALTER TABLE marks ADD COLUMN keep_original INTEGER;", 3: PEOPLE, 4: "ALTER TABLE albums ADD COLUMN filters TEXT;", 5: EDITS}
+USER_UPGRADES = {
+    2: "ALTER TABLE marks ADD COLUMN keep_original INTEGER;",
+    3: PEOPLE,
+    4: "ALTER TABLE albums ADD COLUMN filters TEXT;",
+    5: EDITS,
+    6: "",  # 留给 feature/renders（修好的图），合并时由总控补齐
+    7: "ALTER TABLE sessions ADD COLUMN role TEXT NOT NULL DEFAULT 'owner';\n"
+       "ALTER TABLE folders ADD COLUMN family_hidden INTEGER NOT NULL DEFAULT 0;\n" + SHARES,
+}
 
 LIBRARY_SCHEMA = """
 CREATE TABLE contents(          -- 一份文件内容；预览、标注和向量都挂在内容上，与文件放在哪、叫什么无关
@@ -221,7 +240,8 @@ USER_SCHEMA = """
 CREATE TABLE folders(
   id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
   exclude TEXT NOT NULL DEFAULT '[]', added_at TEXT NOT NULL,
-  removed_at TEXT               -- 移除后保留记录：重新添加同一路径时沿用编号，原来的星标直接接回
+  removed_at TEXT,              -- 移除后保留记录：重新添加同一路径时沿用编号，原来的星标直接接回
+  family_hidden INTEGER NOT NULL DEFAULT 0  -- 1：不给家人看
 );
 
 CREATE TABLE marks(             -- 用户动过的照片：打过星、进过相册或改过信息
@@ -263,10 +283,11 @@ CREATE INDEX album_items_mark ON album_items(mark_id);
 
 CREATE TABLE sessions(          -- 只存令牌的摘要；name 非空的是给手机 App、AI 助手等长期使用的令牌
   id INTEGER PRIMARY KEY, digest TEXT NOT NULL UNIQUE, name TEXT,
-  created_at TEXT NOT NULL, seen_at TEXT NOT NULL, expires_at TEXT
+  created_at TEXT NOT NULL, seen_at TEXT NOT NULL, expires_at TEXT,
+  role TEXT NOT NULL DEFAULT 'owner'
 );
 CREATE TABLE kv(key TEXT PRIMARY KEY, value TEXT);
-""" + PEOPLE + EDITS
+""" + PEOPLE + EDITS + SHARES
 
 # 某一步失败达到这个次数后不再自动重试，要用户在界面上点重试
 MAX_ATTEMPTS = 3

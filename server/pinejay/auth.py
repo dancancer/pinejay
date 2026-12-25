@@ -57,16 +57,51 @@ def stored_password(conn) -> str | None:
     return row[0] if row else None
 
 
-def set_password(store, password: str) -> None:
-    """设置新密码，同时让所有已登录的浏览器退出、长期令牌作废。"""
+def stored_family_password(conn) -> str | None:
+    row = conn.execute("SELECT value FROM u.kv WHERE key='family_password'").fetchone()
+    return row[0] if row else None
+
+
+def _check_new_password(password) -> str:
     if not isinstance(password, str) or len(password) < MIN_PASSWORD:
         raise ApiError("weak_password", f"密码至少 {MIN_PASSWORD} 个字符", details={"min_length": MIN_PASSWORD})
     if len(password) > 1024:
         raise ApiError("invalid_request", "密码太长")
+    return password
+
+
+def set_password(store, password: str) -> None:
+    """设置新主人密码，同时让所有已登录的浏览器退出、长期令牌作废。"""
+    password = _check_new_password(password)
+    if (fam := stored_family_password(store.conn)) and verify_password(password, fam):
+        raise ApiError("same_password", "主人密码不能和家人密码相同")
     hashed = hash_password(password)
     with store.tx() as c:
         c.execute("INSERT OR REPLACE INTO u.kv(key, value) VALUES('password', ?)", (hashed,))
         c.execute("DELETE FROM u.sessions")
+
+
+def set_family_password(store, password: str) -> None:
+    """设置或修改家人只读密码；不能和主人密码相同；改后已登录的家人立刻退出。"""
+    owner = stored_password(store.conn)
+    if owner is None:
+        raise ApiError("not_found", "当前不是密码登录", 404)
+    password = _check_new_password(password)
+    if verify_password(password, owner):
+        raise ApiError("same_password", "家人密码不能和主人密码相同")
+    hashed = hash_password(password)
+    with store.tx() as c:
+        c.execute("INSERT OR REPLACE INTO u.kv(key, value) VALUES('family_password', ?)", (hashed,))
+        c.execute("DELETE FROM u.sessions WHERE role='family'")
+
+
+def disable_family_password(store) -> None:
+    """停用家人只读密码，已登录的家人立刻退出。"""
+    if stored_password(store.conn) is None:
+        raise ApiError("not_found", "当前不是密码登录", 404)
+    with store.tx() as c:
+        c.execute("DELETE FROM u.kv WHERE key='family_password'")
+        c.execute("DELETE FROM u.sessions WHERE role='family'")
 
 
 class Auth:
@@ -81,12 +116,12 @@ class Auth:
         return "token" if self.token else "password"
 
     def check(self, token: str | None) -> dict | None:
-        """令牌有效时返回 {"id", "name"}。"""
+        """令牌有效时返回 {"id", "name", "role"}。"""
         if not token:
             return None
         if self.token and hmac.compare_digest(token.encode(), self.token.encode()):
-            return {"id": None, "name": None}
-        row = self.store.conn.execute("SELECT id, name, seen_at, expires_at FROM u.sessions WHERE digest=?", (_digest(token),)).fetchone()
+            return {"id": None, "name": None, "role": "owner"}
+        row = self.store.conn.execute("SELECT id, name, role, seen_at, expires_at FROM u.sessions WHERE digest=?", (_digest(token),)).fetchone()
         if row is None:
             return None
         t = datetime.now().astimezone()
@@ -97,7 +132,7 @@ class Auth:
             expires = (t + timedelta(days=SESSION_DAYS)).isoformat(timespec="seconds") if row["expires_at"] else None
             with self.store.tx() as c:
                 c.execute("UPDATE u.sessions SET seen_at=?, expires_at=? WHERE id=?", (now(), expires, row["id"]))
-        return {"id": row["id"], "name": row["name"]}
+        return {"id": row["id"], "name": row["name"], "role": row["role"]}
 
     @staticmethod
     def _source(client: str) -> str:
@@ -108,13 +143,14 @@ class Auth:
         # 一台机器能随意换用同一 /64 里的 IPv6 地址，按整段算
         return str(ipaddress.ip_network(f"{ip}/64", strict=False)) if ip.version == 6 else str(ip)
 
-    def verify(self, password, client: str) -> None:
-        """核对密码，不对就抛错。连续失败会锁定该来源，时间逐次翻倍。"""
+    def verify(self, password, client: str, *, owner_only: bool = False) -> str:
+        """核对密码并返回身份（owner / family），不对就抛错。两种密码共用一套试错计数与锁定。"""
         if not isinstance(password, str) or len(password) > 1024:
             raise ApiError("invalid_request", "缺少密码")
         stored = stored_password(self.store.conn)
         if stored is None:
             raise ApiError("not_found", "当前不是密码登录", 404)
+        family = None if owner_only else stored_family_password(self.store.conn)
         source = self._source(client)
         # 逐个核对：同时发来的一批尝试不能都赶在计数之前通过，也不会一起占满内存
         with self._lock:
@@ -125,7 +161,10 @@ class Auth:
                                {"Retry-After": str(int(left) + 1)})
             if verify_password(password, stored):
                 self._failures.pop(source, None)
-                return
+                return "owner"
+            if family and verify_password(password, family):
+                self._failures.pop(source, None)
+                return "family"
             failures += 1
             wait = min(MAX_LOCK, 30 * 2 ** min(failures - FREE_FAILURES, 10)) if failures >= FREE_FAILURES else 0
             if len(self._failures) > 10_000:
@@ -133,15 +172,15 @@ class Auth:
             self._failures[source] = (failures, time.monotonic() + wait)
         raise ApiError("wrong_password", "密码不对", 401)
 
-    def issue(self, name: str | None = None) -> str:
+    def issue(self, name: str | None = None, role: str = "owner") -> str:
         """发一个新令牌：name 为空是浏览器会话，会过期；非空是给 App 或 AI 助手的，用到撤销为止。"""
         token = secrets.token_urlsafe(32)
         t = datetime.now().astimezone()
         expires = None if name else (t + timedelta(days=SESSION_DAYS)).isoformat(timespec="seconds")
         with self.store.tx() as c:
             c.execute("DELETE FROM u.sessions WHERE julianday(expires_at) < julianday('now')")
-            c.execute("INSERT INTO u.sessions(digest, name, created_at, seen_at, expires_at) VALUES(?,?,?,?,?)",
-                      (_digest(token), name, now(), now(), expires))
+            c.execute("INSERT INTO u.sessions(digest, name, created_at, seen_at, expires_at, role) VALUES(?,?,?,?,?,?)",
+                      (_digest(token), name, now(), now(), expires, role))
         return token
 
     def revoke(self, session_id: int) -> bool:

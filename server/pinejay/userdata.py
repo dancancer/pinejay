@@ -13,6 +13,7 @@ from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
 
+from .access import OWNER, Access
 from .content import fingerprint
 from .errors import ApiError
 from .store import MAX_ATTEMPTS, ONLINE, now
@@ -196,24 +197,48 @@ def _require(conn, album_id: int):
     return row
 
 
-def albums(conn, album_id: int | None = None) -> list[dict]:
+def albums(conn, album_id: int | None = None, access: Access = OWNER) -> list[dict]:
     where, args = ("WHERE a.id=?", (album_id,)) if album_id is not None else ("", ())
+    f_sql, f_args = access.folder_clause("p")
     out = []
     for a in conn.execute(f"SELECT * FROM u.albums a {where} ORDER BY a.position, a.id", args).fetchall():
         if a["filters"]:
             from . import search
-            newest = search.page(conn, {"album_id": a["id"]}, "newest", None, 1)
+            newest = search.page(conn, {"album_id": a["id"]}, "newest", None, 1, access=access)
+            if access.is_family and newest["total"] == 0:
+                continue
             out.append({"id": a["id"], "title": a["title"], "photos": newest["total"], "not_found": 0, "filters": json.loads(a["filters"]),
                         "cover_photo_id": newest["photos"][0]["id"] if newest["photos"] else None, "cover_chosen": False,
                         "created_at": a["created_at"], "updated_at": a["updated_at"]})
             continue
-        n, total = conn.execute("""SELECT COUNT(DISTINCT l.photo_id), COUNT(*) FROM u.album_items i
-                                   LEFT JOIN u.links l ON l.mark_id=i.mark_id WHERE i.album_id=?""", (a["id"],)).fetchone()
-        lost = conn.execute("""SELECT COUNT(*) FROM u.album_items i LEFT JOIN u.links l ON l.mark_id=i.mark_id
+        if f_sql:
+            n = conn.execute(
+                f"""SELECT COUNT(DISTINCT p.id) FROM u.album_items i JOIN u.links l ON l.mark_id=i.mark_id
+                    JOIN photos p ON p.id=l.photo_id WHERE i.album_id=? AND {f_sql}""",
+                [a["id"], *f_args],
+            ).fetchone()[0]
+            if access.is_family and n == 0:
+                continue
+            lost = 0
+            chosen = conn.execute(
+                f"SELECT p.id FROM u.links l JOIN photos p ON p.id=l.photo_id WHERE l.mark_id=? AND {f_sql}",
+                [a["cover_mark_id"], *f_args],
+            ).fetchone() if a["cover_mark_id"] is not None else None
+            first = conn.execute(
+                f"""SELECT p.id FROM u.album_items i JOIN u.links l ON l.mark_id=i.mark_id
+                    JOIN photos p ON p.id=l.photo_id WHERE i.album_id=? AND {f_sql} ORDER BY i.position LIMIT 1""",
+                [a["id"], *f_args],
+            ).fetchone()
+        else:
+            n, _total = conn.execute("""SELECT COUNT(DISTINCT l.photo_id), COUNT(*) FROM u.album_items i
+                                        LEFT JOIN u.links l ON l.mark_id=i.mark_id WHERE i.album_id=?""", (a["id"],)).fetchone()
+            if access.is_family and n == 0:
+                continue
+            lost = 0 if access.is_family else conn.execute("""SELECT COUNT(*) FROM u.album_items i LEFT JOIN u.links l ON l.mark_id=i.mark_id
                                WHERE i.album_id=? AND l.photo_id IS NULL""", (a["id"],)).fetchone()[0]
-        chosen = conn.execute("SELECT photo_id FROM u.links WHERE mark_id=?", (a["cover_mark_id"],)).fetchone()
-        first = conn.execute("""SELECT l.photo_id FROM u.album_items i JOIN u.links l ON l.mark_id=i.mark_id
-                                WHERE i.album_id=? ORDER BY i.position LIMIT 1""", (a["id"],)).fetchone()
+            chosen = conn.execute("SELECT photo_id FROM u.links WHERE mark_id=?", (a["cover_mark_id"],)).fetchone()
+            first = conn.execute("""SELECT l.photo_id FROM u.album_items i JOIN u.links l ON l.mark_id=i.mark_id
+                                    WHERE i.album_id=? ORDER BY i.position LIMIT 1""", (a["id"],)).fetchone()
         cover = chosen or first
         out.append({"id": a["id"], "title": a["title"], "photos": n, "not_found": lost, "filters": None,
                     "cover_photo_id": cover[0] if cover else None, "cover_chosen": chosen is not None,

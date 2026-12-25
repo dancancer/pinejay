@@ -1,0 +1,263 @@
+"""相册分享链接：创建、查询、收回、校验与只读视图。"""
+import json
+import secrets
+from datetime import datetime, timedelta
+
+from .errors import ApiError
+from .store import now
+
+MAX_EXPIRE_DAYS = 3650
+EXPIRED_MSG = "这个链接已经失效，请向分享的人再要一个"
+
+
+def _expired(expires_at: str | None) -> bool:
+    return bool(expires_at) and datetime.fromisoformat(expires_at) <= datetime.now().astimezone()
+
+
+def _item(r) -> dict:
+    return {
+        "id": r["id"],
+        "token": r["token"],
+        "url": f"/s/{r['token']}",
+        "album_id": r["album_id"],
+        "album_title": r["album_title"],
+        "allow_download": bool(r["allow_download"]),
+        "created_at": r["created_at"],
+        "expires_at": r["expires_at"],
+    }
+
+
+def create(store, album_id: int, expires_days: int | None = 7, allow_download: bool = False) -> dict:
+    if expires_days is not None and (type(expires_days) is not int or not 1 <= expires_days <= MAX_EXPIRE_DAYS):
+        raise ApiError("invalid_request", f"有效期应为 1~{MAX_EXPIRE_DAYS} 天或不限", details={"field": "expires_days"})
+    if type(allow_download) is not bool:
+        raise ApiError("invalid_request", "allow_download 应为 true 或 false", details={"field": "allow_download"})
+    with store.tx() as c:
+        album = c.execute("SELECT id, title FROM u.albums WHERE id=?", (album_id,)).fetchone()
+        if album is None:
+            raise ApiError("not_found", "没有这个相册", 404)
+        token = secrets.token_urlsafe(32)  # 256 位随机数
+        t = datetime.now().astimezone()
+        created = t.isoformat(timespec="seconds")
+        expires = None if expires_days is None else (t + timedelta(days=expires_days)).isoformat(timespec="seconds")
+        sid = c.execute(
+            "INSERT INTO u.shares(token, album_id, allow_download, created_at, expires_at) VALUES(?,?,?,?,?)",
+            (token, album_id, int(allow_download), created, expires),
+        ).lastrowid
+        row = c.execute(
+            "SELECT s.*, a.title AS album_title FROM u.shares s JOIN u.albums a ON a.id=s.album_id WHERE s.id=?",
+            (sid,),
+        ).fetchone()
+    return _item(row)
+
+
+def listing(conn, album_id: int | None = None) -> list[dict]:
+    """返回所有尚未过期的分享链接，新的在前。"""
+    where, args = ("WHERE s.album_id=?", (album_id,)) if album_id is not None else ("", ())
+    rows = conn.execute(
+        f"SELECT s.*, a.title AS album_title FROM u.shares s JOIN u.albums a ON a.id=s.album_id {where} ORDER BY s.id DESC",
+        args,
+    ).fetchall()
+    return [_item(r) for r in rows if not _expired(r["expires_at"])]
+
+
+def revoke(store, share_id: int) -> None:
+    with store.tx() as c:
+        if c.execute("DELETE FROM u.shares WHERE id=?", (share_id,)).rowcount == 0:
+            raise ApiError("not_found", "没有这个分享链接", 404)
+
+
+def resolve(conn, token: str):
+    """校验分享链接是否有效；过期、收回、乱写的链接全部返回同一个 404。"""
+    if not token or len(token) > 128:
+        raise ApiError("not_found", EXPIRED_MSG, 404)
+    row = conn.execute(
+        """SELECT s.id, s.token, s.album_id, s.allow_download, s.expires_at,
+                  a.title AS album_title, a.filters AS album_filters
+           FROM u.shares s JOIN u.albums a ON a.id=s.album_id WHERE s.token=?""",
+        (token,),
+    ).fetchone()
+    if row is None or _expired(row["expires_at"]):
+        raise ApiError("not_found", EXPIRED_MSG, 404)
+    return row
+
+
+def photo_in_album(conn, share, photo_id: int) -> bool:
+    """实时核对照片此刻是否仍在这本相册里（自动相册按当前条件现算）。"""
+    from . import search
+
+    if share["album_filters"]:
+        where, args = search.build_where({"inside": json.loads(share["album_filters"])})
+        row = conn.execute(
+            f"SELECT 1 FROM {search._source(where)} WHERE p.id=? AND ({where}) LIMIT 1",
+            [photo_id, *args],
+        ).fetchone()
+        return row is not None
+    row = conn.execute(
+        "SELECT 1 FROM u.album_items i JOIN u.links l ON l.mark_id=i.mark_id WHERE i.album_id=? AND l.photo_id=? LIMIT 1",
+        (share["album_id"], photo_id),
+    ).fetchone()
+    return row is not None
+
+
+def _shared_video(conn, token: str, video_ids: list[int]) -> dict[int, dict]:
+    """只给播放要用的时长与分段地址，不暴露文件名、编码、帧率等技术参数。"""
+    from . import search
+
+    raw = search._video_infos(conn, video_ids)
+    out: dict[int, dict] = {}
+    for pid, info in raw.items():
+        parts = [{"url": f"/api/v1/shared/{token}/photos/{pid}/video?part={i}", "duration": p["duration"]}
+                 for i, p in enumerate(info["parts"])]
+        orig = None
+        if info["original"]:
+            orig = {
+                "size": info["original"]["size"],
+                "parts": [{"url": f"/api/v1/shared/{token}/photos/{pid}/video?part={i}&source=original", "duration": p["duration"]}
+                          for i, p in enumerate(info["original"]["parts"])],
+            }
+        out[pid] = {
+            "status": info["status"],
+            "duration": info["duration"],
+            "playable": info["playable"],
+            "parts": parts,
+            "original": orig,
+        }
+    return out
+
+
+def _shared_downloads(conn, token: str, photo_ids: list[int], video_ids: set[int]) -> dict[int, list[dict]]:
+    """开启“允许下载原图”时只返回编号、类型、扩展名、大小和下载地址，不返回路径和文件名。"""
+    if not photo_ids:
+        return {}
+    marks = ",".join("?" * len(photo_ids))
+    rows = conn.execute(
+        f"""SELECT f.id, f.photo_id, f.kind, f.ext, f.role, f.size, f.rel_path FROM files f
+            WHERE f.photo_id IN ({marks})
+            ORDER BY f.photo_id, f.role='derivative',
+                     CASE f.kind WHEN 'video' THEN 0 WHEN 'raw' THEN 1 WHEN 'proxy' THEN 3 WHEN 'thumb' THEN 4 WHEN 'sidecar' THEN 5 ELSE 2 END,
+                     f.role<>'primary', f.id""",
+        photo_ids,
+    ).fetchall()
+    out: dict[int, list[dict]] = {}
+    for r in rows:
+        pid = r["photo_id"]
+        if pid in video_ids and r["kind"] != "video":
+            continue
+        if pid not in video_ids and r["kind"] in ("sidecar", "thumb", "proxy"):
+            continue
+        out.setdefault(pid, []).append({
+            "id": r["id"],
+            "kind": r["kind"],
+            "ext": r["ext"],
+            "size": r["size"],
+            "url": f"/api/v1/shared/{token}/files/{r['id']}",
+        })
+    return out
+
+
+def summary(conn, token: str) -> dict:
+    from . import search
+
+    share = resolve(conn, token)
+    total = search.count(conn, {"album_id": share["album_id"]})
+    return {
+        "title": share["album_title"],
+        "photos": total,
+        "allow_download": bool(share["allow_download"]),
+    }
+
+
+def page(conn, token: str, cursor: str | None, limit: int) -> dict:
+    """只返回分享页显示需要的极简字段：编号、宽高、日期、是否视频、平均色、图片地址。"""
+    from . import search
+
+    share = resolve(conn, token)
+    if not 1 <= limit <= search.MAX_LIMIT:
+        raise search.bad("limit", f"应在 1~{search.MAX_LIMIT} 之间")
+    sort = "newest" if share["album_filters"] else "album"
+    f = search._opened(conn, {"album_id": share["album_id"]})
+    keys, direction = search.SORTS[sort]
+    where, args = search.build_where(f)
+    source, first = search._source(where, keys), []
+    if sort == "album":
+        source += """ JOIN (SELECT l.photo_id, MIN(i.position) AS position FROM u.album_items i
+                      JOIN u.links l ON l.mark_id=i.mark_id WHERE i.album_id=? GROUP BY 1) a ON a.photo_id=p.id"""
+        first = [share["album_id"]]
+    after = []
+    if cursor:
+        after = search._decode(cursor, sort, len(keys))
+        where += f" AND ({', '.join(keys)}) {'<' if direction == 'DESC' else '>'} ({','.join('?' * len(keys))})"
+    order = ", ".join(f"{k} {direction}" for k in keys)
+    rows = conn.execute(
+        f"SELECT {', '.join(keys)} FROM {source} WHERE {where} ORDER BY {order} LIMIT ?",
+        [*first, *args, *after, limit + 1],
+    ).fetchall()
+    more, rows = len(rows) > limit, rows[:limit]
+    ids = [r[-1] for r in rows]
+    photos: list[dict] = []
+    if ids:
+        marks = ",".join("?" * len(ids))
+        detail_rows = {
+            r["id"]: r for r in conn.execute(
+                f"""SELECT p.id, p.is_video, p.taken_at, c.fingerprint, c.preview_edge, c.color,
+                           rc.fingerprint AS raw_fp, a.engine, a.width AS aw, a.height AS ah, a.color AS acolor,
+                           {search.SHOW_ADJUSTED} AS adjusted, {search.AVAILABLE} AS available,
+                           COALESCE(c.width, CASE WHEN m.orientation>=5 THEN m.height ELSE m.width END) AS w,
+                           COALESCE(c.height, CASE WHEN m.orientation>=5 THEN m.width ELSE m.height END) AS h
+                    FROM photos p LEFT JOIN meta m ON m.photo_id=p.id LEFT JOIN contents c ON c.id=p.content_id{search.ADJUSTED}
+                    WHERE p.id IN ({marks})""",
+                ids,
+            )
+        }
+        vids = [i for i in ids if i in detail_rows and detail_rows[i]["is_video"]]
+        vinfos = _shared_video(conn, token, vids)
+        downloads = _shared_downloads(conn, token, ids, set(vids)) if share["allow_download"] else {}
+        for i in ids:
+            r = detail_rows.get(i)
+            if r is None:
+                continue
+            full = r["preview_edge"] is not None
+            has_small = full or r["color"] is not None
+            adjusted = has_small and bool(r["adjusted"])
+            ver = search.version(r["raw_fp"], r["engine"]) if adjusted else (search.version(r["fingerprint"]) if r["fingerprint"] else "")
+            url = lambda size: f"/api/v1/shared/{token}/photos/{i}/{size}?v={ver}" if (full if size == "preview" else has_small) else None
+            w, h = (r["aw"], r["ah"]) if adjusted else (r["w"], r["h"])
+            entry = {
+                "id": i,
+                "width": w,
+                "height": h,
+                "date": r["taken_at"][:10],
+                "is_video": bool(r["is_video"]),
+                "color": r["acolor"] if adjusted else r["color"],
+                "small_url": url("small"),
+                "thumb_url": url("thumb"),
+                "preview_url": url("preview"),
+            }
+            if r["is_video"]:
+                entry["video"] = vinfos.get(i)
+            if share["allow_download"]:
+                entry["available"] = bool(r["available"])
+                entry["downloads"] = downloads.get(i, [])
+            photos.append(entry)
+    out = {"photos": photos, "next_cursor": search._encode([sort, *rows[-1]]) if more else None}
+    if not cursor:
+        out["total"] = search.count(conn, f) if more else len(rows)
+    return out
+
+
+def download_file(conn, token: str, file_id: int):
+    """校验分享链接允许下载、文件所属照片仍在相册内，并返回不含原文件名的安全下载名。"""
+    from . import search
+
+    share = resolve(conn, token)
+    if not share["allow_download"]:
+        raise ApiError("forbidden", "这个分享没有开启下载原图", 403)
+    row = conn.execute("SELECT photo_id, kind, ext FROM files WHERE id=?", (file_id,)).fetchone()
+    if row is None or not photo_in_album(conn, share, row["photo_id"]):
+        raise ApiError("not_found", EXPIRED_MSG, 404)
+    found = search.original_file(conn, file_id)
+    ext = (row["ext"] or "").strip(".")
+    prefix = "video" if row["kind"] == "video" else "photo"
+    safe_name = f"{prefix}-{row['photo_id']}.{ext}" if ext else f"{prefix}-{row['photo_id']}"
+    return found, safe_name

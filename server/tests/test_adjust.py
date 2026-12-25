@@ -176,18 +176,21 @@ def test_databases_from_the_first_version_are_upgraded(library, cfg):
                          "ALTER TABLE contents DROP COLUMN look; ALTER TABLE contents DROP COLUMN sharp; ALTER TABLE contents DROP COLUMN color; "
                          "DROP TABLE embeddings; CREATE TABLE embeddings(content_id INTEGER PRIMARY KEY, model TEXT NOT NULL, vec BLOB NOT NULL); "
                          "INSERT INTO embeddings SELECT id, 'chinese-clip-vit-b16-q8', x'0000803f' FROM contents"),
-                        (cfg.user_db, "ALTER TABLE marks DROP COLUMN keep_original; DROP TABLE person_faces; DROP TABLE people; ALTER TABLE albums DROP COLUMN filters; DROP TABLE edit_snapshots; DROP TABLE edits")):
+                        (cfg.user_db, "ALTER TABLE marks DROP COLUMN keep_original; DROP TABLE person_faces; DROP TABLE people; ALTER TABLE albums DROP COLUMN filters; DROP TABLE edit_snapshots; DROP TABLE edits; DROP TABLE shares; ALTER TABLE sessions DROP COLUMN role; ALTER TABLE folders DROP COLUMN family_hidden")):
         with sqlite3.connect(path) as c:
             c.executescript(added)
             c.execute("PRAGMA user_version=1")
         c.close()
     library.store = Store(cfg)
     assert library.store.conn.execute("PRAGMA user_version").fetchone()[0] == 8
-    assert library.store.conn.execute("PRAGMA u.user_version").fetchone()[0] == 5
+    assert library.store.conn.execute("PRAGMA u.user_version").fetchone()[0] == 7
     assert library.id("a.jpg")
     assert library.store.conn.execute("SELECT COUNT(*) FROM adjustments").fetchone()[0] == 0
     assert library.store.conn.execute("SELECT COUNT(*) FROM u.edits").fetchone()[0] == 0
     assert library.store.conn.execute("SELECT COUNT(*) FROM u.edit_snapshots").fetchone()[0] == 0
+    assert library.store.conn.execute("SELECT COUNT(*) FROM u.shares").fetchone()[0] == 0
+    assert "role" in [r[1] for r in library.store.conn.execute("PRAGMA u.table_info(sessions)")]
+    assert "family_hidden" in [r[1] for r in library.store.conn.execute("PRAGMA u.table_info(folders)")]
     # 看过的照片不用重看，搜索接着用原来那个模型的结果
     assert [tuple(r) for r in library.store.conn.execute("SELECT content_id, model, vec FROM embeddings")] == [(1, "chinese-clip-vit-b16-q8", b"\0\0\x80?")]
     assert library.store.conn.execute("SELECT value FROM state WHERE key='embed_model'").fetchone()[0] == "chinese-clip-vit-b16-q8"

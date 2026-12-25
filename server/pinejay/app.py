@@ -26,7 +26,7 @@ mimetypes.add_type("image/webp", ".webp")  # 精简的系统里没有登记，�
 # 不用登录就能访问的接口；界面本身的静态文件里没有照片数据，也不拦
 PUBLIC = {("GET", "/api/v1/health"), ("GET", "/api/v1/session"), ("POST", "/api/v1/session")}
 PROTECTED_PREFIXES = ("/api", "/mcp")
-NO_COMPRESS = ("/api/v1/session", "/api/v1/password", "/api/v1/tokens", "/open")
+NO_COMPRESS = ("/api/v1/session", "/api/v1/password", "/api/v1/family-password", "/api/v1/tokens", "/open")
 MIN_GZIP = 500
 UNSAFE = {"POST", "PUT", "PATCH", "DELETE"}
 MAX_BODY = 4 * 2 ** 20
@@ -142,6 +142,8 @@ class Gate:
                 raise ApiError("unsupported_media_type", "请求内容应为 application/json", 415)
         if (method, path) in PUBLIC:
             return
+        if method in ("GET", "HEAD") and path.startswith("/api/v1/shared/"):
+            return
         scheme, _, bearer = request.headers.get("authorization", "").partition(" ")
         if scheme.lower() == "bearer":
             who = self.auth.check(bearer.strip())
@@ -152,6 +154,8 @@ class Gate:
                 raise ApiError("cross_site_request", "请求缺少来源信息", 403)
         if who is None:
             raise ApiError("not_authenticated", "请先登录", 401)
+        if path.startswith("/mcp") and who.get("role") != "owner":
+            raise ApiError("forbidden", "没有权限进行这项操作", 403)
         request.state.session = who
 
     async def __call__(self, scope, receive, send):
@@ -170,6 +174,8 @@ class Gate:
                 extra = [(k, v) for k, v in SECURITY_HEADERS.items() if k not in present]
                 if scope["path"].startswith(PROTECTED_PREFIXES) and b"cache-control" not in present:
                     extra.append((b"cache-control", b"no-store"))
+                if scope["path"].startswith(("/api/v1/shared/", "/s/")) and b"x-robots-tag" not in present:
+                    extra.append((b"x-robots-tag", b"noindex, nofollow"))
                 message = {**message, "headers": [*message["headers"], *extra]}
             await send(message)
 
