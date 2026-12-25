@@ -825,10 +825,16 @@ def album_filters(conn, album_id: int) -> dict | None:
     return json.loads(row[0]) if row and row[0] else None
 
 
-def _opened(conn, f: dict) -> dict:
-    """条件里指定了自动相册时，换成它自己的那组条件。"""
+def _opened(conn, f: dict, access: Access = OWNER) -> dict:
+    """条件里指定了自动相册时，换成它自己的那组条件；家人看不到任何可见照片的自动相册视同不存在。"""
     inner = album_filters(conn, f["album_id"]) if "album_id" in f else None
-    return f if inner is None else {k: v for k, v in f.items() if k != "album_id"} | {"inside": inner}
+    if inner is None:
+        return f
+    if access.is_family:
+        where, args = build_where({"inside": inner}, access)
+        if conn.execute(f"SELECT 1 FROM {_source(where)} WHERE {where} LIMIT 1", args).fetchone() is None:
+            return f
+    return {k: v for k, v in f.items() if k != "album_id"} | {"inside": inner}
 
 
 _JOIN_PREFIXES = ("m.", "c.", "v.", "g.", "x.")
@@ -841,7 +847,7 @@ def _source(where: str, keys=()) -> str:
 
 
 def count(conn, f: dict, access: Access = OWNER) -> int:
-    where, args = build_where(_opened(conn, f), access)
+    where, args = build_where(_opened(conn, f, access), access)
     return conn.execute(f"SELECT COUNT(*) FROM {_source(where)} WHERE {where}", args).fetchone()[0]
 
 
@@ -861,7 +867,7 @@ def page(conn, f: dict, sort: str, cursor: str | None, limit: int, include_file:
         raise bad("sort", "按相册顺序排列时要指定 album_id")
     if not 1 <= limit <= MAX_LIMIT:
         raise bad("limit", f"应在 1~{MAX_LIMIT} 之间")
-    f = _opened(conn, f)
+    f = _opened(conn, f, access)
     if sort == "album" and "inside" in f:
         sort = "newest"  # 自动相册没有手排的顺序
     keys, direction = SORTS[sort]
@@ -922,7 +928,7 @@ def ranked_page(conn, f: dict, rank, cursor: str | None, limit: int, enough=None
     offset = _decode(cursor, "relevance", 1)[0] if cursor else 0
     if not isinstance(offset, int) or offset < 0:
         raise ApiError("invalid_cursor", "翻页位置无效，请从头加载")
-    opened = _opened(conn, f)
+    opened = _opened(conn, f, access)
     where, args = build_where(opened, access)
     pinned = _user_text_matches(conn, where, args, pin) if pin else []
     fallback = _text_matches(conn, where, args, pin) if pin else []
@@ -957,7 +963,7 @@ def ranked_page(conn, f: dict, rank, cursor: str | None, limit: int, enough=None
 
 def timeline(conn, f: dict, access: Access = OWNER) -> dict:
     """每个月有多少张，新的在前。界面据此画时间轴、预留滚动高度，再按月取照片。"""
-    opened = _opened(conn, f)
+    opened = _opened(conn, f, access)
     where, args = build_where(opened, access)
     months = [{"month": r[0], "count": r[1]} for r in conn.execute(
         f"SELECT substr(p.taken_at,1,7), COUNT(*) FROM {_source(where)} WHERE {where} GROUP BY 1 ORDER BY 1 DESC", args)]
@@ -971,12 +977,14 @@ CLUSTER_PX = 56  # 地图上相距不到这么多像素的照片合成一个点
 def map_points(conn, f: dict, zoom: int, view: str | None, access: Access = OWNER) -> dict:
     """地图当前范围内的照片，按屏幕上的格子聚合。推测的只有大致位置，单独成点。"""
     south, west, north, east = parse_bbox(view) if view else (-90, -180, 90, 180)
-    where, args = build_where(_opened(conn, f), access)
+    where, args = build_where(_opened(conn, f, access), access)
     total = count(conn, f, access)
     scale = 256 * 2 ** max(0, min(zoom, 19)) / CLUSTER_PX
     cells: dict[tuple, list] = {}
     placed = shown = 0
     for pid, lat, lon, source, ref in conn.execute(f"SELECT p.id, g.lat, g.lon, g.source, g.ref FROM {FROM} WHERE {where} AND g.lat IS NOT NULL", args):
+        if not access.is_owner and source == "nearby":
+            lat, lon = round(lat, 2), round(lon, 2)
         placed += 1
         if not (south <= lat <= north and (west <= lon <= east if west <= east else lon >= west or lon <= east)):
             continue
@@ -1052,16 +1060,21 @@ def detail(conn, photo_id: int, access: Access = OWNER) -> dict:
     out["added_at"] = r["added_at"]
     out["adjustment"] = None if r["recipe"] is None or not r["auto_adjust"] or r["preview_edge"] is None else {
         "keep_original": bool(r["keep_original"]), "changes": changes(json.loads(r["recipe"])["edits"])}
-    from_pid = int(r["ref"]) if r["place_source"] == "nearby" and r["ref"] else None
-    if from_pid is not None and access.has_hidden:
-        ref_row = conn.execute("SELECT folder_id FROM photos WHERE id=?", (from_pid,)).fetchone()
-        if ref_row is None or not access.can_see_folder(ref_row["folder_id"]):
-            from_pid = None
+    is_nearby = r["place_source"] == "nearby"
+    if access.is_owner:
+        from_pid = int(r["ref"]) if is_nearby and r["ref"] else None
+        minutes_apart = round(r["gap_s"] / 60) if r["gap_s"] is not None else None
+        p_lat, p_lon = r["lat"], r["lon"]
+    else:
+        from_pid = None
+        minutes_apart = None if is_nearby else (round(r["gap_s"] / 60) if r["gap_s"] is not None else None)
+        p_lat = round(r["lat"], 2) if is_nearby and r["lat"] is not None else r["lat"]
+        p_lon = round(r["lon"], 2) if is_nearby and r["lon"] is not None else r["lon"]
     out["place"] = None if r["place_source"] is None else {
         "source": r["place_source"], "inferred": r["place_source"] in ("nearby", "model"), "name_inferred": bool(r["name_inferred"]),
-        "lat": r["lat"], "lon": r["lon"], **dict(zip(geo.LEVELS, places.shown(*(r[k] for k in geo.LEVELS)))),
+        "lat": p_lat, "lon": p_lon, **dict(zip(geo.LEVELS, places.shown(*(r[k] for k in geo.LEVELS)))),
         "from_photo_id": from_pid,
-        "minutes_apart": round(r["gap_s"] / 60) if r["gap_s"] is not None else None}
+        "minutes_apart": minutes_apart}
     out["description"] = None if r["description"] is None else {
         "text": r["description"], "source": "manual" if r["described"] else "model",
         "inferred": not r["described"], "model_text": r["model_description"]}
@@ -1108,7 +1121,7 @@ def detail(conn, photo_id: int, access: Access = OWNER) -> dict:
     out["similar"] = similar.of(conn, photo_id, lambda c, ids: _fetch(c, ids, access=access), access=access)
     out["album_ids"] = [x[0] for x in conn.execute(
         "SELECT DISTINCT i.album_id FROM u.album_items i JOIN u.links l ON l.mark_id=i.mark_id WHERE l.photo_id=? ORDER BY 1", (photo_id,))]
-    out["people"] = people.in_photo(conn, r["content_id"]) if settings.load(conn).people_enabled else []
+    out["people"] = people.in_photo(conn, r["content_id"], access=access) if settings.load(conn).people_enabled else []
     out["problems"] = [dict(x) for x in conn.execute("SELECT stage, attempts, message FROM errors WHERE photo_id=?", (photo_id,))] if access.is_owner else []
     return out
 

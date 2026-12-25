@@ -2,6 +2,8 @@
 from dataclasses import dataclass
 from typing import Literal
 
+from .errors import ApiError
+
 Role = Literal["owner", "family", "share"]
 
 
@@ -54,11 +56,16 @@ OWNER = Access("owner")
 
 
 def for_session(conn, session: dict | None) -> Access:
-    """根据已验证的会话构造访问范围；主人直接返回常量，不多查一次库。"""
-    if session is None or session.get("role", "owner") == "owner":
+    """根据已验证的会话构造访问范围；缺失或未知身份一律拒绝。"""
+    if not isinstance(session, dict):
+        raise ApiError("not_authenticated", "请先登录", 401)
+    role = session.get("role")
+    if role == "owner":
         return OWNER
-    hidden = frozenset(r[0] for r in conn.execute("SELECT id FROM u.folders WHERE removed_at IS NULL AND family_hidden=1"))
-    return Access("family", hidden_folders=hidden)
+    if role == "family":
+        hidden = frozenset(r[0] for r in conn.execute("SELECT id FROM u.folders WHERE removed_at IS NULL AND family_hidden=1"))
+        return Access("family", hidden_folders=hidden)
+    raise ApiError("forbidden", "没有权限进行这项操作", 403)
 
 
 def for_share(conn, token: str) -> tuple[Access, object]:

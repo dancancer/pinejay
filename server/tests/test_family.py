@@ -10,7 +10,7 @@ import pytest
 from PIL import Image
 from starlette.testclient import TestClient
 
-from pinejay import api, app, auth, edits, embed, folders, people, search, settings, shares, trips, userdata
+from pinejay import access, api, app, auth, copies, edits, embed, folders, geo, people, scan, search, settings, shares, similar, trips, userdata
 from pinejay.indexer import Indexer
 from pinejay.store import Store, now
 
@@ -125,6 +125,23 @@ def test_family_password_lifecycle_and_shared_lockout(library, client):
     # 主人改密码也不能撞上家人密码
     assert owner.put("/api/v1/password", json={"current": OWNER_PW, "new": FAMILY_PW}).json()["error"]["code"] == "same_password"
 
+    # 家人带 device 登录不能签发长期令牌（403），且不会混入主人令牌列表
+    assert fam.post("/api/v1/session", json={"password": FAMILY_PW, "device": "FamilyApp"}).status_code == 403
+    assert owner.post("/api/v1/session", json={"password": OWNER_PW, "device": "OwnerApp"}).status_code == 201
+    assert [t["name"] for t in owner.get("/api/v1/tokens").json()["tokens"]] == ["OwnerApp"]
+    # 即使库里异常存在 role='family' 的命名会话，tokens 列表也不返回；未知 role 的会话会被拒绝
+    with library.store.tx() as c:
+        c.execute("INSERT INTO u.sessions(digest, name, created_at, seen_at, expires_at, role) VALUES('deadbeef', 'RogueFam', ?, ?, NULL, 'family')", (now(), now()))
+        c.execute("INSERT INTO u.sessions(digest, name, created_at, seen_at, expires_at, role) VALUES(?, NULL, ?, ?, NULL, 'unknown')", (auth._digest("rogue-role-tok"), now(), now()))
+    assert [t["name"] for t in owner.get("/api/v1/tokens").json()["tokens"]] == ["OwnerApp"]
+    assert auth.Auth(library.store, None).check("rogue-role-tok") is None
+    with pytest.raises(api.ApiError) as e_none:
+        access.for_session(library.store.conn, None)
+    assert e_none.value.status == 401
+    with pytest.raises(api.ApiError) as e_bad:
+        access.for_session(library.store.conn, {"role": "unknown"})
+    assert e_bad.value.status == 403
+
     # 改家人密码后，已登录的家人立刻退出，主人不受影响
     assert owner.put("/api/v1/family-password", json={"password": FAMILY_PW2}).status_code == 200
     assert fam.get("/api/v1/library").status_code == 401
@@ -137,11 +154,23 @@ def test_family_password_lifecycle_and_shared_lockout(library, client):
     assert owner.get("/api/v1/family-password").json() == {"enabled": False}
     assert fam2.get("/api/v1/library").status_code == 401
 
-    # 两种密码共用一套试错计数与锁定
+    # 试错锁定：家人密码成功不能清零失败计数——“错 4 次、家人登录一次”循环 5 轮必须触发 429 锁定
     assert owner.put("/api/v1/family-password", json={"password": FAMILY_PW}).status_code == 200
     anon = TestClient(built, base_url=BASE, raise_server_exceptions=False, headers={"Origin": BASE})
-    for _ in range(auth.FREE_FAILURES):
-        assert anon.post("/api/v1/session", json={"password": "wrong-pass"}).status_code == 401
+    locked = False
+    for round_i in range(5):
+        for _ in range(4):
+            resp = anon.post("/api/v1/session", json={"password": "wrong-pass"})
+            if resp.status_code == 429:
+                locked = True
+                break
+            assert resp.status_code == 401
+        if locked:
+            break
+        # 第 1 轮错 4 次后家人登录仍可成功（尚未到 5 次），但不会清零计数，第 2 轮第 1 次错立刻锁
+        r_fam = anon.post("/api/v1/session", json={"password": FAMILY_PW})
+        assert r_fam.status_code == 200 and round_i == 0
+    assert locked, "家人登录绕过了试错锁定"
     # 被锁后无论输主人密码还是家人密码都是 429
     assert anon.post("/api/v1/session", json={"password": FAMILY_PW}).status_code == 429
     assert anon.post("/api/v1/session", json={"password": OWNER_PW}).status_code == 429
@@ -423,9 +452,115 @@ def test_hidden_folder_completely_invisible_to_family(library, tmp_path):
     for forbidden in ("SecretVaultDir", "私密卷", "SECRET_SHOT", "SecretCam", "VaultX9", "密友阿藏", "绝密相册", "拉萨", "西藏", "SECRET_DESC", "SECRET_LOOK", "secret_param", vis_edited_fp, sec_edited_fp, str(library.root), str(secret_root)):
         assert forbidden not in dumped, f"家人响应里意外泄露了 {forbidden}"
 
-    # 家人退出登录正常
-    assert fam.delete("/api/v1/session").status_code == 204
+    # 家人退出登录正常且附带 Clear-Site-Data: "cache"
+    logout_r = fam.delete("/api/v1/session")
+    assert logout_r.status_code == 204
+    assert logout_r.headers.get("clear-site-data") == '"cache"'
     assert fam.get("/api/v1/library").status_code == 401
+
+
+def test_family_duplicates_borrowed_places_and_oracle_hardening(library, tmp_path):
+    """重复照片优先留可见文件夹；相近时间借来的地点对家人统一去来源且坐标截到两位小数；报错与关联字段不泄密。"""
+    secret_root = tmp_path / "SecretHardening"
+    secret_root.mkdir()
+    secret_fid = folders.add(library.store, str(secret_root), name="藏起来")
+    vis_fid = library.folder_id
+
+    # 1) 重复照片：先放隐藏文件夹并打星（正常情况下它会当主照片），再放完全相同内容到可见文件夹
+    make_photo(secret_root / "dup_in_secret.jpg", seed=701, taken="2024-05-01T10:00:00")
+    (library.root / "dup_in_visible.jpg").write_bytes((secret_root / "dup_in_secret.jpg").read_bytes())
+
+    # 2) 借来的地点：两张无 GPS 可见照片，一张靠近可见 GPS 照片，另一张靠近隐藏 GPS 照片
+    make_photo(library.root / "anchor_vis.jpg", seed=702, taken="2024-05-02T10:00:00", gps=(39.90427, 116.40748))
+    make_photo(library.root / "near_vis.jpg", seed=703, taken="2024-05-02T10:15:00")
+    make_photo(secret_root / "anchor_sec.jpg", seed=704, taken="2024-05-03T14:00:00", gps=(29.65259, 91.17218))
+    make_photo(library.root / "near_sec.jpg", seed=705, taken="2024-05-03T14:20:00")
+
+    # 3) 可见连拍（封面 + 非封面子帧），以及一个只在隐藏照片与该非封面子帧出现的人物
+    make_photo(library.root / "burst_cover.jpg", seed=706, taken="2024-05-04T09:00:00", make="Sony", model="A7")
+    make_photo(library.root / "burst_sub.jpg", seed=707, taken="2024-05-04T09:00:01", make="Sony", model="A7")
+    library.index()
+
+    dup_sec = library.id("dup_in_secret.jpg")
+    dup_vis = library.id("dup_in_visible.jpg")
+    near_vis = library.id("near_vis.jpg")
+    near_sec = library.id("near_sec.jpg")
+    burst_cover = library.id("burst_cover.jpg")
+    burst_sub = library.id("burst_sub.jpg")
+    anchor_sec = library.id("anchor_sec.jpg")
+
+    # 故意先给隐藏重复照片打星并跑 copies.refresh：隐藏前它当主照片
+    userdata.set_star(library.store, [dup_sec], True)
+    copies.refresh(library.store)
+    assert library.store.conn.execute("SELECT copy_of FROM photos WHERE id=?", (dup_vis,)).fetchone()[0] == dup_sec
+
+    # 构造连拍子帧与仅在隐藏照片里满足 SHOWN 的人物
+    with library.store.tx() as c:
+        c.execute("UPDATE photos SET like_of=?, like_kind='burst' WHERE id=?", (burst_cover, burst_sub))
+        sub_cid = c.execute("SELECT content_id FROM photos WHERE id=?", (burst_sub,)).fetchone()[0]
+        sec_cid = c.execute("SELECT content_id FROM photos WHERE id=?", (anchor_sec,)).fetchone()[0]
+        p_hidden_only = c.execute("INSERT INTO u.people(name, hidden, created_at) VALUES('仅隐藏人物', 0, ?)", (now(),)).lastrowid
+        vec = np.ones(128, dtype=np.float32).tobytes()
+        c.execute("INSERT INTO faces(content_id, x, y, w, h, score, vec, person_id) VALUES(?, 0.1, 0.1, 0.4, 0.4, 0.99, ?, ?)", (sec_cid, vec, p_hidden_only))
+        c.execute("INSERT INTO faces(content_id, x, y, w, h, score, vec, person_id) VALUES(?, 0.1, 0.1, 0.4, 0.4, 0.99, ?, ?)", (sub_cid, vec, p_hidden_only))
+    settings.update(library.store, {"people_enabled": True})
+
+    # 自动相册：一个只命中隐藏照片，一个命中可见照片并带私密筛选词
+    userdata.set_field(library.store, burst_cover, "description", "私密筛选词")
+    search.refresh_texts(library.store)
+    hidden_auto = userdata.create_album(library.store, "仅隐藏自动", [], filters={"date_from": "2024-05-03", "date_to": "2024-05-03", "camera": "None"})
+    vis_auto = userdata.create_album(library.store, "五月可见自动", [], filters={"date_from": "2024-05-01", "date_to": "2024-05-31", "camera": "Sony A7", "q": "私密筛选词"})
+
+    idx = Indexer(library.store)
+    built = app.build(library.store, idx, token=None)
+    auth.set_password(library.store, OWNER_PW)
+    auth.set_family_password(library.store, FAMILY_PW)
+    owner = _login(built, OWNER_PW)
+
+    # 勾选不给家人看 -> 后台重算 copies/similar 后，可见重复照片翻正为主照片
+    assert owner.patch(f"/api/v1/folders/{secret_fid}", json={"family_hidden": True}).status_code == 200
+    idx._run_similar_refresh()
+    assert library.store.conn.execute("SELECT copy_of FROM photos WHERE id=?", (dup_vis,)).fetchone()[0] is None
+    assert library.store.conn.execute("SELECT copy_of FROM photos WHERE id=?", (dup_sec,)).fetchone()[0] == dup_vis
+    # 确保 burst_sub 仍是非封面连拍子帧（不满足 SHOWN），用于验证 people.in_photo 过滤
+    with library.store.tx() as c:
+        c.execute("UPDATE photos SET like_of=?, like_kind='burst' WHERE id=?", (burst_cover, burst_sub))
+
+    fam = _login(built, FAMILY_PW)
+
+    # 1) 重复照片不再被隐藏文件夹吞掉
+    fam_ids = {p["id"] for p in fam.get("/api/v1/photos", params={"limit": 100}).json()["photos"]}
+    assert dup_vis in fam_ids and dup_sec not in fam_ids
+
+    # 2) 借来的地点：主人保留精确坐标与来源；家人无论从可见还是隐藏借来都统一去来源且坐标截到两位小数
+    for pid, exp_lat, exp_lon in ((near_vis, 39.9, 116.41), (near_sec, 29.65, 91.17)):
+        od = owner.get(f"/api/v1/photos/{pid}").json()["place"]
+        assert od["source"] == "nearby" and od["from_photo_id"] is not None and od["minutes_apart"] is not None
+        fd = fam.get(f"/api/v1/photos/{pid}").json()["place"]
+        assert fd["source"] == "nearby"
+        assert fd["from_photo_id"] is None and fd["minutes_apart"] is None
+        assert (fd["lat"], fd["lon"]) == (exp_lat, exp_lon)
+    # 地图上家人看到的 nearby 点坐标也取到小数点后两位
+    pts = {pt["photo_id"]: pt for pt in fam.get("/api/v1/photos/map", params={"zoom": 14}).json()["points"]}
+    assert (pts[near_sec]["lat"], pts[near_sec]["lon"]) == (29.65, 91.17)
+
+    # 3) 4 条小漏洞防护验证
+    # 3a) folders/{id}/children：非法 media 时隐藏文件夹与不存在编号统一返回 400
+    assert fam.get(f"/api/v1/folders/{secret_fid}/children", params={"media": "bogus"}).status_code == 400
+    assert fam.get("/api/v1/folders/999999/children", params={"media": "bogus"}).status_code == 400
+    # 3b) 隐藏自动相册传合法 album 游标：与不存在相册一致返回 200 空结果，不抛 400 invalid_cursor
+    album_cursor = search._encode(["album", 0, 1])
+    r_hid_auto = fam.get("/api/v1/photos", params={"album_id": hidden_auto, "sort": "album", "cursor": album_cursor})
+    r_missing = fam.get("/api/v1/photos", params={"album_id": 999999, "sort": "album", "cursor": album_cursor})
+    assert r_hid_auto.status_code == 200 and r_hid_auto.json()["photos"] == []
+    assert r_missing.status_code == 200 and r_missing.json()["photos"] == []
+    # 3c) 可见自动相册给家人的 filters 只保留日期字段
+    fam_albs = {a["id"]: a for a in fam.get("/api/v1/albums").json()["albums"]}
+    assert vis_auto in fam_albs and hidden_auto not in fam_albs
+    assert fam_albs[vis_auto]["filters"] == {"date_from": "2024-05-01", "date_to": "2024-05-31"}
+    # 3d) 连拍非封面子帧详情不泄露只在隐藏照片里满足 SHOWN 的人物
+    sub_detail = fam.get(f"/api/v1/photos/{burst_sub}").json()
+    assert all(p["id"] != p_hidden_only for p in sub_detail["people"])
 
 
 def test_album_sharing_minimal_fields_revocation_exif_free_and_security(library, tmp_path):
@@ -487,7 +622,7 @@ def test_album_sharing_minimal_fields_revocation_exif_free_and_security(library,
     assert info.status_code == 200
     assert info.headers["x-robots-tag"] == "noindex, nofollow"
     assert info.headers["referrer-policy"] == "no-referrer"
-    assert info.json() == {"title": "京都行", "photos": 4, "allow_download": False}
+    assert info.json() == {"title": "京都行", "photos": 4, "allow_download": False, "allow_video": False}
 
     pg = anon.get(f"/api/v1/shared/{s1['token']}/photos").json()
     assert pg["total"] == 4 and [p["id"] for p in pg["photos"]] == [p1, p2, p_full, p_prev]
@@ -568,10 +703,120 @@ def test_album_sharing_minimal_fields_revocation_exif_free_and_security(library,
     # 已过期的分享不再出现在有效列表里
     assert owner.get("/api/v1/shares").json()["shares"] == []
 
-    # 主机名和跨站检查不放宽
+    # 主机名和跨站检查不放宽；多段乱写分享 API 返回统一失效文案；带点号和乱写 /s/ 路径返回 404 HTML
     assert anon.get(f"/api/v1/shared/{s2['token']}", headers={"Host": "evil.example.com"}).status_code == 421
     assert anon.get(f"/api/v1/shared/{s2['token']}", headers={"Origin": "https://evil.example.com"}).status_code == 403
     assert anon.get(f"/api/v1/shared/{s2['token']}", headers={"Sec-Fetch-Site": "cross-site"}).status_code == 403
+    bad_sub = anon.get("/api/v1/shared/a/b")
+    assert bad_sub.status_code == 404 and bad_sub.json()["error"]["message"] == shares.EXPIRED_MSG
+    for bad_web in ("/s/totally-invalid", "/s/totally-invalid.", "/s/a/b"):
+        wr = anon.get(bad_web)
+        assert wr.status_code == 404 and "text/html" in wr.headers["content-type"]
+    # 日志脱敏函数去掉分享令牌
+    assert app._safe_log_path("/api/v1/shared/secret-token-abc/photos") == "/api/v1/shared/<redacted>/photos"
+    assert app._safe_log_path("/s/secret-token-abc") == "/s/<redacted>"
+
+
+def test_album_sharing_video_permissions_and_sidecar_blocking(library, monkeypatch):
+    """分享视频默认禁播，开启播放后可播但不给 source=original，开启下载后含播放和原片；.SRT/.XML/.XMP/.THM/proxy 一律 404。"""
+    monkeypatch.setattr(scan, "has_ffmpeg", lambda cfg: True)
+    # 1) 照片 + .XMP 附属文件
+    make_photo(library.root / "mix/pic.jpg", seed=91, taken="2024-09-01T10:00:00")
+    xmp_file = library.root / "mix/pic.xmp"
+    xmp_file.write_text("<xmp>secret recipe</xmp>", encoding="utf-8")
+    # 2) 大疆视频（原片 + .LRF 小副本 + .SRT 逐帧 GPS 轨迹 + .THM 封面）
+    dji_mp4 = library.root / "mix/DJI_0001.MP4"
+    dji_lrf = library.root / "mix/DJI_0001.LRF"
+    dji_srt = library.root / "mix/DJI_0001.SRT"
+    dji_thm = library.root / "mix/DJI_0001.THM"
+    dji_mp4.write_bytes(b"DJI-MP4-ORIGINAL-DATA")
+    dji_lrf.write_bytes(b"DJI-LRF-PROXY-DATA")
+    dji_srt.write_text("1\n00:00:00,000 --> 00:00:01,000\n[latitude: 39.9042] [longitude: 116.4074]\n", encoding="utf-8")
+    dji_thm.write_bytes(b"DJI-THM-DATA")
+    # 3) 索尼/手机无小副本视频（带 GPS 元数据 + *M01.XML 附属文件）
+    sony_mp4 = library.root / "mix/C0001.MP4"
+    sony_xml = library.root / "mix/C0001M01.XML"
+    sony_mp4.write_bytes(b"SONY-MP4-WITH-GPS-DATA")
+    sony_xml.write_text("<NonRealTimeMeta><Device serial='SECRET999'/></NonRealTimeMeta>", encoding="utf-8")
+    library.index()
+
+    pic_pid = library.id("mix/pic.jpg")
+    dji_pid = library.id("mix/DJI_0001.MP4")
+    sony_pid = library.id("mix/C0001.MP4")
+
+    # 补齐视频表、GPS 标记及照片附属 .xmp 行（不依赖本机 ffprobe，直接验证权限与过滤逻辑）
+    with library.store.tx() as c:
+        st_xmp = xmp_file.stat()
+        c.execute(
+            "INSERT INTO files(folder_id, rel_path, dir, name, ext, kind, size, mtime, photo_id, role) VALUES(?, 'mix/pic.xmp', 'mix', 'pic.xmp', 'xmp', 'sidecar', ?, ?, ?, 'sidecar')",
+            (library.folder_id, st_xmp.st_size, st_xmp.st_mtime, pic_pid),
+        )
+        for rel in ("mix/DJI_0001.MP4", "mix/DJI_0001.LRF", "mix/C0001.MP4"):
+            cid = c.execute("SELECT content_id FROM files WHERE rel_path=?", (rel,)).fetchone()[0]
+            c.execute(
+                "INSERT OR REPLACE INTO videos(content_id, duration_s, width, height, fps, codec, audio, playable) VALUES(?, 12.5, 1920, 1080, 30.0, 'h264', 'aac', 1)",
+                (cid,),
+            )
+        c.execute("UPDATE meta SET gps_lat=35.68, gps_lon=139.76 WHERE photo_id=?", (sony_pid,))
+
+    def fid_of(rel: str) -> int:
+        return library.store.conn.execute("SELECT id FROM files WHERE rel_path=?", (rel,)).fetchone()[0]
+
+    photo_only_alb = userdata.create_album(library.store, "纯照片相册", [pic_pid])
+    mix_alb = userdata.create_album(library.store, "含视频相册", [pic_pid, dji_pid, sony_pid])
+
+    built = _pw_app(library.store)
+    owner = _login(built, OWNER_PW)
+    anon = TestClient(built, base_url=BASE, raise_server_exceptions=False)
+
+    # 相册有没有视频由 GET /shares?album_id= 告诉前端
+    assert owner.get("/api/v1/shares", params={"album_id": photo_only_alb}).json()["has_videos"] is False
+    assert owner.get("/api/v1/shares", params={"album_id": mix_alb}).json()["has_videos"] is True
+
+    # 1) 默认分享（allow_video=False, allow_download=False）：视频只显示封面且接口拒绝
+    s_default = owner.post(f"/api/v1/albums/{mix_alb}/shares", json={"expires_days": 7, "allow_download": False, "allow_video": False}).json()
+    assert s_default["allow_video"] is False and s_default["allow_download"] is False
+    assert anon.get(f"/api/v1/shared/{s_default['token']}").json()["allow_video"] is False
+    pg_def = {p["id"]: p for p in anon.get(f"/api/v1/shared/{s_default['token']}/photos").json()["photos"]}
+    for vid_pid in (dji_pid, sony_pid):
+        assert pg_def[vid_pid]["video"]["blocked"] is True
+        assert pg_def[vid_pid]["video"]["playable"] is False
+        assert pg_def[vid_pid]["video"]["parts"] == []
+        assert pg_def[vid_pid]["video"]["original"] is None
+        assert anon.get(f"/api/v1/shared/{s_default['token']}/photos/{vid_pid}/video").status_code == 403
+        assert anon.get(f"/api/v1/shared/{s_default['token']}/photos/{vid_pid}/video", params={"source": "original"}).status_code == 403
+
+    # 2) 允许播放视频但不允许下载原图（allow_video=True, allow_download=False）：可播但拒绝 source=original
+    s_vid = owner.post(f"/api/v1/albums/{mix_alb}/shares", json={"expires_days": 7, "allow_download": False, "allow_video": True}).json()
+    assert s_vid["allow_video"] is True and s_vid["allow_download"] is False
+    pg_vid = {p["id"]: p for p in anon.get(f"/api/v1/shared/{s_vid['token']}/photos").json()["photos"]}
+    assert pg_vid[dji_pid]["video"]["playable"] is True and pg_vid[dji_pid]["video"]["original"] is None
+    assert pg_vid[sony_pid]["video"]["playable"] is True and pg_vid[sony_pid]["video"]["original"] is None
+    # 大疆有小副本：默认播放走 .LRF 小副本；无小副本视频走可播 MP4；两者 source=original 一律 403
+    r_dji = anon.get(f"/api/v1/shared/{s_vid['token']}/photos/{dji_pid}/video")
+    assert r_dji.status_code == 200 and r_dji.content == b"DJI-LRF-PROXY-DATA"
+    r_sony = anon.get(f"/api/v1/shared/{s_vid['token']}/photos/{sony_pid}/video")
+    assert r_sony.status_code == 200 and r_sony.content == b"SONY-MP4-WITH-GPS-DATA"
+    assert anon.get(f"/api/v1/shared/{s_vid['token']}/photos/{dji_pid}/video", params={"source": "original"}).status_code == 403
+    assert anon.get(f"/api/v1/shared/{s_vid['token']}/photos/{sony_pid}/video", params={"source": "original"}).status_code == 403
+
+    # 3) 开启允许下载（allow_download=True）：自动包含视频播放与 source=original；附属文件一律 404
+    s_dl = owner.post(f"/api/v1/albums/{mix_alb}/shares", json={"expires_days": 7, "allow_download": True, "allow_video": False}).json()
+    assert s_dl["allow_download"] is True and s_dl["allow_video"] is True
+    pg_dl = {p["id"]: p for p in anon.get(f"/api/v1/shared/{s_dl['token']}/photos").json()["photos"]}
+    assert pg_dl[dji_pid]["video"]["original"] is not None
+    r_orig = anon.get(f"/api/v1/shared/{s_dl['token']}/photos/{dji_pid}/video", params={"source": "original"})
+    assert r_orig.status_code == 200 and r_orig.content == b"DJI-MP4-ORIGINAL-DATA"
+    # downloads 列表与下载接口共用白名单：只含主图/主视频，.SRT/.XML/.XMP/.THM/.LRF 全部 404
+    assert [d["id"] for d in pg_dl[pic_pid]["downloads"]] == [fid_of("mix/pic.jpg")]
+    assert [d["id"] for d in pg_dl[dji_pid]["downloads"]] == [fid_of("mix/DJI_0001.MP4")]
+    assert [d["id"] for d in pg_dl[sony_pid]["downloads"]] == [fid_of("mix/C0001.MP4")]
+    for forbidden_rel in ("mix/pic.xmp", "mix/DJI_0001.SRT", "mix/DJI_0001.THM", "mix/DJI_0001.LRF", "mix/C0001M01.XML"):
+        r_forb = anon.get(f"/api/v1/shared/{s_dl['token']}/files/{fid_of(forbidden_rel)}")
+        assert r_forb.status_code == 404 and r_forb.json()["error"]["message"] == shares.EXPIRED_MSG, f"{forbidden_rel} 应返回 404"
+    r_vid_dl = anon.get(f"/api/v1/shared/{s_dl['token']}/files/{fid_of('mix/DJI_0001.MP4')}")
+    assert r_vid_dl.status_code == 200 and r_vid_dl.content == b"DJI-MP4-ORIGINAL-DATA"
+    assert f"video-{dji_pid}.mp4" in r_vid_dl.headers["content-disposition"]
 
 
 def test_family_70k_performance_overhead_under_10ms(library, tmp_path):

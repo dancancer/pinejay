@@ -207,7 +207,9 @@ def albums(conn, album_id: int | None = None, access: Access = OWNER) -> list[di
             newest = search.page(conn, {"album_id": a["id"]}, "newest", None, 1, access=access)
             if access.is_family and newest["total"] == 0:
                 continue
-            out.append({"id": a["id"], "title": a["title"], "photos": newest["total"], "not_found": 0, "filters": json.loads(a["filters"]),
+            raw_filters = json.loads(a["filters"])
+            shown_filters = {k: v for k, v in raw_filters.items() if k in ("date_from", "date_to", "year", "month")} if access.is_family else raw_filters
+            out.append({"id": a["id"], "title": a["title"], "photos": newest["total"], "not_found": 0, "filters": shown_filters,
                         "cover_photo_id": newest["photos"][0]["id"] if newest["photos"] else None, "cover_chosen": False,
                         "created_at": a["created_at"], "updated_at": a["updated_at"]})
             continue

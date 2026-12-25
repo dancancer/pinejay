@@ -101,6 +101,8 @@ class Views:
             device = token_name(device)
         client = request.client.host if request.client else ""
         role = await run_in_threadpool(self.auth.verify, data.get("password"), client)
+        if device is not None and role != "owner":
+            raise ApiError("forbidden", "没有权限进行这项操作", 403)
         token = await run_in_threadpool(self.auth.issue, device, role)
         if device:
             return JSONResponse({"authenticated": True, "role": role, "token": token}, status_code=201)
@@ -113,7 +115,7 @@ class Views:
         session_id = request.state.session["id"]
         if session_id is not None:
             await run_in_threadpool(self.auth.revoke, session_id)
-        response = Response(status_code=204)
+        response = Response(status_code=204, headers={"Clear-Site-Data": '"cache"'})
         response.delete_cookie(auth.COOKIE, path="/", httponly=True, samesite="strict")
         return response
 
@@ -570,13 +572,15 @@ class Views:
         out = {"shares": shares.listing(self.store.conn, album_id)}
         if album_id is not None:
             out["hidden_photos"] = shares.hidden_count(self.store.conn, album_id)
+            out["has_videos"] = shares.has_videos(self.store.conn, album_id)
         return out
 
     def create_share(self, request, data):
-        only(data, "expires_days", "allow_download")
+        only(data, "expires_days", "allow_download", "allow_video")
         expires_days = data["expires_days"] if "expires_days" in data else 7
         allow_download = data["allow_download"] if "allow_download" in data else False
-        return shares.create(self.store, request.path_params["id"], expires_days, allow_download), 201
+        allow_video = data["allow_video"] if "allow_video" in data else False
+        return shares.create(self.store, request.path_params["id"], expires_days, allow_download, allow_video), 201
 
     def delete_share(self, request):
         shares.revoke(self.store, request.path_params["id"])
@@ -602,6 +606,12 @@ class Views:
             _, share = access.for_share(self.store.conn, token)
             if not shares.photo_in_album(self.store.conn, share, pid):
                 raise ApiError("not_found", shares.EXPIRED_MSG, 404)
+            allow_dl = bool(share["allow_download"])
+            allow_vid = bool(share["allow_video"]) or allow_dl
+            if not allow_vid:
+                raise ApiError("forbidden", "分享的人没有开放视频", 403)
+            if source == "original" and not allow_dl:
+                raise ApiError("forbidden", "这个分享没有开启下载原图", 403)
             return search.video_file(self.store.conn, pid, part, source)
 
         found, media_type = await run_in_threadpool(load)
@@ -744,7 +754,10 @@ class Views:
 
     def update_folder(self, request, data):
         folders.update(self.store, request.path_params["id"], data)
-        self.indexer.trigger()
+        if set(data) - {"family_hidden"}:
+            self.indexer.trigger()
+        if "family_hidden" in data:
+            self.indexer.refresh_similar()
         return self._folder(request.path_params["id"])
 
     def check_folder(self, request, data):
@@ -940,11 +953,18 @@ def routes(store, indexer, checker: auth.Auth) -> list[Route]:
 
     def guard(spec):
         level, endpoint = spec if isinstance(spec, tuple) else ("owner", spec)
-        if level != "owner":
-            async def allow(request):
+        if level == "public":
+            async def allow_public(request):
                 return await endpoint(request)
-            allow.access_level = level
-            return allow
+            allow_public.access_level = "public"
+            return allow_public
+        if level == "family":
+            async def allow_family(request):
+                if getattr(request.state, "session", {}).get("role") not in ("owner", "family"):
+                    raise ApiError("forbidden", "没有权限进行这项操作", 403)
+                return await endpoint(request)
+            allow_family.access_level = "family"
+            return allow_family
 
         async def owner_only(request):
             if getattr(request.state, "session", {}).get("role") != "owner":

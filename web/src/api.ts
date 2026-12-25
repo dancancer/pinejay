@@ -74,8 +74,8 @@ export const api = {
   addToAlbum: (id: number, photo_ids: number[]) => call<Album & { added: number }>("POST", `/albums/${id}/photos`, { photo_ids }),
   removeFromAlbum: (id: number, photo_ids: number[]) => call<unknown>("POST", `/albums/${id}/photos/remove`, { photo_ids }),
   shares: (albumId?: number) => get<{ shares: Share[] }>(`/shares${albumId ? query({ album_id: albumId }) : ""}`).then(r => r.shares),
-  albumShares: (albumId: number) => get<{ shares: Share[]; hidden_photos?: number }>(`/shares${query({ album_id: albumId })}`),
-  createShare: (albumId: number, expires_days: number | null, allow_download: boolean) => call<Share>("POST", `/albums/${albumId}/shares`, { expires_days, allow_download }),
+  albumShares: (albumId: number) => get<{ shares: Share[]; hidden_photos?: number; has_videos?: boolean }>(`/shares${query({ album_id: albumId })}`),
+  createShare: (albumId: number, expires_days: number | null, allow_download: boolean, allow_video = false) => call<Share>("POST", `/albums/${albumId}/shares`, { expires_days, allow_download, allow_video }),
   deleteShare: (id: number) => call<void>("DELETE", `/shares/${id}`),
 
   copies: (offset: number) => get<CopyGroups>(`/copies${query({ offset })}`),

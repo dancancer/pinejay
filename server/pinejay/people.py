@@ -355,10 +355,18 @@ def listing(conn, hidden: bool = False, only: int | None = None, access: Access 
              "face_url": r["face_id"] and f"/api/v1/people/{r['id']}/face?v={r['face_id']}"} for r in rows]
 
 
-def in_photo(conn, content_id: int | None) -> list[dict]:
+def in_photo(conn, content_id: int | None, access: Access = OWNER) -> list[dict]:
+    if not access.has_hidden:
+        return [dict(r) for r in conn.execute(
+            """SELECT k.id, k.name, MIN(a.x) AS x FROM faces a JOIN u.people k ON k.id=a.person_id
+               WHERE a.content_id=? AND k.hidden=0 GROUP BY k.id ORDER BY x""", (content_id,))]
+    f_sql, f_args = access.folder_clause("p")
     return [dict(r) for r in conn.execute(
-        """SELECT k.id, k.name, MIN(a.x) AS x FROM faces a JOIN u.people k ON k.id=a.person_id
-           WHERE a.content_id=? AND k.hidden=0 GROUP BY k.id ORDER BY x""", (content_id,))]
+        f"""SELECT k.id, k.name, MIN(a.x) AS x FROM faces a JOIN u.people k ON k.id=a.person_id
+            WHERE a.content_id=? AND k.hidden=0
+              AND EXISTS (SELECT 1 FROM faces a2 JOIN photos p ON p.content_id=a2.content_id
+                          WHERE a2.person_id=k.id AND {copies.SHOWN} AND {f_sql})
+            GROUP BY k.id ORDER BY x""", [content_id, *f_args])]
 
 
 def face_id(conn, person_id: int, access: Access = OWNER) -> int | None:

@@ -122,7 +122,7 @@ class Auth:
         if self.token and hmac.compare_digest(token.encode(), self.token.encode()):
             return {"id": None, "name": None, "role": "owner"}
         row = self.store.conn.execute("SELECT id, name, role, seen_at, expires_at FROM u.sessions WHERE digest=?", (_digest(token),)).fetchone()
-        if row is None:
+        if row is None or row["role"] not in ("owner", "family"):
             return None
         t = datetime.now().astimezone()
         if row["expires_at"] and datetime.fromisoformat(row["expires_at"]) < t:
@@ -163,7 +163,6 @@ class Auth:
                 self._failures.pop(source, None)
                 return "owner"
             if family and verify_password(password, family):
-                self._failures.pop(source, None)
                 return "family"
             failures += 1
             wait = min(MAX_LOCK, 30 * 2 ** min(failures - FREE_FAILURES, 10)) if failures >= FREE_FAILURES else 0
@@ -174,6 +173,10 @@ class Auth:
 
     def issue(self, name: str | None = None, role: str = "owner") -> str:
         """发一个新令牌：name 为空是浏览器会话，会过期；非空是给 App 或 AI 助手的，用到撤销为止。"""
+        if role not in ("owner", "family"):
+            raise ApiError("invalid_request", "身份无效")
+        if name is not None and role != "owner":
+            raise ApiError("forbidden", "没有权限进行这项操作", 403)
         token = secrets.token_urlsafe(32)
         t = datetime.now().astimezone()
         expires = None if name else (t + timedelta(days=SESSION_DAYS)).isoformat(timespec="seconds")
@@ -189,4 +192,4 @@ class Auth:
 
     def tokens(self) -> list[dict]:
         return [dict(r) for r in self.store.conn.execute(
-            "SELECT id, name, created_at, seen_at FROM u.sessions WHERE name IS NOT NULL ORDER BY id")]
+            "SELECT id, name, created_at, seen_at FROM u.sessions WHERE name IS NOT NULL AND role='owner' ORDER BY id")]

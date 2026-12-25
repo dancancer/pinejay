@@ -445,6 +445,7 @@ class Indexer:
 
     def _run_similar_refresh(self) -> None:
         with self.store.derive_lock:
+            copies.refresh(self.store)
             similar.refresh(self.store)
 
     @staticmethod

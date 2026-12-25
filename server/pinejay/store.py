@@ -120,6 +120,7 @@ CREATE TABLE shares(            -- 相册分享链接，直接存原文供再次
   token TEXT NOT NULL UNIQUE,
   album_id INTEGER NOT NULL REFERENCES albums(id) ON DELETE CASCADE,
   allow_download INTEGER NOT NULL DEFAULT 0,
+  allow_video INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
   expires_at TEXT
 );

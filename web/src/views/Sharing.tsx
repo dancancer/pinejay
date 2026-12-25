@@ -1,5 +1,5 @@
-import { Copy, Link2, Share2 } from "lucide-react";
-import { useState } from "react";
+import { Link2, Share2 } from "lucide-react";
+import { useRef, useState } from "react";
 import { toast } from "sonner";
 import { ErrorMsg } from "@/components/ErrorMsg";
 import { Badge } from "@/components/ui/badge";
@@ -12,22 +12,25 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { api, ApiError } from "../api";
 import { Ask, Dialog } from "../Dialog";
 import { lang, t } from "../i18n";
+import { copyText, selectElementText } from "../lib/copy";
 import { go, useAsync } from "../lib/hooks";
-import { isLanHost, shareFullUrl } from "../lib/share";
+import { isLanHost, isLoopbackHost, shareFullUrl } from "../lib/share";
 import type { Album, Share } from "../types";
 
 const formatDay = (iso: string) => new Date(iso).toLocaleDateString(lang === "zh" ? "zh-CN" : "en");
 
-export async function copyShareUrl(urlPath: string) {
+export async function copyShareUrl(urlPath: string, fallbackEl?: HTMLElement | null): Promise<boolean> {
   const full = shareFullUrl(urlPath);
-  try {
-    await navigator.clipboard.writeText(full);
-    toast.dismiss();
-    toast(isLanHost(location.hostname) ? t.shareCopiedLan : t.shareCopied);
-  } catch {
-    toast.dismiss();
-    toast.error(t.tokenCopyFailed);
+  const ok = await copyText(full, fallbackEl);
+  toast.dismiss();
+  if (!ok) {
+    toast(t.copyManual);
+    return false;
   }
+  if (isLoopbackHost(location.hostname)) toast(t.shareCopiedLoopback);
+  else if (isLanHost(location.hostname)) toast(t.shareCopiedLan);
+  else toast(t.shareCopied);
+  return true;
 }
 
 function ShareExpiry({ share }: { share: Share }) {
@@ -37,23 +40,29 @@ function ShareExpiry({ share }: { share: Share }) {
 /** 相册页点击“分享”弹出的窗口：生成新链接，并列出这本相册当前所有有效分享。 */
 export function ShareAlbumDialog({ album, onClose, returnFocus }: { album: Album; onClose(): void; returnFocus?: HTMLElement | null }) {
   const { data, reload } = useAsync(() => api.albumShares(album.id), [album.id]);
-  const list = data?.shares;
   const [expiry, setExpiry] = useState<"7" | "30" | "never">("7");
   const [allowDownload, setAllowDownload] = useState(false);
+  const [allowVideo, setAllowVideo] = useState(false);
   const [created, setCreated] = useState<Share | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const codeRefs = useRef<Map<number, HTMLElement>>(new Map());
+  const list = created && !data?.shares.some(x => x.id === created.id)
+    ? [created, ...(data?.shares ?? [])]
+    : (data?.shares ?? []);
   const hiddenPhotos = created?.hidden_photos ?? data?.hidden_photos ?? 0;
+  const hasVideos = Boolean(data?.has_videos);
 
   const create = async () => {
     setBusy(true);
     setError("");
     try {
       const days = expiry === "never" ? null : Number(expiry);
-      const s = await api.createShare(album.id, days, allowDownload);
+      const s = await api.createShare(album.id, days, allowDownload, hasVideos && (allowVideo || allowDownload));
       setCreated(s);
       reload();
-      await copyShareUrl(s.url);
+      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+      await copyShareUrl(s.url, codeRefs.current.get(s.id) ?? null);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -83,6 +92,13 @@ export function ShareAlbumDialog({ album, onClose, returnFocus }: { album: Album
           <ToggleGroupItem value="never" className="flex-1">{t.shareForever}</ToggleGroupItem>
         </ToggleGroup>
       </div>
+      {hasVideos && <label htmlFor="share-allow-video" className="flex items-start gap-2.5 text-[15px] cursor-pointer">
+        <Checkbox id="share-allow-video" className="mt-0.5" checked={allowDownload || allowVideo} disabled={allowDownload} onCheckedChange={v => setAllowVideo(v === true)} />
+        <span className="grid gap-0.5">
+          <span>{t.shareAllowVideo}</span>
+          <span className="soft small">{t.shareVideoWarn}</span>
+        </span>
+      </label>}
       <label htmlFor="share-allow-dl" className="flex items-start gap-2.5 text-[15px] cursor-pointer">
         <Checkbox id="share-allow-dl" className="mt-0.5" checked={allowDownload} onCheckedChange={v => setAllowDownload(v === true)} />
         <span className="grid gap-0.5">
@@ -94,15 +110,8 @@ export function ShareAlbumDialog({ album, onClose, returnFocus }: { album: Album
       <div>
         <Button disabled={busy} onClick={() => void create()}><Share2 className="size-4" />{t.shareCreate}</Button>
       </div>
-      {created && <div className="fresh rounded-lg">
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-sm font-medium">{t.shareCopy}</span>
-          <Button variant="secondary" size="sm" onClick={() => void copyShareUrl(created.url)}><Copy className="size-3.5" />{t.copy}</Button>
-        </div>
-        <code className="path">{shareFullUrl(created.url)}</code>
-      </div>}
       <ErrorMsg>{error}</ErrorMsg>
-      {!!list?.length && <div>
+      {!!list.length && <div>
         <p className="text-sm font-medium mb-1">{t.shareListTitle}</p>
         <ul className="lines short">
           {list.map(s => <li key={s.id}>
@@ -110,10 +119,11 @@ export function ShareAlbumDialog({ album, onClose, returnFocus }: { album: Album
               <div className="flex flex-wrap items-center gap-2 text-sm">
                 <ShareExpiry share={s} />
                 {s.allow_download && <Badge variant="secondary" className="font-normal">{t.shareDownloadBadge}</Badge>}
+                {!s.allow_download && s.allow_video && <Badge variant="secondary" className="font-normal">{t.shareVideoBadge}</Badge>}
               </div>
-              <span className="soft path">{shareFullUrl(s.url)}</span>
+              <code ref={el => { if (el) codeRefs.current.set(s.id, el); else codeRefs.current.delete(s.id); }} className="soft path block">{shareFullUrl(s.url)}</code>
             </div>
-            <Button variant="secondary" size="sm" onClick={() => void copyShareUrl(s.url)}>{t.shareCopy}</Button>
+            <Button variant="secondary" size="sm" onClick={() => void copyShareUrl(s.url, codeRefs.current.get(s.id) ?? null)}>{t.shareCopy}</Button>
             <Button variant="secondary" size="sm" onClick={() => void revoke(s)}>{t.shareRevoke}</Button>
           </li>)}
         </ul>
@@ -134,6 +144,8 @@ export function FamilyAndSharesSection({ mode }: { mode: string }) {
   const [pwError, setPwError] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [manualCopyId, setManualCopyId] = useState<number | null>(null);
+  const codeRefs = useRef<Map<number, HTMLElement>>(new Map());
 
   const savePw = async () => {
     setBusy(true);
@@ -200,10 +212,18 @@ export function FamilyAndSharesSection({ mode }: { mode: string }) {
               <div className="flex flex-wrap items-center gap-2">
                 <Button variant="link" className="h-auto p-0 text-[15px] font-semibold" onClick={() => go(`/albums/${s.album_id}`)}>{s.album_title}</Button>
                 {s.allow_download && <Badge variant="secondary" className="font-normal">{t.shareDownloadBadge}</Badge>}
+                {!s.allow_download && s.allow_video && <Badge variant="secondary" className="font-normal">{t.shareVideoBadge}</Badge>}
               </div>
               <span className="soft"><ShareExpiry share={s} /></span>
+              {manualCopyId === s.id && <code ref={el => { if (el) codeRefs.current.set(s.id, el); else codeRefs.current.delete(s.id); }} className="soft path block">{shareFullUrl(s.url)}</code>}
             </div>
-            <Button variant="secondary" size="sm" onClick={() => void copyShareUrl(s.url)}>{t.shareCopy}</Button>
+            <Button variant="secondary" size="sm" onClick={async () => {
+              const ok = await copyShareUrl(s.url, codeRefs.current.get(s.id) ?? null);
+              if (!ok) {
+                setManualCopyId(s.id);
+                requestAnimationFrame(() => selectElementText(codeRefs.current.get(s.id)));
+              }
+            }}>{t.shareCopy}</Button>
             <Button variant="secondary" size="sm" onClick={() => void revoke(s)}>{t.shareRevoke}</Button>
           </li>)}
         </ul>}

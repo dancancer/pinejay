@@ -221,6 +221,7 @@ export function SharedAlbum({ token }: { token: string | null }) {
         photos={photos}
         index={openIdx}
         allowDownload={!!info?.allow_download}
+        allowVideo={Boolean(info?.allow_video || info?.allow_download)}
         onMove={setOpenIdx}
         onClose={() => setOpenIdx(null)}
       />
@@ -229,8 +230,8 @@ export function SharedAlbum({ token }: { token: string | null }) {
   </>;
 }
 
-function SharedLightbox({ photos, index, allowDownload, onMove, onClose }: {
-  photos: SharedPhoto[]; index: number; allowDownload: boolean; onMove(i: number): void; onClose(): void;
+function SharedLightbox({ photos, index, allowDownload, allowVideo, onMove, onClose }: {
+  photos: SharedPhoto[]; index: number; allowDownload: boolean; allowVideo: boolean; onMove(i: number): void; onClose(): void;
 }) {
   const box = useRef<HTMLDivElement>(null);
   const videoEl = useRef<HTMLVideoElement>(null);
@@ -239,9 +240,11 @@ function SharedLightbox({ photos, index, allowDownload, onMove, onClose }: {
   const [partIdx, setPartIdx] = useState(0);
   const p = photos[index]!;
   const vid = p.is_video ? (p.video ?? null) : null;
-  const playParts = vid ? (vid.playable && vid.parts.length > 0 ? vid.parts : (vid.original?.parts ?? [])) : [];
-  const activePart = vid && playing && !playFailed ? playParts[partIdx] ?? null : null;
+  const videoBlocked = Boolean(vid && (vid.blocked || !allowVideo));
+  const playParts = vid && !videoBlocked ? (vid.playable && vid.parts.length > 0 ? vid.parts : (vid.original?.parts ?? [])) : [];
+  const activePart = vid && !videoBlocked && playing && !playFailed ? playParts[partIdx] ?? null : null;
   const videoNotice = !vid ? null
+    : videoBlocked ? t.shareVideoBlocked
     : vid.status === "pending" ? t.videoPending
     : vid.status === "failed" ? t.videoFailed
     : (playFailed || playParts.length === 0) ? t.videoNotPlayable

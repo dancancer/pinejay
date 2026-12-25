@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ErrorMsg } from "@/components/ErrorMsg";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -9,6 +9,7 @@ import { Separator } from "@/components/ui/separator";
 import { api, ApiError } from "../api";
 import { Ask } from "../Dialog";
 import { lang, t } from "../i18n";
+import { copyText } from "../lib/copy";
 import { useAsync } from "../lib/hooks";
 import type { Library, Scan, SettingsData } from "../types";
 import { SwitchRow } from "./Settings";
@@ -157,10 +158,16 @@ export function Care({ scan, changed }: { scan: Scan | null; changed(): void }) 
 
 export function Connections() {
   const { data: tokens, reload } = useAsync(api.tokens, []), [name, set] = useState(""), [fresh, made] = useState<{ name: string; token: string }>(), [copied, copy] = useState(false), { error, fail, run } = useRun();
+  const codeRef = useRef<HTMLElement>(null);
   const create = () => void api.createToken(name.trim()).then(x => { made(x); copy(false); set(""); fail(""); reload(); }, (e: Error) => fail(e.message));
+  const copyToken = async () => {
+    if (!fresh) return;
+    if (await copyText(fresh.token, codeRef.current)) { copy(true); fail(""); }
+    else { copy(false); fail(t.copyManual); }
+  };
   return <div className="sub"><h3>{t.connections}</h3><p className="soft">{t.connectionsHint}</p><p className="soft path small">{t.connectionsAddress(`${location.origin}/mcp`)}</p>
     {!!tokens?.length && <ul className="lines">{tokens.map(x => <li key={x.id}><div className="grow"><b>{x.name}</b><span className="soft">{t.tokenSeen(t.day(new Date(x.seen_at)))}</span></div><Button variant="secondary" onClick={() => run(api.deleteToken(x.id), reload)}>{t.tokenRevoke}</Button></li>)}</ul>}
-    {fresh && <div className="fresh"><p><b>{fresh.name}</b> {t.tokenOnce}</p><code className="path">{fresh.token}</code><div className="acts"><Button variant="outline" className="bg-popover" onClick={() => void navigator.clipboard.writeText(fresh.token).then(() => copy(true), () => fail(t.tokenCopyFailed))}>{copied ? t.copied : t.copy}</Button><Button variant="outline" className="bg-popover" onClick={() => made(undefined)}>{t.done}</Button></div></div>}
+    {fresh && <div className="fresh"><p><b>{fresh.name}</b> {t.tokenOnce}</p><code ref={codeRef} className="path">{fresh.token}</code><div className="acts"><Button variant="outline" className="bg-popover" onClick={() => void copyToken()}>{copied ? t.copied : t.copy}</Button><Button variant="outline" className="bg-popover" onClick={() => made(undefined)}>{t.done}</Button></div></div>}
     <form className="row" onSubmit={e => { e.preventDefault(); create(); }}><Input required maxLength={100} aria-label={t.tokenName} placeholder={t.tokenName} value={name} onChange={e => set(e.target.value)} /><Button type="submit" variant="secondary" disabled={!name.trim()}>{t.tokenCreate}</Button></form>
     <ErrorMsg>{error}</ErrorMsg></div>;
 }

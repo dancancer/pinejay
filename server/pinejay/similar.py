@@ -90,16 +90,22 @@ def _small_ones(rows) -> dict[int, int]:
     """没有相机信息、像素更少，而画面和某张原图一样的：聊天软件压缩过，或从别处另存的。"""
     looks = lambda some: np.frombuffer(b"".join(r["look"] for r in some), dtype=np.uint64).reshape(-1, 2)
     small = [r for r in rows if not r["model"] and r["width"] and PLAIN <= int.from_bytes(r["look"]).bit_count() <= 128 - PLAIN]
-    whole = [r for r in rows if r["model"] and r["width"]]
+    whole = sorted((r for r in rows if r["model"] and r["width"]), key=lambda r: (bool(r["family_hidden"]), r["id"]))
     if not small or not whole:
         return {}
     A, B, out = looks(small), looks(whole), {}
     shape = np.log(np.array([r["width"] / r["height"] for r in whole]))
     pixels = np.array([r["pixels"] for r in whole])
+    hidden_whole = np.array([bool(r["family_hidden"]) for r in whole])
     for i in range(0, len(small), 256):
         part = small[i:i + 256]
         far = np.bitwise_count(A[i:i + 256, None, 0] ^ B[None, :, 0]) + np.bitwise_count(A[i:i + 256, None, 1] ^ B[None, :, 1])
-        fits = (np.abs(np.log([[r["width"] / r["height"]] for r in part]) - shape) < SAME_SHAPE) & (np.array([[r["pixels"]] for r in part]) < pixels)
+        small_visible = np.array([[not r["family_hidden"]] for r in part])
+        fits = (
+            (np.abs(np.log([[r["width"] / r["height"]] for r in part]) - shape) < SAME_SHAPE)
+            & (np.array([[r["pixels"]] for r in part]) < pixels)
+            & ~(small_visible & hidden_whole[None, :])
+        )
         far = np.where(fits, far, 255)
         for r, j, d in zip(part, far.argmin(1), far.min(1)):
             if d <= SAME_PICTURE:
@@ -157,8 +163,9 @@ def refresh(store) -> None:
     rows = conn.execute(
         f"""SELECT p.id, p.folder_id, p.dir, p.stem, m.camera_at, COALESCE(m.make,'')||COALESCE(m.model,'') AS model, c.look, c.sharp, c.width, c.height,
                   COALESCE(m.width*m.height, c.width*c.height) AS pixels,
+                  COALESCE(d.family_hidden, 0) AS family_hidden,
                   (EXISTS(SELECT 1 FROM u.links l WHERE l.photo_id=p.id) OR p.id IN ({edits.EDITED_PHOTO_IDS_SQL})) AS marked
-           FROM photos p JOIN contents c ON c.id=p.content_id LEFT JOIN meta m ON m.photo_id=p.id
+           FROM photos p JOIN contents c ON c.id=p.content_id LEFT JOIN meta m ON m.photo_id=p.id LEFT JOIN u.folders d ON d.id=p.folder_id
            WHERE p.copy_of IS NULL AND p.is_video=0 AND length(c.look)=16""").fetchall()
     if settings.load(conn).group_similar:
         found = {i: (main, "burst") for i, main in _bursts(rows).items()} | {i: (main, "small") for i, main in _small_ones(rows).items()}

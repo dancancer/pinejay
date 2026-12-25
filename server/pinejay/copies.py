@@ -25,10 +25,12 @@ def refresh(store) -> None:
     for photo_id, ids in contents.items():
         for content_id in ids:
             holders[content_id].append(photo_id)
-    # 留哪一份：先要文件夹连着的，再要文件最全的、用户动过的，最后是最早入库的
-    rank = {r["id"]: (r["online"], len(contents[r["id"]]), r["marked"], -r["id"]) for r in conn.execute(
-        """SELECT p.id, EXISTS(SELECT 1 FROM u.links l WHERE l.photo_id=p.id) AS marked,
-                  NOT EXISTS(SELECT 1 FROM folder_state s WHERE s.folder_id=p.folder_id AND s.status='offline') AS online FROM photos p""")
+    # 留哪一份：先要没有对家人隐藏的，再要文件夹连着的、文件最全的、用户动过的，最后是最早入库的
+    rank = {r["id"]: (not r["family_hidden"], r["online"], len(contents[r["id"]]), r["marked"], -r["id"]) for r in conn.execute(
+        """SELECT p.id, COALESCE(d.family_hidden, 0) AS family_hidden,
+                  EXISTS(SELECT 1 FROM u.links l WHERE l.photo_id=p.id) AS marked,
+                  NOT EXISTS(SELECT 1 FROM folder_state s WHERE s.folder_id=p.folder_id AND s.status='offline') AS online
+           FROM photos p LEFT JOIN u.folders d ON d.id=p.folder_id""")
             if r["id"] in contents}
     found = {}
     for photo_id, ids in contents.items():

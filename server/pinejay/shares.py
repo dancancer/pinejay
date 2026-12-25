@@ -18,16 +18,32 @@ def _expired(expires_at: str | None) -> bool:
 
 
 def _item(r) -> dict:
+    allow_dl = bool(r["allow_download"])
     return {
         "id": r["id"],
         "token": r["token"],
         "url": f"/s/{r['token']}",
         "album_id": r["album_id"],
         "album_title": r["album_title"],
-        "allow_download": bool(r["allow_download"]),
+        "allow_download": allow_dl,
+        "allow_video": bool(r["allow_video"]) or allow_dl,
         "created_at": r["created_at"],
         "expires_at": r["expires_at"],
     }
+
+
+def has_videos(conn, album_id: int) -> bool:
+    """判断这本相册里当前是否包含视频，决定分享窗口要不要显示“可以播放视频”选项。"""
+    from . import search
+
+    if conn.execute("SELECT 1 FROM u.albums WHERE id=?", (album_id,)).fetchone() is None:
+        return False
+    f = search._opened(conn, {"album_id": album_id})
+    where, args = search.build_where(f)
+    return conn.execute(
+        f"SELECT 1 FROM {search._source(where)} WHERE ({where}) AND p.is_video=1 LIMIT 1",
+        args,
+    ).fetchone() is not None
 
 
 def hidden_count(conn, album_id: int) -> int:
@@ -48,11 +64,14 @@ def hidden_count(conn, album_id: int) -> int:
     ).fetchone()[0]
 
 
-def create(store, album_id: int, expires_days: int | None = 7, allow_download: bool = False) -> dict:
+def create(store, album_id: int, expires_days: int | None = 7, allow_download: bool = False, allow_video: bool = False) -> dict:
     if expires_days is not None and (type(expires_days) is not int or not 1 <= expires_days <= MAX_EXPIRE_DAYS):
         raise ApiError("invalid_request", f"有效期应为 1~{MAX_EXPIRE_DAYS} 天或不限", details={"field": "expires_days"})
     if type(allow_download) is not bool:
         raise ApiError("invalid_request", "allow_download 应为 true 或 false", details={"field": "allow_download"})
+    if type(allow_video) is not bool:
+        raise ApiError("invalid_request", "allow_video 应为 true 或 false", details={"field": "allow_video"})
+    effective_video = allow_video or allow_download
     with store.tx() as c:
         album = c.execute("SELECT id, title FROM u.albums WHERE id=?", (album_id,)).fetchone()
         if album is None:
@@ -62,8 +81,8 @@ def create(store, album_id: int, expires_days: int | None = 7, allow_download: b
         created = t.isoformat(timespec="seconds")
         expires = None if expires_days is None else (t + timedelta(days=expires_days)).isoformat(timespec="seconds")
         sid = c.execute(
-            "INSERT INTO u.shares(token, album_id, allow_download, created_at, expires_at) VALUES(?,?,?,?,?)",
-            (token, album_id, int(allow_download), created, expires),
+            "INSERT INTO u.shares(token, album_id, allow_download, allow_video, created_at, expires_at) VALUES(?,?,?,?,?,?)",
+            (token, album_id, int(allow_download), int(effective_video), created, expires),
         ).lastrowid
         row = c.execute(
             "SELECT s.*, a.title AS album_title FROM u.shares s JOIN u.albums a ON a.id=s.album_id WHERE s.id=?",
@@ -93,7 +112,7 @@ def resolve(conn, token: str):
     if not token or len(token) > 128:
         raise ApiError("not_found", EXPIRED_MSG, 404)
     row = conn.execute(
-        """SELECT s.id, s.token, s.album_id, s.allow_download, s.expires_at,
+        """SELECT s.id, s.token, s.album_id, s.allow_download, s.allow_video, s.expires_at,
                   a.title AS album_title, a.filters AS album_filters
            FROM u.shares s JOIN u.albums a ON a.id=s.album_id WHERE s.token=?""",
         (token,),
@@ -121,17 +140,32 @@ def photo_in_album(conn, share, photo_id: int) -> bool:
     return row is not None
 
 
-def _shared_video(conn, token: str, video_ids: list[int]) -> dict[int, dict]:
-    """只给播放要用的时长与分段地址，不暴露文件名、编码、帧率等技术参数。"""
+def _downloadable_file(is_video: bool, kind: str) -> bool:
+    """下载列表和实际下载接口共用的文件类型白名单：附属文件（.SRT/.XML/.XMP 等）一律不可下载。"""
+    return kind == "video" if is_video else kind not in ("sidecar", "thumb", "proxy")
+
+
+def _shared_video(conn, token: str, video_ids: list[int], *, allow_video: bool, allow_download: bool) -> dict[int, dict]:
+    """只给播放要用的时长与分段地址；未开放视频时不返回播放地址；source=original 仅在允许下载时提供。"""
     from . import search
 
     raw = search._video_infos(conn, video_ids)
     out: dict[int, dict] = {}
     for pid, info in raw.items():
+        if not allow_video:
+            out[pid] = {
+                "status": info["status"],
+                "duration": info["duration"],
+                "playable": False,
+                "blocked": True,
+                "parts": [],
+                "original": None,
+            }
+            continue
         parts = [{"url": f"/api/v1/shared/{token}/photos/{pid}/video?part={i}", "duration": p["duration"]}
                  for i, p in enumerate(info["parts"])]
         orig = None
-        if info["original"]:
+        if allow_download and info["original"]:
             orig = {
                 "size": info["original"]["size"],
                 "parts": [{"url": f"/api/v1/shared/{token}/photos/{pid}/video?part={i}&source=original", "duration": p["duration"]}
@@ -190,9 +224,7 @@ def _shared_downloads(store, token: str, photo_ids: list[int], video_ids: set[in
         ).fetchall()
         for r in rows:
             pid = r["photo_id"]
-            if pid in video_ids and r["kind"] != "video":
-                continue
-            if pid not in video_ids and r["kind"] in ("sidecar", "thumb", "proxy"):
+            if not _downloadable_file(pid in video_ids, r["kind"]):
                 continue
             out.setdefault(pid, []).append({
                 "id": r["id"],
@@ -209,10 +241,12 @@ def summary(conn, token: str) -> dict:
 
     share = resolve(conn, token)
     total = search.count(conn, {"album_id": share["album_id"]})
+    allow_dl = bool(share["allow_download"])
     return {
         "title": share["album_title"],
         "photos": total,
-        "allow_download": bool(share["allow_download"]),
+        "allow_download": allow_dl,
+        "allow_video": bool(share["allow_video"]) or allow_dl,
     }
 
 
@@ -260,9 +294,11 @@ def page(store, token: str, cursor: str | None, limit: int) -> dict:
             )
         }
         vids = [i for i in ids if i in detail_rows and detail_rows[i]["is_video"]]
-        vinfos = _shared_video(conn, token, vids)
+        allow_dl = bool(share["allow_download"])
+        allow_vid = bool(share["allow_video"]) or allow_dl
+        vinfos = _shared_video(conn, token, vids, allow_video=allow_vid, allow_download=allow_dl)
         renders = search._photo_renders(conn, [i for i in ids if i in detail_rows and not detail_rows[i]["is_video"]])
-        downloads, ready_renders = _shared_downloads(store, token, ids, set(vids), renders) if share["allow_download"] else ({}, set())
+        downloads, ready_renders = _shared_downloads(store, token, ids, set(vids), renders) if allow_dl else ({}, set())
         for i in ids:
             r = detail_rows.get(i)
             if r is None:
@@ -315,7 +351,7 @@ def download_file(store, token: str, file_id: int):
         "SELECT f.photo_id, f.kind, f.ext, p.is_video FROM files f JOIN photos p ON p.id=f.photo_id WHERE f.id=?",
         (file_id,),
     ).fetchone()
-    if row is None or not photo_in_album(conn, share, row["photo_id"]):
+    if row is None or not photo_in_album(conn, share, row["photo_id"]) or not _downloadable_file(bool(row["is_video"]), row["kind"]):
         raise ApiError("not_found", EXPIRED_MSG, 404)
     if not row["is_video"]:
         ren = search._photo_renders(conn, [row["photo_id"]]).get(row["photo_id"])

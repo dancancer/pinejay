@@ -16,8 +16,8 @@
 | `GET /health` | 免登录。返回 `{"status": "ok"}` |
 | `GET /session` | 免登录。返回 `{"authenticated": bool, "mode": "token" \| "password", "role": "owner" \| "family" \| null}` |
 | `POST /session` | 免登录。传 `{"password": "…"}`，成功后写入 HttpOnly Cookie，有效期 30 天并在使用中顺延，返回 `200 {"authenticated": true, "role": "owner" \| "family"}` |
-| `POST /session` 带 `"device"` | 给 App 使用，`"device"` 为 1 到 100 字的名称。不设 Cookie，返回 `201 {"authenticated": true, "role": "owner" \| "family", "token": "…"}`，长期有效直到撤销 |
-| `DELETE /session` | 退出当前会话（主人和家人均可），清除 Cookie 并返回 204 |
+| `POST /session` 带 `"device"` | 仅主人（家人传 `"device"` 返回 403）。给 App 使用，`"device"` 为 1 到 100 字的名称。不设 Cookie，返回 `201 {"authenticated": true, "role": "owner", "token": "…"}`，长期有效直到撤销 |
+| `DELETE /session` | 退出当前会话（主人和家人均可），清除 Cookie 并附带 `Clear-Site-Data: "cache"`，返回 204 |
 | `PUT /password` | 仅主人。传 `{"current", "new"}`，新密码长度为 8 到 1024 个字符，且不能与家人密码相同（否则 400 `same_password`）。使所有已登录会话和长期令牌失效，为当前浏览器签发新 Cookie，返回 `200 {"authenticated": true}` |
 | `GET /family-password` | 仅主人且仅 `password` 模式（`token` 模式返回 404）。返回 `{"enabled": bool}` |
 | `PUT /family-password` | 仅主人且仅 `password` 模式。传 `{"password"}`（8 到 1024 字符，不能与主人密码相同），保存加盐散列并让所有已登录的家人会话立刻失效，返回 `{"enabled": true}` |
@@ -417,14 +417,14 @@
 
 | 方法与路径 | 说明 |
 | --- | --- |
-| `POST /albums/{id}/shares` | 仅主人。传 `{"expires_days": 7 \| 30 \| null, "allow_download": bool}`（默认 7 天、不允许下载原图），返回 `201 {"id", "token", "url", "album_id", "album_title", "allow_download", "created_at", "expires_at", "hidden_photos"}`（`hidden_photos` 为该相册里属于“不给家人看”文件夹的照片张数） |
-| `GET /shares` | 仅主人。可选查询参数 `album_id`，返回所有尚未过期的分享链接 `{"shares": […]}`（带 `album_id` 时附 `hidden_photos`） |
+| `POST /albums/{id}/shares` | 仅主人。传 `{"expires_days": 7 \| 30 \| null, "allow_download": bool, "allow_video": bool}`（默认 7 天、不允许下载原图、不允许播放视频；开启 `allow_download` 自动包含 `allow_video`），返回 `201 {"id", "token", "url", "album_id", "album_title", "allow_download", "allow_video", "created_at", "expires_at", "hidden_photos"}`（`hidden_photos` 为该相册里属于“不给家人看”文件夹的照片张数） |
+| `GET /shares` | 仅主人。可选查询参数 `album_id`，返回所有尚未过期的分享链接 `{"shares": […]}`（带 `album_id` 时附 `hidden_photos` 与 `has_videos`） |
 | `DELETE /shares/{id}` | 仅主人。立即收回分享链接，返回 204 |
-| `GET /shared/{token}` | 免登录。返回 `{"title", "photos", "allow_download"}` |
-| `GET /shared/{token}/photos` | 免登录。参数 `cursor` 和 `limit`（1 到 500，默认 100）。每项仅返回 `{"id", "width", "height", "date", "is_video", "color", "small_url", "thumb_url", "preview_url"}`（修过的照片显示修好的图；视频附精简 `video`；允许下载时附不含文件名的 `downloads`，有修好全尺寸图时为 `kind: "edited"`，否则为原图），不返回路径、文件名、定位、地名、人名、说明和相机 |
+| `GET /shared/{token}` | 免登录。返回 `{"title", "photos", "allow_download", "allow_video"}` |
+| `GET /shared/{token}/photos` | 免登录。参数 `cursor` 和 `limit`（1 到 500，默认 100）。每项仅返回 `{"id", "width", "height", "date", "is_video", "color", "small_url", "thumb_url", "preview_url"}`（修过的照片显示修好的图；视频附精简 `video`，未开放视频时仅 `blocked: true` 无播放地址，`original` 仅在允许下载时给出；允许下载时附不含文件名的 `downloads`，有修好全尺寸图时为 `kind: "edited"`，否则为原图，不含附属文件），不返回路径、文件名、定位、地名、人名、说明和相机 |
 | `GET /shared/{token}/photos/{id}/small`、`thumb`、`preview` | 免登录。每次核对链接有效且照片此刻仍在该相册内；修过的照片返回修好的预览；预览图不含 EXIF/GPS 定位信息，不设长期 `immutable` 缓存 |
-| `GET /shared/{token}/photos/{id}/video` | 免登录。每次核对链接与相册归属，支持 `part`、`source=original` 与 `Range` 分段播放 |
-| `GET /shared/{token}/files/{id}` | 免登录。仅当该分享开启 `allow_download` 且文件所属照片仍在相册内时允许下载（未开启返回 403）；有修好全尺寸图时优先返回修好的 JPEG，否则返回原图；下载文件名使用 `photo-{id}.ext` / `video-{id}.ext`，不暴露原文件名 |
+| `GET /shared/{token}/photos/{id}/video` | 免登录。每次核对链接与相册归属；未开放视频返回 403，`source=original` 仅在开启 `allow_download` 时允许（否则 403），支持 `part` 与 `Range` 分段播放 |
+| `GET /shared/{token}/files/{id}` | 免登录。仅当该分享开启 `allow_download`、文件所属照片仍在相册内且非附属文件（`.SRT`/`.XML`/`.XMP`/`thumb`/`proxy` 一律 404）时允许下载（未开启返回 403）；有修好全尺寸图时优先返回修好的 JPEG，否则返回原图；下载文件名使用 `photo-{id}.ext` / `video-{id}.ext`，不暴露原文件名 |
 
 ## 照片文件夹
 

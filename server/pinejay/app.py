@@ -9,6 +9,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from starlette.applications import Starlette
+from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 from starlette.middleware import Middleware
 from starlette.requests import Request
@@ -16,7 +17,7 @@ from starlette.responses import JSONResponse, RedirectResponse, Response
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from . import api, auth, mcp_server
+from . import api, auth, mcp_server, shares
 from .errors import ApiError
 
 log = logging.getLogger(__name__)
@@ -33,6 +34,11 @@ UNSAFE = {"POST", "PUT", "PATCH", "DELETE"}
 MAX_BODY = 4 * 2 ** 20
 MAX_RENDER_BODY = 80 * 2 ** 20
 _RENDER_UPLOAD_RE = re.compile(r"^/api/v1/edits/[^/]+/render$")
+_SHARE_TOKEN_RE = re.compile(r"(/(?:api/v1/shared|s)/)[^/]+")
+
+
+def _safe_log_path(path: str) -> str:
+    return _SHARE_TOKEN_RE.sub(r"\1<redacted>", path)
 
 
 def _is_render_upload(method: str, path: str) -> bool:
@@ -225,24 +231,49 @@ class Relief(StaticFiles):
 
 
 class WebApp(StaticFiles):
-    """界面是单页应用：找不到的页面地址都交给 index.html，由界面自己判断。"""
+    """界面是单页应用：找不到的页面地址都交给 index.html；/s/ 统一交给 share.html 并在链接无效时返回 404。"""
+
+    def __init__(self, *args, store=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.store = store
+
+    def _share_valid(self, req_path: str) -> bool:
+        if self.store is None:
+            return True
+        m = re.fullmatch(r"/s/([A-Za-z0-9_-]+)/?", req_path)
+        if not m:
+            return False
+        try:
+            shares.resolve(self.store.conn, m.group(1))
+            return True
+        except ApiError:
+            return False
 
     async def get_response(self, path, scope):
+        req_path = scope.get("path", "")
+        is_share_route = req_path == "/s" or req_path.startswith("/s/")
+        status_override = None
         try:
             response = await super().get_response(path, scope)
         except Exception as exc:
-            if getattr(exc, "status_code", None) != 404 or "." in path.rsplit("/", 1)[-1]:
+            if getattr(exc, "status_code", None) != 404:
                 raise
-            if scope.get("path", "").startswith("/s/"):
+            if is_share_route:
                 try:
                     path = "share.html"
                     response = await super().get_response(path, scope)
                 except Exception:
                     path = "index.html"
                     response = await super().get_response(path, scope)
+                if not await run_in_threadpool(self._share_valid, req_path):
+                    status_override = 404
+            elif "." in path.rsplit("/", 1)[-1]:
+                raise
             else:
                 path = "index.html"
                 response = await super().get_response(path, scope)
+        if status_override is not None:
+            response.status_code = status_override
         # 构建出来的 assets 文件名带内容摘要，可以一直缓存；其余每次都要核对
         fixed = path.replace("\\", "/").startswith("assets/")
         response.headers["Cache-Control"] = "public, max-age=31536000, immutable" if fixed else "no-cache"
@@ -263,10 +294,12 @@ def build(store, indexer, token: str | None = None, allowed_hosts=(), strict_hos
         return response
 
     async def unexpected(request: Request, exc: Exception):
-        log.exception("处理 %s %s 时出错", request.method, request.url.path, exc_info=exc)
+        log.exception("处理 %s %s 时出错", request.method, _safe_log_path(request.url.path), exc_info=exc)
         return error_response(ApiError("internal_error", "服务端出错了，详情见日志", 500))
 
     async def http_error(request: Request, exc):
+        if exc.status_code == 404 and request.url.path.startswith("/api/v1/shared/"):
+            return error_response(ApiError("not_found", shares.EXPIRED_MSG, 404))
         codes = {404: ("not_found", "没有这个地址"), 405: ("method_not_allowed", "这个地址不支持这种请求")}
         code, message = codes.get(exc.status_code, ("invalid_request", "请求不对"))
         return error_response(ApiError(code, message, exc.status_code))
@@ -286,6 +319,6 @@ def build(store, indexer, token: str | None = None, allowed_hosts=(), strict_hos
         Route("/mcp", endpoint=mcp_app, methods=["GET", "POST", "DELETE"]),
         Route("/open", open_with_token, methods=["GET"]),
         Mount("/relief", app=Relief(directory=store.cfg.relief_dir, check_dir=False)),
-        Mount("/", app=WebApp(directory=web, html=True)),
+        Mount("/", app=WebApp(directory=web, html=True, store=store)),
     ], middleware=[Middleware(JsonGzip)], exception_handlers={ApiError: api_error, HTTPException: http_error, Exception: unexpected}, lifespan=lifespan)
     return Gate(app, checker, set(allowed_hosts), strict_hosts)

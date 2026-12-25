@@ -3157,11 +3157,25 @@ for i in range(3):
       await ownerPage.getByRole("button", { name: /全家出游/ }).click();
       await ownerPage.getByRole("button", { name: "分享相册" }).click();
       await ownerPage.getByText("原图里可能带有拍摄地点").waitFor();
+      assert.equal(await ownerPage.getByText("可以播放视频").count(), 0, "纯照片相册不应显示“可以播放视频”");
       await ownerPage.getByLabel(/允许下载原图/).click();
       await ownerPage.getByRole("button", { name: "生成分享链接" }).click();
-      await ownerPage.getByText("对方要和你在同一个网络里才能打开").waitFor();
-      const shareUrl = (await ownerPage.locator(".fresh code").innerText()).trim();
+      await ownerPage.getByText("这个链接只有这台电脑能打开。请用局域网地址打开松鸦，再复制链接").waitFor();
+      assert.equal(await ownerPage.locator('[role="dialog"] .fresh').count(), 0, "刚生成的链接不应在上方重复显示");
+      const shareUrl = (await ownerPage.locator('[role="dialog"] ul.lines.short code').first().innerText()).trim();
       assert.match(shareUrl, /\/s\/[A-Za-z0-9_-]{43}$/);
+
+      // 模拟 http:// 局域网无 navigator.clipboard：先走 execCommand 回退成功，再测全失败时选中链接并提示手动复制
+      await ownerPage.evaluate(() => {
+        Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined });
+      });
+      await ownerPage.locator('[role="dialog"] ul.lines.short').getByRole("button", { name: "复制链接" }).first().click();
+      await ownerPage.getByText("这个链接只有这台电脑能打开。请用局域网地址打开松鸦，再复制链接").waitFor();
+      await ownerPage.evaluate(() => { document.execCommand = () => false; });
+      await ownerPage.locator('[role="dialog"] ul.lines.short').getByRole("button", { name: "复制链接" }).first().click();
+      await ownerPage.getByText("按 Ctrl+C / ⌘C 复制").waitFor();
+      const selectedUrl = await ownerPage.evaluate(() => window.getSelection()?.toString() ?? "");
+      assert.equal(selectedUrl, shareUrl);
 
       // 截图：相册分享弹窗 & 设置里的“家人与分享”
       const shotDir = process.env.FAMILY_SHOT;
@@ -3207,8 +3221,12 @@ for i in range(3):
         await guestPage.keyboard.press("Escape");
         await guestPage.locator(".viewer").waitFor({ state: "detached" });
 
-        // 乱写链接返回统一 404
-        await guestPage.goto(`${nasUrl}/s/totally-wrong-link-123`);
+        // 乱写链接和带句点乱写链接都返回 404 且展示统一失效页
+        const badResp = await guestPage.goto(`${nasUrl}/s/totally-wrong-link-123`);
+        assert.equal(badResp.status(), 404);
+        await guestPage.getByRole("heading", { name: "这个链接已经失效，请向分享的人再要一个" }).waitFor();
+        const dotResp = await guestPage.goto(`${nasUrl}/s/totally-wrong-link-123.`);
+        assert.equal(dotResp.status(), 404);
         await guestPage.getByRole("heading", { name: "这个链接已经失效，请向分享的人再要一个" }).waitFor();
       } finally {
         await guestCtx.close();
@@ -3330,7 +3348,7 @@ for i in range(3):
       await ownerPage.getByRole("button", { name: "分享相册" }).click();
       await ownerPage.getByText("这本相册里有 1 张不给家人看的照片，打开链接的人能看到").waitFor();
       await ownerPage.getByRole("button", { name: "生成分享链接" }).click();
-      await ownerPage.locator(".fresh code").waitFor();
+      await ownerPage.locator('[role="dialog"] ul.lines.short code').first().waitFor();
       await ownerPage.getByRole("button", { name: "完成" }).click();
       assert.deepEqual(nasErrors, []);
     } finally {

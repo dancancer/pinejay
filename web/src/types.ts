@@ -1,11 +1,11 @@
 export type TakenSource = "camera" | "manual" | "clock" | "zone" | "folder" | "file";
 export type SessionRole = "owner" | "family";
 export interface SessionInfo { authenticated: boolean; mode: "token" | "password"; role?: SessionRole | null }
-export interface Share { id: number; token: string; url: string; album_id: number; album_title: string; allow_download: boolean; created_at: string; expires_at: string | null; hidden_photos?: number }
-export interface SharedVideo { status?: "ready" | "pending" | "failed"; duration: number | null; playable: boolean; parts: VideoPart[]; original?: { size: number; parts: VideoPart[] } | null }
+export interface Share { id: number; token: string; url: string; album_id: number; album_title: string; allow_download: boolean; allow_video?: boolean; created_at: string; expires_at: string | null; hidden_photos?: number }
+export interface SharedVideo { status?: "ready" | "pending" | "failed"; duration: number | null; playable: boolean; blocked?: boolean; parts: VideoPart[]; original?: { size: number; parts: VideoPart[] } | null }
 export interface SharedDownload { id: number; kind: string; ext: string; size: number; url: string }
 export interface SharedPhoto { id: number; width: number | null; height: number | null; date: string; is_video: boolean; color: string | null; small_url: string | null; thumb_url: string | null; preview_url: string | null; video?: SharedVideo | null; available?: boolean; downloads?: SharedDownload[] }
-export interface SharedAlbumInfo { title: string; photos: number; allow_download: boolean }
+export interface SharedAlbumInfo { title: string; photos: number; allow_download: boolean; allow_video?: boolean }
 export interface SharedPhotoPage { photos: SharedPhoto[]; next_cursor: string | null; total?: number }
 export type PlaceSource = "gps" | "manual" | "nearby" | "model";
 

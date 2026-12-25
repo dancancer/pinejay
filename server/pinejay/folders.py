@@ -225,18 +225,16 @@ def children(conn, folder_id: int, raw_dir: str = "", media: str | None = None, 
     """按层级列出某个照片文件夹某一层的直接子文件夹、各含照片数和封面；不查磁盘，离线时照常可用。"""
     from . import search
 
-    if not access.can_see_folder(folder_id):
-        raise ApiError("not_found", "没有这个照片文件夹", 404)
     if media not in (None, "", "photo", "video"):
         raise search.bad("media", "应为 photo 或 video")
+    parent = search.norm_dir(raw_dir or "")
     media_sql = " AND is_video=0" if media == "photo" else " AND is_video=1" if media == "video" else ""
     row = conn.execute(
         """SELECT f.id, f.exclude, fs.status FROM u.folders f
            LEFT JOIN folder_state fs ON fs.folder_id=f.id
            WHERE f.id=? AND f.removed_at IS NULL""", (folder_id,)).fetchone()
-    if row is None:
+    if row is None or not access.can_see_folder(folder_id):
         raise ApiError("not_found", "没有这个照片文件夹", 404)
-    parent = search.norm_dir(raw_dir or "")
     excluded = json.loads(row["exclude"])
     if parent:
         # 分两支走 (folder_id, dir, stem) 覆盖索引，避免扫过同前缀兄弟目录（如 2024-01）
