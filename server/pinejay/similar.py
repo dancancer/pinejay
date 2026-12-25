@@ -118,12 +118,12 @@ def _epoch(text: str | None) -> float | None:
 def _live_photos(conn, before: dict[int, tuple[int, str]]) -> dict[int, int]:
     """确认同目录同名 HEIC/JPG 与 MOV 是不是实况照片：只查数据库，绝不打开原文件。"""
     pairs = conn.execute(
-        """SELECT p.id AS photo_id, v.id AS mov_id, pm.apple_id AS photo_cid,
+        """SELECT COALESCE(p.copy_of, p.id) AS target_id, v.id AS mov_id, pm.apple_id AS photo_cid,
                   COALESCE(pm.camera_at, p.taken_at) AS p_time, COALESCE(vm.camera_at, v.taken_at) AS v_time,
-                  vd.duration_s, vd.apple_id AS video_cid
+                  vd.content_id AS video_probed, vd.duration_s, vd.apple_id AS video_cid
            FROM photos v
-           JOIN photos p ON p.folder_id=v.folder_id AND p.dir=v.dir AND p.is_video=0 AND p.copy_of IS NULL
-                        AND v.stem = p.stem || '.mov'
+           JOIN photos p ON p.folder_id=v.folder_id AND p.dir=v.dir AND p.is_video=0
+                        AND lower(v.stem) = p.stem || '.mov'
            LEFT JOIN meta pm ON pm.photo_id=p.id
            LEFT JOIN meta vm ON vm.photo_id=v.id
            LEFT JOIN videos vd ON vd.content_id=v.content_id
@@ -131,17 +131,21 @@ def _live_photos(conn, before: dict[int, tuple[int, str]]) -> dict[int, int]:
              AND EXISTS (SELECT 1 FROM files f WHERE f.photo_id=p.id AND f.ext IN ('heic','heif','hif','jpg','jpeg'))""").fetchall()
     out: dict[int, int] = {}
     for r in pairs:
-        mov_id, photo_id = r["mov_id"], r["photo_id"]
+        mov_id, target_id = r["mov_id"], r["target_id"]
+        # 照片已读出苹果实况编号而 MOV 还没完成视频探测时，先按实况收起来；读出来不是一对再自动放出来
+        if r["photo_cid"] and r["video_probed"] is None:
+            out[mov_id] = target_id
+            continue
         # 旧库照片还没补读苹果编号前，不乱猜，已有记录保持不变
         if r["photo_cid"] is None and r["video_cid"]:
-            if before.get(mov_id) == (photo_id, "live"):
-                out[mov_id] = photo_id
+            if before.get(mov_id) == (target_id, "live"):
+                out[mov_id] = target_id
             continue
         if video.is_live_photo_pair(
             photo_cid=r["photo_cid"] or None, video_cid=r["video_cid"] or None, video_duration=r["duration_s"],
             photo_time=_epoch(r["p_time"]), video_time=_epoch(r["v_time"]),
         ):
-            out[mov_id] = photo_id
+            out[mov_id] = target_id
     return out
 
 

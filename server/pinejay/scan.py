@@ -115,8 +115,13 @@ def group_files(rel_paths, sizes: dict[str, int] | None = None) -> dict[str, tup
             name_to_rel = {name: rel for rel, name in items}
             dir_sizes = {name: size_map.get(rel, 0) for rel, name in items}
             grouped = video.group_files([name for _, name in items], sizes=dir_sizes)
+            folded_counts: dict[str, int] = defaultdict(int)
             for vg in grouped["videos"]:
-                key = (d, vg["video"].casefold())
+                folded_counts[vg["video"].casefold()] += 1
+            for vg in grouped["videos"]:
+                folded = vg["video"].casefold()
+                # 同目录仅大小写不同的视频各自成一条，保留各自原始文件名作 stem，绝不互相覆盖或当成删除
+                key = (d, vg["video"] if folded_counts[folded] > 1 else folded)
                 for idx, seg in enumerate(vg["segments"]):
                     out[name_to_rel[seg]] = (key, "primary" if idx == 0 else "segment")
                 for comp in (*vg["proxies"], *vg["thumbs"], *vg["sidecars"]):
@@ -227,7 +232,7 @@ def run(store, folder: dict, accept_missing: bool = False) -> dict:
                 skipped_videos += 1
 
     under = lambda rel, tops: any(rel == t or rel.startswith(t + "/") for t in tops)
-    if "" in unreadable or (not found and not skipped_videos and not accept_missing and any(not under(rel, folder["exclude"]) for rel in known)):
+    if "" in unreadable or (not found and not accept_missing and any(not under(rel, folder["exclude"]) for rel in known)):
         with store.tx() as c:
             _set_state(c, fid, "offline", "文件夹打不开或是空的，可能是磁盘没有挂载", None)
         return dict(unchanged, status="offline")

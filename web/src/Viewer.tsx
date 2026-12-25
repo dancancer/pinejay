@@ -1,4 +1,4 @@
-import { Aperture, ChevronDown, ChevronLeft, ChevronRight, Copy, Download, File, Film, Images, Info, MapPin, MessageSquareText, Play, ScanSearch, SlidersHorizontal, Star, UsersRound, X, ZoomIn, ZoomOut } from "lucide-react";
+import { Aperture, ChevronDown, ChevronLeft, ChevronRight, Copy, Download, File, Film, Images, Info, ListTodo, MapPin, MessageSquareText, Play, ScanSearch, SlidersHorizontal, Star, UsersRound, X, ZoomIn, ZoomOut } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { ErrorMsg } from "@/components/ErrorMsg";
@@ -81,12 +81,13 @@ async function downloadFile(f: PhotoFile) {
   }
 }
 
-interface Props { id: number; source: PhotoSource; canFindSimilar?: boolean; singleFolder?: boolean; onMove(id: number): void; onClose(): void; onStar(p: { id: number; starred: boolean }): void }
+interface Props { id: number; source: PhotoSource; canFindSimilar?: boolean; singleFolder?: boolean; todoAlbumId?: number | null; onMove(id: number): void; onClose(): void; onStar(p: { id: number; starred: boolean }): void; onTodo(id: number, on: boolean): Promise<number | null> }
 
-export function Viewer({ id, source, canFindSimilar, singleFolder, onMove, onClose, onStar }: Props) {
+export function Viewer({ id, source, canFindSimilar, singleFolder, todoAlbumId, onMove, onClose, onStar, onTodo }: Props) {
   const box = useRef<HTMLDivElement>(null), stage = useRef<HTMLDivElement>(null), pic = useRef<HTMLImageElement>(null), videoEl = useRef<HTMLVideoElement>(null);
   const from = useRef(document.activeElement as HTMLElement | null);
   const [detail, setDetail] = useState<PhotoDetail | null>(null), [failed, setFailed] = useState(false);
+  const [todoBusy, setTodoBusy] = useState(false);
   const [showInfo, setInfo] = useState(() => readStorage("info") !== "off" && innerWidth > 900);
   const [ends, setEnds] = useState({ prev: true, next: true });
   const [zoom, setZoom] = useState<Zoom>(FIT);
@@ -166,9 +167,22 @@ export function Viewer({ id, source, canFindSimilar, singleFolder, onMove, onClo
   }, [anchor, source, source.version]);
   const move = async (step: 1 | -1) => { const n = await source.neighbour(anchor, step); if (n) onMove(n.id); };
   const star = () => { if (!shown) return; setDetail(d => d && { ...d, starred: !shown.starred }); onStar({ id, starred: shown.starred }); };
+  const inTodo = !!(todoAlbumId && p?.album_ids.includes(todoAlbumId));
+  const toggleTodo = async () => {
+    if (!p || todoBusy) return;
+    const next = !inTodo;
+    setTodoBusy(true);
+    try {
+      const tid = await onTodo(id, next);
+      if (tid) setDetail(d => d && d.id === id ? { ...d, album_ids: next ? [...new Set([...d.album_ids, tid])] : d.album_ids.filter(x => x !== tid) } : d);
+    } finally {
+      setTodoBusy(false);
+    }
+  };
   const zoomBy = (factor: number) => { if (pic.current && !vidRef.current) setZoom(z => zoomAt(z, z.scale * factor, bounds())); };
   const resetZoom = () => setZoom(FIT);
-  const canPlayVideo = (cur: Photo["video"]) => Boolean(cur && ((cur.playable && cur.parts.length > 0) || (cur.original && cur.original.parts.length > 0)));
+  const videoState = (cur: Photo["video"]) => !cur ? null : (cur.status ?? (cur.codec ? "ready" : "pending"));
+  const canPlayVideo = (cur: Photo["video"]) => videoState(cur) === "ready" && Boolean((cur!.playable && cur!.parts.length > 0) || (cur!.original && cur!.original.parts.length > 0));
   const togglePlay = () => {
     const cur = vidRef.current;
     if (playFailedRef.current || !canPlayVideo(cur)) return;
@@ -341,9 +355,15 @@ export function Viewer({ id, source, canFindSimilar, singleFolder, onMove, onClo
   };
 
   const zoomed = zoom.scale > MIN_SCALE;
-  const playParts = vid ? (vid.playable && vid.parts.length > 0 ? vid.parts : (vid.original?.parts ?? [])) : [];
-  const originalOnly = Boolean(vid && !(vid.playable && vid.parts.length > 0) && vid.original && vid.original.parts.length > 0);
+  const vidState = videoState(vid);
+  const playParts = vidState === "ready" && vid ? (vid.playable && vid.parts.length > 0 ? vid.parts : (vid.original?.parts ?? [])) : [];
+  const originalOnly = Boolean(vidState === "ready" && vid && !(vid.playable && vid.parts.length > 0) && vid.original && vid.original.parts.length > 0);
   const activePart = vid && playing && !playFailed ? playParts[partIdx] ?? null : null;
+  const videoNotice = !vid ? null
+    : vidState === "pending" ? t.videoPending
+    : vidState === "failed" ? t.videoFailed
+    : (playFailed || playParts.length === 0) ? t.videoNotPlayable
+    : null;
   const downloadFiles = p?.files ? (p.video ? p.files.filter(f => f.kind === "video") : p.files) : null;
   const originalLabel = originalOnly && vid?.original ? t.playOriginal(size(vid.original.size)) : null;
   const originalTitle = originalOnly && vid?.original ? t.playOriginalHint(size(vid.original.size)) : null;
@@ -356,6 +376,7 @@ export function Viewer({ id, source, canFindSimilar, singleFolder, onMove, onClo
         {shown?.preview_url && !vid && <Button variant="ghost" size="icon" className="size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15 aria-pressed:bg-white/20" aria-label={zoomed ? t.zoomReset : t.zoomIn} title={`${zoomed ? t.zoomReset : t.zoomIn}  + / - / 0`} aria-pressed={zoomed} onClick={() => setZoom(z => toggleZoom(z, bounds()))}>{zoomed ? <ZoomOut className="size-6" /> : <ZoomIn className="size-6" />}</Button>}
         {canFindSimilar && <Button variant="ghost" size="icon" className="size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15" aria-label={t.findSimilar} title={t.findSimilar} onClick={() => go(`/similar/${id}`)}><ScanSearch className="size-6" /></Button>}
         <DownloadButton available={shown?.available ?? true} files={downloadFiles} isVideo={!!vid} />
+        <Button variant="ghost" size="icon" className="size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15 aria-pressed:bg-white/25 aria-pressed:ring-1 aria-pressed:ring-white/45" aria-label={inTodo ? t.removeFromTodo : t.addToTodo} title={inTodo ? t.removeFromTodo : t.addToTodo} aria-pressed={inTodo} disabled={!p || todoBusy} onClick={() => void toggleTodo()}><ListTodo className="size-6" /></Button>
         <Button variant="ghost" size="icon" className="star size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15" aria-label={shown?.starred ? t.unstar : t.star} title={`${shown?.starred ? t.unstar : t.star}  S`} aria-pressed={!!shown?.starred} onClick={star}><Star className="size-6" /></Button>
         <Button variant="ghost" size="icon" className="size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15 aria-pressed:bg-white/20" aria-label={t.info} title={`${t.info}  I`} aria-pressed={showInfo} onClick={() => setInfo(v => !v)}><Info className="size-6" /></Button>
       </div>
@@ -364,12 +385,12 @@ export function Viewer({ id, source, canFindSimilar, singleFolder, onMove, onClo
         : <>
           {shown?.preview_url
             ? <img ref={pic} key={shown.preview_url} src={shown.preview_url} alt={listed?.description ?? p?.description?.text ?? ""} data-scale={zoom.scale.toFixed(2)} style={{ ...((USE_SMALL ? shown.small_url ?? shown.thumb_url : shown.thumb_url) && { backgroundImage: `url("${USE_SMALL ? shown.small_url ?? shown.thumb_url : shown.thumb_url}")` }), ...(!vid && zoomed && { transform: `translate3d(${zoom.x}px, ${zoom.y}px, 0) scale(${zoom.scale})`, cursor: dragging ? "grabbing" : "grab" }) }} width={shown.width ?? undefined} height={shown.height ?? undefined} draggable={false} />
-            : <p className="soft">{failed ? t.loadFailed : t.noPreview}</p>}
+            : (vid && !failed ? <Film className="size-12 text-white/35" aria-hidden="true" /> : <p className="soft">{failed ? t.loadFailed : t.noPreview}</p>)}
           {vid && !playFailed && playParts.length > 0 && <div className="vplay-wrap">
             <button type="button" className="vplay" aria-label={originalLabel ?? t.playVideo} title={originalTitle ?? t.playVideoHint} onClick={() => { setPartIdx(0); setPlaying(true); }}><Play className="size-8 translate-x-0.5" fill="currentColor" /></button>
             {originalLabel && <p className="vplay-hint num" aria-hidden="true" onClick={() => { setPartIdx(0); setPlaying(true); }}>{originalLabel}</p>}
           </div>}
-          {vid && (playFailed || playParts.length === 0) && <p className="vnotice" role="status">{t.videoNotPlayable}</p>}
+          {videoNotice && <p className="vnotice" role="status">{videoNotice}</p>}
         </>}
       <Button variant="ghost" size="icon" className="turn left size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15 disabled:opacity-0 max-[760px]:hidden" aria-label={t.previous} disabled={!ends.prev} onClick={() => void move(-1)}><ChevronLeft className="size-[30px]" /></Button>
       <Button variant="ghost" size="icon" className="turn right size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15 disabled:opacity-0 max-[760px]:hidden" aria-label={t.next} disabled={!ends.next} onClick={() => void move(1)}><ChevronRight className="size-[30px]" /></Button>

@@ -2507,6 +2507,108 @@ s.close()
   assert.deepEqual(errors, []);
 });
 
+test("待修清单：大图与多选自动建待修相册、相册页置顶标图标、移出改名删除自动清空且手机双主题无溢出（真服务端）", async () => {
+  const req = (path, init) => page.evaluate(async ([p, opt]) => {
+    const r = await fetch(p, { headers: { "Content-Type": "application/json" }, ...opt });
+    return { status: r.status, body: r.status === 204 ? null : await r.json().catch(() => null) };
+  }, [path, init]);
+
+  // 先建一个普通相册，验证待修相册在相册页会排在它前面
+  await home();
+  const earlier = (await req("/api/v1/albums", { method: "POST", body: JSON.stringify({ title: "更早的普通相册" }) })).body;
+  let todoId = null;
+  try {
+    assert.equal((await req("/api/v1/library")).body.todo_album_id, null);
+
+    // 1）看大图点击“加入待修”：第一次用自动建“待修”相册并指定 todo_album_id，不弹窗，星标不受影响
+    await page.locator(".tile .open").first().click();
+    await page.locator(".viewer").waitFor();
+    const addBtn = page.getByRole("button", { name: "加入待修" });
+    await addBtn.waitFor();
+    await addBtn.click();
+    await page.getByRole("button", { name: "移出待修" }).waitFor();
+    assert.equal(await page.getByRole("button", { name: "移出待修" }).getAttribute("aria-pressed"), "true");
+    assert.equal(await page.locator(".viewer").getByRole("button", { name: "加星标" }).getAttribute("aria-pressed"), "false");
+    todoId = (await req("/api/v1/library")).body.todo_album_id;
+    assert.ok(todoId > 0, "首次加入待修应自动创建并指定 todo_album_id");
+
+    // 2）在大图里直接点“移出待修”再关大图
+    await page.getByRole("button", { name: "移出待修" }).click();
+    await page.getByRole("button", { name: "加入待修" }).waitFor();
+    await page.keyboard.press("Escape");
+    await page.locator(".viewer").waitFor({ state: "detached" });
+
+    // 3）多选工具条批量“加入待修”2 张照片
+    await page.locator(".tile .pick").nth(0).click();
+    await page.locator(".tile .pick").nth(1).click();
+    await page.locator(".bar").getByRole("button", { name: "加入待修" }).click();
+    await page.locator(".bar").waitFor({ state: "detached" });
+
+    // 4）相册页：“待修”排在最前（在更早的普通相册之前）并用小图标标出
+    const albumList = page.locator("ul.albums:not(.trips):not(.trip-cards)");
+    await page.locator('nav a[href="/albums"]').click();
+    await albumList.locator("> li").first().waitFor();
+    const firstAlbum = albumList.locator("> li").first();
+    assert.equal(await firstAlbum.getAttribute("data-todo"), "true");
+    assert.ok((await firstAlbum.textContent()).includes("待修"));
+    assert.ok((await firstAlbum.textContent()).includes("2 张"));
+    assert.equal(await firstAlbum.locator("svg").count() >= 1, true);
+
+    // 5）手机宽度（390px）× 两套主题：相册页、待修相册多选工具条、大图顶栏均无横向溢出
+    const storageState = await page.context().storageState();
+    for (const look of ["tabs", "calendar"]) {
+      const mctx = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: "zh-CN", storageState });
+      await mctx.addInitScript(l => localStorage.setItem("look", l), look);
+      const mp = await mctx.newPage();
+      try {
+        await mp.goto(`${address.url}/albums`);
+        await mp.locator('.albums > li[data-todo="true"]').waitFor();
+        assert.ok(await mp.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `${look} 手机相册页横向溢出`);
+        await mp.locator('.albums > li[data-todo="true"] button').click();
+        await mp.locator(".tile .pick").first().waitFor();
+        await mp.locator(".tile .pick").first().click();
+        await mp.locator(".bar").getByRole("button", { name: "移出待修" }).waitFor();
+        assert.ok(await mp.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `${look} 手机多选条横向溢出`);
+        await mp.locator(".bar").getByRole("button", { name: "取消选择" }).click();
+        await mp.locator(".tile .open").first().click();
+        await mp.locator(".viewer").waitFor();
+        await mp.getByRole("button", { name: "移出待修" }).waitFor();
+        assert.ok(await mp.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `${look} 手机大图横向溢出`);
+      } finally {
+        await mctx.close();
+      }
+    }
+
+    // 6）进入待修相册：多选移出 1 张、改名（仍排第一带图标）、删除相册（todo_album_id 自动变 null）
+    await firstAlbum.locator("button").click();
+    await page.locator(".tile .pick").first().waitFor();
+    await page.locator(".tile .pick").first().click();
+    await page.locator(".bar").getByRole("button", { name: "移出待修" }).click();
+    await page.waitForFunction(() => document.querySelectorAll(".tile").length === 1);
+
+    await page.getByRole("button", { name: "改名" }).click();
+    const nameInput = page.getByRole("dialog").locator("input");
+    await nameInput.fill("本周精修");
+    await page.getByRole("dialog").getByRole("button", { name: "保存" }).click();
+    await page.locator("h1", { hasText: "本周精修" }).waitFor();
+
+    await page.locator('nav a[href="/albums"]').click();
+    await albumList.locator('> li[data-todo="true"]').waitFor();
+    assert.ok((await albumList.locator("> li").first().textContent()).includes("本周精修"));
+
+    await albumList.locator('> li[data-todo="true"] button').click();
+    await page.getByRole("button", { name: "删除相册" }).click();
+    await page.getByRole("alertdialog").getByRole("button", { name: "删除相册" }).click();
+    await page.waitForURL(u => u.pathname === "/albums");
+    assert.equal((await req("/api/v1/library")).body.todo_album_id, null);
+    todoId = null;
+  } finally {
+    if (todoId) await req(`/api/v1/albums/${todoId}`, { method: "DELETE" });
+    await req(`/api/v1/albums/${earlier.id}`, { method: "DELETE" });
+  }
+  assert.deepEqual(errors, []);
+});
+
 test("视频收进图库：格子有时长、点开按需播放、翻走即停、不可播提示、照片/视频筛选与双主题深浅桌面手机截图", async () => {
   const vDir = mkdtempSync(join(tmpdir(), "pinejay-video-e2e-"));
   const req = (path, init) => page.evaluate(async ([p, opt]) => {
@@ -2516,7 +2618,7 @@ test("视频收进图库：格子有时长、点开按需播放、翻走即停�
   const waitIdle = async () => {
     for (let i = 0; i < 120; i++) {
       const s = (await req("/api/v1/scan")).body;
-      if (!s.running && s.last_finished) return;
+      if (!s.running && !s.video?.running && s.last_finished) return;
       await page.waitForTimeout(100);
     }
     throw new Error("扫描超时");
@@ -2690,6 +2792,92 @@ synth("20250501_140000.avi", "purple", avi=True)
     assert.equal(await page.locator(".details", { hasText: /RawLab/i }).count(), 0);
     await page.keyboard.press("Escape");
     await page.locator(".viewer").waitFor({ state: "detached" });
+
+    // 3.7 验证：后台处理视频期间 running=false / video.running=true 时侧栏显示进度、设置页“现在检查新照片”可点且 last_finished.at 变化刷新文件夹；
+    //          以及未读信息（pending）与读失败（failed）视频在中英文下的提示与无时长角标（vmark）
+    await home();
+    let scanTick = 0;
+    let folderFetches = 0;
+    const onFoldersReq = r => { if (r.url().endsWith("/api/v1/folders") && r.method() === "GET") folderFetches++; };
+    page.on("request", onFoldersReq);
+    const mockVideoScan = async route => {
+      try {
+        const resp = await route.fetch();
+        const body = await resp.json();
+        scanTick++;
+        body.running = false;
+        body.stage = null;
+        body.video = { running: true, stage: "meta", started_at: "2025-05-01T12:00:00+08:00" };
+        body.progress.meta = { done: 2, total: 5, failed: 0, enabled: true };
+        body.last_finished = { at: `2025-05-01T12:00:0${Math.min(9, scanTick)}+08:00`, ok: true, stopped: false, added: 0, changed: 0, removed: 0 };
+        await route.fulfill({ response: resp, json: body });
+      } catch { /* 页面或上下文已关闭 */ }
+    };
+    await page.route("**/api/v1/scan", mockVideoScan);
+    try {
+      await page.goto(`${address.url}/settings`);
+      await page.locator(".status", { hasText: "正在读拍摄信息" }).waitFor();
+      await page.getByText("视频测试").waitFor();
+      const scanBtn = page.getByRole("button", { name: "现在检查新照片" });
+      await scanBtn.waitFor();
+      assert.equal(await scanBtn.isDisabled(), false, "后台处理视频时“现在检查新照片”应可点击");
+      const beforeReloads = folderFetches;
+      await page.waitForTimeout(2300); // 下一次 2s 轮询 last_finished.at 推进，触发设置页自动刷新文件夹列表
+      assert.ok(folderFetches > beforeReloads, `last_finished.at 变化后设置页应重拉文件夹列表（before=${beforeReloads}, after=${folderFetches}）`);
+    } finally {
+      await page.unroute("**/api/v1/scan", mockVideoScan);
+      page.off("request", onFoldersReq);
+    }
+
+    // 验证 pending / failed 视频提示和无时长角标（中英文）
+    for (const [locale, pendingText, failedText] of [
+      ["zh-CN", "还在整理，稍后再试", "这个视频读不出来，可能已经损坏，可以下载原文件"],
+      ["en-US", "Still organising, try again shortly", "This video cannot be read. The file may be damaged; you can download the original file."],
+    ]) {
+      const stCtx = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale, storageState: await page.context().storageState() });
+      const stPage = await stCtx.newPage();
+      try {
+        await stPage.route("**/api/v1/photos?*", async route => {
+          try {
+            const resp = await route.fetch();
+            const body = await resp.json();
+            const vids = (body.photos ?? []).filter(x => x.video);
+            if (vids.length >= 2) {
+              vids[0].video = { status: "pending", duration: null, width: null, height: null, fps: null, codec: null, hdr: null, playable: false, parts: [], original: null };
+              vids[0].preview_url = null;
+              vids[1].video = { status: "failed", duration: null, width: null, height: null, fps: null, codec: null, hdr: null, playable: false, parts: [], original: null };
+              vids[1].preview_url = null;
+            }
+            await route.fulfill({ response: resp, json: body });
+          } catch { /* 页面已关闭 */ }
+        });
+        await stPage.route("**/api/v1/photos/*", async route => {
+          if (!/\/api\/v1\/photos\/\d+$/.test(route.request().url())) return route.continue();
+          try {
+            const resp = await route.fetch();
+            const body = await resp.json();
+            if (body.video) {
+              const isFirst = body.taken?.at?.includes("14:00:00");
+              body.video = { status: isFirst ? "pending" : "failed", duration: null, width: null, height: null, fps: null, codec: null, hdr: null, playable: false, parts: [], original: null };
+              body.preview_url = null;
+            }
+            await route.fulfill({ response: resp, json: body });
+          } catch { /* 页面已关闭 */ }
+        });
+        await stPage.goto(`${address.url}/?from=2025-05-01&to=2025-05-01&media=video`);
+        await stPage.locator(".tile .many.vmark").nth(1).waitFor();
+        assert.equal(await stPage.locator(".tile .many.vmark").count(), 2);
+        await stPage.locator(".tile .open").first().click();
+        await stPage.locator(".vnotice", { hasText: pendingText }).waitFor();
+        assert.equal(await stPage.locator(".vplay").count(), 0);
+        await stPage.keyboard.press("ArrowRight");
+        await stPage.locator(".vnotice", { hasText: failedText }).waitFor();
+        assert.equal(await stPage.locator(".vplay").count(), 0);
+      } finally {
+        await stPage.unrouteAll({ behavior: "ignoreErrors" });
+        await stCtx.close();
+      }
+    }
 
     // 4. 按需拍双主题 × 深浅 × 电脑和手机宽度截图，并校验手机宽度无横向溢出
     if (process.env.VIDEO_SHOT) {

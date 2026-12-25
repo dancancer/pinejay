@@ -44,6 +44,8 @@ class Settings:
     vision_upload_host: str = ""
     # 没有 GPS 的照片，让视觉模型按一天的画面推测地点
     guess_places: bool = False
+    # 待修清单对应的普通相册编号；为空表示尚未指定或对应相册已被删除
+    todo_album_id: int | None = None
 
     @property
     def vision_host(self) -> str:
@@ -72,7 +74,11 @@ FIELDS = {f.name: f for f in fields(Settings)}
 def load(conn) -> Settings:
     row = conn.execute("SELECT value FROM u.kv WHERE key=?", (KEY,)).fetchone()
     stored = json.loads(row[0]) if row else {}
-    return Settings(**{k: v for k, v in stored.items() if k in FIELDS})
+    s = Settings(**{k: v for k, v in stored.items() if k in FIELDS})
+    if s.todo_album_id is not None and not conn.execute(
+            "SELECT 1 FROM u.albums WHERE id=? AND filters IS NULL", (s.todo_album_id,)).fetchone():
+        s.todo_album_id = None
+    return s
 
 
 def _bad(key: str, why: str) -> ApiError:
@@ -80,6 +86,12 @@ def _bad(key: str, why: str) -> ApiError:
 
 
 def _validate(key: str, value):
+    if key == "todo_album_id":
+        if value is None:
+            return None
+        if type(value) is not int or not 0 < value < 2 ** 63:
+            raise _bad(key, "应为相册编号或 null")
+        return value
     kind = type(getattr(Settings(), key))
     if kind is float and isinstance(value, int) and not isinstance(value, bool):
         value = float(value)
@@ -130,6 +142,12 @@ def update(store, changes: dict) -> Settings:
         if s.vision_enabled and s.vision_remote and s.vision_upload_host != s.vision_host:
             raise ApiError("upload_consent_required", "这个模型不在你的本地网络里，启用后照片会发送给它，需要先确认", 409,
                            {"host": s.vision_host})
+        if "todo_album_id" in changes and s.todo_album_id is not None:
+            alb = c.execute("SELECT filters FROM u.albums WHERE id=?", (s.todo_album_id,)).fetchone()
+            if alb is None:
+                raise ApiError("not_found", "没有这个相册", 404, {"album_id": s.todo_album_id})
+            if alb["filters"]:
+                raise ApiError("conflict", "待修清单只能指定普通相册，不能选自动相册", 409, {"album_id": s.todo_album_id})
         c.execute("INSERT OR REPLACE INTO u.kv(key, value) VALUES(?,?)", (KEY, json.dumps(asdict(s), ensure_ascii=False)))
     return s
 

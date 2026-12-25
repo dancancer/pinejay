@@ -28,6 +28,7 @@ AVIF_SPEED = 6
 LEGACY_JPEG_QUALITY = 85
 MIGRATE_ROUND = 8.0
 VIDEO_BATCH_SECONDS = 20.0
+VIDEO_ITEM_TIMEOUT = 20.0
 VIDEO_WORKERS = 2
 LOW_SPACE_MSG = "硬盘空间不够，旧预览图先不转换，照片照常能看"
 
@@ -73,10 +74,10 @@ def _develop(path: Path) -> Image.Image:
 
 def render(path: Path, kind: str, orientation: int | None, edge: int, exiftool: str | None, *,
            ffmpeg: str | None = None, ffprobe: str | None = None, thumb: Path | None = None,
-           proxy: Path | None = None, stop=None) -> tuple[Image.Image, str]:
+           proxy: Path | None = None, timeout: float = 20.0, stop=None) -> tuple[Image.Image, str]:
     if kind == "video":
         tools = video.Tools(ffmpeg, ffprobe, "config", "ready", ()) if ffmpeg and ffprobe else None
-        return video.extract_cover(path, tools=tools, thumb=thumb, proxy=proxy, stop=stop), "video"
+        return video.extract_cover(path, tools=tools, thumb=thumb, proxy=proxy, timeout=timeout, stop=stop), "video"
     if kind == "jpeg":
         return _from_jpeg_bytes(path.read_bytes(), None, edge), "jpeg"
     if kind in ("heif", "image"):
@@ -322,7 +323,8 @@ def _run_videos(ctx, limit: int, *, deadline: float | None = None, yield_check=N
                 ffmpeg=cfg.ffmpeg, ffprobe=cfg.ffprobe,
                 thumb=Path(task["thumb"]) if task["thumb"] else None,
                 proxy=Path(task["proxy"]) if task["proxy"] else None,
-                stop=ctx.stopped,
+                timeout=VIDEO_ITEM_TIMEOUT,
+                stop=paused,
             )
             size, color, sha, blobs = encode_tiers(im, task["small_edge"], task["thumb_edge"], task["edge"], want_sha=True)
             return {"ok": True, "source": source, "size": size, "color": color, "sha": sha, "blobs": blobs}
@@ -342,20 +344,29 @@ def _run_videos(ctx, limit: int, *, deadline: float | None = None, yield_check=N
         while inflight:
             for fut in as_completed(list(inflight)):
                 task = inflight.pop(fut)
-                r = fut.result()
-                if not r["ok"]:
-                    if not r.get("stopped"):
+                try:
+                    r = fut.result()
+                except Exception as exc:
+                    r = {"ok": False, "stopped": False, "error": f"{type(exc).__name__}: {exc}"}
+                try:
+                    if not r["ok"]:
+                        if not r.get("stopped"):
+                            with store.tx() as c:
+                                record_error(c, task["photo_id"], "preview", r["error"])
+                            done += 1
+                    else:
+                        store.put_previews([(task["fp"], kind, mime, data, sha) for kind, mime, data, sha in r["blobs"]])
+                        cleanup_legacy_for(store, task["fp"], adjusted=False)
                         with store.tx() as c:
-                            record_error(c, task["photo_id"], "preview", r["error"])
+                            c.execute("UPDATE contents SET width=?, height=?, preview_edge=?, preview_source=?, preview_sha=?, color=? WHERE id=?",
+                                      (*r["size"], task["edge"], r["source"], r["sha"], r["color"], task["content_id"]))
+                            _reuse_analysis(c, task["content_id"], r["sha"])
+                            clear_error(c, task["photo_id"], "preview")
                         done += 1
-                else:
-                    store.put_previews([(task["fp"], kind, mime, data, sha) for kind, mime, data, sha in r["blobs"]])
-                    cleanup_legacy_for(store, task["fp"], adjusted=False)
+                except Exception as exc:
+                    log.warning("保存视频封面失败 photo=%s: %s", task["photo_id"], exc)
                     with store.tx() as c:
-                        c.execute("UPDATE contents SET width=?, height=?, preview_edge=?, preview_source=?, preview_sha=?, color=? WHERE id=?",
-                                  (*r["size"], task["edge"], r["source"], r["sha"], r["color"], task["content_id"]))
-                        _reuse_analysis(c, task["content_id"], r["sha"])
-                        clear_error(c, task["photo_id"], "preview")
+                        record_error(c, task["photo_id"], "preview", f"{type(exc).__name__}: {exc}")
                     done += 1
                 if not paused() and time.monotonic() < batch_deadline:
                     nxt = next(t_iter, None)

@@ -111,11 +111,12 @@ def index_once(store, accept_missing=(), stop: threading.Event | None = None, re
                 userdata.relink(store)
                 derive(store)
                 derived_at = time.monotonic()
-        report(stage="finish")
-        if worked:
-            userdata.relink(store)
-        # 改了时区设置或时钟规则时没有文件变化，也要重算；没有可改的几乎不花时间
-        derive(store)
+        if not ctx.stopped():
+            report(stage="finish")
+            if worked:
+                userdata.relink(store)
+            # 改了时区设置或时钟规则时没有文件变化，也要重算；没有可改的几乎不花时间
+            derive(store)
         result["stopped"] = ctx.stopped()
     finally:
         ctx.close()
@@ -144,7 +145,7 @@ def index_video_batch(store, stop: threading.Event, report=lambda **kw: None, *,
         if not paused() and time.monotonic() < deadline:
             report(stage="preview")
             done += preview.run(ctx, VIDEO_STEP_BATCH, media="video", deadline=deadline, yield_check=yield_check)
-        if done:
+        if done and not paused():
             userdata.relink(store)
             derive(store)
         return done
@@ -168,7 +169,7 @@ class Indexer:
         self.insight = Lane("pinejay-insight", self._insight_loop)
         self.relief = Lane("pinejay-relief", self._relief_loop)
         self._lock = threading.Lock()
-        self._state = {"files": {"stage": None}, "insight": {"stage": None}}
+        self._state = {"files": {"stage": None}, "video": {"stage": None}, "insight": {"stage": None}}
         self._accept: set[int] = set()
         self._last_at: datetime | None = None
         self._last: dict | None = None
@@ -235,7 +236,9 @@ class Indexer:
     def status(self) -> dict:
         conn = self.store.conn
         with self._lock:
-            files, insight, last, waiting = dict(self._state["files"]), dict(self._state["insight"]), self._last, self._waiting
+            files, vid, insight, last, waiting = (
+                dict(self._state["files"]), dict(self._state["video"]), dict(self._state["insight"]), self._last, self._waiting
+            )
         s, device, looking = settings.load(conn), dict(self._device), insight["stage"] == "embed"
         due, model = self._due(s.scan_interval_minutes), embed.MODELS[s.semantic_model]
         top, wanted = relief.top(self.store.cfg, s), s.map_relief == "on"
@@ -243,6 +246,7 @@ class Indexer:
             "running": files["stage"] is not None, "stage": files["stage"], "folder_id": files.get("folder_id"),
             "started_at": files.get("started_at"), "last_finished": last,
             "next_scan_at": due.isoformat(timespec="seconds") if due else None,
+            "video": {"running": vid["stage"] is not None, "stage": vid["stage"], "started_at": vid.get("started_at")},
             "progress": self._progress(conn, s),
             "insight": {"running": insight["stage"] is not None, "stage": insight["stage"], "paused": s.analysis_paused, "waiting_for_model": waiting,
                         "people_problem": self._problems.get("people"), "semantic_problem": None if looking else self._problems.get("embed"),  # 正在重试或已经好了，就不再说上次的问题
@@ -296,11 +300,13 @@ class Indexer:
             with self._lock:
                 accept, self._accept = self._accept, set()
             result = self._guard(lambda: index_once(self.store, accept, self.files.stop, lambda **kw: self._report("files", **kw), include_videos=False))
+            self._report("files", stage=None)
             self._last_at = datetime.now().astimezone()
             self._last = {"at": now(), "ok": result is not None, "stopped": bool(result and result["stopped"]),
                           **{k: sum(f[k] for f in result["folders"].values()) if result else 0 for k in ("added", "changed", "removed")}}
+            self._counts = None
             self.insight.wake.set()
-            # 扫描加照片做完就算一轮；剩下的视频在两轮之间每批 20 秒慢慢做，每批前后看有没有新扫描请求或到点
+            # 扫描加照片做完就算一轮（running 变为 False）；剩下的视频在两轮之间每批 20 秒慢慢做，状态记在 video 字段里，不挡手动扫描
             video_since = datetime.now().astimezone().isoformat()
             while not self.closing.is_set() and not self.files.stop.is_set() and not self.files.wake.is_set():
                 minutes = self._guard(lambda: settings.load(self.store.conn).scan_interval_minutes, 30)
@@ -310,16 +316,17 @@ class Indexer:
                 did = self._guard(
                     lambda: index_video_batch(
                         self.store, self.files.stop,
-                        lambda **kw: self._report("files", **kw),
+                        lambda **kw: self._report("video", **kw),
                         yield_check=self.files.wake.is_set,
                         since=video_since,
                     ),
                     0,
                 )
+                self._counts = None
                 if not did:
                     break
                 self.insight.wake.set()
-            self._report("files", stage=None)
+            self._report("video", stage=None)
 
     def _insight_loop(self) -> None:
         ctx = None

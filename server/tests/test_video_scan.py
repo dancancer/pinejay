@@ -2,6 +2,7 @@
 import asyncio
 import json
 import os
+import random
 import sqlite3
 import struct
 import subprocess
@@ -12,8 +13,8 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from pinejay import folders, indexer, mcp_server, meta, preview, scan, similar, store as store_mod, video
-from pinejay.indexer import Indexer, index_once
+from pinejay import folders, indexer, mcp_server, meta, preview, scan, similar, store as store_mod, userdata, video
+from pinejay.indexer import Indexer, index_once, index_video_batch
 from pinejay.store import Store, now
 
 from .conftest import client_for, make_photo, make_program, with_config
@@ -508,29 +509,34 @@ def test_new_photo_discovered_quickly_while_slow_videos_index(library, tmp_path,
     folder2 = tmp_path / "more_videos"
     folder2.mkdir()
     fid2 = folders.add(library.store, str(folder2), "第二批视频")
-    colors = ("red", "green", "blue", "yellow", "orange", "purple")
+    colors = ("red", "green", "blue", "yellow", "orange", "purple", "cyan", "magenta", "pink", "brown")
     for i, color in enumerate(colors):
         _synth_video(library.root / f"v_{i:02d}.mp4", duration=1.0, size="160x90", color=color, audio=None)
     _synth_video(folder2 / "extra.mp4", duration=1.0, size="160x90", color="teal", audio=None)
+    total_videos = len(colors) + 1
 
     idx = Indexer(library.store)
     idx.start()
     try:
-        # 1) 两个文件夹很快都变成 online，且第一轮完成时间已写上（此时视频还在排队）
+        # 1) 两个文件夹很快都变成 online，第一轮完成时间已写上，running 已为 False 而 video.running 为 True
         deadline = time.monotonic() + 8.0
+        saw_video_running = False
         while time.monotonic() < deadline:
             st = idx.status()
             f_states = {r[0]: r[1] for r in library.store.conn.execute("SELECT folder_id, status FROM folder_state")}
-            if st["last_finished"] and f_states.get(library.folder_id) == "online" and f_states.get(fid2) == "online":
+            if st["video"]["running"] and not st["running"]:
+                saw_video_running = True
+            if st["last_finished"] and f_states.get(library.folder_id) == "online" and f_states.get(fid2) == "online" and saw_video_running:
                 break
-            time.sleep(0.1)
+            time.sleep(0.05)
         assert idx.status()["last_finished"] is not None
+        assert saw_video_running is True
         assert {r[0]: r[1] for r in library.store.conn.execute("SELECT folder_id, status FROM folder_state")} == {
             library.folder_id: "online", fid2: "online",
         }
         # 确认此时视频确实还没全部做完
         done_videos = library.store.conn.execute("SELECT COUNT(*) FROM videos").fetchone()[0]
-        assert done_videos < 7
+        assert done_videos < total_videos
 
         # 2) 视频做到一半时放进新照片并触发扫描：几秒内就能看到并出图
         make_photo(library.root / "late_photo.jpg", seed=42, taken="2025-10-01T12:00:00")
@@ -560,12 +566,290 @@ def test_new_photo_discovered_quickly_while_slow_videos_index(library, tmp_path,
             time.sleep(0.1)
         assert due_found is not None and due_found < 20.0
 
-        # 4) 最终全部 7 条视频都会整理完成
-        end_wait = time.monotonic() + 25.0
+        # 4) 最终全部视频都会整理完成，video.running 回到 False
+        end_wait = time.monotonic() + 30.0
         while time.monotonic() < end_wait:
-            if library.store.conn.execute("SELECT COUNT(*) FROM videos").fetchone()[0] == 7 and not idx.status()["running"]:
+            st = idx.status()
+            if library.store.conn.execute("SELECT COUNT(*) FROM videos").fetchone()[0] == total_videos and not st["running"] and not st["video"]["running"]:
                 break
             time.sleep(0.15)
-        assert library.store.conn.execute("SELECT COUNT(*) FROM videos").fetchone()[0] == 7
+        assert library.store.conn.execute("SELECT COUNT(*) FROM videos").fetchone()[0] == total_videos
+        assert idx.status()["video"]["running"] is False
     finally:
         assert idx.close(timeout=5)
+
+
+@NEED_FFMPEG
+def test_review1_missing_ffmpeg_unmounted_dir_with_stray_video_stays_offline(library):
+    """评审 1：库里原有 15 个文件（< SUSPICIOUS_MIN），缺少 ffmpeg 且挂载点只剩 1 个未收录新视频时，必须判为离线绝不误删。"""
+    _enable_ffmpeg(library.store)
+    for i in range(10):
+        make_photo(library.root / f"p_{i:02d}.jpg", seed=i + 1)
+    for i in range(5):
+        _synth_video(library.root / f"v_{i:02d}.mp4", duration=1.0, size="160x90", color=["red", "green", "blue", "yellow", "orange"][i], audio=None)
+    library.index()
+    assert library.store.conn.execute("SELECT COUNT(*) FROM photos").fetchone()[0] == 15
+
+    # 模拟未挂载到位且环境缺少 ffmpeg：原有 15 个文件全不在，只躺着 1 个从未收录过的新视频
+    for f in list(library.root.iterdir()):
+        f.unlink()
+    _synth_video(library.root / "stray_new.mp4", duration=1.0, size="160x90", color="purple", audio=None)
+    with_config(library.store, ffmpeg=None, ffprobe=None)
+    folder = folders.rows(library.store.conn)[0]
+    res = scan.run(library.store, folder)
+    assert res["status"] == "offline" and res["removed"] == 0
+    assert library.store.conn.execute("SELECT COUNT(*) FROM photos").fetchone()[0] == 15
+
+
+def test_review2_video_group_files_case_sensitive_and_random_invariant(library, monkeypatch):
+    """评审 2：video.group_files 对每个传入视频恰好出现一次；同目录仅大小写不同的视频各自成一条且不丢星标相册。"""
+    rng = random.Random(202604)
+    v_exts = ("mp4", "MP4", "Mp4", "mov", "MOV", "mkv", "avi", "mts")
+    c_exts = ("lrf", "LRF", "lrv", "LRV", "thm", "THM", "srt", "SRT", "xml", "XML")
+    stems = ("clip", "Clip", "CLIP", "DJI_0045_001", "dji_0045_001", "DJI_0045_002", "DJI_0045", "GX010002", "C0001", "IMG_0001")
+    for _ in range(80):
+        names_set: set[str] = set()
+        expected_videos: list[str] = []
+        for _ in range(rng.randint(1, 18)):
+            kind = rng.choice(("v", "v", "v", "c", "p"))
+            if kind == "v":
+                name = f"{rng.choice(stems)}.{rng.choice(v_exts)}"
+                if name not in names_set:
+                    names_set.add(name)
+                    expected_videos.append(name)
+            elif kind == "c":
+                s = rng.choice(stems)
+                ext = rng.choice(c_exts)
+                if ext.lower() == "xml":
+                    s = f"{s}M01"
+                names_set.add(f"{s}.{ext}")
+            else:
+                names_set.add(f"{rng.choice(stems)}.JPG")
+        names = list(names_set)
+        rng.shuffle(names)
+        sizes = {n: rng.choice((1000, video.SPLIT_MIN_BYTES + 10)) for n in names}
+        res = video.group_files(names, sizes=sizes)
+        seen = [seg for g in res["videos"] for seg in g["segments"]] + [lp["video"] for lp in res["live_photos"]]
+        assert sorted(seen) == sorted(expected_videos)
+        assert len(seen) == len(set(seen))
+
+    # 模拟大小写敏感文件系统：先有 clip.mp4（加星进相册），后来同目录又拷入 clip.MP4
+    _enable_ffmpeg(library.store)
+    _synth_video(library.root / "clip.mp4", duration=1.0, size="160x90", color="red", audio=None)
+    library.index()
+    vid_id = library.id("clip.mp4")
+    with client_for(library.store) as c:
+        c.post("/api/v1/photos/star", json={"photo_ids": [vid_id], "starred": True})
+        alb = c.post("/api/v1/albums", json={"title": "大小写视频", "photo_ids": [vid_id]}).json()
+
+        # 通过 monkeypatch scan.walk 模拟大小写敏感盘上同时扫出 clip.mp4 与 clip.MP4
+        stat1 = (library.root / "clip.mp4").stat()
+        other_bytes = _synth_video(library.root.parent / "upper_clip.mp4", duration=1.0, size="160x90", color="blue", audio=None).stat()
+        monkeypatch.setattr(scan, "walk", lambda root, excl: (
+            [("clip.mp4", stat1.st_size, stat1.st_mtime), ("clip.MP4", other_bytes.st_size, other_bytes.st_mtime)],
+            set(),
+        ))
+        folder = folders.rows(library.store.conn)[0]
+        res = scan.run(library.store, folder)
+        assert res["removed"] == 0 and res["added"] == 1
+        assert library.store.conn.execute("SELECT COUNT(*) FROM photos WHERE is_video=1").fetchone()[0] == 2
+        assert {r[0] for r in library.store.conn.execute("SELECT stem FROM photos WHERE is_video=1")} == {"clip.mp4", "clip.MP4"}
+        assert "clip.mp4" in library.starred()
+        assert c.get(f"/api/v1/albums/{alb['id']}").json()["photos"] == 1
+
+
+@NEED_FFMPEG
+def test_review3_live_photo_across_duplicates_and_hidden_while_mov_pending(library):
+    """评审 3：跨目录存在照片副本时实况配对仍生效；照片有苹果编号而 MOV 尚未探测时先收起，读出不是一对再放出来。"""
+    _enable_ffmpeg(library.store)
+    # 场景 A：dir1 有原照片，dir2 有同内容照片副本 + 实况 MOV
+    src = _make_live_jpg(library.root / "dir1/IMG_0001.JPG", "LIVE-DUP-1")
+    (library.root / "dir2").mkdir()
+    (library.root / "dir2/IMG_0001.JPG").write_bytes(src.read_bytes())
+    _synth_video(
+        library.root / "dir2/IMG_0001.MOV", duration=1.5, size="160x90", audio=None,
+        metadata={"com.apple.quicktime.content.identifier": "LIVE-DUP-1", "com.apple.quicktime.creationdate": "2025-08-08T08:08:08+0800"},
+        extra_args=["-movflags", "use_metadata_tags"],
+    )
+    # 场景 B：一对真假实况，在仅跑完照片阶段（MOV 未读信息）时先全部收起；读完视频信息后假实况自动放出来
+    _make_live_jpg(library.root / "batch/IMG_0002.JPG", "LIVE-OK")
+    _synth_video(
+        library.root / "batch/IMG_0002.MOV", duration=1.5, size="160x90", color="red", audio=None,
+        metadata={"com.apple.quicktime.content.identifier": "LIVE-OK", "com.apple.quicktime.creationdate": "2025-08-08T08:08:08+0800"},
+        extra_args=["-movflags", "use_metadata_tags"],
+    )
+    _make_live_jpg(library.root / "batch/IMG_0003.JPG", "LIVE-MISMATCH-P")
+    _synth_video(
+        library.root / "batch/IMG_0003.MOV", duration=1.5, size="160x90", color="green", audio=None,
+        metadata={"com.apple.quicktime.content.identifier": "LIVE-MISMATCH-V", "com.apple.quicktime.creationdate": "2025-08-08T08:08:08+0800"},
+        extra_args=["-movflags", "use_metadata_tags"],
+    )
+
+    # 先只跑照片阶段（后台第一轮）：3 个 MOV 均尚未探测，应全部被暂收，主时间线只有 3 张照片且 has_videos=False
+    index_once(library.store, include_videos=False)
+    with client_for(library.store) as c:
+        before = c.get("/api/v1/photos").json()
+        assert before["total"] == 3 and before["has_videos"] is False
+
+    # 再跑视频批次：读出 MOV 信息后，跨目录副本实况（IMG_0001.MOV）与真实况（IMG_0002.MOV）继续隐藏，假实况（IMG_0003.MOV）自动放出来
+    while index_video_batch(library.store, threading.Event()):
+        pass
+    mov1 = library.id("dir2/IMG_0001.MOV")
+    mov2 = library.id("batch/IMG_0002.MOV")
+    mov3 = library.id("batch/IMG_0003.MOV")
+    p1_kept = library.store.conn.execute("SELECT id FROM photos WHERE stem='img_0001' AND copy_of IS NULL").fetchone()[0]
+    assert tuple(library.store.conn.execute("SELECT like_of, like_kind FROM photos WHERE id=?", (mov1,)).fetchone()) == (p1_kept, "live")
+    assert library.store.conn.execute("SELECT like_kind FROM photos WHERE id=?", (mov2,)).fetchone()[0] == "live"
+    assert library.store.conn.execute("SELECT like_of FROM photos WHERE id=?", (mov3,)).fetchone()[0] is None
+    with client_for(library.store) as c:
+        after = c.get("/api/v1/photos").json()
+        assert after["total"] == 4 and after["has_videos"] is True
+        assert mov3 in {p["id"] for p in after["photos"]}
+
+
+@NEED_FFMPEG
+def test_review5_sidecar_error_isolation_total_timeout_wake_yield_and_stop_skips_derive(library, tmp_path, monkeypatch):
+    """评审 5：无权限附属文件不卡死队列、单文件总超时 20s、wake 立刻打断 ffmpeg 且不记错误、停止时不跑 relink/derive。"""
+    _enable_ffmpeg(library.store)
+    # A. 较早的好视频 + 较新的带无权限 .srt 的视频 -> 两条视频都应成功读出信息并出封面
+    _synth_video(library.root / "2024-01-01/good.mp4", duration=1.2, size="160x90", color="red", audio=None)
+    _synth_video(library.root / "2025-01-01/clip.mp4", duration=1.2, size="160x90", color="blue", audio=None)
+    bad_srt = library.root / "2025-01-01/clip.srt"
+    bad_srt.write_text("1\n00:00:00,000 --> 00:00:01,000\n2025-01-01 10:00:00\n", encoding="utf-8")
+    os.chmod(bad_srt, 0o000)
+    try:
+        index_once(library.store, include_videos=False)
+        while index_video_batch(library.store, threading.Event()):
+            pass
+        assert library.store.conn.execute("SELECT COUNT(*) FROM videos").fetchone()[0] == 2
+        assert library.store.conn.execute("SELECT COUNT(*) FROM contents WHERE preview_edge IS NOT NULL").fetchone()[0] == 2
+    finally:
+        os.chmod(bad_srt, 0o644)
+
+    # A2. 单个视频在 probe 抛非 VideoError 异常时只记在它头上，同批其余视频照常完成
+    _synth_video(library.root / "2025-02-01/boom.mp4", duration=1.0, size="160x90", color="yellow", audio=None)
+    _synth_video(library.root / "2025-02-01/ok2.mp4", duration=1.0, size="160x90", color="green", audio=None)
+    orig_probe = video.probe
+
+    def flaky_probe(p, *a, **kw):
+        if Path(p).name == "boom.mp4":
+            raise RuntimeError("unexpected boom")
+        return orig_probe(p, *a, **kw)
+
+    monkeypatch.setattr(video, "probe", flaky_probe)
+    index_once(library.store, include_videos=False)
+    while index_video_batch(library.store, threading.Event()):
+        pass
+    monkeypatch.setattr(video, "probe", orig_probe)
+    boom_id, ok2_id = library.id("2025-02-01/boom.mp4"), library.id("2025-02-01/ok2.mp4")
+    assert library.store.conn.execute("SELECT COUNT(*) FROM errors WHERE photo_id=? AND stage='meta'", (boom_id,)).fetchone()[0] == 1
+    assert library.store.conn.execute("SELECT COUNT(*) FROM errors WHERE photo_id=?", (ok2_id,)).fetchone()[0] == 0
+    assert library.store.conn.execute("SELECT preview_edge FROM contents WHERE id=(SELECT content_id FROM photos WHERE id=?)", (ok2_id,)).fetchone()[0] == 1600
+
+    # B1. 单文件从头到尾共享总超时（黑屏视频多次抽帧叠加也不超过总超时）
+    black = _synth_video(tmp_path / "black.mp4", duration=3.0, size="160x90", color="black", audio=None)
+    slow_ffmpeg = make_program(
+        tmp_path / "slow_ffmpeg",
+        f"import subprocess, sys, time\ntime.sleep(0.55)\nsys.exit(subprocess.call([{TOOLS.ffmpeg!r}, *sys.argv[1:]]))",
+    )
+    t0 = time.monotonic()
+    with pytest.raises(video.VideoError) as exc_info:
+        video.extract_cover(black, tools=video.Tools(slow_ffmpeg, TOOLS.ffprobe, "test", "ready", ()), timeout=0.9)
+    assert exc_info.value.code == "timeout"
+    assert time.monotonic() - t0 < 2.0
+
+    # B2. wake 置位时正在跑的 ffmpeg 立刻停下让路、不记错误；且收到 stop 时不跑 relink 和 derive
+    _synth_video(library.root / "2025-03-01/yield_me.mp4", duration=1.0, size="160x90", color="orange", audio=None)
+    index_once(library.store, include_videos=False)
+    hang_probe = make_program(tmp_path / "hang_probe", "import time; time.sleep(20)")
+    with_config(library.store, ffmpeg=TOOLS.ffmpeg, ffprobe=hang_probe)
+    wake = threading.Event()
+    threading.Timer(0.3, wake.set).start()
+    t1 = time.monotonic()
+    index_video_batch(library.store, threading.Event(), yield_check=wake.is_set)
+    assert time.monotonic() - t1 < 2.5
+    yield_id = library.id("2025-03-01/yield_me.mp4")
+    assert library.store.conn.execute("SELECT COUNT(*) FROM errors WHERE photo_id=?", (yield_id,)).fetchone()[0] == 0
+
+    # B3. 停止信号置位后 index_video_batch 不再调用 relink 和 derive
+    _enable_ffmpeg(library.store)
+    stop_ev = threading.Event()
+    called = []
+    orig_derive = indexer.derive
+    orig_relink = userdata.relink
+    monkeypatch.setattr(indexer, "derive", lambda s: called.append("derive") or orig_derive(s))
+    monkeypatch.setattr(userdata, "relink", lambda s: called.append("relink") or orig_relink(s))
+    orig_meta_run = meta.run
+
+    def meta_then_stop(*a, **kw):
+        n = orig_meta_run(*a, **kw)
+        stop_ev.set()
+        return n
+
+    monkeypatch.setattr(meta, "run", meta_then_stop)
+    index_video_batch(library.store, stop_ev)
+    assert called == []
+
+
+@NEED_FFMPEG
+def test_review6_staged_companions_and_segments_refresh_without_reprobing_primary(library, monkeypatch):
+    """评审 6：先拷入原片完成读信息，后来补入 .LRF/.SRT/第二段时自动补读且不重读已读过的原片。"""
+    _enable_ffmpeg(library.store)
+    monkeypatch.setattr(video, "SPLIT_MIN_BYTES", 1)
+    _synth_video(library.root / "DJI_0045_001.MP4", duration=1.5, size="160x90", hdr="pq", audio=None)
+    library.index()
+    vid_id = library.id("DJI_0045_001.MP4")
+    with client_for(library.store) as c:
+        v1 = c.get(f"/api/v1/photos/{vid_id}").json()
+        assert v1["video"]["playable"] is False and v1["video"]["parts"] == []
+        assert v1["place"] is None
+
+    # 第二批拷入 .LRF、.SRT 和第二段原片 + 小副本
+    _synth_video(library.root / "DJI_0045_001.LRF", duration=1.5, size="160x90", color="red", audio="aac")
+    (library.root / "DJI_0045_001.SRT").write_text(
+        "1\n00:00:00,000 --> 00:00:01,000\n<font>FrameCnt: 1\n2025-06-06 16:20:00.000\n"
+        "[latitude: 30.250000] [longitude: 120.170000] [abs_alt: 15.0]</font>\n",
+        encoding="utf-8",
+    )
+    _synth_video(library.root / "DJI_0045_002.MP4", duration=2.0, size="160x90", hdr="pq", audio=None)
+    _synth_video(library.root / "DJI_0045_002.LRF", duration=2.0, size="160x90", color="blue", audio="aac")
+
+    probed = []
+    orig_probe = video.probe
+    monkeypatch.setattr(video, "probe", lambda p, *a, **kw: probed.append(Path(p).name) or orig_probe(p, *a, **kw))
+    library.index()
+
+    # 原片 DJI_0045_001.MP4 已经读过，绝不重读；3 个新来的视频/小副本都已读入 videos
+    assert "DJI_0045_001.MP4" not in probed
+    assert {"DJI_0045_001.LRF", "DJI_0045_002.MP4", "DJI_0045_002.LRF"} <= set(probed)
+    with client_for(library.store) as c:
+        v2 = c.get(f"/api/v1/photos/{vid_id}").json()
+        assert v2["video"]["playable"] is True and len(v2["video"]["parts"]) == 2
+        assert v2["taken"]["at"] == "2025-06-06T16:20:00" and v2["taken"]["source"] == "camera" and v2["taken"]["inferred"] is False
+        assert v2["place"] is not None and v2["place"]["lat"] == pytest.approx(30.25, abs=0.01)
+        assert c.get(f"/api/v1/photos/{vid_id}/video?part=0").status_code == 200
+        assert c.get(f"/api/v1/photos/{vid_id}/video?part=1").status_code == 200
+
+
+@NEED_FFMPEG
+def test_item7_pending_and_failed_video_status_in_api(library):
+    """第 7 条：未读出信息的视频 status=pending 且无 original，读信息失败的视频 status=failed 且无 original。"""
+    _enable_ffmpeg(library.store)
+    _synth_video(library.root / "pending.mp4", duration=1.5, size="160x90", color="red", audio="aac")
+    (library.root / "broken.mp4").write_bytes(b"not a real mp4 file" * 20)
+
+    # 刚扫出、视频还没跑批次：status 都是 pending，没有 codec/duration/original
+    index_once(library.store, include_videos=False)
+    with client_for(library.store) as c:
+        by_id = {p["id"]: p for p in c.get("/api/v1/photos").json()["photos"]}
+        pid_ok, pid_bad = library.id("pending.mp4"), library.id("broken.mp4")
+        assert by_id[pid_ok]["video"]["status"] == "pending" and by_id[pid_ok]["video"]["codec"] is None and by_id[pid_ok]["video"]["original"] is None
+        assert by_id[pid_bad]["video"]["status"] == "pending" and by_id[pid_bad]["video"]["codec"] is None
+
+    # 跑完视频批次：好视频变成 ready，坏视频变成 failed
+    while index_video_batch(library.store, threading.Event()):
+        pass
+    with client_for(library.store) as c:
+        by_id = {p["id"]: p for p in c.get("/api/v1/photos").json()["photos"]}
+        assert by_id[pid_ok]["video"]["status"] == "ready" and by_id[pid_ok]["video"]["playable"] is True
+        assert by_id[pid_bad]["video"]["status"] == "failed" and by_id[pid_bad]["video"]["codec"] is None and by_id[pid_bad]["video"]["original"] is None

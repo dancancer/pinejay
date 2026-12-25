@@ -251,14 +251,24 @@ class Reader:
 # 旧库已读过的照片，只给同目录存在同名 MOV 的补读一次苹果实况编号（apple_id 从 NULL 变为具体值或空串）。
 # 内容没变但修改时间变了时重读一次很便宜；反过来，只看内容可能漏掉采样范围之外的小改动
 SIG = "(f.content_id || ':' || CAST(f.mtime AS INTEGER))"
+# 视频的签名把名下所有文件（原片、分段、小副本、字幕、缩略图）的内容编号和修改时间都算进去；
+# 后来分批拷入小副本、字幕或下一段时签名变化，自动补读新文件而不重读已读过的原片
+VIDEO_SIG = "(f.content_id || ':' || COALESCE((SELECT GROUP_CONCAT(vf.kind || ':' || COALESCE(vf.content_id, 0) || ':' || CAST(vf.mtime AS INTEGER), ',') FROM files vf WHERE vf.photo_id=p.id), ''))"
 NEED_APPLE_ID = """(p.is_video=0 AND m.apple_id IS NULL AND EXISTS (
     SELECT 1 FROM photos v WHERE v.folder_id=p.folder_id AND v.dir=p.dir
-      AND v.is_video=1 AND v.stem=p.stem || '.mov'))"""
+      AND v.is_video=1 AND lower(v.stem)=p.stem || '.mov'))"""
 PENDING = f"""SELECT p.id, d.path AS root, f.rel_path, f.ext, f.dir, f.mtime, f.content_id,
                      m.sig AS old_sig, m.auto_at AS old_auto_at, m.auto_src AS old_auto_src, {SIG} AS sig
               FROM photos p JOIN files f ON f.id=p.meta_file_id LEFT JOIN meta m ON m.photo_id=p.id {ONLINE}
               WHERE f.content_id IS NOT NULL AND (m.sig IS NULL OR m.sig <> {SIG} OR (m.reader='basic' AND :exiftool) OR {NEED_APPLE_ID})
                 AND {retryable('meta')}"""
+VIDEO_PENDING = f"""SELECT p.id, d.path AS root, f.rel_path, f.ext, f.dir, f.mtime, f.content_id,
+                           m.sig AS old_sig, m.auto_at AS old_auto_at, m.auto_src AS old_auto_src, {VIDEO_SIG} AS sig
+                    FROM photos p JOIN files f ON f.id=p.meta_file_id LEFT JOIN meta m ON m.photo_id=p.id {ONLINE}
+                    WHERE p.is_video=1 AND f.content_id IS NOT NULL AND (m.sig IS NULL OR m.sig <> {VIDEO_SIG})
+                      AND NOT EXISTS (SELECT 1 FROM files vf WHERE vf.photo_id=p.id AND vf.kind IN ('video','proxy') AND vf.content_id IS NULL)
+                      AND {retryable('meta')}"""
+VIDEO_ITEM_TIMEOUT = 20.0
 
 
 def _video_row(cid: int, info: dict) -> tuple:
@@ -292,15 +302,39 @@ def _meta_from_video(info: dict, rel_dir: str, mtime: float) -> tuple[dict, str]
     return row, reader
 
 
+def _sidecar_patch(sony_xml: dict | None, dji_srt: dict | None, home_tz: str | None) -> dict:
+    """原片已经读过、后来新拷进 .SRT / *M01.XML 时，只解析附属文本补齐时间、地点、机型与色彩曲线。"""
+    meta_updates: dict = {}
+    video_updates: dict = {}
+    taken = video.resolve_taken_time("", sony_xml=sony_xml, dji_srt=dji_srt, timezone=home_tz)
+    if taken.get("at"):
+        meta_updates["auto_at"] = taken["at"]
+        meta_updates["auto_src"] = taken["source"]
+        meta_updates["camera_at"] = taken["at"]
+        meta_updates["utc_offset"] = None if taken.get("inferred") else taken.get("utc_offset")
+        meta_updates["reader"] = "video_zone" if taken.get("inferred") else "video"
+    if place := (dji_srt or {}).get("place"):
+        meta_updates["gps_lat"] = place.get("lat")
+        meta_updates["gps_lon"] = place.get("lon")
+        meta_updates["gps_alt"] = place.get("alt")
+    if make := _text((sony_xml or {}).get("make")):
+        meta_updates["make"] = make
+    if model := _text((sony_xml or {}).get("model")):
+        meta_updates["model"] = model
+    if hdr := ((sony_xml or {}).get("hdr") or (dji_srt or {}).get("hdr")):
+        video_updates["hdr"] = hdr
+    if log_profile := ((sony_xml or {}).get("log_profile") or (dji_srt or {}).get("log_profile")):
+        video_updates["log"] = log_profile
+    return {"meta": meta_updates, "video": video_updates}
+
+
 def _run_videos(ctx, limit: int, *, deadline: float | None = None, yield_check=None) -> int:
     if not scan.has_ffmpeg(ctx.cfg):
         return 0
     conn = ctx.store.conn
     todo = conn.execute(
-        PENDING + """ AND p.is_video=1
-          AND NOT EXISTS (SELECT 1 FROM files vf WHERE vf.photo_id=p.id AND vf.kind IN ('video','proxy') AND vf.content_id IS NULL)
-          ORDER BY p.taken_at DESC, p.id DESC LIMIT :limit""",
-        {"since": ctx.since, "limit": limit, "exiftool": False},
+        VIDEO_PENDING + " ORDER BY p.taken_at DESC, p.id DESC LIMIT :limit",
+        {"since": ctx.since, "limit": limit},
     ).fetchall()
     if not todo:
         return 0
@@ -309,16 +343,20 @@ def _run_videos(ctx, limit: int, *, deadline: float | None = None, yield_check=N
     pids = [r["id"] for r in todo]
     marks = ",".join("?" * len(pids))
     all_vfiles = conn.execute(
-        f"""SELECT f.photo_id, f.id, f.rel_path, f.kind, f.role, f.content_id
-            FROM files f WHERE f.photo_id IN ({marks}) AND f.kind IN ('video','proxy')
+        f"""SELECT f.photo_id, f.id, f.rel_path, f.ext, f.kind, f.role, f.content_id
+            FROM files f WHERE f.photo_id IN ({marks}) AND f.kind IN ('video','proxy','sidecar')
             ORDER BY f.photo_id, f.role<>'primary', f.rel_path""", pids,
     ).fetchall()
     by_photo: dict[int, list] = {}
-    all_cids = set()
+    sidecars_by_photo: dict[int, list] = {}
+    all_cids = {r["content_id"] for r in todo if r["content_id"] is not None}
     for vf in all_vfiles:
-        by_photo.setdefault(vf["photo_id"], []).append(vf)
-        if vf["content_id"] is not None:
-            all_cids.add(vf["content_id"])
+        if vf["kind"] == "sidecar":
+            sidecars_by_photo.setdefault(vf["photo_id"], []).append(vf)
+        else:
+            by_photo.setdefault(vf["photo_id"], []).append(vf)
+            if vf["content_id"] is not None:
+                all_cids.add(vf["content_id"])
     known_cids = set()
     if all_cids:
         cm = ",".join("?" * len(all_cids))
@@ -329,67 +367,127 @@ def _run_videos(ctx, limit: int, *, deadline: float | None = None, yield_check=N
     done = 0
 
     def probe_one(it):
-        primary_path = Path(it["root"], it["rel_path"])
         try:
-            info = video.probe(primary_path, tools=tools, timezone=home_tz, stop=ctx.stopped)
+            end = time.monotonic() + VIDEO_ITEM_TIMEOUT
+
+            def left() -> float:
+                if paused():
+                    raise video.VideoError("stopped", "已停止")
+                rem = end - time.monotonic()
+                if rem <= 0:
+                    raise video.VideoError("timeout", f"命令超时（超过 {int(VIDEO_ITEM_TIMEOUT)} 秒）")
+                return rem
+
+            primary_path = Path(it["root"], it["rel_path"])
+            reuse_primary = it["old_sig"] is not None and it["content_id"] in known_cids
+            info = None
+            patch = None
+            if not reuse_primary:
+                info = video.probe(primary_path, tools=tools, timezone=home_tz, timeout=left(), stop=paused)
+            else:
+                # 原片已读过：不再重读原片，仅在名下有附属文本时补全时间/地点/机型
+                sidecars = sidecars_by_photo.get(it["id"], ())
+                if sidecars:
+                    sony_xml = dji_srt = None
+                    for sf in sidecars:
+                        sp = Path(it["root"], sf["rel_path"])
+                        if sf["ext"] == "xml" and sony_xml is None:
+                            sony_xml = video.parse_sony_xml(sp) or None
+                        elif sf["ext"] == "srt" and dji_srt is None:
+                            dji_srt = video.parse_dji_srt(sp) or None
+                    if sony_xml or dji_srt:
+                        patch = _sidecar_patch(sony_xml, dji_srt, home_tz)
+
+            extra_rows = []
+            for vf in by_photo.get(it["id"], ()):
+                cid = vf["content_id"]
+                if cid is None or cid == it["content_id"] or cid in known_cids:
+                    continue
+                if paused():
+                    return it, None, [], None, video.VideoError("stopped", "已停止")
+                try:
+                    sub = video.probe(Path(it["root"], vf["rel_path"]), tools=tools, timezone=home_tz, timeout=left(), stop=paused)
+                    extra_rows.append(_video_row(cid, sub))
+                except video.VideoError as exc:
+                    if exc.code == "stopped":
+                        return it, None, [], None, exc
+                    log.warning("读取视频附属文件信息失败 %s: %s", vf["rel_path"], exc.message)
+                except Exception as exc:
+                    log.warning("读取视频附属文件信息失败 %s: %s", vf["rel_path"], exc)
+            return it, info, extra_rows, patch, None
         except video.VideoError as exc:
-            return it, None, [], exc
-        extra_rows = []
-        for vf in by_photo.get(it["id"], ()):
-            cid = vf["content_id"]
-            if cid is None or cid == it["content_id"] or cid in known_cids:
-                continue
-            if ctx.stopped():
-                return it, None, [], video.VideoError("stopped", "已停止")
-            try:
-                sub = video.probe(Path(it["root"], vf["rel_path"]), tools=tools, timezone=home_tz, stop=ctx.stopped)
-                extra_rows.append(_video_row(cid, sub))
-            except video.VideoError as exc:
-                if exc.code == "stopped":
-                    return it, None, [], exc
-                log.warning("读取视频附属文件信息失败 %s: %s", vf["rel_path"], exc.message)
-        return it, info, extra_rows, None
+            return it, None, [], None, exc
+        except Exception as exc:
+            return it, None, [], None, video.VideoError("probe_failed", f"{type(exc).__name__}: {exc}")
 
     it_iter = iter(todo)
     with ThreadPoolExecutor(max_workers=VIDEO_WORKERS) as ex:
-        inflight = set()
+        inflight: dict = {}
         for _ in range(VIDEO_WORKERS):
             nxt = next(it_iter, None)
             if nxt is None or paused() or time.monotonic() >= batch_deadline:
                 break
-            inflight.add(ex.submit(probe_one, nxt))
+            inflight[ex.submit(probe_one, nxt)] = nxt
         while inflight:
             for fut in as_completed(list(inflight)):
-                inflight.discard(fut)
-                it, info, extra_rows, err = fut.result()
-                if err is not None:
-                    if err.code != "stopped":
-                        with ctx.store.tx() as c:
-                            record_error(c, it["id"], "meta", err.message)
+                submitted = inflight.pop(fut)
+                try:
+                    it, info, extra_rows, patch, err = fut.result()
+                except Exception as exc:
+                    it, info, extra_rows, patch, err = submitted, None, [], None, video.VideoError("probe_failed", f"{type(exc).__name__}: {exc}")
+                try:
+                    if err is not None:
+                        if err.code != "stopped":
+                            with ctx.store.tx() as c:
+                                record_error(c, it["id"], "meta", err.message)
+                            done += 1
+                    elif info is not None:
+                        row, reader = _meta_from_video(info, it["dir"], it["mtime"])
+                        old_cid = (it["old_sig"] or "").partition(":")[0]
+                        if row["auto_src"] == "file" and it["old_auto_src"] == "file" and it["old_auto_at"] and old_cid == str(it["content_id"]):
+                            row["auto_at"] = it["old_auto_at"]
+                        vrows = [_video_row(it["content_id"], info), *extra_rows]
+                        for vr in vrows:
+                            known_cids.add(vr[0])
+                        with ctx.store.derive_lock, ctx.store.tx() as c:
+                            c.executemany(
+                                """INSERT OR REPLACE INTO videos(content_id, duration_s, width, height, fps, codec, audio, hdr, log, bitrate, playable, apple_id)
+                                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""", vrows)
+                            c.execute(f"INSERT OR REPLACE INTO meta(photo_id, sig, reader, {', '.join(COLUMNS)}) "
+                                      f"SELECT id, ?, ?, {', '.join('?' * len(COLUMNS))} FROM photos WHERE id=?",
+                                      [it["sig"], reader, *(row[k] for k in COLUMNS), it["id"]])
+                            c.execute("UPDATE photos SET taken_at=?, taken_src=? WHERE id=? AND taken_src<>'manual'",
+                                      (row["auto_at"], row["auto_src"], it["id"]))
+                            clear_error(c, it["id"], "meta")
                         done += 1
-                else:
-                    row, reader = _meta_from_video(info, it["dir"], it["mtime"])
-                    old_cid = (it["old_sig"] or "").partition(":")[0]
-                    if row["auto_src"] == "file" and it["old_auto_src"] == "file" and it["old_auto_at"] and old_cid == str(it["content_id"]):
-                        row["auto_at"] = it["old_auto_at"]
-                    vrows = [_video_row(it["content_id"], info), *extra_rows]
-                    for vr in vrows:
-                        known_cids.add(vr[0])
-                    with ctx.store.derive_lock, ctx.store.tx() as c:
-                        c.executemany(
-                            """INSERT OR REPLACE INTO videos(content_id, duration_s, width, height, fps, codec, audio, hdr, log, bitrate, playable, apple_id)
-                               VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""", vrows)
-                        c.execute(f"INSERT OR REPLACE INTO meta(photo_id, sig, reader, {', '.join(COLUMNS)}) "
-                                  f"SELECT id, ?, ?, {', '.join('?' * len(COLUMNS))} FROM photos WHERE id=?",
-                                  [it["sig"], reader, *(row[k] for k in COLUMNS), it["id"]])
-                        c.execute("UPDATE photos SET taken_at=?, taken_src=? WHERE id=? AND taken_src<>'manual'",
-                                  (row["auto_at"], row["auto_src"], it["id"]))
-                        clear_error(c, it["id"], "meta")
+                    else:
+                        for vr in extra_rows:
+                            known_cids.add(vr[0])
+                        with ctx.store.derive_lock, ctx.store.tx() as c:
+                            if extra_rows:
+                                c.executemany(
+                                    """INSERT OR REPLACE INTO videos(content_id, duration_s, width, height, fps, codec, audio, hdr, log, bitrate, playable, apple_id)
+                                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""", extra_rows)
+                            m_up = dict((patch or {}).get("meta") or {})
+                            m_up["sig"] = it["sig"]
+                            assigns = ", ".join(f"{k}=?" for k in m_up)
+                            c.execute(f"UPDATE meta SET {assigns} WHERE photo_id=?", [*m_up.values(), it["id"]])
+                            if "auto_at" in m_up and "auto_src" in m_up:
+                                c.execute("UPDATE photos SET taken_at=?, taken_src=? WHERE id=? AND taken_src<>'manual'",
+                                          (m_up["auto_at"], m_up["auto_src"], it["id"]))
+                            for vk, vv in ((patch or {}).get("video") or {}).items():
+                                c.execute(f"UPDATE videos SET {vk}=COALESCE({vk}, ?) WHERE content_id=?", (vv, it["content_id"]))
+                            clear_error(c, it["id"], "meta")
+                        done += 1
+                except Exception as exc:
+                    log.warning("写入视频拍摄信息失败 photo=%s: %s", it["id"], exc)
+                    with ctx.store.tx() as c:
+                        record_error(c, it["id"], "meta", f"{type(exc).__name__}: {exc}")
                     done += 1
                 if not paused() and time.monotonic() < batch_deadline:
                     nxt = next(it_iter, None)
                     if nxt is not None:
-                        inflight.add(ex.submit(probe_one, nxt))
+                        inflight[ex.submit(probe_one, nxt)] = nxt
                 break
     return done
 

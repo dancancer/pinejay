@@ -5,6 +5,7 @@ export type AdjustField = "exposure" | "temperature" | "tint" | "highlights" | "
 
 export interface VideoPart { url: string; duration: number | null }
 export interface VideoInfo {
+  status?: "ready" | "pending" | "failed";
   duration: number | null;
   width: number | null;
   height: number | null;
@@ -35,6 +36,7 @@ export interface Photo {
   color: string | null;
   video?: VideoInfo | null;
   score?: number;
+  file?: { id: number; name: string; kind: string; size: number; fingerprint: string | null; download_url: string } | null;
 }
 
 export interface Place {
@@ -76,6 +78,7 @@ export interface Progress { done?: number; total?: number; failed?: number; enab
 export interface Scan {
   running: boolean; stage: string | null; next_scan_at: string | null;
   last_finished: { at: string; ok: boolean; stopped: boolean; added: number; changed: number; removed: number } | null;
+  video?: { running: boolean; stage: string | null; started_at?: string | null };
   progress: { photos: number } & Record<"identify" | "meta" | "preview" | "embed" | "vision" | "adjust" | "people", Progress>;
   insight: { running: boolean; stage: string | null; paused: boolean; waiting_for_model: string | null; people_problem: string | null; semantic_problem: string | null; preview_problem?: string | null;
     semantic_download: { done: number; total: number } | null; semantic_device: { on: "gpu" | "cpu"; reason: string | null } | null };
@@ -84,7 +87,7 @@ export interface Scan {
 export type Stage = "identify" | "meta" | "preview" | "embed" | "vision" | "people" | "adjust";
 export interface SettingsData {
   scan_interval_minutes: number; home_timezone: string; camera_clock: "local" | "home"; analysis_paused: boolean;
-  auto_adjust: boolean; people_enabled: boolean; semantic_enabled: boolean; semantic_model: "standard" | "accurate"; guess_places: boolean; group_similar: boolean; map_relief: "auto" | "on" | "off";
+  auto_adjust: boolean; people_enabled: boolean; semantic_enabled: boolean; semantic_model: "standard" | "accurate"; guess_places: boolean; group_similar: boolean; map_relief: "auto" | "on" | "off"; todo_album_id: number | null;
   vision_enabled: boolean; vision_base_url: string; vision_model: string; vision_api_key_set: boolean; vision_extra_body: Record<string, unknown>; vision_concurrency: number;
 }
 export interface ClockRule { model: string; offset_s: number; dir?: string; from?: string; to?: string; numbers?: [number, number][]; note?: string }
@@ -95,7 +98,7 @@ export interface Token { id: number; name: string; created_at: string; seen_at: 
 export interface MapPoint { count: number; lat: number; lon: number; inferred: boolean; photo_id: number; thumb_url?: string | null; bbox: string }
 export interface Facets { cameras: Facet[]; lenses: Facet[]; years: Facet[] }
 export interface Facet { value: string | number; count: number }
-export interface Library { photos: number; videos?: number; copies: number; features: { semantic_search: "ready" | "preparing" | "off" | "not_installed"; vision: "ready" | "off"; people: "ready" | "off" | "not_installed"; auto_adjust: "ready" | "off" | "not_installed"; place_names: boolean | string; metadata_reader: string } }
+export interface Library { photos: number; videos?: number; copies: number; todo_album_id: number | null; features: { semantic_search: "ready" | "preparing" | "off" | "not_installed"; vision: "ready" | "off"; people: "ready" | "off" | "not_installed"; auto_adjust: "ready" | "off" | "not_installed"; place_names: boolean | string; metadata_reader: string } }
 
 /** 与接口的筛选参数同名；数组表示可重复的参数。 */
 export type Filters = Record<string, string | number | boolean | string[] | undefined>;

@@ -273,8 +273,11 @@ def _parse_zoned_iso(raw: str | None) -> tuple[str | None, str | None, bool]:
 
 def _read_prefix(source: Path | str, limit: int = SIDECAR_READ_BYTES) -> str:
     if isinstance(source, Path):
-        with open(source, "rb") as f:
-            return f.read(limit).decode("utf-8", errors="replace")
+        try:
+            with open(source, "rb") as f:
+                return f.read(limit).decode("utf-8", errors="replace")
+        except OSError:
+            return ""
     return source[:limit]
 
 
@@ -729,27 +732,29 @@ def group_files(names: list[str], *, sizes: dict[str, int] | None = None, live_m
             live_movs.add(v)
     videos = [v for v in videos if v not in live_movs]
 
-    # 视频索引：完整文件名(casefold) -> 条目（同名不同扩展名不互相覆盖）
+    # 视频索引：以原始文件名为键，同目录只差大小写的独立视频各自成一条、绝不互相覆盖
     entries: dict[str, dict] = {}
+    by_exact_stem: dict[str, str] = {}
     by_stem: dict[str, str] = {}
-    for v in videos:
-        fkey = v.casefold()
-        entries[fkey] = {"video": v, "segments": [v], "proxies": [], "thumbs": [], "sidecars": []}
-        by_stem.setdefault(_split_ext(v)[0].casefold(), fkey)
+    for v in dict.fromkeys(videos):
+        entries[v] = {"video": v, "segments": [v], "proxies": [], "thumbs": [], "sidecars": []}
+        vstem = _split_ext(v)[0]
+        by_exact_stem.setdefault(vstem, v)
+        by_stem.setdefault(vstem.casefold(), v)
 
     # 配对小副本、缩略图和附属文件
     orphan_companions = []
     for c in companions:
         stem, ext = _split_ext(c)
         key = stem.casefold()
-        target = by_stem.get(key)
+        target = by_exact_stem.get(stem) or by_stem.get(key)
         if target is None and ext in ("lrv", "thm") and (m := GOPRO_PROXY_RE.match(stem)):
             for prefix in ("gx", "gh"):
                 if hit := by_stem.get(f"{prefix}{m.group(1)}{m.group(2)}"):
                     target = hit
                     break
         elif target is None and ext == "xml" and (m := SONY_XML_RE.match(stem)):
-            target = by_stem.get(m.group(1).casefold())
+            target = by_exact_stem.get(m.group(1)) or by_stem.get(m.group(1).casefold())
         if target is None:
             orphan_companions.append(c)
             continue
@@ -1220,7 +1225,7 @@ def _decode_frame(ffmpeg: str, path: Path, seek_s: float | None, vf: str | None,
         return ImageOps.exif_transpose(im).convert("RGB")
 
 
-def _extract_from_video(ffmpeg: str, path: Path, info: dict, timeout: float, stop=None) -> Image.Image:
+def _extract_from_video(ffmpeg: str, path: Path, info: dict, timeout, stop=None) -> Image.Image:
     duration = float(info.get("duration") or 0)
     if duration >= 0.5:
         stops = [min(duration * f, max(0.0, duration - 0.1)) for f in (0.10, 0.25, 0.45)]
@@ -1228,11 +1233,14 @@ def _extract_from_video(ffmpeg: str, path: Path, info: dict, timeout: float, sto
         stops = [0.0]
     vf = _hdr_filter(info) if info.get("is_hdr") else None
 
+    def rem() -> float:
+        return timeout() if callable(timeout) else float(timeout)
+
     best: tuple[float, Image.Image] | None = None
     last_err: VideoError | None = None
     for sec in stops:
         try:
-            im = _decode_frame(ffmpeg, path, sec, vf, timeout, stop=stop)
+            im = _decode_frame(ffmpeg, path, sec, vf, rem(), stop=stop)
         except VideoError as exc:
             if exc.code in ("timeout", "stopped"):
                 raise
@@ -1240,7 +1248,7 @@ def _extract_from_video(ffmpeg: str, path: Path, info: dict, timeout: float, sto
                 # 极少数精简版 ffmpeg 没有 libzimg 时退回普通抽帧
                 vf = None
                 try:
-                    im = _decode_frame(ffmpeg, path, sec, None, timeout, stop=stop)
+                    im = _decode_frame(ffmpeg, path, sec, None, rem(), stop=stop)
                 except VideoError as exc2:
                     if exc2.code in ("timeout", "stopped"):
                         raise
@@ -1261,22 +1269,32 @@ def _extract_from_video(ffmpeg: str, path: Path, info: dict, timeout: float, sto
 
 def extract_cover(path: Path | str, *, tools: Tools | None = None, info: dict | None = None,
                   thumb: Path | str | None = None, proxy: Path | str | None = None, timeout: float = 20.0, stop=None) -> Image.Image:
-    """抽出视频封面，返回 PIL Image，不写盘。优先：内嵌 mjpeg 封面 → 同名 .THM → 小副本 → 原片 1/10 处（避开黑/白屏最多 3 次）。"""
+    """抽出视频封面，返回 PIL Image，不写盘。全流程共享总超时 timeout 秒。优先：内嵌 mjpeg 封面 → 同名 .THM → 小副本 → 原片 1/10 处（避开黑/白屏最多 3 次）。"""
     p = Path(path)
     if not p.is_file():
         raise VideoError("not_found", f"找不到文件：{p}")
     t = tools or find_tools()
     if not t.ffmpeg or not t.ffprobe:
         raise VideoError("tool_missing", t.message or "找不到 ffmpeg / ffprobe")
-    meta = info or probe(p, tools=t, timeout=timeout, stop=stop)
+    end = time.monotonic() + timeout
+
+    def left() -> float:
+        if stop and stop():
+            raise VideoError("stopped", "已停止")
+        rem = end - time.monotonic()
+        if rem <= 0:
+            raise VideoError("timeout", f"命令超时（超过 {int(timeout)} 秒）")
+        return rem
+
+    meta = info or probe(p, tools=t, timeout=left(), stop=stop)
     companions = _find_companions_on_disk(p)
 
     # 1. 文件里自带的 mjpeg 封面
     if meta.get("cover_stream_index") is not None:
         try:
-            return _decode_frame(t.ffmpeg, p, None, None, timeout, map_spec=f"0:{meta['cover_stream_index']}", stop=stop)
+            return _decode_frame(t.ffmpeg, p, None, None, left(), map_spec=f"0:{meta['cover_stream_index']}", stop=stop)
         except VideoError as exc:
-            if exc.code == "stopped":
+            if exc.code in ("stopped", "timeout"):
                 raise
 
     # 2. 同名 .THM 缩略图
@@ -1292,14 +1310,14 @@ def extract_cover(path: Path | str, *, tools: Tools | None = None, info: dict | 
     proxy_path = Path(proxy) if proxy else (Path(companions["proxy"]) if "proxy" in companions else None)
     if proxy_path and proxy_path.is_file():
         try:
-            proxy_info = probe(proxy_path, tools=t, timeout=timeout, stop=stop)
-            return _extract_from_video(t.ffmpeg, proxy_path, proxy_info, timeout, stop=stop)
+            proxy_info = probe(proxy_path, tools=t, timeout=left(), stop=stop)
+            return _extract_from_video(t.ffmpeg, proxy_path, proxy_info, left, stop=stop)
         except VideoError as exc:
-            if exc.code == "stopped":
+            if exc.code in ("stopped", "timeout"):
                 raise
 
     # 4. 原片大约 1/10 处（避开黑屏/全白，最多试 3 次）
-    return _extract_from_video(t.ffmpeg, p, meta, timeout, stop=stop)
+    return _extract_from_video(t.ffmpeg, p, meta, left, stop=stop)
 
 
 # ---------- 命令行入口：python -m pinejay.video 路径… ----------

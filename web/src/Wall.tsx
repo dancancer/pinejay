@@ -425,7 +425,7 @@ const Tile = memo(function Tile({ p, x, y, w, h, rank, fast, idle, flat, TileMet
     <button className="pick" aria-label={t.select} aria-pressed={picked} onClick={e => onPick(p.id, e.shiftKey)}><Check size={14} strokeWidth={3} /></button>
     <button className="fav" aria-label={p.starred ? t.unstar : t.star} aria-pressed={p.starred} onClick={() => onStar(p)}><Star size={18} /></button>
     <TileMeta photo={p} flat={flat} />
-    {p.video && <span className="many dur" aria-hidden="true"><Play size={11} fill="currentColor" />{dur}</span>}
+    {p.video && (dur ? <span className="many dur" aria-hidden="true"><Play size={11} fill="currentColor" />{dur}</span> : <span className="many vmark" aria-hidden="true"><Play size={11} fill="currentColor" /></span>)}
     {p.burst > 0 && <span className="many" aria-hidden="true"><Layers size={14} />{p.burst}</span>}
   </div>;
 });
