@@ -148,14 +148,149 @@ def test_parse_filename_time_and_iso6709():
     assert video.parse_filename_time("DJI_20250531102444_0001_D.MP4") == ("2025-05-31T10:24:44", "dji_name")
     assert video.parse_filename_time("20250531102444_0001.MP4") == ("2025-05-31T10:24:44", "action_name")
     assert video.parse_filename_time("VID_20240501_083000.mp4") == ("2024-05-01T08:30:00", "action_name")
-    assert video.parse_filename_time("20000101000000_0001.MP4") == (None, None)
-    assert video.parse_filename_time("19700101000000_0001.MP4") == (None, None)
-    assert video.parse_filename_time("DJI_0045.MP4") == (None, None)
+    assert video.parse_filename_time("VID20211003144828.mp4") == ("2021-10-03T14:48:28", "phone_name")
+    assert video.parse_filename_time("VID_20211003_144828.mp4") == ("2021-10-03T14:48:28", "action_name")
+    assert video.parse_filename_time("PXL_20211003_064828123.mp4") == ("2021-10-03T06:48:28", "pixel_utc")
+    assert video.parse_filename_time("PXL_20211003_064828123.TS.mp4") == ("2021-10-03T06:48:28", "pixel_utc")
+    assert video.parse_filename_time("20211003_144828.mp4") == ("2021-10-03T14:48:28", "phone_name")
+    # 前面紧挨数字或后面多数字都不能误认
+    for bad_name in (
+        "120211003_144828.mp4",
+        "abc920211003_144828.mp4",
+        "20211003_1448289.mp4",
+        "9VID20211003144828.mp4",
+        "VID202110031448289.mp4",
+        "PXL_20211003_0648281234.mp4",
+        "20211303_144828.mp4",
+        "20210230_144828.mp4",
+        "20211003_254828.mp4",
+        "20211003_146028.mp4",
+        "20211003_144860.mp4",
+        "VID20211303144828.mp4",
+        "PXL_20211003_254828123.mp4",
+        "20000101000000_0001.MP4",
+        "19700101000000_0001.MP4",
+        "DJI_0045.MP4",
+    ):
+        assert video.parse_filename_time(bad_name) == (None, None), bad_name
 
     assert video.parse_iso6709("+35.0116+135.7681+042.500/") == {"lat": 35.0116, "lon": 135.7681, "alt": 42.5, "source": "tag"}
     assert video.parse_iso6709("-33.8688+151.2093/") == {"lat": -33.8688, "lon": 151.2093, "alt": None, "source": "tag"}
     assert video.parse_iso6709("+00.0000+000.0000/") is None
     assert video.parse_iso6709("+99.0+120.0/") is None
+
+
+def _pack_ts(es: bytes, *, pid: int = 0x1011, pkt_size: int = 192, stream_id: int = 0xE0) -> bytes:
+    """把裸 H.264 码流按 188/192 字节 TS/M2TS 打包，并在中间穿插音频包和适配字段。"""
+    pes = bytes([0x00, 0x00, 0x01, stream_id, 0x00, 0x00, 0x80, 0x00, 0x00]) + es
+    out = bytearray()
+    cc = 0
+    off = 0
+    first = True
+    while off < len(pes):
+        # 穿插一个非视频 PID 包，验证拆包不会混流
+        if not first and len(out) % (pkt_size * 2) == 0:
+            aud = bytearray(188)
+            aud[0], aud[1], aud[2], aud[3] = 0x47, 0x41, 0x00, 0x10
+            out.extend((b"\x00\x00\x00\x00" if pkt_size == 192 else b"") + aud)
+        chunk = pes[off : off + 184]
+        off += len(chunk)
+        pkt = bytearray(188)
+        pkt[0] = 0x47
+        pkt[1] = (0x40 if first else 0x00) | ((pid >> 8) & 0x1F)
+        pkt[2] = pid & 0xFF
+        pad = 184 - len(chunk)
+        if pad == 0:
+            pkt[3] = 0x10 | (cc & 0x0F)
+            pkt[4:] = chunk
+        elif pad == 1:
+            pkt[3] = 0x30 | (cc & 0x0F)
+            pkt[4] = 0
+            pkt[5:] = chunk
+        else:
+            pkt[3] = 0x30 | (cc & 0x0F)
+            pkt[4] = pad - 1
+            pkt[5] = 0
+            pkt[6 : 4 + pad] = b"\xff" * (pad - 2)
+            pkt[4 + pad :] = chunk
+        cc += 1
+        first = False
+        if pkt_size == 192:
+            out.extend(b"\x00\x00\x00\x01")
+        out.extend(pkt)
+    return bytes(out)
+
+
+def test_avchd_sei_mdpm_examples_and_packet_split():
+    uuid = bytes.fromhex("17ee8c60f84d11d98cd60800200c9a66")
+    # 真实例子 1：4d44504d 0d 18 10201210 19 07174023 70... -> 2012-10-07 17:40:23（忽略时区字节 0x10）
+    mdpm1 = bytes.fromhex("4d44504d0d181020121019071740237000000000")
+    assert video.parse_avchd_sei_time(uuid + mdpm1) == "2012-10-07T17:40:23"
+
+    # 真实例子 2：18 10201502 19 19231614 -> 2015-02-19 23:16:14
+    mdpm2 = bytes.fromhex("4d44504d0218102015021919231614")
+    assert video.parse_avchd_sei_time(uuid + mdpm2) == "2015-02-19T23:16:14"
+
+    # 含 H.264 防竞争字节 00 00 03（00:00:00 对应 19 05 00 00 03 00）
+    mdpm_zero = bytes.fromhex("4d44504d021810201502190500000300")
+    assert video.parse_avchd_sei_time(uuid + mdpm_zero) == "2015-02-05T00:00:00"
+
+    # 刻意把 UUID + MDPM 切在 188 / 192 字节 TS 包边界上：原文件直接搜不到，拆包后必须能读到
+    sei_nal = b"\x00\x00\x00\x01\x06\x05" + bytes([len(uuid + mdpm1)]) + uuid + mdpm1 + b"\x80"
+    es = (b"\x99" * 165) + sei_nal + (b"\xaa" * 300)
+    for pkt_size in (188, 192):
+        ts_data = _pack_ts(es, pkt_size=pkt_size)
+        assert video.AVCHD_MDPM_MARKER not in ts_data  # 已被包头切开
+        assert video.read_avchd_sei_time(ts_data) == "2012-10-07T17:40:23"
+
+    # 超过 max_bytes 上限后面的 SEI 不会继续读
+    far_ts = _pack_ts((b"\x99" * 2000) + sei_nal, pkt_size=192)
+    assert video.read_avchd_sei_time(far_ts, max_bytes=192 * 4) is None
+
+
+def test_resolve_taken_time_avi_msnv_ambarella_and_phone_names():
+    # 1. AVCHD SEI：当地时间、来源相机、非推测
+    r_mts = video.resolve_taken_time("00001.MTS", avchd_time="2012-10-07T17:40:23", timezone="Asia/Shanghai")
+    assert r_mts == {"at": "2012-10-07T17:40:23", "source": "camera", "inferred": False, "via": "avchd_sei", "utc_offset": None}
+
+    # 2. AVI creation_time：当地时间不加 8 小时、来源相机、非推测
+    r_avi = video.resolve_taken_time("MVI_0001.AVI", tags={"creation_time": "2011-05-06 14:20:30"}, timezone="Asia/Shanghai")
+    assert r_avi == {"at": "2011-05-06T14:20:30", "source": "camera", "inferred": False, "via": "creation_time", "utc_offset": None}
+
+    # 3. 索尼 MSNV 与 Ambarella MP4：按当地时间用、不加 8 小时，但仍标成推测
+    r_msnv = video.resolve_taken_time(
+        "MAH00001.MP4",
+        tags={"major_brand": "MSNV", "creation_time": "2011-05-06T14:20:30.000000Z"},
+        timezone="Asia/Shanghai",
+    )
+    assert r_msnv == {"at": "2011-05-06T14:20:30", "source": "zone", "inferred": True, "via": "creation_time", "utc_offset": None}
+
+    r_amb = video.resolve_taken_time(
+        "FILE0001.MP4",
+        tags={"major_brand": "isom", "creation_time": "2014-08-12T09:15:00.000000Z"},
+        handlers=["Ambarella AVC", "Ambarella AAC"],
+        timezone="Asia/Shanghai",
+    )
+    assert r_amb == {"at": "2014-08-12T09:15:00", "source": "zone", "inferred": True, "via": "creation_time", "utc_offset": None}
+
+    # 普通 MP4 仍正常按 UTC 换算
+    r_std = video.resolve_taken_time(
+        "FILE0001.MP4",
+        tags={"major_brand": "isom", "creation_time": "2014-08-12T09:15:00.000000Z"},
+        handlers=["VideoHandler"],
+        timezone="Asia/Shanghai",
+    )
+    assert r_std["at"] == "2014-08-12T17:15:00" and r_std["inferred"] is True
+
+    # 4. 手机文件名：前 3 种当地时间（非推测），PXL_ 是世界时（按时区/定位换算，推测）
+    for name in ("VID20211003144828.mp4", "VID_20211003_144828.mp4", "20211003_144828.mp4"):
+        r_ph = video.resolve_taken_time(name, timezone="Asia/Shanghai")
+        assert r_ph["at"] == "2021-10-03T14:48:28" and r_ph["source"] == "camera" and r_ph["inferred"] is False
+
+    r_pxl_cn = video.resolve_taken_time("PXL_20211003_064828123.mp4", timezone="Asia/Shanghai")
+    assert r_pxl_cn == {"at": "2021-10-03T14:48:28", "source": "zone", "inferred": True, "via": "pixel_utc", "utc_offset": "+08:00"}
+    r_pxl_jp = video.resolve_taken_time("PXL_20211003_064828123.mp4", place={"lat": 35.01, "lon": 135.77})
+    assert r_pxl_jp == {"at": "2021-10-03T15:48:28", "source": "zone", "inferred": True, "via": "pixel_utc", "utc_offset": "+09:00"}
 
 
 def test_resolve_taken_time_priority_and_factory_defaults():
@@ -336,6 +471,72 @@ def test_probe_direct_play_rotation_hdr_and_tags(tmp_path):
     assert r_qt["taken"]["at"] == "2025-08-08T08:08:08" and r_qt["taken"]["inferred"] is False and r_qt["taken"]["via"] == "quicktime"
     assert r_qt["content_identifier"] == "LIVE-UUID-99"
     assert r_qt["place"]["lat"] == pytest.approx(30.25)
+
+
+@NEED_FFMPEG
+def test_probe_avchd_mts_avi_msnv_and_ambarella(tmp_path):
+    # 1. AVCHD 192 字节 .MTS（H.264 码流内嵌 MDPM SEI）
+    h264 = tmp_path / "raw.h264"
+    subprocess.run(
+        [TOOLS.ffmpeg, "-y", "-v", "error", "-f", "lavfi", "-i", "color=c=blue:s=64x64:r=10:d=1",
+         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-f", "h264", str(h264)],
+        check=True,
+    )
+    uuid = bytes.fromhex("17ee8c60f84d11d98cd60800200c9a66")
+    mdpm = bytes.fromhex("4d44504d0d181020121019071740237000000000")
+    sei_nal = b"\x00\x00\x00\x01\x06\x05" + bytes([len(uuid + mdpm)]) + uuid + mdpm + b"\x80"
+    h264.write_bytes(sei_nal + h264.read_bytes())
+    tmp_mp4 = tmp_path / "00001.mp4"
+    ts188 = tmp_path / "00001.ts"
+    subprocess.run(
+        [TOOLS.ffmpeg, "-y", "-v", "error", "-r", "10", "-f", "h264", "-i", str(h264), "-c", "copy", str(tmp_mp4)],
+        check=True,
+    )
+    subprocess.run(
+        [TOOLS.ffmpeg, "-y", "-v", "error", "-i", str(tmp_mp4), "-c", "copy", "-f", "mpegts", str(ts188)],
+        check=True,
+    )
+    raw188 = ts188.read_bytes()
+    mts192 = tmp_path / "00001.MTS"
+    mts192.write_bytes(b"".join(b"\x00\x00\x00\x01" + raw188[i : i + 188] for i in range(0, len(raw188), 188)))
+    r_mts = video.probe(mts192, tools=TOOLS, timezone="Asia/Shanghai")
+    assert r_mts["taken"] == {"at": "2012-10-07T17:40:23", "source": "camera", "inferred": False, "via": "avchd_sei", "utc_offset": None}
+
+    # 2. AVI RIFF IDIT（ffprobe 读成 creation_time，按当地时间且来源算相机）
+    avi_raw = tmp_path / "MVI_0001.AVI"
+    subprocess.run(
+        [TOOLS.ffmpeg, "-y", "-v", "error", "-f", "lavfi", "-i", "color=c=blue:s=64x64:r=10:d=1", "-c:v", "mpeg4", str(avi_raw)],
+        check=True,
+    )
+    buf = avi_raw.read_bytes()
+    pos = buf.find(b"hdrl")
+    hdrl_size = struct.unpack_from("<I", buf, pos - 4)[0]
+    idit_val = b"Fri May 06 14:20:30 2011\n\x00"
+    idit = b"IDIT" + struct.pack("<I", len(idit_val)) + idit_val + (b"\x00" if len(idit_val) % 2 else b"")
+    ins = pos + hdrl_size
+    patched = bytearray(buf[:ins] + idit + buf[ins:])
+    struct.pack_into("<I", patched, pos - 4, hdrl_size + len(idit))
+    struct.pack_into("<I", patched, 4, len(patched) - 8)
+    avi_raw.write_bytes(patched)
+    r_avi = video.probe(avi_raw, tools=TOOLS, timezone="Asia/Shanghai")
+    assert r_avi["taken"] == {"at": "2011-05-06T14:20:30", "source": "camera", "inferred": False, "via": "creation_time", "utc_offset": None}
+
+    # 3. 索尼 MSNV MP4 与 Ambarella MP4：按当地时间用、仍标成推测
+    p_msnv = _synth_video(
+        tmp_path / "MAH00001.MP4", duration=1.0, size="64x64", audio=None,
+        metadata={"creation_time": "2011-05-06T14:20:30Z"},
+        extra_args=["-brand", "MSNV"],
+    )
+    r_msnv = video.probe(p_msnv, tools=TOOLS, timezone="Asia/Shanghai")
+    assert r_msnv["taken"] == {"at": "2011-05-06T14:20:30", "source": "zone", "inferred": True, "via": "creation_time", "utc_offset": None}
+
+    p_amb = _synth_video(
+        tmp_path / "AMBA0001.MP4", duration=1.0, size="64x64", audio=None,
+        metadata={"creation_time": "2014-08-12T09:15:00Z"},
+        extra_args=["-metadata:s:v:0", "handler_name=Ambarella AVC"],
+    )
+    r_amb = video.probe(p_amb, tools=TOOLS, timezone="Asia/Shanghai")
+    assert r_amb["taken"] == {"at": "2014-08-12T09:15:00", "source": "zone", "inferred": True, "via": "creation_time", "utc_offset": None}
 
 
 @NEED_FFMPEG

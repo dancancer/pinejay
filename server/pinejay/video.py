@@ -37,6 +37,11 @@ IMAGE_FORMATS = {"image2", "image2pipe", "jpeg_pipe", "png_pipe", "webp_pipe", "
 
 # 字幕和 Sony XML 可能很大，只读开头 64 KB
 SIDECAR_READ_BYTES = 65_536
+# AVCHD (.MTS/.M2TS) H.264 SEI user_data_unregistered UUID + "MDPM"
+AVCHD_MDPM_MARKER = bytes.fromhex("17ee8c60f84d11d98cd60800200c9a66") + b"MDPM"
+# 同时整除 188 和 192（≈282 KB），最多读 16 块（≈4.6 MB）
+AVCHD_TS_CHUNK_BYTES = 188 * 192 * 8
+AVCHD_TS_MAX_BYTES = AVCHD_TS_CHUNK_BYTES * 16
 
 DJI_SPLIT_RE = re.compile(r"^(dji_\d{4})_(\d{3})$", re.IGNORECASE)
 DJI_BASE_RE = re.compile(r"^(dji_\d{4})$", re.IGNORECASE)
@@ -47,7 +52,10 @@ SONY_XML_RE = re.compile(r"^(.+)m01$", re.IGNORECASE)
 DJI_NAME_TIME_RE = re.compile(r"^dji_(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})_\d+_[a-z]$", re.IGNORECASE)
 DJI_NAME_TIME2_RE = re.compile(r"^dji_(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})(?:_\d+)?$", re.IGNORECASE)
 ACTION_NAME_TIME_RE = re.compile(r"^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})_\d+$")
-VID_NAME_TIME_RE = re.compile(r"^(?:vid|mov|pro_vid|lrv)_(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})(?:_.*)?$", re.IGNORECASE)
+VID_NAME_TIME_RE = re.compile(r"^(?:vid|mov|pro_vid|lrv)_(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})(?!\d)", re.IGNORECASE)
+VID_COMPACT_TIME_RE = re.compile(r"^vid(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})(?!\d)", re.IGNORECASE)
+PIXEL_NAME_TIME_RE = re.compile(r"^pxl_(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})(?:\d{3})?(?!\d)", re.IGNORECASE)
+PLAIN_DATE_TIME_RE = re.compile(r"(?<!\d)(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})(?!\d)")
 SEQ_FRAME_RE = re.compile(r"^(.+?)(\d{3,6})$")
 
 SRT_TIME_RE = re.compile(r"(\d{4})[-/.](\d{2})[-/.](\d{2})[ T](\d{2}):(\d{2}):(\d{2})")
@@ -317,12 +325,171 @@ def parse_dji_srt(source: Path | str) -> dict:
     return out
 
 
+def _bcd(b: int) -> int | None:
+    hi, lo = b >> 4, b & 0x0F
+    return hi * 10 + lo if hi <= 9 and lo <= 9 else None
+
+
+def _unescape_h264_rbsp(raw: bytes) -> bytes:
+    """去掉 H.264 Annex B 的防竞争字节（00 00 03 -> 00 00）。"""
+    if b"\x00\x00\x03" not in raw:
+        return raw
+    out = bytearray()
+    i, n = 0, len(raw)
+    while i < n:
+        if i + 2 < n and raw[i] == 0 and raw[i + 1] == 0 and raw[i + 2] == 3:
+            out.extend((0, 0))
+            i += 3
+        else:
+            out.append(raw[i])
+            i += 1
+    return bytes(out)
+
+
+def parse_avchd_sei_time(stream: bytes) -> str | None:
+    """从连续的 H.264 码流里解析 AVCHD SEI（MDPM）当地时间。标签 0x18 首位时区字节不参与换算。"""
+    pos = 0
+    while True:
+        idx = stream.find(AVCHD_MDPM_MARKER, pos)
+        if idx < 0:
+            return None
+        body_start = idx + len(AVCHD_MDPM_MARKER)
+        raw = stream[body_start : body_start + 1 + 255 * 5 + 64]
+        if (sc := raw.find(b"\x00\x00\x01")) != -1:
+            raw = raw[:sc]
+        body = _unescape_h264_rbsp(raw)
+        if body:
+            count = body[0]
+            date_bytes = time_bytes = None
+            for i in range(count):
+                off = 1 + i * 5
+                if off + 5 > len(body):
+                    break
+                tag, val = body[off], body[off + 1 : off + 5]
+                if tag == 0x18:
+                    date_bytes = val
+                elif tag == 0x19:
+                    time_bytes = val
+            if date_bytes is not None and time_bytes is not None:
+                # 0x18: [tz(忽略), 年前两位, 年后两位, 月]; 0x19: [日, 时, 分, 秒]，全 BCD
+                parts = [_bcd(b) for b in (date_bytes[1], date_bytes[2], date_bytes[3],
+                                           time_bytes[0], time_bytes[1], time_bytes[2], time_bytes[3])]
+                if all(p is not None for p in parts):
+                    cc, yy, mo, dd, hh, mi, ss = parts  # type: ignore[misc]
+                    dt = valid_datetime(cc * 100 + yy, mo, dd, hh, mi, ss)
+                    if dt and not _factory_date(dt):
+                        return dt
+        pos = body_start
+
+
+def _detect_ts_layout(buf: bytes) -> tuple[int, int] | None:
+    """判断是 192 字节 BDAV/AVCHD（偏移 4 为 0x47）还是 188 字节标准 TS（偏移 0 为 0x47）。"""
+    for pkt_size, sync_off in ((192, 4), (188, 0)):
+        n_pkts = (len(buf) - sync_off) // pkt_size
+        if n_pkts <= 0:
+            continue
+        checks = min(n_pkts, 8)
+        if all(buf[sync_off + i * pkt_size] == 0x47 for i in range(checks)):
+            if checks >= 2 or len(buf) < pkt_size * 2:
+                return pkt_size, sync_off
+    return None
+
+
+def read_avchd_sei_time(source: Path | bytes, *, max_bytes: int = AVCHD_TS_MAX_BYTES) -> str | None:
+    """只读 TS/M2TS 开头几 MB，先拆包还原连续视频码流，再解析 AVCHD SEI 拍摄时间。"""
+    def _chunks():
+        if isinstance(source, (bytes, bytearray, memoryview)):
+            data = bytes(source[:max_bytes])
+            for off in range(0, len(data), AVCHD_TS_CHUNK_BYTES):
+                yield data[off : off + AVCHD_TS_CHUNK_BYTES]
+        else:
+            rem = max_bytes
+            try:
+                with open(source, "rb") as f:
+                    while rem > 0:
+                        chunk = f.read(min(AVCHD_TS_CHUNK_BYTES, rem))
+                        if not chunk:
+                            break
+                        rem -= len(chunk)
+                        yield chunk
+            except OSError:
+                return
+
+    layout: tuple[int, int] | None = None
+    video_pids: set[int] = set()
+    es_by_pid: dict[int, bytearray] = {}
+    skip_by_pid: dict[int, int] = {}
+    scanned_by_pid: dict[int, int] = {}
+
+    for chunk in _chunks():
+        if layout is None:
+            layout = _detect_ts_layout(chunk)
+            if layout is None:
+                return None
+        pkt_size, sync_off = layout
+        n_pkts = (len(chunk) - sync_off) // pkt_size
+        for i in range(n_pkts):
+            base = i * pkt_size + sync_off
+            if chunk[base] != 0x47 or (chunk[base + 1] & 0x80) or (chunk[base + 3] & 0xC0):
+                continue
+            pusi = (chunk[base + 1] >> 6) & 1
+            pid = ((chunk[base + 1] & 0x1F) << 8) | chunk[base + 2]
+            if pid in (0x0000, 0x0001, 0x0002, 0x1FFF):
+                continue
+            afc = (chunk[base + 3] >> 4) & 3
+            if afc == 1:
+                pos = 4
+            elif afc == 3:
+                pos = 5 + chunk[base + 4]
+            else:
+                continue
+            if pos >= 188:
+                continue
+            payload = chunk[base + pos : base + 188]
+            if pusi:
+                if len(payload) >= 9 and payload[0] == 0 and payload[1] == 0 and payload[2] == 1 and 0xE0 <= payload[3] <= 0xEF:
+                    video_pids.add(pid)
+                    pes_end = 9 + payload[8]
+                    if pes_end <= len(payload):
+                        skip_by_pid[pid] = 0
+                        es_by_pid.setdefault(pid, bytearray()).extend(payload[pes_end:])
+                    else:
+                        skip_by_pid[pid] = pes_end - len(payload)
+                        es_by_pid.setdefault(pid, bytearray())
+                else:
+                    skip_by_pid.pop(pid, None)
+            elif pid in video_pids:
+                if rem_skip := skip_by_pid.get(pid, 0):
+                    if rem_skip >= len(payload):
+                        skip_by_pid[pid] = rem_skip - len(payload)
+                        continue
+                    payload = payload[rem_skip:]
+                    skip_by_pid[pid] = 0
+                es_by_pid[pid].extend(payload)
+
+        for pid, buf in es_by_pid.items():
+            start = scanned_by_pid.get(pid, 0)
+            if dt := parse_avchd_sei_time(bytes(buf[start:])):
+                return dt
+            # 保留 2048 字节重叠，防止 MDPM SEI 恰好跨块被截断
+            scanned_by_pid[pid] = max(0, len(buf) - 2048)
+    return None
+
+
 def parse_filename_time(name: str) -> tuple[str | None, str | None]:
-    """从新大疆或运动相机文件名提取当地时间，返回 (taken_at, kind)。"""
+    """从大疆、运动相机或手机文件名提取拍摄时间，返回 (iso_time, kind)。PXL_ 返回 pixel_utc（世界时）。"""
     stem = Path(name).stem
-    for kind, pattern in (("dji_name", DJI_NAME_TIME_RE), ("dji_name", DJI_NAME_TIME2_RE),
-                          ("action_name", ACTION_NAME_TIME_RE), ("action_name", VID_NAME_TIME_RE)):
-        if m := pattern.match(stem):
+    for kind, pattern, use_search in (
+        ("dji_name", DJI_NAME_TIME_RE, False),
+        ("dji_name", DJI_NAME_TIME2_RE, False),
+        ("action_name", ACTION_NAME_TIME_RE, False),
+        ("action_name", VID_NAME_TIME_RE, False),
+        ("phone_name", VID_COMPACT_TIME_RE, False),
+        ("pixel_utc", PIXEL_NAME_TIME_RE, False),
+        ("phone_name", PLAIN_DATE_TIME_RE, True),
+    ):
+        m = pattern.search(stem) if use_search else pattern.match(stem)
+        if m:
             dt = valid_datetime(*m.groups())
             if dt and not _factory_date(dt):
                 return dt, kind
@@ -361,7 +528,9 @@ def _utc_to_local(utc_iso: str, place: dict | None, tz_name: str | None) -> tupl
 
 
 def resolve_taken_time(name: str, *, sony_xml: dict | None = None, dji_srt: dict | None = None,
-                       tags: dict | None = None, place: dict | None = None, timezone: str | None = None) -> dict:
+                       avchd_time: str | None = None, tags: dict | None = None, place: dict | None = None,
+                       timezone: str | None = None, fmt_names: set[str] | None = None,
+                       handlers: list[str] | None = None) -> dict:
     """按可靠程度确定视频拍摄时间，绝不用文件修改时间。"""
     # 1. 索尼 XML
     if sony_xml and sony_xml.get("taken_at"):
@@ -371,9 +540,13 @@ def resolve_taken_time(name: str, *, sony_xml: dict | None = None, dji_srt: dict
     if dji_srt and dji_srt.get("taken_at"):
         return {"at": dji_srt["taken_at"], "source": "camera", "inferred": False,
                 "via": "dji_srt", "utc_offset": None}
-    # 3 & 4. 新大疆 / GoPro、运动相机文件名
+    # 3. AVCHD (.MTS/.M2TS) H.264 SEI MDPM 当地时间
+    if avchd_time:
+        return {"at": avchd_time, "source": "camera", "inferred": False,
+                "via": "avchd_sei", "utc_offset": None}
+    # 4. 大疆 / 运动相机 / 手机文件名（当地时间直接用；PXL_ 是世界时，留到苹果带时区标签之后换算）
     fname_at, fname_kind = parse_filename_time(name)
-    if fname_at:
+    if fname_at and fname_kind != "pixel_utc":
         return {"at": fname_at, "source": "camera", "inferred": False,
                 "via": fname_kind, "utc_offset": None}
     low = {k.lower(): v for k, v in (tags or {}).items() if isinstance(v, str)}
@@ -383,13 +556,32 @@ def resolve_taken_time(name: str, *, sony_xml: dict | None = None, dji_srt: dict
         if local:
             return {"at": local, "source": "camera", "inferred": False,
                     "via": "quicktime", "utc_offset": offset}
-    # 6. 容器 creation_time：带非 UTC 偏移可信；Z/+00:00 或无偏移按定位/时区换算并标为推测
+    # 5b. Google Pixel PXL_ 文件名（世界时，按定位或用户时区换算并标为推测）
+    if fname_at and fname_kind == "pixel_utc":
+        converted, conv_off = _utc_to_local(fname_at, place, timezone)
+        return {"at": converted, "source": "zone", "inferred": True,
+                "via": "pixel_utc", "utc_offset": conv_off}
+    # 6. 容器 creation_time
     if ct := low.get("creation_time"):
         local, offset, is_utc = _parse_zoned_iso(ct)
         if local:
+            ext = _split_ext(name)[1]
+            fmts = fmt_names or set()
+            # AVI 的 creation_time 写的就是当地时间，来源算相机
+            if ext == "avi" or "avi" in fmts:
+                return {"at": local, "source": "camera", "inferred": False,
+                        "via": "creation_time", "utc_offset": offset if (offset and not is_utc) else None}
+            # 带非 UTC 偏移可直接信
             if offset and not is_utc:
                 return {"at": local, "source": "camera", "inferred": False,
                         "via": "creation_time", "utc_offset": offset}
+            # 索尼 MSNV 与 Ambarella 早期 MP4 写的是当地时间，但仍标成推测
+            is_mp4 = ext == "mp4" or bool(fmts & DIRECT_PLAY_FORMATS)
+            major_brand = low.get("major_brand", "").strip().upper()
+            all_handlers = [low.get("handler_name", ""), *(handlers or ())]
+            if is_mp4 and (major_brand == "MSNV" or any("ambarella" in h.lower() for h in all_handlers if h)):
+                return {"at": local, "source": "zone", "inferred": True,
+                        "via": "creation_time", "utc_offset": None}
             converted, conv_off = _utc_to_local(local, place, timezone)
             return {"at": converted, "source": "zone", "inferred": True,
                     "via": "creation_time", "utc_offset": conv_off}
@@ -914,7 +1106,15 @@ def probe(path: Path | str, *, tools: Tools | None = None, timeout: float = 15.0
                 log_profile = m.group(1).lower().replace("-", "_")
                 break
 
-    taken = resolve_taken_time(p.name, sony_xml=sony_xml, dji_srt=dji_srt, tags=merged_tags, place=place, timezone=timezone)
+    avchd_time = None
+    if p.suffix.lower() in (".mts", ".m2ts") or "mpegts" in fmt_names:
+        avchd_time = read_avchd_sei_time(p)
+    handlers = [str((s.get("tags") or {}).get("handler_name") or "") for s in streams]
+
+    taken = resolve_taken_time(
+        p.name, sony_xml=sony_xml, dji_srt=dji_srt, avchd_time=avchd_time,
+        tags=merged_tags, place=place, timezone=timezone, fmt_names=fmt_names, handlers=handlers,
+    )
 
     # 浏览器能否直接播放：MP4/MOV 容器 + H.264 8 位 4:2:0 + 非 HDR + AAC 或无声 + <=1080p + 码率合理
     audio_ok = (not has_audio) or all((a.get("codec_name") or "").lower() == "aac" for a in audio_streams)
