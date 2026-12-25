@@ -1,7 +1,7 @@
 """把坐标换成地名，只查本地的数据，坐标不发到任何外部服务。
 
 库里的地名一律存中文，给英文界面时才换成英文（english）。附带的数据到省和主要城市，与中国有关的归属按中国的口径，其他国家之间有争议的地方不写国家，见 tools/places/build.py。
-也可以自己放一份更细的 GeoJSON（data/geo/places.geojson），每个区域的 properties 带 country、province、city（后两项可空）。
+也可以自己放一份更细的 GeoJSON（data/geo/places.geojson），每个区域的 properties 带 country、province、city（后两项可空）；它没覆盖到的地方仍用附带的数据。
 """
 import gzip
 import json
@@ -50,7 +50,7 @@ class Places:
         for x0, y0, x1, y1, (outer, *holes), names in self.areas:
             if x0 <= lon <= x1 and y0 <= lat <= y1 and _inside(lon, lat, outer) and not any(_inside(lon, lat, h) for h in holes):
                 return names
-        return UNKNOWN
+        return builtin().lookup(lat, lon)
 
 
 class Builtin:
@@ -204,7 +204,7 @@ _loaded: tuple | None = None
 
 
 def load(path: Path) -> Places | Builtin:
-    """用户自己放了数据就用那份，按文件修改时间缓存，换了不用重启；没有就用附带的。"""
+    """用户自己放了数据就先查那份，按文件修改时间缓存，换了不用重启；没有就用附带的。"""
     global _loaded
     if not path.exists():
         return builtin()

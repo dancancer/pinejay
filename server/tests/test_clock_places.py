@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from pinejay import clock, geo, settings, vision, vocab, search
+from pinejay import clock, geo, places, settings, vision, vocab, search
 from pinejay.indexer import derive
 
 from .conftest import make_photo
@@ -87,6 +87,17 @@ def test_place_names_from_local_boundaries(trip):
     names = {p["id"]: (p["place_name"], p["place_inferred"]) for p in search.page(trip.store.conn, {}, "newest", None, 50)["photos"]}
     assert names[trip.id("phone.jpg")] == ("丙市", False)
     assert names[trip.id("cam.jpg")] == ("丙市", True)
+
+
+def test_own_boundaries_leave_other_places_to_the_builtin_data(library):
+    library.store.cfg.places_file.parent.mkdir()
+    library.store.cfg.places_file.write_text(json.dumps({"features": [
+        {"properties": {"country": "中国", "province": "安徽省", "city": "黄山市"},
+         "geometry": {"type": "Polygon", "coordinates": [[[118, 29.5], [118.5, 29.5], [118.5, 30.3], [118, 30.3], [118, 29.5]]]}}]}), "utf-8")
+    names = places.load(library.store.cfg.places_file)
+    assert names.lookup(30.1, 118.2) == ("中国", "安徽省", "黄山市")
+    for spot in ((48.8566, 2.3522), (31.23, 121.47), (25.04, 121.56)):
+        assert names.lookup(*spot) == places.builtin().lookup(*spot) != places.UNKNOWN
 
 
 def test_two_answers_must_agree():
