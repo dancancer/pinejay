@@ -85,6 +85,7 @@
 {
   "version": "0.1.0",
   "platform": "darwin",
+  "library_id": "3f9a…",
   "photos": 1234,
   "first_taken_at": "2020-01-01T10:00:00",
   "last_taken_at": "2026-11-28T16:20:00",
@@ -104,6 +105,7 @@
 
 字段说明如下：
 
+- `library_id` 是保存在 `user.db` 里的长期图库编号，重建 `library.db` 或从备份恢复后都保持不变，供 RawLab 识别图库。
 - `photos` 不计入被折叠的重复照片和连拍副张，`copies` 是内容完全相同的多余照片张数。
 - `features.semantic_search` 可取 `ready`、`preparing`、`off` 或 `not_installed`。
 - `features.vision` 可取 `ready` 或 `off`。
@@ -125,6 +127,7 @@
     "width": 1600,
     "height": 1067,
     "adjusted": false,
+    "edited": false,
     "starred": false,
     "available": true,
     "has_raw": true,
@@ -173,6 +176,7 @@
 | `date_to` | 截止日期，格式 `YYYY-MM-DD`，含当天 |
 | `added_since` | 入库日期下限，格式 `YYYY-MM-DD` |
 | `starred` | 布尔值，是否只看星标或未加星标的照片 |
+| `edited` | 布尔值，是否只看用 RawLab 手动修过或未修过的照片 |
 | `has_raw` | 布尔值，是否包含 RAW 文件 |
 | `has_place` | 布尔值，是否有地点记录 |
 | `available` | 布尔值，所在文件夹是否在线 |
@@ -278,7 +282,8 @@
 - `camera` 包含 `name`、`lens`、`focal_mm`、`focal35_mm`、`fnumber`、`exposure_s`、`iso`、`ev_comp`、`flash`、`white_balance`、`picture_style`、`sensor`、`width`、`height` 和 `altitude_m`。
 - `tags` 在视觉模型看过后返回 `{"inferred": true, "model", "people", "time_of_day", "weather", "aesthetic", "keywords", "subjects", "scene", "lighting", "color_mood", "colors", "traits", "defects"}`，未看过时为 `null`。
 - `folder` 为 `{"id", "path", "dir"}`。
-- `files` 为关联文件列表 `[{"rel_path", "kind", "role", "size"}]`。
+- `files` 为关联文件列表 `[{"id", "rel_path", "name", "kind", "role", "size", "fingerprint"}]`。
+- `edits` 为这张照片上未清除的 RawLab 手动编辑摘要列表 `[{"file_id", "file_name", "version", "seq", "fingerprint", "content_changed", "summary", "updated_at"}]`，按最近修改排序；没有时为空数组。
 - `copies` 为内容完全相同的其他照片位置列表，格式同 `/copies`。
 - `similar` 为 `{"burst": [...], "burst_start": 0, "burst_total": 0, "burst_cover": null, "small": [...]}`，其中 `burst` 是这一叠连拍里前后各 100 张以内的照片，按时间排序。`burst_start` 是其中第一张在整叠里的序号，从 0 开始，`burst_total` 是整叠张数，`burst_cover` 是封面照片的编号。`small` 是归在这张下面的压缩小图位置。
 - `album_ids` 为所属相册编号数组。
@@ -307,6 +312,22 @@
 | `GET /photos/{id}/preview` | 返回长边 1600 像素的 JPEG，参数和缓存行为同上 |
 
 照片编号在重建 `library.db` 或文件搬动后可能会发生变化，客户端不要长期保存数字编号。
+
+## RawLab 编辑与文件指纹
+
+编辑记录保存在 `user.db`，按具体文件（标记编号、文件名、内容指纹）区分，同一张照片的 RAW、JPEG 和增强 DNG 各自独立。松鸦原样保存 `state` 和 `unknown_slices` 两个 JSON 对象，不解读也不裁剪未知字段；`summary` 为可选只读摘要 `{"look", "monochrome", "hdr", "local_adjustments", "crop_aspect"}`，会写入照片详情和搜索词。
+
+| 方法与路径 | 说明 |
+| --- | --- |
+| `GET /files/{id}/edit` | 读取文件当前编辑记录，返回 `{"file_id", "photo_id", "file_name", "fingerprint", "file_fingerprint", "content_changed", "version", "seq", "cleared", "state", "unknown_slices", "summary", "updated_at", "snapshots"}`。从未修过时 `version` 为 `0`、`cleared` 为 `false`、`state` 为 `null`；文件内容原地改动后 `content_changed` 为 `true` |
+| `PUT /files/{id}/edit` | 写入编辑，传 `{"expected_version", "state", "unknown_slices"?, "summary"?, "save_snapshot"?}`。`expected_version` 与服务端当前版本号不符时返回 409 `conflict` 并在 `details.current` 附带服务端当前记录；`save_snapshot: true` 时会把被替换的旧版本存成快照（最多留 3 份） |
+| `DELETE /files/{id}/edit` | 清除文件编辑，通过查询参数 `expected_version` 或请求体 `{"expected_version", "save_snapshot"?}` 校验版本号。清除会保留记录（`cleared: true`）、递增版本号与序号，两份标记指向同一张照片时一起清除 |
+| `GET /files/{id}/edit/snapshots` | 列出该文件的冲突快照（最多 3 份，新的在前）：`{"snapshots": [{"id", "version", "summary", "created_at"}]}` |
+| `POST /files/{id}/edit/snapshots` | 保存一份本地冲突版本作为快照，传 `{"version", "state", "unknown_slices"?, "summary"?}`，返回 201；超过 3 份自动删掉最旧的 |
+| `GET /files/{id}/edit/snapshots/{snapshot_id}` | 读取指定快照完整内容（含 `state`、`unknown_slices`、`summary`） |
+| `GET /edits/changes` | 按递增序号分页查询变化，参数 `after`（默认 `0`）和 `limit`（1 到 500，默认 100）。返回 `{"changes": [...], "next_after", "has_more", "latest_seq"}`，供断线重连后补齐，不漏不重 |
+| `POST /edits/import` | 首次批量导入，传 `{"items": [{"file_id", "state", "unknown_slices"?, "summary"?}]}`（1 到 500 条）。松鸦里已有记录的（含已清除的）一律跳过不覆盖，返回 `{"imported": [...], "skipped": [...]}` |
+| `POST /files/lookup` | 按内容指纹批量查照片和文件编号，传 `{"fingerprints": [...]}`（1 到 1000 个），返回 `{"matches": {"指纹": [{"photo_id", "file_id", "folder_id", "rel_path", "name", "kind", "role", "size"}]}}`。命中的重复照片自动对应到主照片 |
 
 ## 相机时间校正
 
