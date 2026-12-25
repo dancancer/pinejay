@@ -66,6 +66,12 @@ export function Viewer({ id, source, onMove, onClose, onStar }: Props) {
       const target = e.target as Node | null;
       // 浮层挂在 body 下的 Portal 里，事件来源在大图外部控件上时放行
       if (target instanceof HTMLElement && target !== document.body && target !== document.documentElement && !box.current?.contains(target)) return;
+      if (e.key === "Tab") {
+        const f = [...box.current!.querySelectorAll<HTMLElement>('button:not(:disabled):not([tabindex="-1"]),input:not(:disabled):not([tabindex="-1"]),select:not(:disabled):not([tabindex="-1"]),a[href]:not([tabindex="-1"]),[tabindex]:not([tabindex="-1"])')].filter(el => el.getClientRects().length > 0);
+        const i = f.indexOf(document.activeElement as HTMLElement);
+        if (e.shiftKey ? i <= 0 : i === f.length - 1) { e.preventDefault(); f[e.shiftKey ? f.length - 1 : 0]?.focus(); }
+        return;
+      }
       if ((target as HTMLElement | null)?.closest('input,textarea,select,dialog,[role="radiogroup"],[role="combobox"],[role="listbox"],[role="menu"]') || e.metaKey || e.ctrlKey || e.altKey) return;
       const a = act.current;
       if (e.key === "Escape") a.onClose();
@@ -73,12 +79,7 @@ export function Viewer({ id, source, onMove, onClose, onStar }: Props) {
       else if (e.key === "ArrowRight") void a.move(1);
       else if (e.key.toLowerCase() === "s") a.star();
       else if (e.key.toLowerCase() === "i") setInfo(v => !v);
-      else if (e.key === "Tab") {
-        const f = [...box.current!.querySelectorAll<HTMLElement>('button:not(:disabled):not([tabindex="-1"]),input:not(:disabled):not([tabindex="-1"]),select:not(:disabled):not([tabindex="-1"]),a[href]:not([tabindex="-1"]),[tabindex]:not([tabindex="-1"])')].filter(el => el.getClientRects().length > 0);
-        const i = f.indexOf(document.activeElement as HTMLElement);
-        if (e.shiftKey ? i <= 0 : i === f.length - 1) { e.preventDefault(); f[e.shiftKey ? f.length - 1 : 0]?.focus(); }
-        return;
-      } else return;
+      else return;
       e.preventDefault();
     };
     addEventListener("keydown", key);

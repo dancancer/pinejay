@@ -342,3 +342,145 @@ test("大图里操作时间单选组时方向键不翻页、不误关大图", as
   await page.locator(".viewer").waitFor({ state: "detached" });
   assert.deepEqual(errors, []);
 });
+
+test("弹窗关闭后焦点回到原按钮；原按钮消失时落到主区域不丢到 body", async () => {
+  await page.goto(`${address.url}/albums`);
+  const createBtn = page.getByRole("button", { name: "新建相册" });
+  await createBtn.click();
+  await page.getByLabel("相册名称").waitFor();
+  await page.keyboard.press("Escape");
+  await page.getByRole("dialog").waitFor({ state: "detached" });
+  assert.equal(await page.evaluate(() => document.activeElement?.textContent?.trim()), "新建相册");
+
+  // 建一个临时相册再删除，原删除按钮卸载后焦点应落在 main 而非 body
+  await createBtn.click();
+  await page.getByLabel("相册名称").fill("待删相册");
+  await page.getByRole("button", { name: "新建", exact: true }).click();
+  await page.locator(".title h1", { hasText: "待删相册" }).waitFor();
+  await page.getByRole("button", { name: "删除相册" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "删除相册" }).click();
+  await page.waitForURL(`${address.url}/albums`);
+  assert.equal(await page.evaluate(() => document.activeElement?.tagName), "MAIN");
+  assert.deepEqual(errors, []);
+});
+
+test("多选后在放进相册弹窗按 Esc 不清空已选；无 Tooltip 时一次 Esc 关大图", async () => {
+  await home();
+  for (const i of [0, 1]) { await page.locator(".tile").nth(i).hover(); await page.locator(".tile .pick").nth(i).click(); }
+  await page.locator(".bar", { hasText: "已选 2 张" }).waitFor();
+  await page.getByRole("button", { name: "放进相册" }).click();
+  await page.getByRole("dialog").waitFor();
+  await page.keyboard.press("Escape");
+  await page.getByRole("dialog").waitFor({ state: "detached" });
+  assert.equal(await page.locator(".bar", { hasText: "已选 2 张" }).count(), 1);
+  await page.keyboard.press("Escape");
+  await page.locator(".bar").waitFor({ state: "detached" });
+
+  // 聚焦大图顶栏图标按钮后按一次 Esc 直接退出大图
+  await page.locator(".tile .open").first().click();
+  await page.locator(".viewer").waitFor();
+  await page.locator(".vbar .star").focus();
+  await page.keyboard.press("Escape");
+  await page.locator(".viewer").waitFor({ state: "detached" });
+  assert.deepEqual(errors, []);
+});
+
+test("大图末尾是自动修图切换组时按 Tab 焦点回绕不逃出大图", async () => {
+  await page.route("**/api/v1/photos/*", async route => {
+    if (!/\/api\/v1\/photos\/\d+$/.test(route.request().url())) return route.continue();
+    const data = await (await route.fetch()).json();
+    data.description = null;
+    data.adjustment = { keep_original: false, changes: [{ field: "exposure", value: 0.5 }] };
+    await route.fulfill({ json: data });
+  });
+  try {
+    await home();
+    await page.locator(".tile .open").first().click();
+    const adjusted = page.getByRole("radio", { name: "修过的" });
+    await adjusted.waitFor();
+    await adjusted.focus();
+    await page.keyboard.press("Tab");
+    const inside = await page.evaluate(() => {
+      const a = document.activeElement;
+      return !!a && a !== document.body && !!a.closest(".viewer");
+    });
+    assert.equal(inside, true);
+    await page.keyboard.press("Escape");
+    await page.locator(".viewer").waitFor({ state: "detached" });
+  } finally {
+    await page.unroute("**/api/v1/photos/*");
+  }
+  assert.deepEqual(errors, []);
+});
+
+test("提示条避开多选工具条与手机底栏；超长相册名一行截断不撑破弹窗", async () => {
+  // 电脑端：多选报错时提示条在 .bar 上方不重叠
+  await page.route("**/api/v1/photos/star", route => route.fulfill({ status: 500, json: { error: { code: "internal_error", message: "星标保存失败" } } }));
+  try {
+    await home();
+    await page.locator(".tile").first().hover();
+    await page.locator(".tile .pick").first().click();
+    await page.locator(".bar").getByRole("button", { name: /星标/ }).click();
+    await page.locator("[data-sonner-toast]").first().waitFor();
+    const gapDesktop = await page.evaluate(() => {
+      const bar = document.querySelector(".bar").getBoundingClientRect();
+      const toast = document.querySelector("[data-sonner-toast]").getBoundingClientRect();
+      return bar.top - toast.bottom;
+    });
+    assert.ok(gapDesktop >= 0, `桌面端提示条盖住了多选栏：gap=${gapDesktop}`);
+  } finally {
+    await page.unroute("**/api/v1/photos/star");
+  }
+
+  // 超长相册名在放进相册弹窗中截断且不撑破弹窗
+  const longName = "非常长的相册名称".repeat(20);
+  await page.route("**/api/v1/albums", async route => {
+    if (route.request().method() !== "GET") return route.continue();
+    const data = await (await route.fetch()).json();
+    data.albums = [{ id: 9999, title: longName, photos: 12, not_found: 0, cover_photo_id: null, cover_chosen: false, filters: null }, ...data.albums];
+    await route.fulfill({ json: data });
+  });
+  try {
+    await home();
+    await page.locator(".tile").first().hover();
+    await page.locator(".tile .pick").first().click();
+    await page.getByRole("button", { name: "放进相册" }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByText("12 张").waitFor();
+    const fit = await page.evaluate(() => {
+      const d = document.querySelector('[role="dialog"]').getBoundingClientRect();
+      const btn = document.querySelector('[role="dialog"] .browse li:nth-child(2) button');
+      const label = btn.querySelector("span:first-child");
+      const count = btn.querySelector("span:last-child").getBoundingClientRect();
+      return { width: d.width, truncated: label.scrollWidth > label.clientWidth, countInside: count.right <= d.right };
+    });
+    assert.ok(fit.width <= 460, `弹窗被长相册名撑宽：${fit.width}`);
+    assert.equal(fit.truncated, true);
+    assert.equal(fit.countInside, true);
+    await page.keyboard.press("Escape");
+  } finally {
+    await page.unroute("**/api/v1/albums");
+  }
+
+  // 手机端：提示条避开底部导航栏
+  const mobile = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: "zh-CN", storageState: await page.context().storageState() });
+  const mp = await mobile.newPage();
+  try {
+    await mp.route("**/api/v1/photos/star", route => route.fulfill({ status: 500, json: { error: { code: "internal_error", message: "手机端提示测试" } } }));
+    await mp.goto(address.url);
+    await mp.locator(".tile .pick").first().waitFor({ state: "attached" });
+    await mp.locator(".tile .pick").first().click({ force: true });
+    await mp.locator(".bar").getByRole("button", { name: /星标/ }).click();
+    await mp.locator("[data-sonner-toast]").first().waitFor();
+    const rects = await mp.evaluate(() => ({
+      nav: document.querySelector("nav.side").getBoundingClientRect(),
+      bar: document.querySelector(".bar").getBoundingClientRect(),
+      toast: document.querySelector("[data-sonner-toast]").getBoundingClientRect(),
+    }));
+    assert.ok(rects.toast.bottom <= rects.nav.top, `手机端提示条盖住底栏：toast=${rects.toast.bottom}, nav=${rects.nav.top}`);
+    assert.ok(rects.toast.bottom <= rects.bar.top, `手机端提示条盖住多选栏：toast=${rects.toast.bottom}, bar=${rects.bar.top}`);
+  } finally {
+    await mobile.close();
+  }
+  assert.deepEqual(errors, []);
+});

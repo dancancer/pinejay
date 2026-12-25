@@ -216,7 +216,8 @@
   *, *::before, *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
 }
 
-/* MapLibre 自带样式未分层，覆盖它的规则也要放在层外才能生效 */
+/* MapLibre 和 Sonner 自带样式未分层，覆盖它们的规则放在层外 */
 .mapbox .maplibregl-ctrl-attrib.maplibregl-compact { margin: 0 16px 16px; background-color: var(--popover); color: var(--muted-foreground); box-shadow: var(--shade); }
 .mapbox .maplibregl-ctrl-attrib a { color: inherit; }
 [data-theme="dark"] .mapbox .maplibregl-ctrl-attrib-button { filter: invert(1); }
+[data-sonner-toast] { --y: translateY(0) !important; transition: opacity .14s !important; }
