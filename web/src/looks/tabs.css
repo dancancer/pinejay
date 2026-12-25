@@ -187,7 +187,8 @@
     .year-pop-m:hover { background: color-mix(in srgb, var(--y) 24%, var(--y-soft)); }
     .year-pop-m[data-active="true"] { background: var(--y); color: var(--y-on); font-weight: 700; }
 
-    .bar { left: calc(50% + 103px); padding: 8px 8px 8px 18px; }
+    .bar { left: calc(50% + 103px); max-width: calc(100vw - 230px); padding: 8px 8px 8px 18px; }
+    .app.with-rail .bar { left: calc(50% + 75px); max-width: calc(100vw - 286px); }
     .bar b { margin-right: 6px; }
     .empty { padding: 16vh 24px 0; }
     .empty h2 { font-size: 20px; }
@@ -244,7 +245,7 @@
     .here .shut { top: 10px; right: 12px; }
     .pin span { font-family: var(--font-digits); font-size: 13px; font-weight: 700; line-height: 20px; }
     .pin.on { outline: 3px solid var(--ring); }
-    .zoom { border-radius: 10px; }
+    .zoom, .map-btn { border-radius: 10px; }
 
     @media (max-width: 900px) {
       .settings-layout { grid-template-columns: minmax(0, 1fr); }
@@ -291,7 +292,8 @@
       .years.dragging .year-tab[aria-current] span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
       .year-drag-bubble { display: inline-flex; align-items: center; justify-content: center; position: absolute; right: 20px; transform: translateY(-50%); height: 36px; padding: 0 12px; border-radius: 8px; background: var(--y); color: var(--y-on); font-size: 18px; font-weight: 700; box-shadow: var(--shade); pointer-events: none; z-index: 20; }
 
-      .bar { right: 16px; }
+      .bar { left: 8px; right: 16px; max-width: none; }
+      .app.with-rail .bar { left: 8px; max-width: none; }
       .albums { grid-template-columns: 1fr 1fr; gap: 22px 12px; }
       .albums b { font-size: 15px; }
       .people { grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 20px 14px; }
