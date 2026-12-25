@@ -549,6 +549,9 @@ test("搜索认出地点和年份成标签，可点回普通词；相册和旅�
     const url = route.request().url();
     if (url.includes("semantic=")) {
       semanticUrls.push(url);
+      // 先发给真服务端核对参数合法（不会因参数重名或格式错返回 400）
+      const real = await route.fetch();
+      assert.notEqual(real.status(), 400, `参数被真服务端拒绝：${url}`);
       return route.fulfill({ json: { photos: [], next_cursor: null, total: 0, less_similar: 0, less_similar_cursor: null } });
     }
     return route.continue();
@@ -691,40 +694,91 @@ test("信息页改地点：中英文候选保存、支持自定义城市名和�
   assert.deepEqual(errors, []);
 });
 
-test("找相似：未开启不显示，开启后可打开并返回原图，搜索页打开的大图也能找相似", async () => {
+test("找相似：未开启不显示，开启后走真服务端且无 date_to 冲突，筛选面板和搜索页都可用", async () => {
   await home();
   await page.locator(".tile .open").first().click();
   await page.locator(".details h2").waitFor();
+  const originUrl = page.url();
+  const pid = Number(new URL(originUrl).searchParams.get("photo"));
   assert.equal(await page.getByRole("button", { name: "找相似" }).count(), 0);
   await page.keyboard.press("Escape");
 
-  let ready = false;
-  await page.route("**/api/v1/library", async route => {
-    const data = await (await route.fetch()).json();
-    data.features.semantic_search = "ready";
-    await route.fulfill({ json: data });
-  });
-  await page.route("**/api/v1/photos?*similar_to=*", async route => {
-    if (!ready) {
-      return route.fulfill({ status: 409, json: { error: { code: "photo_not_ready", message: "这张照片还没有处理完" } } });
-    }
-    const sample = await (await page.request.get(`${address.url}/api/v1/photos?limit=2`)).json();
-    return route.fulfill({ json: { photos: sample.photos, total: sample.photos.length, next_cursor: null } });
-  });
+  const saveSettings = change => page.evaluate(c => fetch("/api/v1/settings", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(c) }).then(r => r.json()), change);
+  // 写入合成向量（先不给当前照片写向量，测真实 409；再补上，测真实 200），全程不拦截 /photos
+  execFileSync("uv", ["run", "python", "-c", `
+import sys, numpy as np
+from pathlib import Path
+from pinejay import config, embed, store
+s = store.Store(config.Config(Path(sys.argv[1])))
+pid = int(sys.argv[2])
+m = embed.MODELS["standard"]
+mdir = s.cfg.data_dir / "models"
+mdir.mkdir(parents=True, exist_ok=True)
+for name in (embed.VOCAB.name, f"{m.name}.image.onnx", f"{m.name}.text.onnx"):
+    (mdir / name).write_bytes(b"x")
+others = [r[0] for r in s.conn.execute("SELECT DISTINCT content_id FROM photos WHERE id<>? AND content_id IS NOT NULL ORDER BY taken_at DESC LIMIT 3", (pid,))]
+vec = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32).tobytes()
+with s.tx() as c:
+    c.execute("INSERT OR REPLACE INTO state(key, value) VALUES('embed_model', ?)", (m.name,))
+    c.executemany("INSERT OR REPLACE INTO embeddings(content_id, model, vec) VALUES(?,?,?)", [(cid, m.name, vec) for cid in others])
+s.close()
+`, join(dir, "data"), String(pid)], { cwd: SERVER });
+
+  const similarRequests = [];
+  const onReq = req => {
+    const u = new URL(req.url());
+    if (u.pathname === "/api/v1/photos" && u.searchParams.has("similar_to")) similarRequests.push(u);
+  };
+  page.on("request", onReq);
   try {
-    await home();
-    await page.locator(".tile .open").first().click();
+    await saveSettings({ analysis_paused: true, semantic_enabled: true });
+    await page.goto(originUrl);
     await page.locator(".details h2").waitFor();
-    const originUrl = page.url();
+
+    const notReadyResp = page.waitForResponse(r => new URL(r.url()).pathname === "/api/v1/photos" && new URL(r.url()).searchParams.has("similar_to"));
     await page.getByRole("button", { name: "找相似" }).click();
+    const r409 = await notReadyResp;
+    assert.equal(new URL(page.url()).pathname, `/similar/${pid}`);
+    assert.equal(r409.status(), 409);
+    // 发给真服务端的参数里不能混入 date_to，筛选按钮也不应多出计数角标
+    const firstUrl = new URL(r409.url());
+    assert.equal(firstUrl.searchParams.get("similar_to"), String(pid));
+    assert.equal(firstUrl.searchParams.has("date_to"), false);
+    assert.equal(await page.getByRole("button", { name: "筛选", exact: true }).count(), 1);
     await page.locator(".title h1", { hasText: "和这张相似的" }).waitFor();
     await page.locator(".similar-ref img").waitFor();
     await page.getByRole("heading", { name: "这张照片还没看完画面，过一会儿再来找相似的。" }).waitFor();
 
-    ready = true;
+    // 补上目标照片的向量，点重试直接从真服务端拿到 200 和 3 张相似照片
+    execFileSync("uv", ["run", "python", "-c", `
+import sys, numpy as np
+from pathlib import Path
+from pinejay import config, embed, store
+s = store.Store(config.Config(Path(sys.argv[1])))
+pid = int(sys.argv[2])
+m = embed.MODELS["standard"]
+cid = s.conn.execute("SELECT content_id FROM photos WHERE id=?", (pid,)).fetchone()[0]
+vec = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32).tobytes()
+with s.tx() as c:
+    c.execute("INSERT OR REPLACE INTO embeddings(content_id, model, vec) VALUES(?,?,?)", (cid, m.name, vec))
+s.close()
+`, join(dir, "data"), String(pid)], { cwd: SERVER });
+
+    const okResp = page.waitForResponse(r => new URL(r.url()).pathname === "/api/v1/photos" && new URL(r.url()).searchParams.get("similar_to") === String(pid));
     await page.getByRole("button", { name: "重试" }).click();
+    assert.equal((await okResp).status(), 200);
     await page.locator(".tile img").first().waitFor();
-    assert.equal(await page.locator(".tile").count(), 2);
+    assert.equal(await page.locator(".tile").count(), 3);
+
+    // 筛选面板在 /similar/{id} 上能正常按截止日期筛选，不会和路径参数打架
+    await page.getByRole("button", { name: "筛选", exact: true }).click();
+    const filteredResp = page.waitForResponse(r => new URL(r.url()).pathname === "/api/v1/photos" && new URL(r.url()).searchParams.get("date_to") === "2020-01-01");
+    await page.getByLabel("到", { exact: true }).fill("2020-01-01");
+    assert.equal((await filteredResp).status(), 200);
+    assert.equal(await page.getByRole("button", { name: "筛选 1" }).count(), 1);
+    await page.getByRole("button", { name: "全部清除" }).click();
+    await page.locator(".tile").nth(2).waitFor();
+    await page.keyboard.press("Escape");
 
     // 点标题旁小图回到原来那张
     await page.getByRole("button", { name: "回到原来那张" }).click();
@@ -732,14 +786,30 @@ test("找相似：未开启不显示，开启后可打开并返回原图，搜�
     await page.locator(".viewer").waitFor();
     await page.keyboard.press("Escape");
 
-    // 从搜索结果页点开的大图同样有“找相似”按钮且能正常跳转
+    // 从搜索结果页点开的大图同样有“找相似”按钮且发出的请求不含 date_to
     await page.goto(`${address.url}/search?q=${encodeURIComponent("京都")}`);
     await page.locator(".tile .open").first().click();
+    const fromSearchResp = page.waitForResponse(r => new URL(r.url()).pathname === "/api/v1/photos" && new URL(r.url()).searchParams.has("similar_to"));
     await page.getByRole("button", { name: "找相似" }).click();
-    await page.locator(".title h1", { hasText: "和这张相似的" }).waitFor();
-    await page.locator(".tile img").first().waitFor();
+    const rSearch = await fromSearchResp;
+    assert.notEqual(rSearch.status(), 400);
+    assert.equal(new URL(rSearch.url()).searchParams.has("date_to"), false);
+    assert.match(new URL(page.url()).pathname, /^\/similar\/\d+$/);
+    assert.ok(similarRequests.every(u => !u.searchParams.has("date_to") || u.searchParams.get("date_to") === "2020-01-01"));
   } finally {
-    await page.unrouteAll({ behavior: "wait" });
+    page.off("request", onReq);
+    await saveSettings({ semantic_enabled: false, analysis_paused: false });
+    execFileSync("uv", ["run", "python", "-c", `
+import sys, shutil
+from pathlib import Path
+from pinejay import config, store
+s = store.Store(config.Config(Path(sys.argv[1])))
+with s.tx() as c:
+    c.execute("DELETE FROM embeddings")
+    c.execute("DELETE FROM state WHERE key='embed_model'")
+s.close()
+shutil.rmtree(Path(sys.argv[1]) / "models", ignore_errors=True)
+`, join(dir, "data")], { cwd: SERVER });
   }
   assert.deepEqual(errors, []);
 });
