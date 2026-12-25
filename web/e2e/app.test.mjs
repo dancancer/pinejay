@@ -1187,3 +1187,234 @@ test("localStorage 抛错时首屏仍有默认主题和系统深浅，手机地�
   }
   assert.deepEqual(errors, []);
 });
+
+test("旅行默认从第一天开始看并可切换顺序，网址参数刷新、后退、看大图返回与非法值都对", async () => {
+  await home();
+  assert.equal(await page.locator('[aria-label="排列顺序"]').count(), 0, "主时间线不应有排序切换");
+  await page.goto(`${address.url}/starred`);
+  assert.equal(await page.locator('[aria-label="排列顺序"]').count(), 0, "星标页不应有排序切换");
+
+  await page.goto(`${address.url}/albums`);
+  await page.locator(".trips button", { hasText: "日本 京都" }).click();
+  await page.locator(".tile img").first().waitFor();
+  const group = page.locator('[aria-label="排列顺序"]');
+  await group.waitFor();
+  assert.deepEqual(await group.getByRole("radio").allTextContents(), ["从早到晚", "从晚到早"]);
+  assert.equal(await group.getByRole("radio", { name: "从早到晚" }).getAttribute("aria-checked"), "true");
+
+  const dayTexts = () => page.locator(".day .day-main, .day .day-num").allTextContents();
+  const tileIds = () => page.locator(".tile").evaluateAll(els => els.map(e => Number(e.dataset.id)));
+  const ascDays = await dayTexts();
+  assert.ok(ascDays[0].includes("7月10日") && ascDays.at(-1).includes("7月12日"), `旅行默认应从第一天开始：${JSON.stringify(ascDays)}`);
+  const ascIds = await tileIds();
+  assert.equal(ascIds.length, 9);
+
+  // 看大图按右键应往后走到第二张，按 Esc 返回后顺序不变
+  await page.locator(".tile .open").first().click();
+  await page.locator(".stage > img").waitFor();
+  assert.ok(page.url().includes(`photo=${ascIds[0]}`));
+  await page.keyboard.press("ArrowRight");
+  await page.waitForFunction(id => location.search.includes(`photo=${id}`), ascIds[1]);
+  await page.keyboard.press("Escape");
+  await page.locator(".viewer").waitFor({ state: "detached" });
+  assert.deepEqual(await tileIds(), ascIds);
+
+  // 切到从晚到早：网址带 order=newest，刷新、看大图返回和后退都不变
+  await group.getByRole("radio", { name: "从晚到早" }).click();
+  await page.waitForFunction(() => new URLSearchParams(location.search).get("order") === "newest");
+  await page.waitForFunction(first => Number(document.querySelector(".tile")?.getAttribute("data-id")) === first, ascIds.at(-1));
+  const descDays = await dayTexts();
+  assert.ok(descDays[0].includes("7月12日") && descDays.at(-1).includes("7月10日"), `切到倒序后日期顺序不对：${JSON.stringify(descDays)}`);
+
+  await page.reload();
+  await page.locator(".tile img").first().waitFor();
+  assert.equal(await group.getByRole("radio", { name: "从晚到早" }).getAttribute("aria-checked"), "true");
+  assert.equal((await tileIds())[0], ascIds.at(-1));
+
+  await page.locator(".tile .open").first().click();
+  await page.locator(".stage > img").waitFor();
+  await page.keyboard.press("Escape");
+  await page.locator(".viewer").waitFor({ state: "detached" });
+  assert.equal(new URLSearchParams(new URL(page.url()).search).get("order"), "newest");
+
+  await page.getByRole("link", { name: "相册" }).click();
+  await page.locator(".trips button").first().waitFor();
+  await page.goBack();
+  await page.locator(".tile img").first().waitFor();
+  assert.equal(await group.getByRole("radio", { name: "从晚到早" }).getAttribute("aria-checked"), "true");
+  assert.equal((await tileIds())[0], ascIds.at(-1));
+
+  // 非法 order 按默认（从早到晚）处理
+  await page.goto(`${address.url}/trip?from=2022-07-10&to=2022-07-12&order=bogus`);
+  await page.locator(".tile img").first().waitFor();
+  assert.equal(await group.getByRole("radio", { name: "从早到晚" }).getAttribute("aria-checked"), "true");
+  assert.deepEqual(await tileIds(), ascIds);
+  assert.deepEqual(errors, []);
+});
+
+test("相册换顺序、刷新不闪错序、正序年份条跳转与普通相册换封面和移出回退", async () => {
+  // 通过真接口挑跨多年照片建立一个普通相册和一个自动相册
+  const setup = await page.evaluate(async () => {
+    const oldest = (await (await fetch("/api/v1/photos?sort=oldest&limit=300")).json()).photos;
+    const byYear = new Map();
+    for (const p of oldest) {
+      const y = p.taken.at.slice(0, 4);
+      if (!byYear.has(y)) byYear.set(y, []);
+      if (byYear.get(y).length < 6) byYear.get(y).push(p.id);
+    }
+    const years = [...byYear.keys()].slice(0, 4); // 4 个最早的年份，共 24 张
+    const picked = [byYear.get(years[2])[0], byYear.get(years[0])[0], byYear.get(years[3])[0], byYear.get(years[1])[0],
+      ...years.flatMap(y => byYear.get(y).slice(1))];
+    const manual = await (await fetch("/api/v1/albums", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title: "顺序封面测试", photo_ids: picked }),
+    })).json();
+    const auto = await (await fetch("/api/v1/albums", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title: "多年自动测试", filters: { date_from: `${years[0]}-01-01`, date_to: `${years[3]}-12-31` } }),
+    })).json();
+    return { manual, auto, picked, years };
+  });
+
+  const group = page.locator('[aria-label="排列顺序"]');
+  const tileIds = () => page.locator(".tile").evaluateAll(els => els.map(e => Number(e.dataset.id)));
+  try {
+    // 1. 普通相册默认按相册里的顺序，选中 1 张出现“设为封面”，选中 2 张不出现
+    await page.goto(`${address.url}/albums/${setup.manual.id}`);
+    await page.locator(".tile img").first().waitFor();
+    assert.deepEqual(await group.getByRole("radio").allTextContents(), ["相册里的顺序", "从晚到早", "从早到晚"]);
+    assert.equal(await group.getByRole("radio", { name: "相册里的顺序" }).getAttribute("aria-checked"), "true");
+    assert.equal(await page.locator(".day").count(), 0);
+    assert.deepEqual((await tileIds()).slice(0, 4), setup.picked.slice(0, 4));
+
+    const coverCandidate = setup.picked[1];
+    await page.locator(`.tile[data-id="${coverCandidate}"]`).hover();
+    await page.locator(`.tile[data-id="${coverCandidate}"] .pick`).click();
+    await page.getByRole("button", { name: "设为封面" }).waitFor();
+    await page.locator(`.tile[data-id="${setup.picked[2]}"]`).hover();
+    await page.locator(`.tile[data-id="${setup.picked[2]}"] .pick`).click();
+    assert.equal(await page.getByRole("button", { name: "设为封面" }).count(), 0, "多选两张时不应出现设为封面");
+    await page.locator(`.tile[data-id="${setup.picked[2]}"] .pick`).click();
+    await page.getByRole("button", { name: "设为封面" }).waitFor();
+
+    // 设为封面后，相册列表立刻显示新封面
+    const patched = page.waitForResponse(r => r.url().endsWith(`/albums/${setup.manual.id}`) && r.request().method() === "PATCH" && r.ok());
+    await page.getByRole("button", { name: "设为封面" }).click();
+    await patched;
+    await page.getByRole("link", { name: "相册" }).click();
+    const card = page.locator(".albums button", { hasText: "顺序封面测试" });
+    await card.waitFor();
+    assert.ok((await card.locator("img").getAttribute("src")).includes(`/photos/${coverCandidate}/thumb`), "相册列表未立刻更新为新封面");
+
+    // 把封面照片移出相册后，封面回到自动选的第一张
+    await card.click();
+    await page.locator(`.tile[data-id="${coverCandidate}"]`).waitFor();
+    await page.locator(`.tile[data-id="${coverCandidate}"]`).hover();
+    await page.locator(`.tile[data-id="${coverCandidate}"] .pick`).click();
+    const removed = page.waitForResponse(r => r.url().endsWith(`/albums/${setup.manual.id}/photos/remove`) && r.ok());
+    await page.getByRole("button", { name: "移出相册" }).click();
+    await removed;
+    await page.getByRole("link", { name: "相册" }).click();
+    await card.waitFor();
+    assert.ok((await card.locator("img").getAttribute("src")).includes(`/photos/${setup.picked[0]}/thumb`), "移出封面后未回到自动选的第一张");
+
+    // 2. 普通相册切到从早到晚：右侧年份正序排，年份标签月份框和挂历年份跳转都对，Shift 连选也对
+    await card.click();
+    await page.locator(".tile img").first().waitFor();
+    await group.getByRole("radio", { name: "从早到晚" }).click();
+    await page.waitForFunction(() => new URLSearchParams(location.search).get("order") === "oldest");
+    await page.locator(".day").first().waitFor();
+    const tabsYears = await page.locator(".years button").allTextContents();
+    assert.deepEqual(tabsYears, setup.years, `年份标签在正序下应从早到晚排：${JSON.stringify(tabsYears)}`);
+
+    // 年份标签：点最后一个年份跳到该年，悬停弹月份框并可点击跳转
+    await page.locator(`.years button[data-year="${setup.years.at(-1)}"]`).click();
+    await page.locator(".day", { hasText: `${setup.years.at(-1)}年` }).first().waitFor();
+    const tabFirst = page.locator(`.years button[data-year="${setup.years[0]}"]`);
+    await tabFirst.hover();
+    await page.locator(".year-pop .year-pop-m").first().waitFor();
+    await page.locator(".year-pop .year-pop-m").first().click();
+    await page.waitForFunction(() => document.querySelector(".scroll").scrollTop < 30);
+
+    // Shift 连选前 3 张
+    const orderedIds = await tileIds();
+    await page.locator(`.tile[data-id="${orderedIds[0]}"]`).hover();
+    await page.locator(`.tile[data-id="${orderedIds[0]}"] .pick`).click();
+    await page.locator(`.tile[data-id="${orderedIds[2]}"] .pick`).click({ modifiers: ["Shift"] });
+    await page.locator(".bar", { hasText: "已选 3 张" }).waitFor();
+    await page.keyboard.press("Escape");
+
+    // 切到挂历主题，同样验证正序年份条顺序与跳转，再切回年份标签
+    await page.goto(`${address.url}/settings`);
+    await page.getByRole("button", { name: "挂历" }).click();
+    await page.waitForFunction(() => document.documentElement.dataset.look === "calendar");
+    await page.goto(`${address.url}/albums/${setup.manual.id}?order=oldest`);
+    await page.locator(".years button").first().waitFor();
+    assert.deepEqual(await page.locator(".years button").allTextContents(), setup.years);
+    await page.locator(".years button").last().click();
+    await page.waitForFunction(y => document.querySelector(".years [aria-current]")?.textContent === y, setup.years.at(-1));
+    await page.goto(`${address.url}/settings`);
+    await page.getByRole("button", { name: "年份标签" }).click();
+    await page.waitForFunction(() => document.documentElement.dataset.look === "tabs");
+
+    // 3. 刷新直达自动相册与普通相册，相册信息没回来前不先按错顺序发请求
+    const reqs = [];
+    const onReq = r => { if (r.url().includes("/api/v1/photos")) reqs.push(r.url()); };
+    page.on("request", onReq);
+    try {
+      await page.goto(`${address.url}/albums/${setup.auto.id}`);
+      await page.locator(".tile img").first().waitFor();
+      assert.deepEqual(await group.getByRole("radio").allTextContents(), ["从晚到早", "从早到晚"]);
+      assert.equal(await group.getByRole("radio", { name: "从晚到早" }).getAttribute("aria-checked"), "true");
+      assert.equal(reqs.some(u => u.includes("sort=album")), false, `直达自动相册时发出了错顺序请求：${JSON.stringify(reqs)}`);
+
+      // 自动相册不出现设为封面和移出相册
+      await page.locator(".tile").first().hover();
+      await page.locator(".tile .pick").first().click();
+      assert.equal(await page.getByRole("button", { name: "设为封面" }).count(), 0);
+      assert.equal(await page.getByRole("button", { name: "移出相册" }).count(), 0);
+      await page.keyboard.press("Escape");
+
+      // 自动相册传非法 order=album 按默认从晚到早处理
+      await page.goto(`${address.url}/albums/${setup.auto.id}?order=album`);
+      await page.locator(".tile img").first().waitFor();
+      assert.equal(await group.getByRole("radio", { name: "从晚到早" }).getAttribute("aria-checked"), "true");
+
+      // 普通相册带 order=oldest 刷新直达也不发 sort=album 请求
+      reqs.length = 0;
+      await page.goto(`${address.url}/albums/${setup.manual.id}?order=oldest`);
+      await page.locator(".tile img").first().waitFor();
+      assert.equal(await group.getByRole("radio", { name: "从早到晚" }).getAttribute("aria-checked"), "true");
+      assert.equal(reqs.some(u => u.includes("sort=album")), false, `直达正序相册时发出了错顺序请求：${JSON.stringify(reqs)}`);
+    } finally {
+      page.off("request", onReq);
+    }
+
+    // 4. 手机 390px 下旅行页和相册页在两套主题均无横向溢出
+    const mobile = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: "zh-CN", storageState: await page.context().storageState() });
+    const mp = await mobile.newPage();
+    try {
+      for (const look of ["tabs", "calendar"]) {
+        await mp.goto(`${address.url}/settings`);
+        await mp.getByRole("button", { name: look === "tabs" ? "年份标签" : "挂历" }).click();
+        await mp.waitForFunction(v => document.documentElement.dataset.look === v, look);
+        for (const route of ["/trip?from=2022-07-10&to=2022-07-12", `/albums/${setup.manual.id}?order=oldest`]) {
+          await mp.goto(`${address.url}${route}`);
+          await mp.locator(".tile img").first().waitFor();
+          const overflow = await mp.evaluate(() => ({
+            doc: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+            sc: (document.querySelector(".scroll")?.scrollWidth ?? 0) - (document.querySelector(".scroll")?.clientWidth ?? 0),
+          }));
+          assert.ok(overflow.doc <= 0 && overflow.sc <= 0, `${look} ${route} 手机出现横向滚动条：${JSON.stringify(overflow)}`);
+        }
+      }
+    } finally {
+      await mobile.close();
+    }
+  } finally {
+    await page.evaluate(async ids => {
+      for (const id of ids) await fetch(`/api/v1/albums/${id}`, { method: "DELETE" });
+    }, [setup.manual.id, setup.auto.id]);
+  }
+  assert.deepEqual(errors, []);
+});
