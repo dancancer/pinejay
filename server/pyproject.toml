@@ -7,7 +7,7 @@ requires-python = ">=3.11"
 dependencies = [
   "starlette>=0.45,<2",
   "uvicorn>=0.34,<1",
-  "pillow>=11,<13",
+  "pillow>=11.3,<13",
   "pillow-heif>=0.18",
   "rawpy>=0.23",
   "numpy>=2,<3",

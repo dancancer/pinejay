@@ -21,6 +21,7 @@ INSIGHT_BATCH = 32
 EMBED_BATCH = 2000     # 一次取这么多张来排队，实际看多少由 embed.ROUND 限时
 PEOPLE_BATCH = 64
 ADJUST_BATCH = 16      # 一张要一两秒，批小一点，别的步骤不用久等
+MIGRATE_BATCH = 64     # 后台把旧 JPEG 转进 previews.db，每批转这么多张
 DERIVE_EVERY = 60      # 整理期间每隔这么多秒统一校正一次时间和地点
 MODEL_RETRY = 120      # 模型连不上时，过这么多秒再试
 RELIEF_EVERY = 600     # 每隔这么多秒看一次缺不缺地形：上次没下成的再试，被删掉的重新下
@@ -202,6 +203,7 @@ class Indexer:
             "progress": self._progress(conn, s),
             "insight": {"running": insight["stage"] is not None, "stage": insight["stage"], "paused": s.analysis_paused, "waiting_for_model": waiting,
                         "people_problem": self._problems.get("people"), "semantic_problem": None if looking else self._problems.get("embed"),  # 正在重试或已经好了，就不再说上次的问题
+                        "preview_problem": self._problems.get("preview_migrate"),
                         "semantic_download": embed.downloading(self.store.cfg, model) if looking else None,
                         "semantic_device": device if device.pop("model", None) == model.name else None},
             "relief": {"top": top, "download": relief.progress(self.store.cfg) if wanted and not top and self._relief_busy else None,
@@ -276,9 +278,12 @@ class Indexer:
         if not s.semantic_enabled:
             ctx.looker = None
         n = local = told = 0
-        for name, step, size in (("adjust", adjust.run, ADJUST_BATCH), ("people", people.run, PEOPLE_BATCH), ("embed", embed.run, EMBED_BATCH), ("vision", vision.run, max(INSIGHT_BATCH, s.vision_concurrency * 8)), ("geo", geo.run, 1)):
+        for name, step, size in (("preview_migrate", preview.migrate, MIGRATE_BATCH), ("adjust", adjust.run, ADJUST_BATCH), ("people", people.run, PEOPLE_BATCH), ("embed", embed.run, EMBED_BATCH), ("vision", vision.run, max(INSIGHT_BATCH, s.vision_concurrency * 8)), ("geo", geo.run, 1)):
             if ctx.stopped():
                 return 0
+            if name == "preview_migrate" and not (self.store.cfg.data_dir / "previews").is_dir():
+                self._problems.pop(name, None)
+                continue
             if (name == "adjust" and not s.auto_adjust) or (name == "people" and not s.people_enabled):
                 continue
             if (name == "embed" and not s.semantic_enabled) or (name in ("vision", "geo") and not s.vision_ready):
@@ -287,7 +292,7 @@ class Indexer:
             try:
                 did = step(ctx, size)
                 n += did
-                if name in ("adjust", "people", "embed"):
+                if name in ("preview_migrate", "adjust", "people", "embed"):
                     local += did
                 if name in ("people", "vision", "geo"):
                     told += did

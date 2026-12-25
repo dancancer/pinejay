@@ -6,10 +6,10 @@ import sys
 from starlette.datastructures import QueryParams
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
-from starlette.responses import FileResponse, JSONResponse, Response
+from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from . import __version__, adjust, auth, clock, copies, embed, folders, geo, models, people, places, relief, search, settings, trips, userdata, vision
+from . import __version__, adjust, auth, clock, copies, embed, folders, geo, models, people, places, preview, relief, search, settings, trips, userdata, vision
 from .errors import ApiError
 from .indexer import FILE_STEPS
 
@@ -273,27 +273,45 @@ class Views:
             view = request.query_params.get("view")
             if view not in (None, "original", "adjusted"):
                 raise search.bad("view", "应为 original 或 adjusted")
-            found = await run_in_threadpool(
-                lambda: search.image_file(self.store.conn, self.store.cfg, request.path_params["id"], size, view))
-            if found.path is None:
+            pid = request.path_params["id"]
+            wants_avif = "image/avif" in request.headers.get("accept", "").lower()
+
+            def load():
+                info = search.image_info(self.store.conn, pid, size, view)
+                if info.fingerprint is None or info.kind is None:
+                    return info, None, None
+                # 读完一张立刻结束 previews.db 的读取事务，再慢慢发给浏览器
+                found = self.store.read_preview(info.fingerprint, info.kind)
+                if found is None:
+                    return info, None, None
+                mime, data = found
+                if size == "preview" and mime == "image/avif" and not wants_avif:
+                    return info, "image/jpeg", preview.to_jpeg(data)
+                return info, mime, data
+
+            info, mime, data = await run_in_threadpool(load)
+            if info.fingerprint is None:
                 raise ApiError("photo_not_ready", "这张照片还没有处理完", 404)
-            etag = f'"{found.version}-{size}"'
+            if data is None or mime is None:
+                # 预览图被清理掉了：登记作废，下一轮整理时重新生成
+                await run_in_threadpool(self._forget_preview, info)
+                raise ApiError("photo_not_ready", "这张照片的预览需要重新生成", 404)
+            fmt = mime.rsplit("/", 1)[-1]
+            etag = f'"{info.version}-{size}-{fmt}"'
             # 网址里的 v 就是这张图的版本，对得上才能让浏览器一直用缓存
-            fixed = request.query_params.get("v") == found.version
+            fixed = request.query_params.get("v") == info.version
             headers = {"ETag": etag, "Cache-Control": "private, max-age=31536000, immutable" if fixed else "private, no-cache"}
+            if size == "preview":
+                headers["Vary"] = "Accept"
             if etag in [t.strip().removeprefix("W/") for t in request.headers.get("if-none-match", "").split(",")]:
                 return Response(status_code=304, headers=headers)
-            if not await run_in_threadpool(found.path.is_file):
-                # 预览图被清理掉了：登记作废，下一轮整理时重新生成
-                await run_in_threadpool(self._forget_preview, found)
-                raise ApiError("photo_not_ready", "这张照片的预览需要重新生成", 404)
-            return FileResponse(found.path, media_type="image/jpeg", headers=headers)
+            return Response(data, media_type=mime, headers=headers)
         return view
 
-    def _forget_preview(self, found: search.ImageFile) -> None:
+    def _forget_preview(self, found: search.ImageInfo) -> None:
         with self.store.tx() as c:
             c.execute("DELETE FROM adjustments WHERE content_id=?" if found.adjusted else
-                      "UPDATE contents SET preview_edge=NULL WHERE id=?", (found.content_id,))
+                      "UPDATE contents SET preview_edge=NULL, color=NULL WHERE id=?", (found.content_id,))
 
     # ---------- 相册 ----------
 
@@ -384,9 +402,14 @@ class Views:
 
     async def person_face(self, request):
         # 连接要在工作线程里取，所以包一层
-        data = await run_in_threadpool(lambda: people.face(self.store.conn, self.store.cfg, request.path_params["id"]))
-        fixed = "v" in request.query_params   # v 是所用那张脸的编号，换了封面网址也会变
-        return Response(data, media_type="image/jpeg", headers={"Cache-Control": f"private, {'max-age=604800' if fixed else 'no-cache'}"})
+        pid = request.path_params["id"]
+        data, face_id = await run_in_threadpool(lambda: people.face(self.store, pid))
+        etag = f'"face-{pid}-{face_id}"'
+        fixed = request.query_params.get("v") == str(face_id)
+        headers = {"ETag": etag, "Cache-Control": "private, max-age=31536000, immutable" if fixed else "private, no-cache"}
+        if etag in [t.strip().removeprefix("W/") for t in request.headers.get("if-none-match", "").split(",")]:
+            return Response(status_code=304, headers=headers)
+        return Response(data, media_type="image/jpeg", headers=headers)
 
     # ---------- 照片文件夹、扫描 ----------
 
@@ -579,6 +602,7 @@ def routes(store, indexer, checker: auth.Auth) -> list[Route]:
         *table("/photos/star", POST=write(v.star)),
         *table("/photos/{id:int}", GET=read(v.photo), PATCH=write(v.update_photo)),
         *table("/photos/{id:int}/clock", GET=read(v.clock_scopes), POST=write(v.fix_clock)),
+        *table("/photos/{id:int}/small", GET=v.image("small")),
         *table("/photos/{id:int}/thumb", GET=v.image("thumb")),
         *table("/photos/{id:int}/preview", GET=v.image("preview")),
         *table("/trips", GET=read(v.trips)),

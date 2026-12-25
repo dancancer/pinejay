@@ -14,7 +14,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from .preview import _write
+from . import preview
 from .store import ONLINE, clear_error, now, record_error, retryable
 
 log = logging.getLogger(__name__)
@@ -53,15 +53,8 @@ def adjust(rawlab: str, path: str, edge: int) -> dict:
             return {"recipe": result["recipe"], "notes": result["notes"], "changed": bool(result["changed"]), "image": im.convert("RGB")}
 
 
-def _save(cfg, fingerprint: str, im: Image.Image) -> tuple[int, int]:
-    size = im.size
-    for name, edge, quality in (("adjusted", None, 85), ("adjusted-thumb", cfg.thumb_edge, 80)):
-        if edge:
-            im.thumbnail((edge, edge), Image.Resampling.LANCZOS)
-        buf = io.BytesIO()
-        im.save(buf, "JPEG", quality=quality, optimize=True)
-        _write(buf.getvalue(), cfg.image_path(fingerprint, name))
-    return size
+def _encode(cfg, im: Image.Image) -> tuple[tuple[int, int], str, list[tuple[str, str, bytes]]]:
+    return preview.encode_tiers(im, cfg.small_edge, cfg.thumb_edge, cfg.preview_edge, adjusted=True)
 
 
 # 参数文件优先选 RAW，所以 meta_file 就是要修的那一个；预览做好的才轮到，界面上先有图可看
@@ -85,7 +78,11 @@ def run(ctx, limit: int) -> int:
             return None
         try:
             out = adjust(cfg.rawlab, os.path.join(r["root"], r["rel_path"]), cfg.preview_edge)
-            out["size"] = _save(cfg, r["fingerprint"], out.pop("image")) if out["changed"] else (None, None)
+            if out["changed"]:
+                out["size"], out["color"], out["blobs"] = _encode(cfg, out.pop("image"))
+            else:
+                out.pop("image", None)
+                out["size"], out["color"], out["blobs"] = (None, None), None, []
             return out
         except Exception as exc:
             return {"error": f"{type(exc).__name__}: {exc}"}
@@ -96,12 +93,15 @@ def run(ctx, limit: int) -> int:
             if out is None:
                 continue
             done += 1
-            with ctx.store.tx() as c:
-                if "error" in out:
+            if "error" in out:
+                with ctx.store.tx() as c:
                     record_error(c, r["id"], "adjust", out["error"])
-                    continue
-                c.execute("INSERT OR REPLACE INTO adjustments VALUES(?,?,?,?,?,?,?,?)",
+                continue
+            if out["blobs"]:
+                ctx.store.put_previews([(r["fingerprint"], kind, mime, data) for kind, mime, data in out["blobs"]])
+            with ctx.store.tx() as c:
+                c.execute("INSERT OR REPLACE INTO adjustments VALUES(?,?,?,?,?,?,?,?,?)",
                           (r["content_id"], name, now(), int(out["changed"]), *out["size"],
-                           json.dumps(out["recipe"], ensure_ascii=False), json.dumps(out["notes"], ensure_ascii=False)))
+                           json.dumps(out["recipe"], ensure_ascii=False), json.dumps(out["notes"], ensure_ascii=False), out["color"]))
                 clear_error(c, r["id"], "adjust")
     return done

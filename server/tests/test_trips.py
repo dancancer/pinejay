@@ -97,7 +97,9 @@ def test_trips_over_http(library, client):
     client.post("/api/v1/photos/star", json={"photo_ids": [star], "starred": True})
     library.index()
     trip, = client.get("/api/v1/trips").json()["trips"]
-    assert trip == {"title": "日本 京都", "from": "2024-07-10", "to": "2024-07-12", "photos": 9, "cover_photo_id": star}
+    assert trip["cover_url"] and trip["cover_url"].startswith(f"/api/v1/photos/{star}/small?view=original&v=")
+    assert {k: v for k, v in trip.items() if k != "cover_url"} == {
+        "title": "日本 京都", "from": "2024-07-10", "to": "2024-07-12", "photos": 9, "cover_photo_id": star}
     listed = client.get("/api/v1/photos", params={"date_from": trip["from"], "date_to": trip["to"]}).json()
     assert listed["total"] == 9 and listed["photos"][0]["place_name"] == "京都"
 

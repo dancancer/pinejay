@@ -17,14 +17,33 @@ from . import places
 
 log = logging.getLogger(__name__)
 
-LIBRARY_VERSION = 6
+LIBRARY_VERSION = 7
 USER_VERSION = 4
+PREVIEWS_VERSION = 1
 
-ADJUSTMENTS = """
+PREVIEWS_SCHEMA = """
+CREATE TABLE previews(          -- 三档预览图（原图与自动修图），可以整个重建，不进每日备份
+  fingerprint TEXT NOT NULL,
+  kind TEXT NOT NULL,           -- small / thumb / preview / adjusted-small / adjusted-thumb / adjusted
+  mime TEXT NOT NULL,
+  data BLOB NOT NULL,
+  PRIMARY KEY(fingerprint, kind)
+);
+"""
+
+ADJUSTMENTS_V2 = """
 CREATE TABLE adjustments(       -- 自动修图的结果，挂在 RAW 的内容上；changed=0 表示看过了、不需要调
   content_id INTEGER PRIMARY KEY,
   engine TEXT NOT NULL, created_at TEXT NOT NULL, changed INTEGER NOT NULL,
   width INTEGER, height INTEGER, recipe TEXT NOT NULL, notes TEXT NOT NULL
+);
+"""
+ADJUSTMENTS = """
+CREATE TABLE adjustments(       -- 自动修图的结果，挂在 RAW 的内容上；changed=0 表示看过了、不需要调
+  content_id INTEGER PRIMARY KEY,
+  engine TEXT NOT NULL, created_at TEXT NOT NULL, changed INTEGER NOT NULL,
+  width INTEGER, height INTEGER, recipe TEXT NOT NULL, notes TEXT NOT NULL,
+  color TEXT                    -- 调后画面的平均色，列表加载图片前先垫底
 );
 """
 FACES = """
@@ -55,11 +74,12 @@ CREATE TABLE embeddings(        -- 换看图模型期间新旧两份都在；搜
 # 从旧版本升上来要补的语句：键是升到的版本
 COPIES = "CREATE INDEX photos_copies ON photos(copy_of) WHERE copy_of IS NOT NULL;\n"
 SIMILAR = "CREATE INDEX photos_like ON photos(like_of) WHERE like_of IS NOT NULL;\n"
-LIBRARY_UPGRADES = {2: ADJUSTMENTS, 3: FACES, 4: "ALTER TABLE photos ADD COLUMN copy_of INTEGER;\n" + COPIES,
+LIBRARY_UPGRADES = {2: ADJUSTMENTS_V2, 3: FACES, 4: "ALTER TABLE photos ADD COLUMN copy_of INTEGER;\n" + COPIES,
                     5: "".join(f"ALTER TABLE {x};\n" for x in ("contents ADD COLUMN look BLOB", "contents ADD COLUMN sharp REAL",
                                                                  "photos ADD COLUMN like_of INTEGER", "photos ADD COLUMN like_kind TEXT")) + SIMILAR,
                     6: "ALTER TABLE embeddings RENAME TO embeddings_5;" + EMBEDDINGS + "INSERT INTO embeddings SELECT content_id, model, vec FROM embeddings_5;\n"
-                       "INSERT INTO state(key, value) SELECT 'embed_model', model FROM embeddings_5 LIMIT 1;\nDROP TABLE embeddings_5;\n"}
+                       "INSERT INTO state(key, value) SELECT 'embed_model', model FROM embeddings_5 LIMIT 1;\nDROP TABLE embeddings_5;\n",
+                    7: "ALTER TABLE contents ADD COLUMN color TEXT;\nALTER TABLE adjustments ADD COLUMN color TEXT;\n"}
 USER_UPGRADES = {2: "ALTER TABLE marks ADD COLUMN keep_original INTEGER;", 3: PEOPLE, 4: "ALTER TABLE albums ADD COLUMN filters TEXT;"}
 
 LIBRARY_SCHEMA = """
@@ -69,6 +89,7 @@ CREATE TABLE contents(          -- 一份文件内容；预览、标注和向量
   added_at TEXT NOT NULL,
   gone_at TEXT,                 -- 最近一次从某个位置消失，或又出现在别处的时间，见 userdata.relink
   width INTEGER, height INTEGER, preview_edge INTEGER, preview_source TEXT, preview_sha TEXT,
+  color TEXT,                   -- 画面平均色（#rrggbb），图片没到前先显示它
   look BLOB, sharp REAL         -- 画面的样子和清晰度，见 similar；空的是还没算，长度为 0 是算不了
 );
 CREATE INDEX contents_sha ON contents(preview_sha);
@@ -265,6 +286,7 @@ class Store:
         cfg.data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         _prepare(cfg.library_db, LIBRARY_SCHEMA, LIBRARY_VERSION, LIBRARY_UPGRADES)
         _prepare(cfg.user_db, USER_SCHEMA, USER_VERSION, USER_UPGRADES)
+        _prepare(cfg.previews_db, PREVIEWS_SCHEMA, PREVIEWS_VERSION, {})
         self._local = threading.local()
         # 时间和地点的推算要通读全库再写回；与手动修正同时进行时会用旧结果盖掉新的，用这把锁排队
         self.derive_lock = threading.RLock()
@@ -311,11 +333,84 @@ class Store:
             raise
         conn.execute("COMMIT")
 
+    @property
+    def preview_conn(self) -> sqlite3.Connection:
+        """单独连 previews.db，避免写大图时挡住 library.db 的查询；自动提交，读完一张立刻结束事务。"""
+        conn = getattr(self._local, "preview_conn", None)
+        if conn is None:
+            conn = sqlite3.connect(self.cfg.previews_db, timeout=30, isolation_level=None)
+            conn.execute("PRAGMA synchronous=NORMAL")
+            conn.execute("PRAGMA cache_size=-16000")
+            self._local.preview_conn = conn
+        return conn
+
+    def get_preview(self, fingerprint: str, kind: str) -> tuple[str, bytes] | None:
+        cur = self.preview_conn.execute("SELECT mime, data FROM previews WHERE fingerprint=? AND kind=?", (fingerprint, kind))
+        try:
+            row = cur.fetchone()
+        finally:
+            cur.close()
+        return (row[0], bytes(row[1])) if row else None
+
+    def read_preview(self, fingerprint: str, kind: str) -> tuple[str, bytes] | None:
+        """优先从 previews.db 读；后台转换旧 JPEG 期间还没转到的，回退读磁盘上的旧文件。"""
+        if found := self.get_preview(fingerprint, kind):
+            return found
+        # 转换期间小图还没补齐时，用 480 旧图或新中图顶上
+        if kind in ("small", "adjusted-small"):
+            bigger = "thumb" if kind == "small" else "adjusted-thumb"
+            if found := self.get_preview(fingerprint, bigger):
+                return found
+            kind = bigger
+        path = self.cfg.image_path(fingerprint, kind)
+        try:
+            return ("image/jpeg", path.read_bytes()) if path.is_file() else None
+        except OSError:
+            return None
+
+    def has_previews(self, fingerprint: str, *kinds: str) -> bool:
+        if not kinds:
+            return True
+        marks = ",".join("?" * len(kinds))
+        cur = self.preview_conn.execute(
+            f"SELECT COUNT(*) FROM previews WHERE fingerprint=? AND kind IN ({marks})", (fingerprint, *kinds))
+        try:
+            return cur.fetchone()[0] == len(kinds)
+        finally:
+            cur.close()
+
+    def put_previews(self, items: list[tuple[str, str, str, bytes]]) -> None:
+        if not items:
+            return
+        conn = self.preview_conn
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            conn.executemany("INSERT OR REPLACE INTO previews(fingerprint, kind, mime, data) VALUES(?,?,?,?)", items)
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
+        conn.execute("COMMIT")
+
+    def delete_previews(self, fingerprint: str, *kinds: str) -> None:
+        conn = self.preview_conn
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            if kinds:
+                marks = ",".join("?" * len(kinds))
+                conn.execute(f"DELETE FROM previews WHERE fingerprint=? AND kind IN ({marks})", (fingerprint, *kinds))
+            else:
+                conn.execute("DELETE FROM previews WHERE fingerprint=?", (fingerprint,))
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
+        conn.execute("COMMIT")
+
     def close(self) -> None:
-        conn = getattr(self._local, "conn", None)
-        if conn is not None:
-            conn.close()
-            self._local.conn = None
+        for attr in ("conn", "preview_conn"):
+            conn = getattr(self._local, attr, None)
+            if conn is not None:
+                conn.close()
+                setattr(self._local, attr, None)
 
 
 def record_error(conn, photo_id: int, stage: str, message: str) -> None:

@@ -55,10 +55,10 @@ class Finder:
                                 cv2.FaceRecognizerSF.create(str(self.files[1]), ""))
         return self._local.nets
 
-    def faces(self, path: Path) -> list[dict]:
+    def faces(self, source: Path | bytes) -> list[dict]:
         """位置用占画面的比例表示，换了预览尺寸也不用重算。"""
         detector, recognizer = self._nets()
-        with Image.open(path) as im:
+        with Image.open(io.BytesIO(source) if isinstance(source, (bytes, bytearray)) else source) as im:
             pixels = np.asarray(im.convert("RGB"))[:, :, ::-1].copy()
         h, w = pixels.shape[:2]
         detector.setInputSize((w, h))
@@ -91,7 +91,10 @@ def run(ctx, limit: int, finder=None) -> int:
 
     def work(r):
         try:
-            return finder.faces(ctx.cfg.image_path(r["fingerprint"], "preview"))
+            found = store.read_preview(r["fingerprint"], "preview")
+            if found is None:
+                raise OSError("找不到这张照片的预览图")
+            return finder.faces(found[1])
         except Exception as exc:
             return exc
 
@@ -323,19 +326,20 @@ def in_photo(conn, content_id: int | None) -> list[dict]:
            WHERE a.content_id=? AND k.hidden=0 GROUP BY k.id ORDER BY x""", (content_id,))]
 
 
-def face(conn, cfg, person_id: int, edge: int = 240) -> bytes:
-    """最清楚的那张脸，四周留一点头发和下巴。"""
+def face(store, person_id: int, edge: int = 240) -> tuple[bytes, int]:
+    """最清楚的那张脸，四周留一点头发和下巴。返回 (JPEG 字节, 脸部编号)。"""
+    conn = store.conn
     _require(conn, person_id)
     r = conn.execute("""SELECT a.*, ct.fingerprint, MAX(a.w*a.h*a.score) FROM faces a JOIN contents ct ON ct.id=a.content_id
                         WHERE a.person_id=?""", (person_id,)).fetchone()
-    path = cfg.image_path(r["fingerprint"], "preview") if r["fingerprint"] else None
-    if path is None or not path.is_file():
+    found = store.read_preview(r["fingerprint"], "preview") if r["fingerprint"] else None
+    if found is None:
         raise ApiError("photo_not_ready", "这个人物还没有可用的照片", 404)
-    with Image.open(path) as im:
+    with Image.open(io.BytesIO(found[1])) as im:
         w, h = im.size
         half = min(max(r["w"] * w, r["h"] * h) * 0.8, w / 2, h / 2)
         cx = min(max((r["x"] + r["w"] / 2) * w, half), w - half)
         cy = min(max((r["y"] + r["h"] / 2) * h, half), h - half)
         buf = io.BytesIO()
         im.convert("RGB").resize((edge, edge), Image.Resampling.LANCZOS, box=(cx - half, cy - half, cx + half, cy + half)).save(buf, "JPEG", quality=88)
-    return buf.getvalue()
+    return buf.getvalue(), r["id"]

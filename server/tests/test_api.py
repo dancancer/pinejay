@@ -94,13 +94,15 @@ def test_guessed_values_are_marked(lib, client):
 
 def test_images_and_caching(lib, client):
     item = client.get("/api/v1/photos").json()["photos"][0]
+    assert item["small_url"] and item["color"] and item["color"].startswith("#") and len(item["color"]) == 7
     r = client.get(item["thumb_url"])
-    assert r.headers["content-type"] == "image/jpeg" and r.content[:2] == b"\xff\xd8"
+    assert r.headers["content-type"] == "image/webp" and r.content[:4] == b"RIFF" and r.content[8:12] == b"WEBP"
     assert "immutable" in r.headers["cache-control"] and "private" in r.headers["cache-control"]
     assert client.get(item["thumb_url"], headers={"If-None-Match": r.headers["etag"]}).status_code == 304
     assert client.get(f"/api/v1/photos/{item['id']}/preview").headers["cache-control"] == "private, no-cache"
     # 预览被清理掉后，下一轮自动补上
-    shutil.rmtree(lib.store.cfg.data_dir / "previews")
+    lib.store.preview_conn.execute("DELETE FROM previews")
+    lib.store.preview_conn.commit()
     assert client.get(item["thumb_url"]).json()["error"]["code"] == "photo_not_ready"
     lib.index()
     assert client.get(item["thumb_url"]).status_code == 200

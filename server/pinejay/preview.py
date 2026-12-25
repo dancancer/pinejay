@@ -1,9 +1,10 @@
-"""为每份内容生成两张 JPEG：列表用的小图和看大图用的预览图。只读原片，结果写在数据目录。"""
+"""为每份内容生成三档预览图（320 WebP、480 WebP、1600 AVIF），装进 previews.db。只读原片，子进程编码、主进程写库。"""
 import hashlib
 import io
 import logging
 import multiprocessing
 import os
+import sqlite3
 import subprocess
 import threading
 from concurrent.futures import ProcessPoolExecutor, as_completed
@@ -12,12 +13,16 @@ from pathlib import Path
 
 from PIL import Image, ImageOps
 
+from . import models
 from .store import ONLINE, clear_error, record_error, retryable
 
 log = logging.getLogger(__name__)
 
 Image.MAX_IMAGE_PIXELS = 400_000_000
 MIN_EMBEDDED_EDGE = 900
+WEBP_QUALITY = 80
+AVIF_QUALITY = 65
+AVIF_SPEED = 6
 
 _ORIENT_OPS = {
     2: Image.Transpose.FLIP_LEFT_RIGHT, 3: Image.Transpose.ROTATE_180, 4: Image.Transpose.FLIP_TOP_BOTTOM,
@@ -98,36 +103,53 @@ def _flatten(im: Image.Image) -> Image.Image:
     return im.convert("RGB")
 
 
-def _write(data: bytes, out: Path) -> None:
-    out.parent.mkdir(parents=True, exist_ok=True)
-    tmp = out.with_suffix(f".{os.getpid()}.{threading.get_ident()}.tmp")
-    tmp.write_bytes(data)
-    tmp.replace(out)
+def avg_color(im: Image.Image) -> str:
+    """整张照片的平均色，图片没加载出来前先铺在格子里。"""
+    r, g, b = im.resize((1, 1), Image.Resampling.BOX).convert("RGB").getpixel((0, 0))
+    return f"#{r:02x}{g:02x}{b:02x}"
+
+
+def _encode_webp(im: Image.Image) -> bytes:
+    buf = io.BytesIO()
+    im.save(buf, "WEBP", quality=WEBP_QUALITY, method=4)
+    return buf.getvalue()
+
+
+def _encode_avif(im: Image.Image) -> bytes:
+    buf = io.BytesIO()
+    im.save(buf, "AVIF", quality=AVIF_QUALITY, speed=AVIF_SPEED)
+    return buf.getvalue()
+
+
+def to_jpeg(data: bytes, quality: int = 88) -> bytes:
+    """遇到不认 AVIF 的旧浏览器或 MCP 时，临时转成 JPEG。"""
+    with Image.open(io.BytesIO(data)) as im:
+        buf = io.BytesIO()
+        im.convert("RGB").save(buf, "JPEG", quality=quality, optimize=True)
+        return buf.getvalue()
+
+
+def encode_tiers(im: Image.Image, small_edge: int, thumb_edge: int, preview_edge: int, *, adjusted: bool = False) -> tuple[tuple[int, int], str, list[tuple[str, str, bytes]]]:
+    """一次缩出三档：1600 AVIF、480 WebP、320 WebP，顺带算出平均色。"""
+    im = _flatten(im)
+    im.thumbnail((preview_edge, preview_edge), Image.Resampling.LANCZOS)
+    size = im.size
+    large = _encode_avif(im)
+    im.thumbnail((thumb_edge, thumb_edge), Image.Resampling.LANCZOS)
+    thumb = _encode_webp(im)
+    im.thumbnail((small_edge, small_edge), Image.Resampling.LANCZOS)
+    small = _encode_webp(im)
+    color = avg_color(im)
+    kinds = ("adjusted", "adjusted-thumb", "adjusted-small") if adjusted else ("preview", "thumb", "small")
+    return size, color, [(kinds[0], "image/avif", large), (kinds[1], "image/webp", thumb), (kinds[2], "image/webp", small)]
 
 
 def make(task: dict) -> dict:
-    """子进程里执行，不碰数据库。"""
+    """子进程里执行，只生成图片字节，不碰数据库。"""
     try:
-        thumb, large = Path(task["thumb"]), Path(task["preview"])
-        if thumb.exists() and large.exists() and not task["force"]:
-            # library.db 重建后，以前生成的还在，直接登记
-            data = large.read_bytes()
-            with Image.open(io.BytesIO(data)) as im:
-                size = im.size
-            source = "existing"
-        else:
-            im, source = render(Path(task["path"]), task["kind"], task["orientation"], task["edge"], task["exiftool"])
-            im = _flatten(im)
-            im.thumbnail((task["edge"], task["edge"]), Image.Resampling.LANCZOS)
-            size, buf = im.size, io.BytesIO()
-            im.save(buf, "JPEG", quality=85, optimize=True)
-            data = buf.getvalue()
-            _write(data, large)
-            im.thumbnail((task["thumb_edge"], task["thumb_edge"]), Image.Resampling.LANCZOS)
-            buf = io.BytesIO()
-            im.save(buf, "JPEG", quality=80, optimize=True)
-            _write(buf.getvalue(), thumb)
-        return {"ok": True, "source": source, "size": size, "sha": hashlib.sha256(data).hexdigest()}
+        im, source = render(Path(task["path"]), task["kind"], task["orientation"], task["edge"], task["exiftool"])
+        size, color, blobs = encode_tiers(im, task["small_edge"], task["thumb_edge"], task["edge"])
+        return {"ok": True, "source": source, "size": size, "color": color, "sha": hashlib.sha256(blobs[0][2]).hexdigest(), "blobs": blobs}
     except Exception as exc:
         return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
 
@@ -203,24 +225,55 @@ PENDING = f"""SELECT p.id, d.path AS root, f.rel_path, f.kind, m.orientation, c.
               GROUP BY c.id"""
 
 
+def _existing(store, fp: str) -> tuple[tuple[int, int], str, str] | None:
+    """library.db 重建后，previews.db 或旧 JPEG 还在就直接沿用，不再重读原片。"""
+    if store.has_previews(fp, "small", "thumb", "preview"):
+        large, small = store.get_preview(fp, "preview"), store.get_preview(fp, "small")
+        if large and small:
+            with Image.open(io.BytesIO(large[1])) as im:
+                size = im.size
+            with Image.open(io.BytesIO(small[1])) as im:
+                color = avg_color(im)
+            return size, color, hashlib.sha256(large[1]).hexdigest()
+    thumb_p, large_p = store.cfg.image_path(fp, "thumb"), store.cfg.image_path(fp, "preview")
+    if thumb_p.is_file() and large_p.is_file():
+        data = large_p.read_bytes()
+        with Image.open(io.BytesIO(data)) as im:
+            size = im.size
+        with Image.open(thumb_p) as im:
+            color = avg_color(im)
+        return size, color, hashlib.sha256(data).hexdigest()
+    return None
+
+
 def run(ctx, limit: int) -> int:
-    cfg = ctx.cfg
-    todo = ctx.store.conn.execute(PENDING + " ORDER BY p.taken_at DESC, p.id DESC LIMIT :limit",
-                                  {"since": ctx.since, "limit": limit, "edge": cfg.preview_edge}).fetchall()
-    tasks = [{"photo_id": r["id"], "content_id": r["content_id"], "path": os.path.join(r["root"], r["rel_path"]),
-              "kind": r["kind"], "orientation": r["orientation"], "edge": cfg.preview_edge, "thumb_edge": cfg.thumb_edge,
-              "exiftool": cfg.exiftool, "force": r["preview_edge"] is not None,
-              "thumb": str(cfg.image_path(r["fingerprint"], "thumb")),
-              "preview": str(cfg.image_path(r["fingerprint"], "preview"))} for r in todo]
-    done = 0
+    cfg, store = ctx.cfg, ctx.store
+    todo = store.conn.execute(PENDING + " ORDER BY p.taken_at DESC, p.id DESC LIMIT :limit",
+                              {"since": ctx.since, "limit": limit, "edge": cfg.preview_edge}).fetchall()
+    tasks, done = [], 0
+    for r in todo:
+        if r["preview_edge"] is None and (reused := _existing(store, r["fingerprint"])):
+            size, color, sha = reused
+            with store.tx() as c:
+                c.execute("UPDATE contents SET width=?, height=?, preview_edge=?, preview_source='existing', preview_sha=?, color=? WHERE id=?",
+                          (*size, cfg.preview_edge, sha, color, r["content_id"]))
+                _reuse_analysis(c, r["content_id"], sha)
+                clear_error(c, r["id"], "preview")
+            done += 1
+            continue
+        tasks.append({"photo_id": r["id"], "content_id": r["content_id"], "fp": r["fingerprint"],
+                      "path": os.path.join(r["root"], r["rel_path"]), "kind": r["kind"], "orientation": r["orientation"],
+                      "edge": cfg.preview_edge, "thumb_edge": cfg.thumb_edge, "small_edge": cfg.small_edge, "exiftool": cfg.exiftool})
     for task, r in ctx.pool.map(make, tasks, stop=ctx.stopped):
         done += 1
-        with ctx.store.tx() as c:
-            if not r["ok"]:
+        if not r["ok"]:
+            with store.tx() as c:
                 record_error(c, task["photo_id"], "preview", r["error"])
-                continue
-            c.execute("UPDATE contents SET width=?, height=?, preview_edge=?, preview_source=?, preview_sha=? WHERE id=?",
-                      (*r["size"], task["edge"], r["source"], r["sha"], task["content_id"]))
+            continue
+        store.put_previews([(task["fp"], kind, mime, data) for kind, mime, data in r["blobs"]])
+        with store.tx() as c:
+            c.execute("UPDATE contents SET width=?, height=?, preview_edge=?, preview_source=?, preview_sha=?, color=? WHERE id=?",
+                      (*r["size"], task["edge"], r["source"], r["sha"], r["color"], task["content_id"]))
             _reuse_analysis(c, task["content_id"], r["sha"])
             clear_error(c, task["photo_id"], "preview")
     return done
@@ -234,3 +287,198 @@ def _reuse_analysis(c, content_id: int, sha: str) -> None:
         for (other,) in twin:
             c.execute(f"INSERT OR IGNORE INTO {table}(content_id, {columns}) SELECT ?, {columns} FROM {table} WHERE content_id=?",
                       (content_id, other))
+
+
+# ---------- 后台把旧的 previews/**.jpg 转换进 previews.db ----------
+
+def _convert_smalls(task: dict) -> dict:
+    """子进程：从旧 JPEG 生成 480 与 320 WebP 及平均色，不重读原片。"""
+    try:
+        with Image.open(task["source"]) as raw:
+            im = _flatten(raw)
+        im.thumbnail((task["thumb_edge"], task["thumb_edge"]), Image.Resampling.LANCZOS)
+        thumb = _encode_webp(im)
+        im.thumbnail((task["small_edge"], task["small_edge"]), Image.Resampling.LANCZOS)
+        small = _encode_webp(im)
+        color = avg_color(im)
+        kinds = ("adjusted-thumb", "adjusted-small") if task["adjusted"] else ("thumb", "small")
+        return {"ok": True, "color": color, "blobs": [(kinds[0], "image/webp", thumb), (kinds[1], "image/webp", small)]}
+    except Exception as exc:
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
+
+def _convert_large(task: dict) -> dict:
+    """子进程：从旧 1600 JPEG 生成 1600 AVIF（若缺小图一并补齐），不重读原片。"""
+    try:
+        with Image.open(task["source"]) as raw:
+            im = _flatten(raw)
+        im.thumbnail((task["edge"], task["edge"]), Image.Resampling.LANCZOS)
+        large = _encode_avif(im)
+        kind = "adjusted" if task["adjusted"] else "preview"
+        blobs = [(kind, "image/avif", large)]
+        color = None
+        if task["need_smalls"]:
+            im.thumbnail((task["thumb_edge"], task["thumb_edge"]), Image.Resampling.LANCZOS)
+            thumb = _encode_webp(im)
+            im.thumbnail((task["small_edge"], task["small_edge"]), Image.Resampling.LANCZOS)
+            small = _encode_webp(im)
+            color = avg_color(im)
+            small_kinds = ("adjusted-thumb", "adjusted-small") if task["adjusted"] else ("thumb", "small")
+            blobs += [(small_kinds[0], "image/webp", thumb), (small_kinds[1], "image/webp", small)]
+        elif task["need_color"]:
+            im.thumbnail((task["small_edge"], task["small_edge"]), Image.Resampling.LANCZOS)
+            color = avg_color(im)
+        return {"ok": True, "color": color, "blobs": blobs}
+    except Exception as exc:
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
+
+def verify_stored(store, fp: str, expected: list[tuple[str, str, bytes]]) -> bool:
+    """写进 previews.db 后必须读回来核对字节并能解开，核对不过绝不删旧 JPEG。"""
+    for kind, mime, data in expected:
+        got = store.get_preview(fp, kind)
+        if got is None or got[0] != mime or got[1] != data:
+            return False
+        try:
+            with Image.open(io.BytesIO(got[1])) as im:
+                im.load()
+        except Exception:
+            return False
+    return True
+
+
+def _verify_existing(store, fp: str, kinds: tuple[str, ...]) -> tuple[bool, str | None]:
+    color = None
+    for kind in kinds:
+        got = store.get_preview(fp, kind)
+        if got is None:
+            return False, None
+        try:
+            with Image.open(io.BytesIO(got[1])) as im:
+                im.load()
+                if kind in ("small", "adjusted-small") or color is None:
+                    color = avg_color(im)
+        except Exception:
+            return False, None
+    return True, color
+
+
+def _save_color(store, fp: str, adjusted: bool, color: str | None) -> None:
+    """只补平均色，绝不动 contents.preview_sha，避免模型重看或人脸重认。"""
+    if not color:
+        return
+    with store.tx() as c:
+        if adjusted:
+            c.execute("UPDATE adjustments SET color=? WHERE content_id=(SELECT id FROM contents WHERE fingerprint=?) AND color IS NULL", (color, fp))
+        else:
+            c.execute("UPDATE contents SET color=? WHERE fingerprint=? AND color IS NULL", (color, fp))
+
+
+def _legacy_files(root: Path, suffixes: tuple[str, ...]) -> list[tuple[Path, str, bool]]:
+    if not root.is_dir():
+        return []
+    found = []
+    for sub in sorted(root.iterdir()):
+        if not sub.is_dir():
+            continue
+        for p in sorted(sub.iterdir()):
+            name = p.name
+            for suf in suffixes:
+                if name.endswith(suf):
+                    found.append((p, name[:-len(suf)], suf.startswith(".adjusted")))
+                    break
+    return found
+
+
+def _prune_empty(root: Path) -> None:
+    if not root.is_dir():
+        return
+    for sub in list(root.iterdir()):
+        if sub.is_dir():
+            try:
+                sub.rmdir()
+            except OSError:
+                pass
+    try:
+        root.rmdir()
+    except OSError:
+        pass
+
+
+def migrate(ctx, limit: int = 64) -> int:
+    """把旧的 previews/**.jpg 转换进 previews.db：先补齐全部小图，再转大图；每张读回核对后才删旧图。
+
+    空间不足时抛出 models.ModelMissing 停下来说明，不删任何旧文件。
+    """
+    cfg, store = ctx.cfg, ctx.store
+    root = cfg.data_dir / "previews"
+    if not root.is_dir():
+        return 0
+
+    skipped = getattr(ctx, "_migrate_failed", None)
+    if skipped is None:
+        skipped = ctx._migrate_failed = set()
+
+    small_list = [x for x in _legacy_files(root, (".thumb.jpg", ".adjusted-thumb.jpg")) if x[0] not in skipped]
+    phase_small = bool(small_list)
+    batch = (small_list if phase_small else [x for x in _legacy_files(root, (".preview.jpg", ".adjusted.jpg")) if x[0] not in skipped])[:limit]
+    if not batch:
+        if not skipped:
+            _prune_empty(root)
+        return 0
+
+    # 先检查可用空间，不够就直接停下说明，绝不一边写一边把硬盘写满
+    need = sum(p.stat().st_size for p, _, _ in batch if p.is_file())
+    models.room(cfg.data_dir, need, "预览图")
+
+    tasks, done = [], 0
+    for old_path, fp, adjusted in batch:
+        if ctx.stopped():
+            break
+        target_kinds = (("adjusted-thumb", "adjusted-small") if adjusted else ("thumb", "small")) if phase_small else (("adjusted",) if adjusted else ("preview",))
+        if store.has_previews(fp, *target_kinds):
+            ok, color = _verify_existing(store, fp, target_kinds)
+            if ok:
+                _save_color(store, fp, adjusted, color)
+                old_path.unlink(missing_ok=True)
+                done += 1
+                continue
+        if phase_small:
+            # 优先从旧 1600 大图缩出小图，比从 480 JPEG 二次压缩更清楚，且同样不重读原片
+            large_old = cfg.image_path(fp, "adjusted" if adjusted else "preview")
+            source = str(large_old if large_old.is_file() else old_path)
+            tasks.append({"old": old_path, "fp": fp, "adjusted": adjusted, "source": source,
+                          "thumb_edge": cfg.thumb_edge, "small_edge": cfg.small_edge})
+        else:
+            small_kinds = ("adjusted-thumb", "adjusted-small") if adjusted else ("thumb", "small")
+            need_smalls = not store.has_previews(fp, *small_kinds)
+            need_color = store.conn.execute(
+                "SELECT 1 FROM adjustments a JOIN contents c ON c.id=a.content_id WHERE c.fingerprint=? AND a.color IS NULL" if adjusted
+                else "SELECT 1 FROM contents WHERE fingerprint=? AND color IS NULL", (fp,)).fetchone() is not None
+            tasks.append({"old": old_path, "fp": fp, "adjusted": adjusted, "source": str(old_path),
+                          "edge": cfg.preview_edge, "thumb_edge": cfg.thumb_edge, "small_edge": cfg.small_edge,
+                          "need_smalls": need_smalls, "need_color": need_color})
+
+    worker = _convert_smalls if phase_small else _convert_large
+    for task, r in ctx.pool.map(worker, tasks, stop=ctx.stopped):
+        if not r["ok"]:
+            log.warning("转换旧预览图 %s 失败，保留原文件：%s", task["old"], r["error"])
+            skipped.add(task["old"])
+            continue
+        blobs = r["blobs"]
+        models.room(cfg.data_dir, sum(len(d) for _, _, d in blobs), "预览图")
+        try:
+            store.put_previews([(task["fp"], kind, mime, data) for kind, mime, data in blobs])
+        except (sqlite3.OperationalError, OSError) as exc:
+            raise models.ModelMissing(f"硬盘空间不够，旧预览图存不进数据库：{exc}") from None
+        if not verify_stored(store, task["fp"], blobs):
+            log.warning("预览图 %s 写库后核对未通过，保留旧文件", task["old"])
+            skipped.add(task["old"])
+            continue
+        _save_color(store, task["fp"], task["adjusted"], r.get("color"))
+        task["old"].unlink(missing_ok=True)
+        done += 1
+
+    if not _legacy_files(root, (".thumb.jpg", ".adjusted-thumb.jpg", ".preview.jpg", ".adjusted.jpg")):
+        _prune_empty(root)
+    return done
