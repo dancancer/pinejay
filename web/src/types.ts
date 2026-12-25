@@ -26,10 +26,11 @@ export interface Place {
   country: string | null; province: string | null; city: string | null;
   source: PlaceSource; inferred: boolean; name_inferred?: boolean;
 }
+export interface PlaceCandidate { country: string | null; province: string | null; city: string | null; name: string }
 
 export interface PhotoDetail extends Omit<Photo, "description" | "taken"> {
   taken: Photo["taken"] & { camera_at: string | null; automatic_at: string | null };
-  description: { text: string; source: "model" | "manual"; inferred: boolean } | null;
+  description: { text: string; source: "model" | "manual"; inferred: boolean; model_text?: string | null } | null;
   added_at: string;
   adjustment: { keep_original: boolean; changes: { field: AdjustField; value: number }[] } | null;
   place: Place | null;
@@ -77,3 +78,6 @@ export interface Library { photos: number; copies: number; features: { semantic_
 
 /** 与接口的筛选参数同名；数组表示可重复的参数。 */
 export type Filters = Record<string, string | number | boolean | string[] | undefined>;
+export type UnderstandKind = "person" | "place" | "year" | "camera" | "file";
+export interface UnderstandPart { text: string; kind: UnderstandKind; label: string; filters: Filters }
+export interface UnderstandResult { parts: UnderstandPart[]; rest: string }

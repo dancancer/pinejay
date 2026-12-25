@@ -133,11 +133,15 @@ def refresh(store, only: int | None = None) -> dict:
 
 
 def manual_values(place: dict, names) -> tuple:
-    """用户填的地点。只给了坐标时，地名从本地边界补。"""
+    """用户填的地点。只给了坐标时从本地边界补地名；只给了地名时用大致中心点并标为 approx，地图上按推测位置画。"""
     named = places.tidy(*(place.get(k) for k in LEVELS))
-    if not any(named) and place.get("lat") is not None:
-        named = names.lookup(place["lat"], place["lon"])
-    return ("manual", place.get("lat"), place.get("lon"), *named, 0, None, None)
+    lat, lon, ref = place.get("lat"), place.get("lon"), None
+    if not any(named) and lat is not None:
+        named = names.lookup(lat, lon)
+    elif lat is None and any(named):
+        if spot := names.center(*named):
+            lat, lon, ref = *spot, "approx"
+    return ("manual", lat, lon, *named, 0, ref, None)
 
 
 # ---------- 用模型判断一天 ----------

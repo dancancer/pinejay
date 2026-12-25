@@ -161,7 +161,7 @@ test("连拍收成一叠：大图下面能逐张看，设置里能关掉", async
   const count = () => page.evaluate(async () => (await (await fetch("/api/v1/library")).json()).photos);
   const before = await count();
   await page.goto(`${address.url}/settings`);
-  await page.getByRole("checkbox", { name: /把相似的照片收到一起/ }).click();
+  await page.getByRole("switch", { name: /把相似的照片收到一起/ }).click();
   for (let i = 0; i < 50 && await count() !== before + 3; i++) await page.waitForTimeout(100);
   assert.equal(await count(), before + 3);
 });
@@ -183,7 +183,7 @@ test("旅行列在相册页，能存成自动相册；自动相册不出现在�
   assert.equal(await page.getByRole("button", { name: "移出相册" }).count(), 0);
   await page.getByRole("button", { name: "放进相册" }).click();
   await page.getByRole("button", { name: "新建相册" }).waitFor();
-  assert.equal(await page.locator("dialog button", { hasText: "那年京都" }).count(), 0);
+  assert.equal(await page.locator('[role="dialog"] button', { hasText: "那年京都" }).count(), 0);
   await page.keyboard.press("Escape");
 });
 
@@ -220,7 +220,7 @@ test("第一次接看图模型：选好的模型、同时看几张和跳过思�
     await form.getByLabel("跳过思考").check();
     await form.getByLabel("服务地址").fill(`http://127.0.0.1:${model.address().port}/v1`);
     await form.getByRole("button", { name: "连接" }).click();
-    await form.locator("select").waitFor();
+    await form.getByRole("combobox", { name: "用哪个模型" }).waitFor();
     await form.getByLabel("同时看几张").fill("8");
     await form.getByRole("button", { name: "开始看照片" }).click();
     await page.getByText("正在使用 see-1").waitFor();
@@ -241,12 +241,13 @@ test("换找图用的模型：说清要下多少、下到哪了、用的是不�
     await save({ analysis_paused: true, semantic_enabled: true }); // 暂停着，不会真的去下载
     await change("**/api/v1/library", d => { d.features.semantic_search = "ready"; });
     await change("**/api/v1/scan", d => { Object.assign(d.insight, insight); Object.assign(d.progress.embed, embed); });
-    const shows = async text => { await page.goto(`${address.url}/settings`); await page.locator(".switch", { hasText: "用一句话找图" }).getByText(text).waitFor(); };
+    const shows = async text => { await page.goto(`${address.url}/settings`); await page.locator(".switch-row", { hasText: "用一句话找图" }).getByText(text).waitFor(); };
     await shows("已看 5 / 20 张");
-    const choice = page.getByLabel("找图用的模型");
-    assert.deepEqual(await choice.locator("option").allTextContents(), ["标准（约 191 MB）", "更准确（约 1.6 GB）"]);
+    const choice = page.getByRole("combobox", { name: "找图用的模型" });
+    await choice.click();
+    assert.deepEqual(await page.getByRole("option").allTextContents(), ["标准（约 191 MB）", "更准确（约 1.6 GB）"]);
     const saved = page.waitForResponse(r => r.url().endsWith("/settings") && r.request().method() === "PATCH");
-    await choice.selectOption("accurate");
+    await page.getByRole("option", { name: "更准确（约 1.6 GB）" }).click();
     await saved;
     assert.equal((await save({})).semantic_model, "accurate");
     Object.assign(insight, { running: true, stage: "embed", semantic_download: { done: 4e8, total: 1.6e9 } });
@@ -272,7 +273,7 @@ test("打开地形：说清下到哪了；下好以后地图自己重画，关�
     await change();
     await page.route("**/relief/**", route => { asked.push(new URL(route.request().url()).pathname); return route.fulfill({ status: 404 }); });
     await page.goto(`${address.url}/settings`);
-    const land = page.locator(".switch", { hasText: "画出地形" }), box = land.getByRole("checkbox");
+    const land = page.locator(".switch-row", { hasText: "画出地形" }), box = land.getByRole("switch");
     assert.equal(await box.isChecked(), false);
     let saving = saved();
     Object.assign(relief, { download: { done: 2e7, total: 56_940_544 } });
@@ -308,4 +309,881 @@ test("问不到整理进度时，地图的底图照样画", async () => {
   } finally {
     await page.unrouteAll({ behavior: "wait" });
   }
+});
+
+test("设置里切换主题配色马上生效，刷新后仍然保持", async () => {
+  await page.goto(`${address.url}/settings`);
+  const group = page.getByRole("group", { name: "配色" });
+  const pine = group.getByRole("button", { name: "松林绿" });
+  await pine.click();
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.palette), "pine");
+  assert.equal(await pine.getAttribute("aria-pressed"), "true");
+  await page.reload();
+  await page.getByRole("group", { name: "配色" }).waitFor();
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.palette), "pine");
+  await page.getByRole("group", { name: "配色" }).getByRole("button", { name: "松鸦蓝" }).click();
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.palette), "jay");
+  assert.deepEqual(errors, []);
+});
+
+test("大图里操作时间单选组时方向键不翻页、不误关大图", async () => {
+  await home();
+  await page.locator(".tile .open").first().click();
+  const src = await page.locator(".stage > img").getAttribute("src");
+  await page.getByRole("button", { name: "改时间" }).click();
+  const one = page.getByRole("radio", { name: "只改这一张" });
+  await one.waitFor();
+  await one.focus();
+  await page.keyboard.press("ArrowRight");
+  assert.equal(await page.locator(".stage > img").getAttribute("src"), src);
+  assert.equal(await page.locator(".viewer").count(), 1);
+  await page.getByRole("button", { name: "取消", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await page.locator(".viewer").waitFor({ state: "detached" });
+  assert.deepEqual(errors, []);
+});
+
+test("弹窗关闭后焦点回到原按钮；原按钮消失时落到主区域不丢到 body", async () => {
+  await page.goto(`${address.url}/albums`);
+  const createBtn = page.getByRole("button", { name: "新建相册" });
+  await createBtn.click();
+  await page.getByLabel("相册名称").waitFor();
+  await page.keyboard.press("Escape");
+  await page.getByRole("dialog").waitFor({ state: "detached" });
+  assert.equal(await page.evaluate(() => document.activeElement?.textContent?.trim()), "新建相册");
+
+  // 建一个临时相册再删除，原删除按钮卸载后焦点应落在 main 而非 body
+  await createBtn.click();
+  await page.getByLabel("相册名称").fill("待删相册");
+  await page.getByRole("button", { name: "新建", exact: true }).click();
+  await page.locator(".title h1", { hasText: "待删相册" }).waitFor();
+  await page.getByRole("button", { name: "删除相册" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "删除相册" }).click();
+  await page.waitForURL(`${address.url}/albums`);
+  assert.equal(await page.evaluate(() => document.activeElement?.tagName), "MAIN");
+  assert.deepEqual(errors, []);
+});
+
+test("多选后在放进相册弹窗按 Esc 不清空已选；无 Tooltip 时一次 Esc 关大图", async () => {
+  await home();
+  for (const i of [0, 1]) { await page.locator(".tile").nth(i).hover(); await page.locator(".tile .pick").nth(i).click(); }
+  await page.locator(".bar", { hasText: "已选 2 张" }).waitFor();
+  await page.getByRole("button", { name: "放进相册" }).click();
+  await page.getByRole("dialog").waitFor();
+  await page.keyboard.press("Escape");
+  await page.getByRole("dialog").waitFor({ state: "detached" });
+  assert.equal(await page.locator(".bar", { hasText: "已选 2 张" }).count(), 1);
+  await page.keyboard.press("Escape");
+  await page.locator(".bar").waitFor({ state: "detached" });
+
+  // 聚焦大图顶栏图标按钮后按一次 Esc 直接退出大图
+  await page.locator(".tile .open").first().click();
+  await page.locator(".viewer").waitFor();
+  await page.locator(".vbar .star").focus();
+  await page.keyboard.press("Escape");
+  await page.locator(".viewer").waitFor({ state: "detached" });
+  assert.deepEqual(errors, []);
+});
+
+test("大图末尾是自动修图切换组时按 Tab 焦点回绕不逃出大图", async () => {
+  await page.route("**/api/v1/photos/*", async route => {
+    if (!/\/api\/v1\/photos\/\d+$/.test(route.request().url())) return route.continue();
+    const data = await (await route.fetch()).json();
+    data.description = null;
+    data.adjustment = { keep_original: false, changes: [{ field: "exposure", value: 0.5 }] };
+    await route.fulfill({ json: data });
+  });
+  try {
+    await home();
+    await page.locator(".tile .open").first().click();
+    const adjusted = page.getByRole("radio", { name: "修过的" });
+    await adjusted.waitFor();
+    await adjusted.focus();
+    await page.keyboard.press("Tab");
+    const inside = await page.evaluate(() => {
+      const a = document.activeElement;
+      return !!a && a !== document.body && !!a.closest(".viewer");
+    });
+    assert.equal(inside, true);
+    await page.keyboard.press("Escape");
+    await page.locator(".viewer").waitFor({ state: "detached" });
+  } finally {
+    await page.unroute("**/api/v1/photos/*");
+  }
+  assert.deepEqual(errors, []);
+});
+
+test("提示条避开多选工具条与手机底栏；超长相册名一行截断不撑破弹窗", async () => {
+  // 电脑端：多选报错时提示条在 .bar 上方不重叠
+  await page.route("**/api/v1/photos/star", route => route.fulfill({ status: 500, json: { error: { code: "internal_error", message: "星标保存失败" } } }));
+  try {
+    await home();
+    await page.locator(".tile").first().hover();
+    await page.locator(".tile .pick").first().click();
+    await page.locator(".bar").getByRole("button", { name: /星标/ }).click();
+    await page.locator("[data-sonner-toast]").first().waitFor();
+    const gapDesktop = await page.evaluate(() => {
+      const bar = document.querySelector(".bar").getBoundingClientRect();
+      const toast = document.querySelector("[data-sonner-toast]").getBoundingClientRect();
+      return bar.top - toast.bottom;
+    });
+    assert.ok(gapDesktop >= 0, `桌面端提示条盖住了多选栏：gap=${gapDesktop}`);
+  } finally {
+    await page.unroute("**/api/v1/photos/star");
+  }
+
+  // 超长相册名在放进相册弹窗中截断且不撑破弹窗
+  const longName = "非常长的相册名称".repeat(20);
+  await page.route("**/api/v1/albums", async route => {
+    if (route.request().method() !== "GET") return route.continue();
+    const data = await (await route.fetch()).json();
+    data.albums = [{ id: 9999, title: longName, photos: 12, not_found: 0, cover_photo_id: null, cover_chosen: false, filters: null }, ...data.albums];
+    await route.fulfill({ json: data });
+  });
+  try {
+    await home();
+    await page.locator(".tile").first().hover();
+    await page.locator(".tile .pick").first().click();
+    await page.getByRole("button", { name: "放进相册" }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByText("12 张").waitFor();
+    const fit = await page.evaluate(() => {
+      const d = document.querySelector('[role="dialog"]').getBoundingClientRect();
+      const btn = document.querySelector('[role="dialog"] .browse li:nth-child(2) button');
+      const label = btn.querySelector("span:first-child");
+      const count = btn.querySelector("span:last-child").getBoundingClientRect();
+      return { width: d.width, truncated: label.scrollWidth > label.clientWidth, countInside: count.right <= d.right };
+    });
+    assert.ok(fit.width <= 460, `弹窗被长相册名撑宽：${fit.width}`);
+    assert.equal(fit.truncated, true);
+    assert.equal(fit.countInside, true);
+    await page.keyboard.press("Escape");
+  } finally {
+    await page.unroute("**/api/v1/albums");
+  }
+
+  // 手机端：提示条避开底部导航栏
+  const mobile = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: "zh-CN", storageState: await page.context().storageState() });
+  const mp = await mobile.newPage();
+  try {
+    await mp.route("**/api/v1/photos/star", route => route.fulfill({ status: 500, json: { error: { code: "internal_error", message: "手机端提示测试" } } }));
+    await mp.goto(address.url);
+    await mp.locator(".tile .pick").first().waitFor({ state: "attached" });
+    await mp.locator(".tile .pick").first().click({ force: true });
+    await mp.locator(".bar").getByRole("button", { name: /星标/ }).click();
+    await mp.locator("[data-sonner-toast]").first().waitFor();
+    const rects = await mp.evaluate(() => ({
+      nav: document.querySelector("nav.side").getBoundingClientRect(),
+      bar: document.querySelector(".bar").getBoundingClientRect(),
+      toast: document.querySelector("[data-sonner-toast]").getBoundingClientRect(),
+    }));
+    assert.ok(rects.toast.bottom <= rects.nav.top, `手机端提示条盖住底栏：toast=${rects.toast.bottom}, nav=${rects.nav.top}`);
+    assert.ok(rects.toast.bottom <= rects.bar.top, `手机端提示条盖住多选栏：toast=${rects.toast.bottom}, bar=${rects.bar.top}`);
+  } finally {
+    await mobile.close();
+  }
+  assert.deepEqual(errors, []);
+});
+
+test("搜索认出地点和年份成标签，可点回普通词；相册和旅行里搜索只限范围，清空回原页", async () => {
+  // 1. 全库搜索：识别出“京都”和“2022”，点标签可退回普通词，刷新保留状态，条件可存成自动相册
+  await home();
+  await page.getByRole("searchbox").fill("京都 2022");
+  await page.keyboard.press("Enter");
+  const placeChip = page.getByRole("button", { name: /地点：京都/ });
+  const yearChip = page.getByRole("button", { name: /2022 年/ });
+  await placeChip.waitFor();
+  await yearChip.waitFor();
+  await page.locator(".tile").nth(8).waitFor();
+  assert.equal(await page.locator(".tile").count(), 9);
+  assert.equal(await page.getByRole("button", { name: "存成自动相册" }).count(), 1);
+  assert.equal(await page.getByRole("radio", { name: "按画面" }).count(), 0);
+  await placeChip.click();
+  await placeChip.waitFor({ state: "detached" });
+  assert.match(page.url(), /plain=/);
+  await page.reload();
+  await yearChip.waitFor();
+  assert.equal(await placeChip.count(), 0);
+
+  // 2. 在普通相册里搜索：默认只在相册里找，不带出相册外照片，不显示“存成自动相册”，没找到时可一键去全部照片找，清空回相册页
+  await page.goto(`${address.url}/albums`);
+  await page.getByRole("button", { name: /测试相册.*3 张/ }).click();
+  await page.locator(".tile").nth(2).waitFor();
+  const albumPath = new URL(page.url()).pathname;
+  await page.getByRole("searchbox").fill("京都");
+  await page.keyboard.press("Enter");
+  const scopeChip = page.getByRole("button", { name: /不再只限“测试相册”/ });
+  await scopeChip.waitFor();
+  assert.equal(await page.getByRole("button", { name: "存成自动相册" }).count(), 0);
+  await page.getByRole("heading", { name: "没有找到" }).waitFor();
+  // 清空搜索回到原来的相册页
+  await page.getByRole("button", { name: "清除" }).click();
+  await page.waitForFunction(p => location.pathname === p, albumPath);
+  await page.locator(".tile").nth(2).waitFor();
+  // 再搜一次点“去全部照片找”，立即搜出全库的 9 张京都照片
+  await page.getByRole("searchbox").fill("京都");
+  await page.keyboard.press("Enter");
+  await page.getByRole("button", { name: "去全部照片找", exact: true }).click();
+  await page.locator(".tile").nth(8).waitFor();
+  assert.equal(await page.locator(".tile").count(), 9);
+  assert.equal(await scopeChip.count(), 0);
+
+  // 3. 自动相册里搜索不带出相册外照片（“那年京都”只有 2022 年京都的 9 张）
+  await page.goto(`${address.url}/albums`);
+  await page.getByRole("button", { name: /那年京都.*9 张/ }).click();
+  await page.locator(".tile").nth(8).waitFor();
+  await page.getByRole("searchbox").fill("杭州");
+  await page.keyboard.press("Enter");
+  await page.getByRole("button", { name: /不再只限“那年京都”/ }).waitFor();
+  await page.getByRole("heading", { name: "没有找到" }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "存成自动相册" }).count(), 0);
+
+  // 4. 开启“用一句话找图”时无按画面/按文字切换，点标签改回普通词后走 semantic 且隐藏“存成自动相册”
+  const semanticUrls = [];
+  await page.route("**/api/v1/library", async route => {
+    const data = await (await route.fetch()).json();
+    data.features.semantic_search = "ready";
+    await route.fulfill({ json: data });
+  });
+  await page.route("**/api/v1/photos?*", async route => {
+    const url = route.request().url();
+    if (url.includes("semantic=")) {
+      semanticUrls.push(url);
+      // 先发给真服务端核对参数合法（不会因参数重名或格式错返回 400）
+      const real = await route.fetch();
+      assert.notEqual(real.status(), 400, `参数被真服务端拒绝：${url}`);
+      return route.fulfill({ json: { photos: [], next_cursor: null, total: 0, less_similar: 0, less_similar_cursor: null } });
+    }
+    return route.continue();
+  });
+  try {
+    await home();
+    await page.getByRole("searchbox").fill("京都");
+    await page.keyboard.press("Enter");
+    await page.getByRole("button", { name: /地点：京都.*当成画面找/ }).waitFor();
+    assert.equal(await page.getByRole("button", { name: "存成自动相册" }).count(), 1);
+    await page.getByRole("button", { name: /地点：京都.*当成画面找/ }).click();
+    await page.getByRole("heading", { name: "没有找到" }).waitFor();
+    assert.ok(semanticUrls.some(u => u.includes("semantic=")), "点回普通词后应走按画面搜索");
+    assert.equal(await page.getByRole("button", { name: "存成自动相册" }).count(), 0);
+  } finally {
+    await page.unroute("**/api/v1/library");
+    await page.unroute("**/api/v1/photos?*");
+  }
+  assert.deepEqual(errors, []);
+});
+
+test("看大图缩放：双击、按钮、键盘，放大后滑动不翻页，切图还原", async () => {
+  await home();
+  await page.locator(".tile .open").first().click();
+  const img = page.locator(".stage > img");
+  await img.waitFor();
+  const firstSrc = await img.getAttribute("src");
+  assert.equal(await img.getAttribute("data-scale"), "1.00");
+
+  // 双击放大到 2.5 倍，再双击还原
+  await img.dblclick();
+  assert.equal(await img.getAttribute("data-scale"), "2.50");
+  await img.dblclick();
+  assert.equal(await img.getAttribute("data-scale"), "1.00");
+
+  // 按钮与键盘 + / - / 0
+  await page.getByRole("button", { name: "放大" }).click();
+  assert.equal(await img.getAttribute("data-scale"), "2.50");
+  await page.getByRole("button", { name: "还原大小" }).click();
+  assert.equal(await img.getAttribute("data-scale"), "1.00");
+  await page.keyboard.press("+");
+  assert.ok(Number(await img.getAttribute("data-scale")) > 1.3);
+  await page.keyboard.press("0");
+  assert.equal(await img.getAttribute("data-scale"), "1.00");
+
+  // 放大后左右滑动不翻页、下滑不关闭
+  await page.getByRole("button", { name: "放大" }).click();
+  const swipe = (x0, y0, x1, y1) => page.evaluate(([a, b, c, d]) => {
+    const el = document.querySelector(".stage");
+    const mk = (x, y) => new Touch({ identifier: 1, target: el, clientX: x, clientY: y });
+    el.dispatchEvent(new TouchEvent("touchstart", { touches: [mk(a, b)], changedTouches: [mk(a, b)], bubbles: true }));
+    el.dispatchEvent(new TouchEvent("touchmove", { touches: [mk(c, d)], changedTouches: [mk(c, d)], bubbles: true, cancelable: true }));
+    el.dispatchEvent(new TouchEvent("touchend", { touches: [], changedTouches: [mk(c, d)], bubbles: true }));
+  }, [x0, y0, x1, y1]);
+  await swipe(500, 350, 260, 350);
+  assert.equal(await img.getAttribute("src"), firstSrc);
+  await swipe(500, 200, 500, 420);
+  assert.equal(await page.locator(".viewer").count(), 1);
+
+  // 方向键任何时候都能翻页，换照片后回到 1 倍
+  await page.keyboard.press("ArrowRight");
+  await page.waitForFunction(old => document.querySelector(".stage > img")?.getAttribute("src") !== old, firstSrc);
+  assert.equal(await img.getAttribute("data-scale"), "1.00");
+  const secondSrc = await img.getAttribute("src");
+  // 缩回 1 倍后左右滑动恢复翻页
+  await swipe(500, 350, 260, 350);
+  await page.waitForFunction(old => document.querySelector(".stage > img")?.getAttribute("src") !== old, secondSrc);
+  await page.keyboard.press("Escape");
+  await page.locator(".viewer").waitFor({ state: "detached" });
+  assert.deepEqual(errors, []);
+});
+
+test("信息页写一句话：手写后模型原话可展开且两边都能搜到，清空后恢复", async () => {
+  await home();
+  await page.locator(".tile .open").first().click();
+  await page.locator(".details h2").waitFor();
+  const pid = Number(new URL(page.url()).searchParams.get("photo"));
+  // 给这张照片补一条模型描述，再重新打开验证真实联动
+  execFileSync("uv", ["run", "python", "-c", `
+import sys
+from pathlib import Path
+from pinejay import config, search, store, vision, vocab
+s = store.Store(config.Config(Path(sys.argv[1])))
+pid = int(sys.argv[2])
+cid = s.conn.execute("SELECT content_id FROM photos WHERE id=?", (pid,)).fetchone()[0]
+vision.save(s.conn, cid, vocab.normalize({"description": "窗台上的橘猫打盹", "keywords": "橘猫"}), "{}", "m")
+search.refresh_texts(s, pid)
+s.close()
+`, join(dir, "data"), String(pid)], { cwd: SERVER });
+
+  await page.reload();
+  await page.locator(".details", { hasText: "窗台上的橘猫打盹" }).waitFor();
+  await page.getByRole("button", { name: "写一句话" }).click();
+  await page.getByLabel("写一句话").fill("阳光下的小家伙");
+  await page.getByRole("button", { name: "保存" }).click();
+  await page.locator(".details", { hasText: "阳光下的小家伙" }).waitFor();
+  // 模型原话默认收起，可展开查看
+  await page.getByRole("button", { name: "查看模型原来的描述" }).click();
+  await page.locator(".details", { hasText: "窗台上的橘猫打盹" }).waitFor();
+
+  // 手写词与模型原话词都能通过搜索找到
+  for (const kw of ["小家伙", "橘猫"]) {
+    await page.goto(`${address.url}/search?q=${encodeURIComponent(kw)}`);
+    await page.locator(".tile img").first().waitFor();
+    assert.equal(await page.locator(".tile").count(), 1);
+  }
+
+  // 清空恢复后回到模型原话，手写词不再搜到
+  await page.locator(".tile .open").first().click();
+  await page.getByRole("button", { name: "清空恢复" }).click();
+  await page.locator(".details", { hasText: "窗台上的橘猫打盹" }).waitFor();
+  await page.goto(`${address.url}/search?q=${encodeURIComponent("小家伙")}`);
+  await page.getByRole("heading", { name: "没有找到" }).waitFor();
+  assert.deepEqual(errors, []);
+});
+
+test("信息页改地点：中英文候选保存、支持自定义城市名和恢复原地点", async () => {
+  await home();
+  await page.locator(".tile .open").first().click();
+  await page.locator(".details", { hasText: "不知道在哪里拍的" }).waitFor();
+  await page.getByRole("button", { name: "改地点" }).click();
+  await page.getByLabel("改地点").fill("杭州市");
+  await page.getByRole("option", { name: "中国 浙江省 杭州" }).click();
+  await page.locator(".details", { hasText: "中国 浙江省 杭州" }).waitFor();
+
+  // 按新地名搜得到
+  await page.goto(`${address.url}/search?q=${encodeURIComponent("杭州")}`);
+  await page.locator(".tile img").first().waitFor();
+  assert.ok(await page.locator(".tile").count() >= 1);
+
+  // 自定义输入并恢复原地点
+  await page.locator(".tile .open").first().click();
+  await page.getByRole("button", { name: "改地点" }).click();
+  await page.getByLabel("改地点").fill("外婆家院子");
+  await page.getByRole("option", { name: "就用“外婆家院子”" }).click();
+  await page.locator(".details", { hasText: "外婆家院子" }).waitFor();
+  await page.getByRole("button", { name: "恢复原来的地点" }).click();
+  await page.locator(".details", { hasText: "不知道在哪里拍的" }).waitFor();
+  await page.keyboard.press("Escape");
+  assert.deepEqual(errors, []);
+});
+
+test("找相似：未开启不显示，开启后走真服务端且无 date_to 冲突，筛选面板和搜索页都可用", async () => {
+  await home();
+  await page.locator(".tile .open").first().click();
+  await page.locator(".details h2").waitFor();
+  const originUrl = page.url();
+  const pid = Number(new URL(originUrl).searchParams.get("photo"));
+  assert.equal(await page.getByRole("button", { name: "找相似" }).count(), 0);
+  await page.keyboard.press("Escape");
+
+  const saveSettings = change => page.evaluate(c => fetch("/api/v1/settings", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(c) }).then(r => r.json()), change);
+  // 写入合成向量（先不给当前照片写向量，测真实 409；再补上，测真实 200），全程不拦截 /photos
+  execFileSync("uv", ["run", "python", "-c", `
+import sys, numpy as np
+from pathlib import Path
+from pinejay import config, embed, store
+s = store.Store(config.Config(Path(sys.argv[1])))
+pid = int(sys.argv[2])
+m = embed.MODELS["standard"]
+mdir = s.cfg.data_dir / "models"
+mdir.mkdir(parents=True, exist_ok=True)
+for name in (embed.VOCAB.name, f"{m.name}.image.onnx", f"{m.name}.text.onnx"):
+    (mdir / name).write_bytes(b"x")
+others = [r[0] for r in s.conn.execute("SELECT DISTINCT content_id FROM photos WHERE id<>? AND content_id IS NOT NULL ORDER BY taken_at DESC LIMIT 3", (pid,))]
+vec = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32).tobytes()
+with s.tx() as c:
+    c.execute("INSERT OR REPLACE INTO state(key, value) VALUES('embed_model', ?)", (m.name,))
+    c.executemany("INSERT OR REPLACE INTO embeddings(content_id, model, vec) VALUES(?,?,?)", [(cid, m.name, vec) for cid in others])
+s.close()
+`, join(dir, "data"), String(pid)], { cwd: SERVER });
+
+  const similarRequests = [];
+  const onReq = req => {
+    const u = new URL(req.url());
+    if (u.pathname === "/api/v1/photos" && u.searchParams.has("similar_to")) similarRequests.push(u);
+  };
+  page.on("request", onReq);
+  try {
+    await saveSettings({ analysis_paused: true, semantic_enabled: true });
+    await page.goto(originUrl);
+    await page.locator(".details h2").waitFor();
+
+    const notReadyResp = page.waitForResponse(r => new URL(r.url()).pathname === "/api/v1/photos" && new URL(r.url()).searchParams.has("similar_to"));
+    await page.getByRole("button", { name: "找相似" }).click();
+    const r409 = await notReadyResp;
+    assert.equal(new URL(page.url()).pathname, `/similar/${pid}`);
+    assert.equal(r409.status(), 409);
+    // 发给真服务端的参数里不能混入 date_to，筛选按钮也不应多出计数角标
+    const firstUrl = new URL(r409.url());
+    assert.equal(firstUrl.searchParams.get("similar_to"), String(pid));
+    assert.equal(firstUrl.searchParams.has("date_to"), false);
+    assert.equal(await page.getByRole("button", { name: "筛选", exact: true }).count(), 1);
+    await page.locator(".title h1", { hasText: "和这张相似的" }).waitFor();
+    await page.locator(".similar-ref img").waitFor();
+    await page.getByRole("heading", { name: "这张照片还没看完画面，过一会儿再来找相似的。" }).waitFor();
+
+    // 补上目标照片的向量，点重试直接从真服务端拿到 200 和 3 张相似照片
+    execFileSync("uv", ["run", "python", "-c", `
+import sys, numpy as np
+from pathlib import Path
+from pinejay import config, embed, store
+s = store.Store(config.Config(Path(sys.argv[1])))
+pid = int(sys.argv[2])
+m = embed.MODELS["standard"]
+cid = s.conn.execute("SELECT content_id FROM photos WHERE id=?", (pid,)).fetchone()[0]
+vec = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32).tobytes()
+with s.tx() as c:
+    c.execute("INSERT OR REPLACE INTO embeddings(content_id, model, vec) VALUES(?,?,?)", (cid, m.name, vec))
+s.close()
+`, join(dir, "data"), String(pid)], { cwd: SERVER });
+
+    const okResp = page.waitForResponse(r => new URL(r.url()).pathname === "/api/v1/photos" && new URL(r.url()).searchParams.get("similar_to") === String(pid));
+    await page.getByRole("button", { name: "重试" }).click();
+    assert.equal((await okResp).status(), 200);
+    await page.locator(".tile img").first().waitFor();
+    assert.equal(await page.locator(".tile").count(), 3);
+
+    // 筛选面板在 /similar/{id} 上能正常按截止日期筛选，不会和路径参数打架
+    await page.getByRole("button", { name: "筛选", exact: true }).click();
+    const filteredResp = page.waitForResponse(r => new URL(r.url()).pathname === "/api/v1/photos" && new URL(r.url()).searchParams.get("date_to") === "2020-01-01");
+    await page.getByLabel("到", { exact: true }).fill("2020-01-01");
+    assert.equal((await filteredResp).status(), 200);
+    assert.equal(await page.getByRole("button", { name: "筛选 1" }).count(), 1);
+    await page.getByRole("button", { name: "全部清除" }).click();
+    await page.locator(".tile").nth(2).waitFor();
+    await page.keyboard.press("Escape");
+
+    // 点标题旁小图回到原来那张
+    await page.getByRole("button", { name: "回到原来那张" }).click();
+    await page.waitForURL(originUrl);
+    await page.locator(".viewer").waitFor();
+    await page.keyboard.press("Escape");
+
+    // 从搜索结果页点开的大图同样有“找相似”按钮且发出的请求不含 date_to
+    await page.goto(`${address.url}/search?q=${encodeURIComponent("京都")}`);
+    await page.locator(".tile .open").first().click();
+    const fromSearchResp = page.waitForResponse(r => new URL(r.url()).pathname === "/api/v1/photos" && new URL(r.url()).searchParams.has("similar_to"));
+    await page.getByRole("button", { name: "找相似" }).click();
+    const rSearch = await fromSearchResp;
+    assert.notEqual(rSearch.status(), 400);
+    assert.equal(new URL(rSearch.url()).searchParams.has("date_to"), false);
+    assert.match(new URL(page.url()).pathname, /^\/similar\/\d+$/);
+    assert.ok(similarRequests.every(u => !u.searchParams.has("date_to") || u.searchParams.get("date_to") === "2020-01-01"));
+  } finally {
+    page.off("request", onReq);
+    await saveSettings({ semantic_enabled: false, analysis_paused: false });
+    execFileSync("uv", ["run", "python", "-c", `
+import sys, shutil
+from pathlib import Path
+from pinejay import config, store
+s = store.Store(config.Config(Path(sys.argv[1])))
+with s.tx() as c:
+    c.execute("DELETE FROM embeddings")
+    c.execute("DELETE FROM state WHERE key='embed_model'")
+s.close()
+shutil.rmtree(Path(sys.argv[1]) / "models", ignore_errors=True)
+`, join(dir, "data")], { cwd: SERVER });
+  }
+  assert.deepEqual(errors, []);
+});
+
+test("手机宽度下信息页的写一句话和改地点输入框不被遮挡，Esc 不误关大图", async () => {
+  const mobile = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: "zh-CN", storageState: await page.context().storageState() });
+  const mp = await mobile.newPage();
+  try {
+    await mp.goto(address.url);
+    await mp.locator(".tile .open").first().click();
+    await mp.getByRole("button", { name: "照片信息" }).click();
+    await mp.getByRole("button", { name: "写一句话" }).click();
+    const box = await mp.getByLabel("写一句话").boundingBox();
+    assert.ok(box && box.y >= 0 && box.y + box.height <= 844, `写一句话输入框超出视口：${JSON.stringify(box)}`);
+    await mp.keyboard.press("Escape");
+    assert.equal(await mp.locator(".viewer").count(), 1);
+
+    await mp.getByRole("button", { name: "改地点" }).click();
+    await mp.getByLabel("改地点").fill("京都");
+    const opt = mp.getByRole("option", { name: "日本 京都府 京都" });
+    await opt.waitFor();
+    const inputBox = await mp.getByLabel("改地点").boundingBox();
+    const optBox = await opt.boundingBox();
+    assert.ok(inputBox && inputBox.y >= 0 && inputBox.y + inputBox.height <= 844);
+    assert.ok(optBox && optBox.y >= inputBox.y + inputBox.height - 2 && optBox.y + optBox.height <= 844);
+  } finally {
+    await mobile.close();
+  }
+  assert.deepEqual(errors, []);
+});
+
+test("输入法组合态下 Esc、上下方向键、回车不关闭编辑框或误选候选", async () => {
+  await home();
+  await page.locator(".tile .open").first().click();
+  await page.locator(".details h2").waitFor();
+
+  const composingKey = (selector, key, extra = {}) => page.evaluate(([sel, k, ex]) => {
+    const el = document.querySelector(sel);
+    el.dispatchEvent(new KeyboardEvent("keydown", { key: k, isComposing: true, bubbles: true, cancelable: true, ...ex }));
+  }, [selector, key, extra]);
+
+  // 写一句话：组合态 Esc 和 Ctrl+Enter 不退出也不提交
+  await page.getByRole("button", { name: "写一句话" }).click();
+  await page.getByLabel("写一句话").fill("ni");
+  await composingKey('.details textarea[aria-label="写一句话"]', "Escape");
+  await composingKey('.details textarea[aria-label="写一句话"]', "Enter", { ctrlKey: true });
+  assert.equal(await page.getByLabel("写一句话").count(), 1);
+  await page.keyboard.press("Escape");
+  assert.equal(await page.getByLabel("写一句话").count(), 0);
+
+  // 改地点：组合态上下方向键、Esc、Enter 不移动候选也不关闭或提交
+  await page.getByRole("button", { name: "改地点" }).click();
+  await page.getByLabel("改地点").fill("京都");
+  const firstOpt = page.getByRole("option", { name: "日本 京都府 京都" });
+  await firstOpt.waitFor();
+  assert.equal(await firstOpt.getAttribute("aria-selected"), "true");
+  await composingKey('.details input[aria-label="改地点"]', "ArrowDown");
+  assert.equal(await firstOpt.getAttribute("aria-selected"), "true");
+  await composingKey('.details input[aria-label="改地点"]', "Escape");
+  await composingKey('.details input[aria-label="改地点"]', "Enter");
+  assert.equal(await page.getByLabel("改地点").count(), 1);
+  await page.keyboard.press("Escape");
+  assert.equal(await page.getByLabel("改地点").count(), 0);
+  await page.keyboard.press("Escape");
+  assert.deepEqual(errors, []);
+});
+
+test("改地点输入后立刻回车会等新候选回来再保存，不误存旧候选或无省市自定义名", async () => {
+  await home();
+  await page.locator(".tile .open").first().click();
+  await page.locator(".details", { hasText: "不知道在哪里拍的" }).waitFor();
+
+  await page.route("**/api/v1/places*", async route => {
+    const q = new URL(route.request().url()).searchParams.get("q") ?? "";
+    if (q === "杭州") await new Promise(r => setTimeout(r, 350));
+    await route.continue();
+  });
+  try {
+    await page.getByRole("button", { name: "改地点" }).click();
+    // 先把旧词“北京”的候选加载出来
+    await page.getByLabel("改地点").fill("北京");
+    await page.getByRole("option", { name: "中国 北京市", exact: true }).waitFor();
+    // 立刻改成“杭州”并马上按回车（落在 120ms 防抖和 350ms 慢响应之前）
+    const saved = page.waitForResponse(r => /\/api\/v1\/photos\/\d+$/.test(r.url()) && r.request().method() === "PATCH");
+    await page.getByLabel("改地点").fill("杭州");
+    await page.keyboard.press("Enter");
+    const detail = await (await saved).json();
+    assert.deepEqual([detail.place.country, detail.place.province, detail.place.city], ["中国", "浙江省", "杭州"]);
+    assert.ok(detail.place.lat !== null && detail.place.lon !== null);
+    await page.locator(".details", { hasText: "中国 浙江省 杭州" }).waitFor();
+    // 恢复原地点，不影响后续状态
+    await page.getByRole("button", { name: "恢复原来的地点" }).click();
+    await page.locator(".details", { hasText: "不知道在哪里拍的" }).waitFor();
+  } finally {
+    await page.unroute("**/api/v1/places*");
+  }
+  await page.keyboard.press("Escape");
+  assert.deepEqual(errors, []);
+});
+
+
+test("设置里切换主题立即生效且刷新后保留，挂历下点年份跳到正确日期", async () => {
+  await home();
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.look), "tabs");
+  try {
+    await page.goto(`${address.url}/settings`);
+    const calBtn = page.getByRole("button", { name: "挂历" });
+    const tabsBtn = page.getByRole("button", { name: "年份标签" });
+    await calBtn.waitFor();
+    assert.equal(await tabsBtn.getAttribute("aria-pressed"), "true");
+    await calBtn.click();
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.look), "calendar");
+    assert.equal(await calBtn.getAttribute("aria-pressed"), "true");
+
+    await page.reload();
+    await calBtn.waitFor();
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.look), "calendar");
+    assert.equal(await calBtn.getAttribute("aria-pressed"), "true");
+
+    await page.getByRole("link", { name: "照片" }).click();
+    await page.locator(".day-side").first().waitFor();
+    await page.locator(".years button").last().click();
+    await page.waitForFunction(() => document.querySelector(".years [aria-current]")?.textContent === "2008");
+    const day2008 = page.locator(".day-side", { hasText: "2008年" }).first();
+    await day2008.waitFor();
+    const box = await day2008.boundingBox();
+    assert.ok(box && box.y >= 0 && box.y < 800, `2008年日期不在视口内：${JSON.stringify(box)}`);
+  } finally {
+    await page.goto(`${address.url}/settings`);
+    await page.getByRole("button", { name: "年份标签" }).click();
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.look), "tabs");
+  }
+  assert.deepEqual(errors, []);
+});
+
+test("年份标签跳到年份后第一天离顶栏留白 16 到 20 像素，不露前一天照片且改宽仍准", async () => {
+  await home();
+  try {
+    await page.locator('.years button[data-year="2016"]').click();
+    await page.locator(".day", { hasText: "2016年" }).first().waitFor();
+    await page.waitForTimeout(250);
+
+    const checkLanding = () => page.evaluate(() => {
+      const topBottom = document.querySelector(".top").getBoundingClientRect().bottom;
+      const days = [...document.querySelectorAll(".day")];
+      const first2016 = days.find(d => d.textContent?.includes("2016年"));
+      if (!first2016) return null;
+      const dayRect = first2016.getBoundingClientRect();
+      const tiles = [...document.querySelectorAll(".tile")].map(t => t.getBoundingClientRect());
+      const peeking = tiles.filter(r => r.top < dayRect.top && r.bottom > topBottom + 0.5);
+      return { gap: dayRect.top - topBottom, peeking: peeking.length };
+    });
+
+    const beforeResize = await checkLanding();
+    assert.ok(beforeResize, "未找到 2016 年首个日期标题");
+    assert.ok(beforeResize.gap >= 15.5 && beforeResize.gap <= 20.5, `跳转留白不在 16~20px：${beforeResize.gap}`);
+    assert.equal(beforeResize.peeking, 0, "上方露出了前一天照片的边");
+
+    await page.setViewportSize({ width: 1040, height: 800 });
+    await page.waitForTimeout(200);
+    const afterResize = await checkLanding();
+    assert.ok(afterResize && afterResize.gap >= 15.5 && afterResize.gap <= 20.5, `改宽后跳转留白偏移：${JSON.stringify(afterResize)}`);
+    assert.equal(afterResize.peeking, 0, "改宽后上方露出了前一天照片的边");
+  } finally {
+    await page.setViewportSize({ width: 1280, height: 800 });
+  }
+  assert.deepEqual(errors, []);
+});
+
+test("两套主题下手机宽度都没有横向滚动条，主题示意图并排放得下", async () => {
+  const mobile = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: "zh-CN", storageState: await page.context().storageState() });
+  const mp = await mobile.newPage();
+  const mobileErrors = [];
+  mp.on("pageerror", e => mobileErrors.push(e.message));
+  try {
+    for (const look of ["tabs", "calendar"]) {
+      await mp.goto(`${address.url}/settings`);
+      await mp.getByRole("button", { name: look === "tabs" ? "年份标签" : "挂历" }).click();
+      await mp.waitForFunction(v => document.documentElement.dataset.look === v, look);
+      const cards = await mp.locator(".look-card").evaluateAll(els => els.map(e => e.getBoundingClientRect()));
+      assert.equal(cards.length, 2);
+      assert.ok(Math.abs(cards[0].y - cards[1].y) < 4, `${look} 手机上两张主题卡片未并排`);
+      assert.ok(cards[1].right <= 390.5, `${look} 主题卡片超出手机右缘`);
+
+      for (const route of ["/", "/albums", "/people", "/starred", "/settings", "/map"]) {
+        await mp.goto(`${address.url}${route}`);
+        await mp.waitForTimeout(150);
+        const overflow = await mp.evaluate(() => {
+          const doc = document.documentElement.scrollWidth - document.documentElement.clientWidth;
+          const sc = document.querySelector(".scroll");
+          const inner = sc ? sc.scrollWidth - sc.clientWidth : 0;
+          const cur = document.querySelector('.side > a[aria-current]');
+          const curBg = cur ? getComputedStyle(cur).backgroundColor : null;
+          const firstSet = document.querySelector('.set:first-of-type');
+          const firstSetPadTop = firstSet ? parseFloat(getComputedStyle(firstSet).paddingTop) : null;
+          return { doc, inner, curBg, firstSetPadTop };
+        });
+        assert.ok(overflow.doc <= 0 && overflow.inner <= 0, `${look} ${route} 出现横向滚动条：${JSON.stringify(overflow)}`);
+        assert.equal(overflow.curBg, "rgba(0, 0, 0, 0)", `${look} ${route} 手机底栏选中项背景应透明：${overflow.curBg}`);
+        if (route === "/settings") {
+          assert.equal(overflow.firstSetPadTop, look === "calendar" ? 8 : 2, `${look} 手机设置页首节 padding-top 异常：${overflow.firstSetPadTop}`);
+        }
+      }
+    }
+  } finally {
+    await mobile.close();
+  }
+  assert.deepEqual(mobileErrors, []);
+  assert.deepEqual(errors, []);
+});
+
+
+test("年份标签点当前年份回到年初，拖动同一年不反复跳，月份框 Esc 不清空已选且还焦点", async () => {
+  await home();
+  // 滚到 2023 年中段后点当前年份 2023（鼠标和键盘），应回到年初
+  await page.evaluate(() => { document.querySelector(".scroll").scrollTop = 480; });
+  await page.waitForTimeout(120);
+  const tab2023 = page.locator('.years button[data-year="2023"]');
+  assert.equal(await tab2023.getAttribute("aria-current"), "true");
+  await tab2023.click();
+  await page.waitForFunction(() => document.querySelector(".scroll").scrollTop < 30);
+
+  await page.evaluate(() => { document.querySelector(".scroll").scrollTop = 480; });
+  await page.waitForTimeout(120);
+  await tab2023.focus();
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => document.querySelector(".scroll").scrollTop < 30);
+
+  // 拖动跨越年份时只切到目标年，在同一年内小幅移动不会反复跳动
+  const b23 = await tab2023.boundingBox();
+  const b22 = await page.locator('.years button[data-year="2022"]').boundingBox();
+  await page.mouse.move(b23.x + b23.width / 2, b23.y + b23.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(b22.x + b22.width / 2, b22.y + b22.height / 2, { steps: 6 });
+  await page.waitForTimeout(80);
+  const yAfterEnter22 = await page.evaluate(() => document.querySelector(".scroll").scrollTop);
+  await page.mouse.move(b22.x + b22.width / 2, b22.y + b22.height / 2 + 6, { steps: 3 });
+  await page.mouse.up();
+  const yAfterStay22 = await page.evaluate(() => document.querySelector(".scroll").scrollTop);
+  assert.ok(Math.abs(yAfterStay22 - yAfterEnter22) <= 2, `同一年内拖动导致位置跳动：${yAfterEnter22} -> ${yAfterStay22}`);
+
+  // 选两张照片后打开月份框，按 Esc 只关月份框、不清空选择且焦点回对应年份标签
+  await home();
+  for (const i of [0, 1]) {
+    await page.locator(".tile").nth(i).hover();
+    await page.locator(".tile .pick").nth(i).click();
+  }
+  await page.locator(".bar", { hasText: "已选 2 张" }).waitFor();
+  const tab2022 = page.locator('.years button[data-year="2022"]');
+  await tab2022.focus();
+  await page.locator(".year-pop .year-pop-m").first().waitFor();
+  await page.locator(".year-pop .year-pop-m").first().focus();
+  await page.keyboard.press("Escape");
+  await page.locator(".year-pop").waitFor({ state: "detached" });
+  assert.equal(await page.locator(".bar", { hasText: "已选 2 张" }).count(), 1, "月份框按 Esc 清空了已选照片");
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("data-year")), "2022");
+
+  // 选月份后焦点也回到对应年份标签
+  const tab2020 = page.locator('.years button[data-year="2020"]');
+  await tab2020.hover();
+  await page.locator(".year-pop .year-pop-m").first().waitFor();
+  await page.locator(".year-pop .year-pop-m").first().click();
+  await page.locator(".year-pop").waitFor({ state: "detached" });
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("data-year")), "2020");
+  await page.keyboard.press("Escape"); // 清空测试选择的 2 张
+  assert.deepEqual(errors, []);
+});
+
+test("某个人页面标题头像是 52 像素，设置页切换主题外观一节留在原位，搜索标签间距合适", async () => {
+  await page.route("**/api/v1/people/999", route => route.fulfill({
+    status: 200,
+    contentType: "application/json",
+    body: JSON.stringify({ id: 999, name: "测试人物", photos: 0, face_url: null, hidden: false }),
+  }));
+  try {
+    for (const look of ["tabs", "calendar"]) {
+      await page.goto(`${address.url}/settings`);
+      await page.getByRole("button", { name: look === "tabs" ? "年份标签" : "挂历" }).click();
+      await page.waitForFunction(v => document.documentElement.dataset.look === v, look);
+
+      await page.goto(`${address.url}/people/999`);
+      const face = page.locator(".title .face");
+      await face.waitFor();
+      const fb = await face.boundingBox();
+      assert.ok(fb && Math.abs(fb.width - 52) <= 1 && Math.abs(fb.height - 52) <= 1, `${look} 人物标题头像尺寸不对：${JSON.stringify(fb)}`);
+
+      await page.goto(`${address.url}/search?q=2022`);
+      await page.locator(".search-chips").waitFor();
+      await page.locator(".day").first().waitFor();
+      const gap = await page.evaluate(() => {
+        const chips = document.querySelector(".search-chips").getBoundingClientRect();
+        const firstDay = document.querySelector(".day-side .day-num, .day").getBoundingClientRect();
+        return firstDay.top - chips.bottom;
+      });
+      assert.ok(gap >= 12 && gap <= 20, `${look} 搜索条件标签与首日间距异常：${gap}`);
+    }
+
+    // 设置页滚动到“外观”一节后切换主题，“外观”一节留在屏幕原位
+    await page.goto(`${address.url}/settings`);
+    const sec = page.locator("#set-look");
+    await sec.waitFor();
+    await sec.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(120);
+    const yBefore = (await sec.boundingBox()).y;
+    await page.getByRole("button", { name: "年份标签" }).click();
+    await page.waitForFunction(() => document.documentElement.dataset.look === "tabs");
+    const yAfter = (await sec.boundingBox()).y;
+    assert.ok(Math.abs(yAfter - yBefore) <= 2, `切回年份标签后外观节跳动：${yBefore} -> ${yAfter}`);
+  } finally {
+    await page.unroute("**/api/v1/people/999");
+  }
+  assert.deepEqual(errors, []);
+});
+
+test("localStorage 抛错时首屏仍有默认主题和系统深浅，手机地图抽屉照片贴边且标题对齐", async () => {
+  // 1. localStorage 抛错时 theme-init.js 仍设好 data-look="tabs" 与系统深色
+  const restricted = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: "zh-CN", colorScheme: "dark" });
+  await restricted.addInitScript(() => {
+    Object.defineProperty(window, "localStorage", {
+      configurable: true,
+      get() { throw new DOMException("blocked", "SecurityError"); },
+    });
+  });
+  const rp = await restricted.newPage();
+  const rpErrors = [];
+  rp.on("pageerror", e => rpErrors.push(e.message));
+  try {
+    // 拦住主脚本验证纯首帧（theme-init.js + CSS）状态
+    await rp.route("**/assets/index-*.js", route => route.abort());
+    await rp.goto(address.url, { waitUntil: "domcontentloaded" });
+    const firstPaint = await rp.evaluate(() => ({
+      look: document.documentElement.dataset.look,
+      theme: document.documentElement.dataset.theme,
+      bg: getComputedStyle(document.body).backgroundColor,
+    }));
+    assert.equal(firstPaint.look, "tabs");
+    assert.equal(firstPaint.theme, "dark");
+    assert.equal(firstPaint.bg, "rgb(19, 20, 22)");
+  } finally {
+    await restricted.close();
+  }
+  assert.deepEqual(rpErrors, []);
+
+  // 2. 手机地图抽屉：两套主题下照片贴边、标题左缘与日期对齐且不压关闭按钮
+  const mobile = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: "zh-CN", storageState: await page.context().storageState() });
+  const mp = await mobile.newPage();
+  try {
+    for (const look of ["tabs", "calendar"]) {
+      await mp.goto(`${address.url}/settings`);
+      await mp.getByRole("button", { name: look === "tabs" ? "年份标签" : "挂历" }).click();
+      await mp.waitForFunction(v => document.documentElement.dataset.look === v, look);
+
+      await mp.goto(`${address.url}/map`);
+      await mp.locator(".pin").first().waitFor();
+      await mp.locator(".pin").first().click();
+      await mp.locator(".here .tile").first().waitFor();
+      const layout = await mp.evaluate(() => {
+        const wall = document.querySelector(".here .wall").getBoundingClientRect();
+        const tiles = [...document.querySelectorAll(".here .tile")].map(el => el.getBoundingClientRect());
+        const minLeft = Math.min(...tiles.map(r => r.left));
+        const title = document.querySelector(".here .title").getBoundingClientRect();
+        const h1 = document.querySelector(".here .title h1").getBoundingClientRect();
+        const shut = document.querySelector(".here .shut").getBoundingClientRect();
+        const day = document.querySelector(".here .day-main, .here .day-bar .day-num")?.getBoundingClientRect();
+        return { wallLeft: wall.left, wallRight: wall.right, minLeft, titleLeft: title.left, h1Left: h1.left, h1Right: h1.right, shutLeft: shut.left, dayLeft: day?.left ?? null };
+      });
+      assert.ok(layout.wallLeft <= 1 && layout.wallRight >= 388, `${look} 手机地图抽屉照片墙未贴边：${JSON.stringify(layout)}`);
+      assert.ok(layout.minLeft <= 1, `${look} 手机地图抽屉照片未贴左边：${JSON.stringify(layout)}`);
+      assert.ok(layout.titleLeft <= 1, `${look} 手机地图抽屉标题容器未与照片左缘对齐：${JSON.stringify(layout)}`);
+      assert.ok(layout.dayLeft !== null && Math.abs(layout.h1Left - layout.dayLeft) <= 2, `${look} 标题与日期未左对齐：${JSON.stringify(layout)}`);
+      assert.ok(layout.h1Right <= layout.shutLeft + 1, `${look} 标题与关闭按钮重叠：${JSON.stringify(layout)}`);
+    }
+  } finally {
+    await mobile.close();
+  }
+  assert.deepEqual(errors, []);
 });

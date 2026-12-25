@@ -1,29 +1,57 @@
 import { Album as AlbumIcon, Images, ListFilter, Map as MapIcon, Pencil, Search, Settings as Gear, Star, StarOff, Trash2, UserRoundX, UsersRound, X } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, signedOut } from "./api";
+import { toast } from "sonner";
+import { ErrorMsg } from "@/components/ErrorMsg";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Progress } from "@/components/ui/progress";
+import { Toaster } from "@/components/ui/sonner";
+import { api, ApiError, signedOut } from "./api";
 import { Ask, ChooseAlbum, NameAlbum } from "./Dialog";
 import { Guard } from "./Guard";
 import { t } from "./i18n";
 import { go, setParams, useAlbums, useAsync, useLocation, useScan, useSource } from "./lib/hooks";
+import { buildSearch, exitSearchUrl, readScope, searchUrl, withoutScopeUrl, withPlainUrl, type SearchScope } from "./lib/search";
 import { size } from "./lib/size";
-import type { Album, Facets, Filters, Photo, Scan } from "./types";
-import { Viewer } from "./Viewer";
+import { readLook, readPalette, readTheme, resolveTheme, saveLook, savePalette, saveTheme, yearHue, type Look, type Palette, type Theme } from "./lib/theme";
+import { cn } from "./lib/utils";
+import { LOOK_SPECS, LookContext } from "./looks";
+import type { Album, Facets, Filters, Photo, Scan, UnderstandPart, UnderstandResult } from "./types";
 import { span, Albums } from "./views/Albums";
-import { Copies } from "./views/Copies";
-import { People, PersonTitle } from "./views/People";
-import { Settings, SignIn, Welcome, type Theme } from "./views/Settings";
 import { Wall } from "./Wall";
 
+const loadViewer = () => import("./Viewer");
+const Viewer = lazy(() => loadViewer().then(m => ({ default: m.Viewer })));
 const MapView = lazy(() => import("./views/MapView").then(m => ({ default: m.MapView })));
+const Settings = lazy(() => import("./views/Settings").then(m => ({ default: m.Settings })));
+const Welcome = lazy(() => import("./views/Settings").then(m => ({ default: m.Welcome })));
+const SignIn = lazy(() => import("./views/Settings").then(m => ({ default: m.SignIn })));
+const Copies = lazy(() => import("./views/Copies").then(m => ({ default: m.Copies })));
+const People = lazy(() => import("./views/People").then(m => ({ default: m.People })));
+const PersonTitle = lazy(() => import("./views/People").then(m => ({ default: m.PersonTitle })));
 const dark = matchMedia("(prefers-color-scheme: dark)");
 
 function useTheme() {
-  const [theme, set] = useState<Theme>(() => (localStorage.getItem("theme") as Theme | null) ?? "auto");
+  const [look, setLookState] = useState<Look>(readLook);
+  const [theme, set] = useState<Theme>(readTheme);
+  const [palette, setPal] = useState<Palette>(readPalette);
   const [system, setSystem] = useState(dark.matches);
   useEffect(() => { const on = () => setSystem(dark.matches); dark.addEventListener("change", on); return () => dark.removeEventListener("change", on); }, []);
-  const now = theme === "auto" ? (system ? "dark" : "light") : theme;
+  const now = resolveTheme(theme, system);
+  document.documentElement.dataset.look = look;
   document.documentElement.dataset.theme = now;
-  return { theme, now, setTheme: (v: Theme) => { localStorage.setItem("theme", v); set(v); } };
+  document.documentElement.dataset.palette = palette;
+  return {
+    look, theme, now, palette,
+    setLook: (v: Look) => { saveLook(v); setLookState(v); },
+    setTheme: (v: Theme) => { saveTheme(v); set(v); },
+    setPalette: (v: Palette) => { savePalette(v); setPal(v); },
+  };
 }
 
 export function App() {
@@ -31,48 +59,83 @@ export function App() {
   const theme = useTheme();
   useEffect(() => { signedOut.addEventListener("change", reload); return () => signedOut.removeEventListener("change", reload); }, [reload]);
   if (!session) return null;
-  if (!session.authenticated) return session.mode === "password" ? <SignIn onDone={reload} /> : <div className="welcome"><img src="/icon-256.png" width={96} height={96} alt="" /><h1>Pinejay</h1><p>{t.offline}</p></div>;
-  return <Main mode={session.mode} {...theme} />;
+  const content = !session.authenticated
+    ? (session.mode === "password" ? <Suspense><SignIn onDone={reload} /></Suspense> : <div className="welcome outline-none" tabIndex={-1}><img src="/icon-256.png" width={96} height={96} alt="" /><h1>Pinejay</h1><p>{t.offline}</p></div>)
+    : <Main mode={session.mode} {...theme} />;
+  return <LookContext.Provider value={theme.look}>{content}<Toaster theme={theme.now} position="bottom-center" /></LookContext.Provider>;
 }
 
 const NAV = [["/", "photos", Images], ["/map", "map", MapIcon], ["/people", "people", UsersRound], ["/albums", "albums", AlbumIcon], ["/starred", "starred", Star]] as const;
 
-function Main({ mode, theme, now, setTheme }: { mode: string } & ReturnType<typeof useTheme>) {
+function Main({ mode, look, setLook, theme, now, palette, setTheme, setPalette }: { mode: string } & ReturnType<typeof useTheme>) {
+  const spec = LOOK_SPECS[look];
   const { path, query: q } = useLocation();
   const { scan, lost, poke } = useScan();
   const { data: library, reload: reloadLibrary } = useAsync(api.library, []);
   const { data: folders, reload: reloadFolders } = useAsync(api.folders, []);
   const { albums, reload: reloadAlbums } = useAlbums();
   const changed = useCallback(() => { reloadFolders(); reloadLibrary(); void poke(); }, [reloadFolders, reloadLibrary, poke]);
+  // 首页空闲后提前取好大图模块，第一次点开照片不额外等待
+  useEffect(() => {
+    const idle = window.requestIdleCallback ?? ((fn: () => void) => window.setTimeout(fn, 1200));
+    const cancel = window.cancelIdleCallback ?? clearTimeout;
+    const handle = idle(() => { void loadViewer(); });
+    return () => cancel(handle);
+  }, []);
 
   const albumId = Number(/^\/albums\/(\d+)$/.exec(path)?.[1] ?? 0);
   const personId = Number(/^\/people\/(\d+)$/.exec(path)?.[1] ?? 0);
+  const similarId = Number(/^\/similar\/(\d+)$/.exec(path)?.[1] ?? 0);
   const text = path === "/search" ? q.get("q") ?? "" : "";
-  const smart = library?.features.semantic_search === "ready", byPicture = smart && q.get("by") !== "words";
+  const smart = library?.features.semantic_search === "ready";
+  const scope = readScope(path, q);
+  const scopeName = useScopeName(scope, albums);
   const photo = Number(q.get("photo") ?? 0);
-  if (folders && !folders.length && path !== "/settings") return <Welcome onDone={() => { changed(); go("/"); }} />;
+  if (folders && !folders.length && path !== "/settings") return <Suspense><Welcome onDone={() => { changed(); go("/"); }} /></Suspense>;
 
   const open = path === "/" ? "photos" : path.startsWith("/albums") || path === "/trip" ? "albums" : path.startsWith("/people") ? "people" : path === "/copies" ? "settings" : path.slice(1);
   const area = q.get("area");
-  const wall = path === "/" || path === "/trip" || path === "/starred" || albumId > 0 || personId > 0 || path === "/search" && !!text;
-  return <div className="app">
+  const wall = path === "/" || path === "/trip" || path === "/starred" || similarId > 0 || albumId > 0 || personId > 0 || path === "/search" && !!text;
+  const [activeYear, setActiveYear] = useState<string | null>(null);
+  const [hasRail, setHasRail] = useState(false);
+  useEffect(() => { if (!wall) { setActiveYear(null); setHasRail(false); } }, [wall, path]);
+  const showBoard = spec.hasBoard && hasRail;
+  const activeHue = wall && spec.syncYearHue ? yearHue(activeYear) : null;
+  const isZh = t.photos === "照片";
+  return <div className={showBoard ? "app with-rail" : "app"} data-hue={activeHue ?? undefined}>
     <nav className="side" aria-label={t.mainNav}>
-      <a className="brand" href="/" onClick={e => { e.preventDefault(); go("/"); }}><img src="/icon-64.png" width={30} height={30} alt="" /><b>{t.photos === "照片" ? "松鸦" : "Pinejay"}</b></a>
-      {NAV.map(([href, name, Icon]) => <a key={href} href={href} aria-current={open === name ? "page" : undefined} onClick={e => { if (e.metaKey || e.ctrlKey) return; e.preventDefault(); go(href); }}><Icon size={20} strokeWidth={1.8} /><span>{t[name]}</span></a>)}
+      <a className="brand" href="/" onClick={e => { e.preventDefault(); go("/"); }}>
+        <img src="/icon-64.png" width={32} height={32} alt="" />
+        <span className="brand-text"><b>{isZh ? "松鸦" : "Pinejay"}</b>{spec.brandSub && isZh && <small>Pinejay</small>}</span>
+      </a>
+      {NAV.map(([href, name, Icon]) => <a key={href} href={href} aria-current={open === name ? "page" : undefined} onClick={e => { if (e.metaKey || e.ctrlKey) return; e.preventDefault(); go(href); }}><Icon size={19} strokeWidth={1.8} /><span>{t[name]}</span></a>)}
       <span className="grow" />
       <Status scan={scan} lost={lost} />
-      <a href="/settings" aria-current={open === "settings" ? "page" : undefined} onClick={e => { e.preventDefault(); go("/settings"); }}><Gear size={20} strokeWidth={1.8} /><span>{t.settings}</span></a>
+      <a href="/settings" aria-current={open === "settings" ? "page" : undefined} onClick={e => { e.preventDefault(); go("/settings"); }}><Gear size={19} strokeWidth={1.8} /><span>{t.settings}</span></a>
     </nav>
-    <main>
-      <TopBar key={text} text={text} filterable={wall} />
-      <Guard key={path}>{path === "/map" ? <Suspense><MapView theme={now} relief={scan ? scan.relief.top : lost === null ? undefined : 0} area={area} setArea={a => setParams({ area: a, photo: null })}>{area && <PhotoLibrary key={area} filters={{ bbox: area }} byMonth={false} sort="newest" {...{ photo, albums, reloadAlbums, scan }} title={<h1>{t.here}</h1>} empty={["", ""]} />}</MapView></Suspense>
-        : path === "/settings" ? <div className="scroll" data-scroll><Settings {...{ theme, setTheme, mode, library, changed, scan }} /></div>
+    <main tabIndex={-1} className="outline-none">
+      <TopBar key={text} text={text} filterable={wall} scopeName={scopeName} />
+      <Guard key={path}><Suspense>{path === "/map" ? <MapView theme={now} relief={scan ? scan.relief.top : lost === null ? undefined : 0} area={area} setArea={a => setParams({ area: a, photo: null })}>{area && <PhotoLibrary key={`${area}:${look}`} filters={{ bbox: area }} byMonth={spec.mapByMonth} flat={false} compact hideYears sort={spec.mapByMonth ? undefined : "newest"} {...{ photo, albums, reloadAlbums, scan, smart }} title={<h1>{t.here}</h1>} empty={["", ""]} />}</MapView>
+        : path === "/settings" ? <div className="scroll" data-scroll><Settings {...{ look, setLook, theme, setTheme, palette, setPalette, mode, library, changed, scan }} /></div>
         : path === "/copies" ? <div className="scroll" data-scroll><Copies /></div>
         : path === "/people" ? <div className="scroll" data-scroll><People {...{ library, scan, changed }} /></div>
         : path === "/albums" ? <div className="scroll" data-scroll><AlbumsPage albums={albums} reload={reloadAlbums} /></div>
-        : <div className="scroll" data-scroll><PhotoPage key={path} {...{ path, q, albumId, personId, text, smart, byPicture, photo, albums, reloadAlbums, scan }} /></div>}</Guard>
+        : <div className="scroll" data-scroll><PhotoPage key={path} {...{ path, q, albumId, personId, similarId, text, smart, scope, scopeName, photo, albums, reloadAlbums, scan, onYearChange: setActiveYear, onRailChange: setHasRail }} /></div>}</Suspense></Guard>
     </main>
+    {showBoard && <div className="rail-board" aria-hidden="true" />}
   </div>;
+}
+
+function useScopeName(scope: SearchScope | null, albums: Album[] | undefined): string | null {
+  const personId = scope?.kind === "person" ? scope.id : 0;
+  const needTrips = scope?.kind === "trip";
+  const { data: person } = useAsync(() => personId ? api.person(personId) : Promise.resolve(null), [personId]);
+  const { data: trips } = useAsync(() => needTrips ? api.trips() : Promise.resolve(null), [needTrips]);
+  if (!scope) return null;
+  if (scope.kind === "starred") return t.starred;
+  if (scope.kind === "album") return albums?.find(a => a.id === scope.id)?.title ?? null;
+  if (scope.kind === "person") return person ? (person.name ?? t.whoIsThis) : null;
+  return trips?.find(x => x.from === scope.from && x.to === scope.to)?.title ?? t.trip;
 }
 
 function Status({ scan, lost }: { scan: Scan | null; lost: boolean | null }) {
@@ -82,54 +145,127 @@ function Status({ scan, lost }: { scan: Scan | null; lost: boolean | null }) {
   if (!stage) return null;
   const got = stage === "embed" ? scan.insight.semantic_download : stage === "relief" ? scan.relief.download : null;
   const label = t[`working_${got && stage === "embed" ? "download" : stage}` as "working"] ?? t.working, p = got ?? scan.progress[stage as "meta"] as { done?: number; total?: number } | undefined, say = (n: number) => got ? size(n) : n.toLocaleString();
-  return <div className="status" role="status"><b>{label}</b>{!!p?.total && <><progress max={p.total} value={p.done ?? 0} aria-label={label} /><span className="num">{say(p.done ?? 0)} / {say(p.total)}</span></>}<span>{t.usable}</span></div>;
+  const pct = p?.total ? Math.min(100, Math.round(((p.done ?? 0) / p.total) * 100)) : 0;
+  return <div className="status" role="status"><b>{label}</b>{!!p?.total && <><Progress value={pct} aria-label={label} className="my-1 h-1" /><span className="num">{say(p.done ?? 0)} / {say(p.total)}</span></>}<span>{t.usable}</span></div>;
 }
 
-function TopBar({ text, filterable }: { text: string; filterable: boolean }) {
+function TopBar({ text, filterable, scopeName }: { text: string; filterable: boolean; scopeName: string | null }) {
   const [value, set] = useState(text), input = useRef<HTMLInputElement>(null);
-  const { query: q } = useLocation();
-  const [open, show] = useState(false), box = useRef<HTMLDivElement>(null);
+  const { path, query: q } = useLocation();
   const n = ["camera", "lens", "raw", "from", "to"].filter(k => q.get(k)).length;
   useEffect(() => {
-    const key = (e: KeyboardEvent) => { if (e.key === "/" && !(e.target as HTMLElement).closest("input,textarea,select,dialog")) { e.preventDefault(); input.current?.focus(); } if (e.key === "Escape") show(false); };
-    const out = (e: PointerEvent) => { if (!box.current?.contains(e.target as Node)) show(false); };
-    addEventListener("keydown", key); addEventListener("pointerdown", out);
-    return () => { removeEventListener("keydown", key); removeEventListener("pointerdown", out); };
+    const key = (e: KeyboardEvent) => {
+      if (e.key === "/" && !(e.target as HTMLElement).closest('input,textarea,select,dialog,[role="dialog"],[role="alertdialog"],[role="combobox"],[role="listbox"],[role="menu"],[contenteditable]')) {
+        e.preventDefault(); input.current?.focus();
+      }
+    };
+    addEventListener("keydown", key);
+    return () => removeEventListener("keydown", key);
   }, []);
   return <div className="top">
-    <form className="search" role="search" onSubmit={e => { e.preventDefault(); const v = value.trim(); go(v ? `/search?q=${encodeURIComponent(v)}` : "/"); input.current?.blur(); }}>
-      <Search size={19} aria-hidden="true" /><input ref={input} type="search" enterKeyHint="search" aria-label={t.searchLabel} placeholder={t.searchHint} value={value} onChange={e => set(e.target.value)} />
-      {value && <button type="button" aria-label={t.clear} onClick={() => { set(""); if (text) go("/"); else input.current?.focus(); }}><X size={17} /></button>}
+    <form className="search" role="search" onSubmit={e => { e.preventDefault(); go(searchUrl(value, path, q)); input.current?.blur(); }}>
+      <Search size={19} aria-hidden="true" /><input ref={input} type="search" enterKeyHint="search" aria-label={t.searchLabel} placeholder={scopeName ? t.searchIn(scopeName) : t.searchHint} value={value} onChange={e => set(e.target.value)} />
+      {value && <Button type="button" variant="ghost" size="icon-sm" className="size-[30px] rounded-full text-muted-foreground hover:bg-well hover:text-foreground" aria-label={t.clear} title={t.clear} onClick={() => { set(""); if (text) go(exitSearchUrl(path, q)); else input.current?.focus(); }}><X className="size-[17px]" /></Button>}
     </form>
-    {filterable && <div className="filter" ref={box}><button className={n ? "ib on" : "ib"} aria-label={n ? `${t.filter} ${n}` : t.filter} title={t.filter} aria-expanded={open} onClick={() => show(v => !v)}><ListFilter size={20} />{n > 0 && <i>{n}</i>}</button>{open && <FilterPanel q={q} n={n} />}</div>}
+    {filterable && <Popover>
+      <PopoverTrigger asChild>
+        <Button variant="ghost" size="icon" className={cn("filter-trigger relative size-10 rounded-full", n > 0 && "active")} aria-label={n ? `${t.filter} ${n}` : t.filter} title={t.filter}>
+          <ListFilter className="size-5" />
+          {n > 0 && <Badge className="filter-badge absolute right-0.5 top-0.5 h-4 min-w-4 px-1 text-xs leading-none digits">{n}</Badge>}
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent align="end" className="w-[320px] max-w-[calc(100vw-20px)] grid gap-3.5 p-[18px]">
+        <FilterPanel q={q} n={n} />
+      </PopoverContent>
+    </Popover>}
   </div>;
 }
 
 function FilterPanel({ q, n }: { q: URLSearchParams; n: number }) {
   const { data } = useAsync<Facets>(api.facets, []);
-  const pick = (key: string, any: string, list?: { value: string | number; count: number }[]) => <select value={q.get(key) ?? ""} onChange={e => setParams({ [key]: e.target.value }, true)}><option value="">{any}</option>
-    {q.get(key) && !list && <option>{q.get(key)}</option>}{list?.map(o => <option key={o.value} value={o.value}>{o.value}（{o.count.toLocaleString()}）</option>)}</select>;
-  return <div className="panel" role="group" aria-label={t.filter}>
-    <label>{t.camera}{pick("camera", t.anyCamera, data?.cameras)}</label><label>{t.lens}{pick("lens", t.anyLens, data?.lenses)}</label>
-    <div className="two"><label>{t.from}<input type="date" value={q.get("from") ?? ""} max={q.get("to") ?? undefined} onChange={e => setParams({ from: e.target.value }, true)} /></label><label>{t.to}<input type="date" value={q.get("to") ?? ""} min={q.get("from") ?? undefined} onChange={e => setParams({ to: e.target.value }, true)} /></label></div>
-    <label className="line"><input type="checkbox" checked={q.get("raw") === "1"} onChange={e => setParams({ raw: e.target.checked ? "1" : null }, true)} />{t.onlyRaw}</label>
-    {n > 0 && <button className="btn" onClick={() => setParams({ camera: null, lens: null, raw: null, from: null, to: null }, true)}>{t.reset}</button>}
+  const pick = (key: string, id: string, any: string, list?: { value: string | number; count: number }[]) => (
+    <NativeSelect id={id} className="w-full" value={q.get(key) ?? ""} onChange={e => setParams({ [key]: e.target.value }, true)}>
+      <NativeSelectOption value="">{any}</NativeSelectOption>
+      {q.get(key) && !list && <NativeSelectOption value={q.get(key)!}>{q.get(key)}</NativeSelectOption>}
+      {list?.map(o => <NativeSelectOption key={o.value} value={String(o.value)}>{o.value}（{o.count.toLocaleString()}）</NativeSelectOption>)}
+    </NativeSelect>
+  );
+  return <div className="grid gap-3.5" role="group" aria-label={t.filter}>
+    <div className="grid gap-1.5"><Label htmlFor="filter-camera" className="text-muted-foreground font-normal">{t.camera}</Label>{pick("camera", "filter-camera", t.anyCamera, data?.cameras)}</div>
+    <div className="grid gap-1.5"><Label htmlFor="filter-lens" className="text-muted-foreground font-normal">{t.lens}</Label>{pick("lens", "filter-lens", t.anyLens, data?.lenses)}</div>
+    <div className="grid grid-cols-2 gap-2.5">
+      <div className="grid gap-1.5"><Label htmlFor="filter-from" className="text-muted-foreground font-normal">{t.from}</Label><Input id="filter-from" type="date" value={q.get("from") ?? ""} max={q.get("to") ?? undefined} onChange={e => setParams({ from: e.target.value }, true)} /></div>
+      <div className="grid gap-1.5"><Label htmlFor="filter-to" className="text-muted-foreground font-normal">{t.to}</Label><Input id="filter-to" type="date" value={q.get("to") ?? ""} min={q.get("from") ?? undefined} onChange={e => setParams({ to: e.target.value }, true)} /></div>
+    </div>
+    <label htmlFor="filter-raw" className="flex min-h-10 items-center gap-2.5 py-1.5 text-[15px] cursor-pointer">
+      <Checkbox id="filter-raw" checked={q.get("raw") === "1"} onCheckedChange={v => setParams({ raw: v === true ? "1" : null }, true)} />
+      <span>{t.onlyRaw}</span>
+    </label>
+    {n > 0 && <Button variant="secondary" className="w-full" onClick={() => setParams({ camera: null, lens: null, raw: null, from: null, to: null }, true)}>{t.reset}</Button>}
   </div>;
 }
 
-interface Shared { photo: number; albums: Album[] | undefined; reloadAlbums(): void; scan: Scan | null }
-function PhotoPage({ path, q, albumId, personId, text, smart, byPicture, ...shared }: Shared & { path: string; q: URLSearchParams; albumId: number; personId: number; text: string; smart: boolean; byPicture: boolean }) {
+interface Shared { photo: number; albums: Album[] | undefined; reloadAlbums(): void; scan: Scan | null; smart: boolean; onYearChange?(year: string | null): void; onRailChange?(hasRail: boolean): void }
+function PhotoPage({ path, q, albumId, personId, similarId, text, scope, scopeName, ...shared }: Shared & { path: string; q: URLSearchParams; albumId: number; personId: number; similarId: number; text: string; scope: SearchScope | null; scopeName: string | null }) {
   const narrowed: Filters = { camera: q.get("camera") ?? undefined, lens: q.get("lens") ?? undefined, has_raw: q.get("raw") === "1" || undefined, date_from: q.get("from") ?? undefined, date_to: q.get("to") ?? undefined };
   const any = Object.values(narrowed).some(Boolean), album = shared.albums?.find(a => a.id === albumId);
   const [merged, again] = useState(0); // 合并后照片变多了，重新取一遍
   if (path === "/starred") return <PhotoLibrary {...shared} byMonth filters={{ ...narrowed, starred: true }} title={<h1>{t.starred}</h1>} empty={any ? [t.emptySearch, t.emptyFilterHint] : [t.emptyStar, t.emptyStarHint]} leaveOnUnstar />;
   const keep = (title: string, more: Filters = {}) => <KeepAlbum title={title} filters={Object.fromEntries(Object.entries({ ...narrowed, ...more }).filter(([, v]) => v !== undefined))} reload={shared.reloadAlbums} />;
   if (path === "/trip") return <TripPage {...shared} filters={narrowed} keep={keep} />;
+  if (similarId > 0) return <SimilarPage {...shared} to={similarId} filters={narrowed} />;
   if (albumId) return <PhotoLibrary {...shared} byMonth={!!album?.filters} sort={album?.filters ? undefined : "album"} filters={{ ...narrowed, album_id: albumId }} album={album?.filters ? undefined : album} title={album ? <AlbumTitle album={album} reload={shared.reloadAlbums} /> : null} empty={any ? [t.emptySearch, t.emptyFilterHint] : [t.emptyAlbum, t.emptyAlbumHint]} />;
   if (personId) return <PhotoLibrary key={merged} {...shared} byMonth filters={{ ...narrowed, person_id: personId }} person={personId} title={<PersonTitle id={personId} onMerged={() => again(n => n + 1)} />} empty={any ? [t.emptySearch, t.emptyFilterHint] : [t.noPreview, ""]} />;
-  if (path === "/search") return <PhotoLibrary {...shared} key={text + byPicture} byMonth={!byPicture} filters={{ ...narrowed, ...(byPicture ? { semantic: text } : { q: text }) }} empty={[t.emptySearch, any ? t.emptyFilterHint : t.emptySearchHint]}
-    title={<><h1>{text}</h1>{smart && <div className="seg" role="group">{([["picture", t.byPicture], ["words", t.byWords]] as const).map(([v, name]) => <button key={v} aria-pressed={(v === "picture") === byPicture} onClick={() => setParams({ by: v === "words" ? v : null, photo: null }, true)}>{name}</button>)}</div>}{!byPicture && keep(text, { q: text })}</>} />;
+  if (path === "/search") return <SearchPage {...shared} q={q} text={text} scope={scope} scopeName={scopeName} narrowed={narrowed} any={any} />;
   return <PhotoLibrary {...shared} byMonth filters={narrowed} title={any ? <><h1>{t.filtered}</h1>{keep("")}</> : null} empty={any ? [t.emptySearch, t.emptyFilterHint] : [t.emptyLibrary, t.emptyLibraryHint]} />;
+}
+
+const partLabel = (p: UnderstandPart) => ({ person: t.tagPerson, place: t.tagPlace, year: t.tagYear, camera: t.tagCamera, file: t.tagFile }[p.kind](p.label));
+
+function SearchPage({ q, text, scope, scopeName, narrowed, any, ...shared }: Shared & { q: URLSearchParams; text: string; scope: SearchScope | null; scopeName: string | null; narrowed: Filters; any: boolean }) {
+  const { smart } = shared;
+  const plainKey = q.getAll("plain").join("\0");
+  const [understood, setUnderstood] = useState<{ key: string; data: UnderstandResult } | null>(null);
+  const reqKey = `${text}\0${plainKey}`;
+  useEffect(() => {
+    if (!text) { go(exitSearchUrl("/search", q), true); return; }
+    const stop = new AbortController();
+    const plain = plainKey ? plainKey.split("\0") : [];
+    api.understand(text, plain, stop.signal).then(
+      data => { if (!stop.signal.aborted) setUnderstood({ key: reqKey, data }); },
+      () => { if (!stop.signal.aborted) setUnderstood({ key: reqKey, data: { parts: [], rest: text } }); },
+    );
+    return () => stop.abort();
+  }, [text, plainKey, reqKey]);
+
+  const ready = understood?.key === reqKey ? understood.data : null;
+  if (!ready) return <div className="library"><header className="title"><h1>{text}</h1></header></div>;
+
+  const plan = buildSearch(ready, scope, narrowed, smart);
+  const revertHint = smart ? t.asPicture : t.asPlainWord;
+  const clearScope = () => go(withoutScopeUrl(q));
+  const chips = (scope || plan.parts.length > 0) ? <div className="search-chips" role="group" aria-label={t.filter}>
+    {scope && scopeName && <Button type="button" variant="secondary" size="sm" className="h-7 rounded-full bg-accent px-3 text-[13px] font-medium text-accent-foreground hover:bg-accent/80" aria-label={t.removeScope(scopeName)} title={t.searchEverywhere} onClick={clearScope}>
+      <span>{t.onlyIn(scopeName)}</span><X className="size-3.5" aria-hidden="true" />
+    </Button>}
+    {plan.parts.map(p => <Button key={`${p.kind}:${p.text}`} type="button" variant="secondary" size="sm" className="h-7 rounded-full px-3 text-[13px] font-normal" aria-label={`${partLabel(p)} (${revertHint})`} title={revertHint} onClick={() => go(withPlainUrl(q, p.text))}>
+      <span>{partLabel(p)}</span><X className="size-3.5 text-muted-foreground" aria-hidden="true" />
+    </Button>)}
+  </div> : null;
+
+  if (plan.empty) {
+    return <div className="library">
+      <header className="title"><h1>{text}</h1></header>
+      {chips}
+      <div className="empty"><h2>{t.emptySearch}</h2><p>{any ? t.emptyFilterHint : t.emptySearchHint}</p>{scope && <Button className="mt-2" onClick={clearScope}>{t.searchEverywhere}</Button>}</div>
+    </div>;
+  }
+
+  return <PhotoLibrary {...shared} key={JSON.stringify([plan.filters, plan.byMonth])} byMonth={plan.byMonth} filters={plan.filters}
+    title={<><h1>{text}</h1>{plan.canKeepAlbum && <KeepAlbum title={text} filters={plan.filters} reload={shared.reloadAlbums} />}</>}
+    belowTitle={chips}
+    empty={[t.emptySearch, any ? t.emptyFilterHint : t.emptySearchHint]}
+    emptyAction={scope ? <Button className="mt-2" onClick={clearScope}>{t.searchEverywhere}</Button> : undefined} />;
 }
 
 function TripPage({ filters, keep, ...shared }: Shared & { filters: Filters; keep(title: string): React.ReactNode }) {
@@ -137,17 +273,28 @@ function TripPage({ filters, keep, ...shared }: Shared & { filters: Filters; kee
   return <PhotoLibrary {...shared} byMonth filters={filters} title={trips && <><h1>{title}</h1>{trip && <span className="soft">{span(trip)}</span>}{keep(trip ? title : "")}</>} empty={[t.emptySearch, t.emptyFilterHint]} />;
 }
 
+function SimilarPage({ to, filters, ...shared }: Shared & { to: number; filters: Filters }) {
+  const { data: ref } = useAsync(() => api.photo(to).catch(() => null), [to]);
+  const back = () => history.state?.inside ? history.back() : go(`/?photo=${to}`);
+  return <PhotoLibrary key={to} {...shared} byMonth={false} filters={{ ...filters, similar_to: to }}
+    title={<><button type="button" className="similar-ref" aria-label={t.backToPhoto} title={t.backToPhoto} onClick={back}>{ref?.thumb_url ? <img src={ref.thumb_url} alt="" /> : <Images size={20} />}</button><h1>{t.similarTitle}</h1></>}
+    empty={[t.similarEmpty, t.similarEmptyHint]} />;
+}
+
 function KeepAlbum({ title, filters, reload }: { title: string; filters: Filters; reload(): void }) {
   const [naming, name] = useState(false), [error, fail] = useState("");
-  return <><button className="btn" title={t.keepHint} onClick={() => name(true)}>{t.keepAlbum}</button>{error && <span className="err" role="alert">{error}</span>}
+  return <><Button variant="secondary" className="order-1" title={t.keepHint} onClick={() => name(true)}>{t.keepAlbum}</Button><ErrorMsg>{error}</ErrorMsg>
     {naming && <NameAlbum title={t.keepAlbum} value={title} yes={t.create} onNo={() => name(false)} onYes={value => { name(false); void api.createAutoAlbum(value, filters).then(a => { reload(); go(`/albums/${a.id}`); }, (e: Error) => fail(e.message)); }} />}</>;
 }
 
 function AlbumTitle({ album, reload }: { album: Album; reload(): void }) {
   const [doing, act] = useState<"name" | "delete" | null>(null);
-  return <><h1>{album.title}</h1><span className="tools"><button className="ib" aria-label={t.rename} title={t.rename} onClick={() => act("name")}><Pencil size={18} /></button><button className="ib" aria-label={t.deleteAlbum} title={t.deleteAlbum} onClick={() => act("delete")}><Trash2 size={18} /></button></span>
+  return <><h1>{album.title}</h1><span className="tools">
+    <Button variant="ghost" size="icon" className="size-10 rounded-full" aria-label={t.rename} title={t.rename} onClick={() => act("name")}><Pencil className="size-[18px]" /></Button>
+    <Button variant="ghost" size="icon" className="size-10 rounded-full" aria-label={t.deleteAlbum} title={t.deleteAlbum} onClick={() => act("delete")}><Trash2 className="size-[18px]" /></Button>
+  </span>
     {doing === "name" && <NameAlbum title={t.rename} value={album.title} yes={t.save} onNo={() => act(null)} onYes={title => { act(null); void api.editAlbum(album.id, { title }).then(reload); }} />}
-    {doing === "delete" && <Ask title={t.deleteAlbum} text={t.deleteAlbumAsk(album.title)} yes={t.deleteAlbum} onNo={() => act(null)} onYes={() => { act(null); void api.deleteAlbum(album.id).then(() => { reload(); go("/albums", true); }); }} />}</>;
+    {doing === "delete" && <Ask title={t.deleteAlbum} text={t.deleteAlbumAsk(album.title)} yes={t.deleteAlbum} onNo={() => act(null)} onYes={() => { act(null); void api.deleteAlbum(album.id).then(() => { reload(); go("/albums", true); document.querySelector<HTMLElement>("main")?.focus({ preventScroll: true }); }); }} />}</>;
 }
 
 function AlbumsPage({ albums, reload }: { albums: Album[] | undefined; reload(): void }) {
@@ -156,13 +303,13 @@ function AlbumsPage({ albums, reload }: { albums: Album[] | undefined; reload():
   return <><Albums albums={albums} onOpen={id => go(`/albums/${id}`)} onNew={() => name(true)} />{naming && <NameAlbum title={t.newAlbum} yes={t.create} onNo={() => name(false)} onYes={title => { name(false); void api.createAlbum(title).then(a => { reload(); go(`/albums/${a.id}`); }); }} />}</>;
 }
 
-interface LibraryProps extends Shared { filters: Filters; byMonth: boolean; sort?: string; title: React.ReactNode; empty: [string, string]; album?: Album; person?: number; leaveOnUnstar?: boolean }
-function PhotoLibrary({ filters, byMonth, sort, title, empty, album, person, photo, albums, reloadAlbums, scan, leaveOnUnstar }: LibraryProps) {
+interface LibraryProps extends Shared { filters: Filters; byMonth: boolean; flat?: boolean; compact?: boolean; hideYears?: boolean; sort?: string; title: React.ReactNode; belowTitle?: React.ReactNode; empty: [string, string]; emptyAction?: React.ReactNode; album?: Album; person?: number; leaveOnUnstar?: boolean }
+function PhotoLibrary({ filters, byMonth, flat, compact, hideYears, sort, title, belowTitle, empty, emptyAction, album, person, photo, albums, reloadAlbums, scan, smart, leaveOnUnstar, onYearChange, onRailChange }: LibraryProps) {
   const source = useSource(useMemo(() => ({ ...filters, ...(sort && { sort }) }), [JSON.stringify(filters), sort]), byMonth);
   const [picked, setPicked] = useState<Set<number>>(() => new Set()), last = useRef(0);
-  const [doing, act] = useState<"choose" | "new" | null>(null), [message, say] = useState("");
+  const [doing, act] = useState<"choose" | "new" | null>(null);
   useEffect(() => { setPicked(new Set()); }, [source]);
-  useEffect(() => { if (!message) return; const h = setTimeout(() => say(""), 3500); return () => clearTimeout(h); }, [message]);
+  const say = useCallback((msg: string) => { if (msg) toast(msg); }, []);
 
   // 整理期间每多出一批就原地刷新一次；看大图或正在选择时不打扰
   const mark = scan ? `${scan.progress.photos}:${Math.floor((scan.progress.preview?.done ?? 0) / 200)}:${Math.floor((scan.progress.adjust?.done ?? 0) / 50)}:${scan.insight.stage === "adjust"}:${scan.running}` : "", seen = useRef("");
@@ -175,7 +322,7 @@ function PhotoLibrary({ filters, byMonth, sort, title, empty, album, person, pho
   const star = useCallback(async (ids: number[], on: boolean) => {
     source.patch(ids, { starred: on });
     try { await api.star(ids, on); if (!on && leaveOnUnstar) source.drop(ids); } catch (e) { source.patch(ids, { starred: !on }); say((e as Error).message); }
-  }, [source, leaveOnUnstar]);
+  }, [source, leaveOnUnstar, say]);
   const pick = useCallback((id: number, range: boolean) => {
     const from = last.current;
     last.current = id;
@@ -193,7 +340,7 @@ function PhotoLibrary({ filters, byMonth, sort, title, empty, album, person, pho
   const starOne = useCallback((p: Photo) => void star([p.id], !p.starred), [star]);
   useEffect(() => {
     if (!picked.size || photo) return;
-    const key = (e: KeyboardEvent) => { if (e.key === "Escape" && !document.querySelector("dialog[open]")) setPicked(new Set()); };
+    const key = (e: KeyboardEvent) => { if (e.key === "Escape" && !e.defaultPrevented) setPicked(new Set()); };
     addEventListener("keydown", key);
     return () => removeEventListener("keydown", key);
   }, [picked.size, photo]);
@@ -201,21 +348,26 @@ function PhotoLibrary({ filters, byMonth, sort, title, empty, album, person, pho
   const ids = [...picked], allStarred = ids.length > 0 && ids.every(id => source.find(id)?.starred);
   const put = async (a: Album) => { act(null); try { const r = await api.addToAlbum(a.id, ids); say(t.addedTo(r.added, a.title)); setPicked(new Set()); reloadAlbums(); } catch (e) { say((e as Error).message); } };
   const none = source.state === "ready" && !source.total;
-  return <div className="library">
-    {title && <header className="title">{title}{source.state === "ready" && !none && <span className="soft">{t.count(source.total)}</span>}</header>}
-    {source.state === "failed" && <div className="empty"><h2>{t.loadFailed}</h2><button className="btn" onClick={() => void source.start()}>{t.retry}</button></div>}
-    {none && <div className="empty"><h2>{empty[0]}</h2><p>{empty[1]}</p></div>}
-    {source.state === "ready" && !none && <Wall source={source} picked={picked} label={t.photos} onOpen={openPhoto} onPick={pick} onStar={starOne} />}
-    {source.state === "ready" && source.lessSimilar > 0 && <p className="less"><button className="btn" onClick={() => source.showLessSimilar()}>{t.lessSimilar(source.lessSimilar)}</button></p>}
+  const hasYears = byMonth && !flat && !hideYears && new Set(source.sections.map(s => s.key.slice(0, 4))).size >= 2;
+  useEffect(() => { onRailChange?.(hasYears); }, [hasYears, onRailChange]);
+  useEffect(() => () => onRailChange?.(false), [onRailChange]);
+  const failText = source.error instanceof ApiError && source.error.code === "photo_not_ready" ? t.similarNotReady
+    : source.error instanceof ApiError && source.error.code === "semantic_unavailable" ? t.semanticPreparing : t.loadFailed;
+  return <div className={hasYears ? "library has-years" : "library"}>
+    {title && <header className="title">{title}{source.state === "ready" && !none && <span className="soft num">{t.count(source.total)}</span>}</header>}
+    {belowTitle}
+    {source.state === "failed" && <div className="empty"><h2>{failText}</h2><Button variant="secondary" onClick={() => void source.start()}>{t.retry}</Button></div>}
+    {none && <div className="empty"><h2>{empty[0]}</h2><p>{empty[1]}</p>{emptyAction}</div>}
+    {source.state === "ready" && !none && <Wall source={source} picked={picked} label={t.photos} flat={flat} compact={compact} hideYears={hideYears} onYearChange={onYearChange} onOpen={openPhoto} onPick={pick} onStar={starOne} />}
+    {source.state === "ready" && source.lessSimilar > 0 && <p className="less"><Button variant="secondary" onClick={() => source.showLessSimilar()}>{t.lessSimilar(source.lessSimilar)}</Button></p>}
     {picked.size > 0 && !photo && <div className="bar" role="toolbar" aria-label={t.selected(picked.size)}><b>{t.selected(picked.size)}</b>
-      <button className="btn" onClick={() => void star(ids, !allStarred)}>{allStarred ? <StarOff size={17} /> : <Star size={17} />}{allStarred ? t.unstar : t.star}</button>
-      <button className="btn" onClick={() => act("choose")}><AlbumIcon size={17} />{t.addToAlbum}</button>
-      {album && <button className="btn" onClick={() => void api.removeFromAlbum(album.id, ids).then(() => { source.drop(ids); setPicked(new Set()); reloadAlbums(); }, (e: Error) => say(e.message))}>{t.removeFromAlbum}</button>}
-      {person && <button className="btn" onClick={() => void api.notPerson(person, ids).then(() => { source.drop(ids); setPicked(new Set()); }, (e: Error) => say(e.message))}><UserRoundX size={17} />{t.notThisPerson}</button>}
-      <button className="ib" aria-label={t.cancelSelect} title={t.cancelSelect} onClick={() => setPicked(new Set())}><X size={19} /></button></div>}
+      <Button variant="secondary" onClick={() => void star(ids, !allStarred)}>{allStarred ? <StarOff className="size-4" /> : <Star className="size-4" />}{allStarred ? t.unstar : t.star}</Button>
+      <Button variant="secondary" onClick={() => act("choose")}><AlbumIcon className="size-4" />{t.addToAlbum}</Button>
+      {album && <Button variant="secondary" onClick={() => void api.removeFromAlbum(album.id, ids).then(() => { source.drop(ids); setPicked(new Set()); reloadAlbums(); }, (e: Error) => say(e.message))}>{t.removeFromAlbum}</Button>}
+      {person && <Button variant="secondary" onClick={() => void api.notPerson(person, ids).then(() => { source.drop(ids); setPicked(new Set()); }, (e: Error) => say(e.message))}><UserRoundX className="size-4" />{t.notThisPerson}</Button>}
+      <Button variant="ghost" size="icon" className="size-9 rounded-full" aria-label={t.cancelSelect} title={t.cancelSelect} onClick={() => setPicked(new Set())}><X className="size-[19px]" /></Button></div>}
     {doing === "choose" && <ChooseAlbum albums={(albums ?? []).filter(a => !a.filters)} onNo={() => act(null)} onNew={() => act("new")} onChoose={a => void put(a)} />}
     {doing === "new" && <NameAlbum title={t.newAlbum} yes={t.create} onNo={() => act(null)} onYes={name => { act(null); void api.createAlbum(name, ids).then(a => { say(t.addedTo(ids.length, a.title)); setPicked(new Set()); reloadAlbums(); }, (e: Error) => say(e.message)); }} />}
-    <div className="toast" role="status">{message}</div>
-    {photo > 0 && <Viewer id={photo} source={source} onMove={id => setParams({ photo: String(id) }, true)} onClose={() => history.state?.inside ? history.back() : setParams({ photo: null }, true)} onStar={p => void star([p.id], !p.starred)} />}
+    {photo > 0 && <Suspense><Viewer id={photo} source={source} canFindSimilar={smart} onMove={id => setParams({ photo: String(id) }, true)} onClose={() => history.state?.inside ? history.back() : setParams({ photo: null }, true)} onStar={p => void star([p.id], !p.starred)} /></Suspense>}
   </div>;
 }

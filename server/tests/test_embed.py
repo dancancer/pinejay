@@ -559,3 +559,68 @@ def test_each_model_has_its_own_line_and_assistants_see_the_same(lib, client):
         for got in (client.get("/api/v1/photos", params={"semantic": "猫"}).json(), call("search_photos", semantic="猫", contact_sheet=False)):
             assert [p["id"] for p in got["photos"]] == ids[:found] and got["less_similar"] == SHOTS - found
         assert len(call("similar_photos", photo_id=ids[0], contact_sheet=False)["photos"]) == SHOTS - 1
+
+
+def test_similar_to_caps_top_matches_and_pages_less_similar(lib, client):
+    """找相似先列最像的 100 张，其余经 less_similar + loose 展开且不含原图；筛选后不足 100 张时全部列出。"""
+    import math
+    from pinejay.api import SIMILAR_TOP
+
+    look(lib)
+    other_count = SIMILAR_TOP + 24
+    filtered_count = 30
+    with lib.store.tx() as tx:
+        tx.execute("DELETE FROM photos")
+        tx.execute("DELETE FROM contents")
+        tx.execute("DELETE FROM embeddings")
+        target_cid = tx.execute(
+            "INSERT INTO contents(fingerprint, added_at) VALUES('sim-target', '2023-05-01T09:00:00')").lastrowid
+        target_id = tx.execute(
+            "INSERT INTO photos(folder_id, dir, stem, content_id, formats, has_raw, added_at, taken_at, taken_src) "
+            "VALUES(?, '', 'sim-target', ?, 'jpg', 0, '2023-05-01T09:00:00', '2023-05-01T09:00:00', 'camera')",
+            (lib.folder_id, target_cid)).lastrowid
+        tx.execute("INSERT INTO embeddings(content_id, model, vec) VALUES(?, ?, ?)",
+                   (target_cid, STANDARD.name, np.array([1.0, 0.0], dtype=np.float32).tobytes()))
+        other_ids = []
+        for k in range(other_count):
+            taken = "2023-05-01T10:00:00" if k < filtered_count else "2024-05-01T10:00:00"
+            cid = tx.execute("INSERT INTO contents(fingerprint, added_at) VALUES(?, ?)", (f"sim-{k}", taken)).lastrowid
+            pid = tx.execute(
+                "INSERT INTO photos(folder_id, dir, stem, content_id, formats, has_raw, added_at, taken_at, taken_src) "
+                "VALUES(?, '', ?, ?, 'jpg', 0, ?, ?, 'camera')",
+                (lib.folder_id, f"sim-{k}", cid, taken, taken)).lastrowid
+            theta = (k + 1) * (math.pi / 2) / (other_count + 1)
+            vec = np.array([math.cos(theta), math.sin(theta)], dtype=np.float32)
+            tx.execute("INSERT INTO embeddings(content_id, model, vec) VALUES(?, ?, ?)", (cid, STANDARD.name, vec.tobytes()))
+            other_ids.append(pid)
+
+    def walk(**params):
+        got, first = [], None
+        while True:
+            r = client.get("/api/v1/photos", params=params).json()
+            if first is None:
+                first = r
+            got += [p["id"] for p in r["photos"]]
+            if not r["next_cursor"]:
+                return got, first
+            params = {**params, "cursor": r["next_cursor"]}
+
+    # 超过 100 张：先列最像的 100 张，其余 24 张走 less_similar，且两段都不含原图
+    strict_ids, first = walk(similar_to=target_id, limit=40)
+    assert first["total"] == SIMILAR_TOP and first["less_similar"] == 24 and first["less_similar_cursor"]
+    assert strict_ids == other_ids[:SIMILAR_TOP] and target_id not in strict_ids
+
+    # 用 loose + less_similar_cursor 取其余照片，与前 100 张合并后不重不漏
+    tail_ids, tail_first = walk(similar_to=target_id, loose="true", cursor=first["less_similar_cursor"], limit=10)
+    assert tail_ids == other_ids[SIMILAR_TOP:] and target_id not in tail_ids
+    assert "total" not in tail_first and "less_similar" not in tail_first
+    assert strict_ids + tail_ids == other_ids and len(set(strict_ids + tail_ids)) == other_count
+
+    # 直接 loose=true 从头取，返回全部其余照片且不含原图、不报 less_similar
+    all_ids, all_first = walk(similar_to=target_id, loose="true", limit=60)
+    assert all_ids == other_ids and all_first["total"] == other_count and "less_similar" not in all_first
+
+    # 筛选后不足 100 张（原图也在 2023 年）：全部列出、不出现 less_similar 按钮、仍排除原图
+    narrow = client.get("/api/v1/photos", params={"similar_to": target_id, "year": 2023}).json()
+    assert narrow["total"] == filtered_count and narrow["less_similar"] == 0 and narrow["less_similar_cursor"] is None
+    assert [p["id"] for p in narrow["photos"]] == other_ids[:filtered_count] and target_id not in [p["id"] for p in narrow["photos"]]
