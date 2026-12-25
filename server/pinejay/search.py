@@ -22,12 +22,8 @@ CAMERA = "TRIM(COALESCE(m.make,'') || ' ' || COALESCE(m.model,''))"
 PLACE = "COALESCE(g.country,'') || ' ' || COALESCE(g.province,'') || ' ' || COALESCE(g.city,'')"
 DESCRIPTION = "COALESCE(p.description, v.description)"
 STARRED = "EXISTS (SELECT 1 FROM u.links l JOIN u.marks k ON k.id=l.mark_id WHERE l.photo_id=p.id AND k.starred_at IS NOT NULL)"
-# 手动修过：至少有一个文件在当前照片所连全部标记里版本最新的编辑记录未清除
-EDITED = """EXISTS (SELECT 1 FROM u.links l JOIN u.edits e ON e.mark_id=l.mark_id
-  WHERE l.photo_id=p.id AND e.cleared=0 AND NOT EXISTS (
-    SELECT 1 FROM u.links l2 JOIN u.edits e2 ON e2.mark_id=l2.mark_id
-    WHERE l2.photo_id=p.id AND (e2.file_name=e.file_name OR (e2.fingerprint IS NOT NULL AND e2.fingerprint=e.fingerprint))
-      AND (e2.version > e.version OR (e2.version = e.version AND e2.seq > e.seq))))"""
+# 手动修过：由 edits.sync_live 统一计算并存成 live=1，避免多处各自判断出现口径不一
+EDITED = "EXISTS (SELECT 1 FROM u.links l JOIN u.edits e ON e.mark_id=l.mark_id WHERE l.photo_id=p.id AND e.live=1)"
 # 自动修图的结果挂在 RAW 的内容上；开关关掉或用户选了“用原片”时都显示原来的预览
 ADJUSTED = " LEFT JOIN files rf ON rf.id=p.meta_file_id LEFT JOIN contents rc ON rc.id=rf.content_id LEFT JOIN adjustments a ON a.content_id=rc.id AND a.changed=1"
 KEEP_ORIGINAL = "EXISTS (SELECT 1 FROM u.links l JOIN u.marks k ON k.id=l.mark_id WHERE l.photo_id=p.id AND k.keep_original=1)"

@@ -53,7 +53,7 @@ CREATE TABLE embeddings(        -- 换看图模型期间新旧两份都在；搜
 );
 """
 EDITS = """
-CREATE TABLE edits(             -- RawLab 编辑参数，按具体文件记录；cleared=1 表示已清除但保留版本号和序号
+CREATE TABLE edits(             -- RawLab 编辑参数，按具体文件记录；cleared=1 表示已清除但保留版本号和序号，live=1 表示当前对上现存文件且生效
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   mark_id INTEGER NOT NULL REFERENCES marks(id) ON DELETE CASCADE,
   file_name TEXT NOT NULL,
@@ -61,14 +61,16 @@ CREATE TABLE edits(             -- RawLab 编辑参数，按具体文件记录�
   version INTEGER NOT NULL DEFAULT 1,
   seq INTEGER NOT NULL UNIQUE,
   cleared INTEGER NOT NULL DEFAULT 0,
+  live INTEGER NOT NULL DEFAULT 0,
   state TEXT,
   unknown_slices TEXT,
   summary TEXT,
-  updated_at TEXT NOT NULL,
-  UNIQUE(mark_id, file_name)
+  updated_at TEXT NOT NULL
 );
+CREATE INDEX edits_mark ON edits(mark_id);
+CREATE INDEX edits_live ON edits(mark_id) WHERE live=1;
 CREATE INDEX edits_fp ON edits(fingerprint) WHERE fingerprint IS NOT NULL;
-CREATE TABLE edit_snapshots(    -- 冲突时被替换下来的版本快照，每条编辑最多保留 3 份
+CREATE TABLE edit_snapshots(    -- 冲突时被替换下来的版本快照，每个文件最多保留 3 份
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   edit_id INTEGER NOT NULL REFERENCES edits(id) ON DELETE CASCADE,
   version INTEGER NOT NULL,
@@ -310,6 +312,7 @@ class Store:
             bound = c.execute("SELECT value FROM u.kv WHERE key='library_id'").fetchone()
             if bound is None or bound[0] != library_id:
                 c.execute("DELETE FROM u.links")
+                c.execute("UPDATE u.edits SET live=0 WHERE live=1")
                 c.execute("INSERT OR REPLACE INTO u.kv(key, value) VALUES('library_id', ?)", (library_id,))
 
     def library_uuid(self) -> str:

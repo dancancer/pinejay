@@ -82,11 +82,12 @@ def relink(store) -> dict:
                 break
 
         gone = [(m,) for m in current if m not in links]
+        moved = [m for m, p in links.items() if current.get(m) != p]
+        old_photos = {current[m] for m in moved if m in current} | {current[m] for (m,) in gone}
         c.executemany("DELETE FROM u.links WHERE mark_id=?", gone)
-        c.executemany("INSERT OR REPLACE INTO u.links(mark_id, photo_id) VALUES(?,?)",
-                      [(m, p) for m, p in links.items() if current.get(m) != p])
+        c.executemany("INSERT OR REPLACE INTO u.links(mark_id, photo_id) VALUES(?,?)", [(m, links[m]) for m in moved])
         from . import edits
-        edits.relink(c)
+        edits.relink(c, moved, [m for (m,) in gone], old_photos)
         _apply_descriptions(c)
         return {"linked": len(links), "unlinked": len(recorded) - len(links)}
 
