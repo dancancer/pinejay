@@ -9,10 +9,11 @@ export interface WallAnchor { key: string; photo: number; photoId?: number; offs
 interface HistoryExtra { inside?: boolean; scroll?: number; view?: Record<string, unknown> }
 type ViewSnapshot = () => Record<string, unknown> | null;
 
-/** 去掉 photo 参数后的页面标识：开关大图不算换页，离开当前页才算换页。 */
+/** 去掉 photo / play 参数后的页面标识：开关大图或轮播不算换页，离开当前页才算换页。 */
 export function pageKey(pathname = location.pathname, search = location.search): string {
   const q = new URLSearchParams(search);
   q.delete("photo");
+  q.delete("play");
   const s = q.toString();
   return s ? `${pathname}?${s}` : pathname;
 }
@@ -225,7 +226,7 @@ export function useScrollRestore(loc: Place) {
         setRestoringScroll(false);
       };
       const onInput = (e: Event) => {
-        if ((e.target as Element | null)?.closest?.(".viewer")) return;
+        if ((e.target as Element | null)?.closest?.(".viewer,.slideshow")) return;
         if (e.type === "keydown" && !scrollKeys.has((e as KeyboardEvent).key)) return;
         abort();
       };
