@@ -4,6 +4,23 @@
 
 目录分为：`server/` 服务端（Python）、`web/` 界面（React + TypeScript）、`desktop/` 桌面外壳（Electron）、`deploy/docker/` NAS 部署。
 
+## 分支
+
+按 gitflow 开发：
+
+| 分支 | 用途 | 从哪里开 | 合回哪里 |
+| --- | --- | --- | --- |
+| `main` | 已发布的版本，每次发布打标签 `v版本号` | | |
+| `development` | 下一版的开发 | | |
+| `feature/名称` | 一项功能或修复 | `development` | `development` |
+| `release/版本号` | 发布前的收尾，只修问题，不加新功能 | `development` | `main` 和 `development` |
+| `hotfix/名称` | 已发布版本的紧急修复 | `main` | `main` 和 `development`，有进行中的 `release/` 时也合进去 |
+
+- 不直接往 `main` 和 `development` 上提交。提合并请求时，目标选 `development`。
+- 用 `git merge --no-ff` 合并，合完删掉分支。
+- 合进 `development` 之前，改到的部分测试要全部通过，命令见下面各节。
+- 版本号要一起改：`server/pyproject.toml`、`server/pinejay/__init__.py`、`web/package.json`、`desktop/package.json`，再更新对应的锁文件。
+
 ## 服务端
 
 需要 [uv](https://docs.astral.sh/uv/)，以下在 `server/` 里执行。
