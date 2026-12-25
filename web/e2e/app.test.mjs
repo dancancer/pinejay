@@ -1881,3 +1881,170 @@ make_photo(root / "西湖晨雾.jpg", seed=902, taken="2025-06-02T07:00:00")
   }
   assert.deepEqual(errors, []);
 });
+
+test("照片页时间线与文件夹切换：单/多文件夹、刷新与后退、无拍摄时间按文件名排、特殊字符目录、离线、跨 300 张与范围搜索", async () => {
+  const extraDir = join(dir, "old-albums");
+  const movedDir = join(dir, "old-albums-offline");
+  const specialSub = "2024/100% 家庭 纪念 ";
+  execFileSync("uv", ["run", "python", "-c", `
+import sys
+from pathlib import Path
+from tests.conftest import make_photo
+root = Path(sys.argv[1])
+sub = root / sys.argv[2]
+make_photo(sub / "c.jpg", seed=911, taken="2020-01-01T10:00:00")
+make_photo(sub / "B.jpg", seed=912, taken=None)
+make_photo(sub / "a.jpg", seed=913, taken="2025-01-01T10:00:00")
+make_photo(root / "many" / "img_0000.jpg", seed=914, taken=None)
+`, extraDir, specialSub], { cwd: SERVER });
+
+  const req = (path, init) => page.evaluate(async ([p, opt]) => {
+    const r = await fetch(p, { headers: { "Content-Type": "application/json" }, ...opt });
+    return { status: r.status, body: r.status === 204 ? null : await r.json().catch(() => null) };
+  }, [path, init]);
+
+  const waitIdle = async () => {
+    for (let i = 0; i < 80; i++) {
+      const s = (await req("/api/v1/scan")).body;
+      if (!s.running && s.last_finished) return;
+      await page.waitForTimeout(100);
+    }
+    throw new Error("扫描超时");
+  };
+
+  let extraFolderId = null;
+  try {
+    // 1）单个照片文件夹时：点“文件夹”直接进入根目录，不多点一次；进入子目录后刷新和后退都对
+    await home();
+    await page.getByRole("radio", { name: "文件夹" }).click();
+    await page.waitForURL(u => u.pathname === "/" && u.searchParams.get("view") === "folders");
+    await page.locator(".folder-grid button", { hasText: "trip" }).waitFor();
+    await page.locator(".folder-grid button", { hasText: "trip" }).click();
+    await page.waitForURL(u => u.searchParams.get("dir") === "trip");
+    await page.locator(".tile img").first().waitFor();
+    assert.equal(await page.locator(".tile").count(), 9);
+    await page.reload();
+    await page.locator(".tile img").first().waitFor();
+    assert.equal(new URL(page.url()).searchParams.get("dir"), "trip");
+    await page.goBack();
+    await page.waitForURL(u => u.searchParams.get("view") === "folders" && !u.searchParams.get("dir"));
+    await page.locator(".folder-grid button", { hasText: "trip" }).waitFor();
+    await page.goBack();
+    await page.waitForURL(u => u.pathname === "/" && !u.searchParams.get("view"));
+
+    // 2）添加第二个照片文件夹：变成多文件夹入口；进入带空格、中文和 % 的子目录并验证按文件名排（含无拍摄时间）
+    const added = await req("/api/v1/folders", { method: "POST", body: JSON.stringify({ path: extraDir, name: "老相册" }) });
+    assert.equal(added.status, 201);
+    extraFolderId = added.body.id;
+    await waitIdle();
+
+    // 在 many 子目录补足到 320 张（复用已有缩略图内容），测前端翻页跨过 300 张
+    execFileSync("uv", ["run", "python", "-c", `
+import sys
+from pathlib import Path
+from pinejay import config, store
+s = store.Store(config.Config(Path(sys.argv[1])))
+fid = int(sys.argv[2])
+cid = s.conn.execute("SELECT content_id FROM photos WHERE folder_id=? AND dir='many' LIMIT 1", (fid,)).fetchone()[0]
+with s.tx() as c:
+    for i in range(1, 320):
+        stem = f"img_{i:04d}"
+        pid = c.execute(
+            "INSERT INTO photos(folder_id, dir, stem, content_id, formats, has_raw, added_at, taken_at, taken_src) "
+            "VALUES(?, 'many', ?, ?, 'jpg', 0, '2024-01-01T00:00:00', '2024-01-01T00:00:00', 'file')",
+            (fid, stem, cid)).lastrowid
+        c.execute(
+            "INSERT INTO files(folder_id, rel_path, dir, name, ext, kind, size, mtime, content_id, photo_id, role) "
+            "VALUES(?, ?, 'many', ?, 'jpg', 'jpeg', 100, 1, ?, ?, 'primary')",
+            (fid, f"many/{stem}.jpg", f"{stem}.jpg", cid, pid))
+s.close()
+`, join(dir, "data"), String(extraFolderId)], { cwd: SERVER });
+
+    await page.goto(`${address.url}/?view=folders`);
+    await page.locator(".folder-grid button", { hasText: "老相册" }).waitFor();
+    assert.equal(await page.locator(".folder-grid li").count(), 2);
+    await page.locator(".folder-grid button", { hasText: "老相册" }).click();
+    await page.locator('.folder-path button', { hasText: "全部文件夹" }).waitFor();
+    await page.locator(".folder-grid button", { hasText: "2024" }).click();
+    await page.locator(".folder-grid button", { hasText: "100% 家庭 纪念" }).click();
+    await page.waitForURL(u => u.searchParams.get("dir") === specialSub);
+    await page.locator(".tile img").nth(2).waitFor();
+
+    // 刷新后仍在特殊字符子目录，且按文件名 a -> B -> c 排，大图翻页只在当前 3 张里
+    await page.reload();
+    await page.locator(".tile img").nth(2).waitFor();
+    const specialPhotos = (await req(`/api/v1/photos?folder_id=${extraFolderId}&dir=${encodeURIComponent(specialSub)}&include_subfolders=false&sort=name`)).body.photos;
+    const shownIds = await page.locator(".tile").evaluateAll(els => els.map(e => Number(e.getAttribute("data-id"))));
+    assert.deepEqual(shownIds, specialPhotos.map(p => p.id));
+
+    await page.locator(".tile .open").first().click();
+    await page.locator(".details .path", { hasText: "a.jpg" }).waitFor();
+    await page.keyboard.press("ArrowRight");
+    await page.locator(".details .path", { hasText: "B.jpg" }).waitFor();
+    await page.keyboard.press("ArrowRight");
+    await page.locator(".details .path", { hasText: "c.jpg" }).waitFor();
+    await page.keyboard.press("ArrowRight");
+    await page.waitForTimeout(120);
+    await page.locator(".details .path", { hasText: "c.jpg" }).waitFor();
+    await page.keyboard.press("Escape");
+
+    // 3）文件夹内搜索默认限定当前文件夹，可一键放大到全部，清空回到当前文件夹
+    const searchInput = page.getByLabel("搜索照片");
+    assert.equal(await searchInput.getAttribute("placeholder"), "在“100% 家庭 纪念 ”里找");
+    await searchInput.fill("B");
+    await searchInput.press("Enter");
+    await page.waitForURL(u => u.pathname === "/search" && u.searchParams.get("dir") === specialSub);
+    const scopeChip = page.getByRole("button", { name: /不再只限“100% 家庭 纪念 ”/ });
+    await scopeChip.waitFor();
+    await page.locator(".tile").first().waitFor();
+    assert.equal(await page.locator(".tile").count(), 1);
+    await scopeChip.click();
+    await page.waitForURL(u => u.pathname === "/search" && !u.searchParams.has("folder") && !u.searchParams.has("dir"));
+
+    // 4）从时间线点开大图，在信息面板点文件夹路径直接跳到那个文件夹
+    await page.goto(`${address.url}/?photo=${specialPhotos[0].id}`);
+    const folderLink = page.locator('.details button[title="在文件夹里查看"]');
+    await folderLink.waitFor();
+    await folderLink.click();
+    await page.waitForURL(u => u.searchParams.get("view") === "folders" && u.searchParams.get("dir") === specialSub && !u.searchParams.has("photo"));
+    await page.locator(".tile img").nth(2).waitFor();
+
+    // 5）翻页跨过 300 张：进入 many 目录，滚到底部自动加载第二页并到达第 320 张
+    await page.locator(".folder-path button", { hasText: "老相册" }).click();
+    await page.locator(".folder-grid button", { hasText: "many" }).click();
+    await page.locator(".title", { hasText: "320 张" }).waitFor();
+    await page.locator(".tile img").first().waitFor();
+    const page2Resp = page.waitForResponse(r => {
+      const u = new URL(r.url());
+      return u.pathname === "/api/v1/photos" && u.searchParams.get("dir") === "many" && u.searchParams.has("cursor");
+    });
+    await page.evaluate(() => {
+      const sc = document.querySelector("[data-scroll]");
+      sc.scrollTop = sc.scrollHeight;
+    });
+    assert.equal((await page2Resp).status(), 200);
+    await page.waitForTimeout(150);
+    await page.evaluate(() => {
+      const sc = document.querySelector("[data-scroll]");
+      sc.scrollTop = sc.scrollHeight;
+    });
+    await page.locator(".tile .open").last().click();
+    await page.locator(".details .path", { hasText: "img_0319" }).waitFor();
+    await page.keyboard.press("Escape");
+
+    // 6）断开的文件夹：入口带“没有连上”标记，进入后有离线提示且已有缩略图照常可见
+    renameSync(extraDir, movedDir);
+    await req("/api/v1/scan", { method: "POST", body: "{}" });
+    await waitIdle();
+    await page.goto(`${address.url}/?view=folders`);
+    await page.locator(".folder-grid li", { hasText: "老相册" }).locator("text=没有连上").waitFor();
+    await page.locator(".folder-grid button", { hasText: "老相册" }).click();
+    await page.locator(".folder-note", { hasText: "这个文件夹现在没有连上" }).waitFor();
+    await page.locator(".folder-grid img").first().waitFor();
+  } finally {
+    if (extraFolderId !== null) await req(`/api/v1/folders/${extraFolderId}`, { method: "DELETE" });
+    rmSync(extraDir, { recursive: true, force: true });
+    rmSync(movedDir, { recursive: true, force: true });
+  }
+  assert.deepEqual(errors, []);
+});
