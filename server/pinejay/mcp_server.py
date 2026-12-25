@@ -22,11 +22,11 @@ TimeOfDay = Literal[tuple(vocab.TIME_OF_DAY)]
 Weather = Literal[tuple(vocab.WEATHER)]
 PlaceSource = Literal[geo.SOURCES]
 
-INSTRUCTIONS = """用户的个人照片库，只能查询，不能修改。
-- 每张照片（id）可能包含 RAW、相机 JPEG 等多个文件。
+INSTRUCTIONS = """用户的个人照片和视频库，只能查询，不能修改。
+- 每条记录（id）可能是照片（可含 RAW、相机 JPEG 等）或视频（video 非空，video.duration 为时长秒数）。
 - 描述和标签（description、scene、lighting、traits、aesthetic 等）由视觉模型看图得出，可能有误，选好后用 get_photo 看大图确认；没有开启视觉模型时这些都为空。
-- 拍摄参数来自照片文件。taken.inferred 为 true 表示时间是推测或校正过的，taken.source 说明依据。
-- place.source：gps 是照片自带；nearby 借用相近时间另一张照片的位置；model 是模型推测，可能只到省或国家，会有错；manual 是用户填写。没有地点表示不知道，不代表不在某地。
+- 拍摄参数来自文件。taken.inferred 为 true 表示时间是推测或校正过的，taken.source 说明依据。
+- place.source：gps 是文件自带；nearby 借用相近时间另一条记录的位置；model 是模型推测，可能只到省或国家，会有错；manual 是用户填写。没有地点表示不知道，不代表不在某地。
 - 先用条件缩小范围，看返回的小样图（黄色编号就是 id），再用 get_photo 确认。"""
 
 
@@ -43,6 +43,8 @@ def build(store, indexer):
         ids = [p["id"] for p in result["photos"]]
         for p in result["photos"]:
             del p["small_url"], p["thumb_url"], p["preview_url"]
+            if p.get("video"):
+                p["video"] = {k: v for k, v in p["video"].items() if k != "parts"}
         out = [dump(result)]
         if sheet and ids:
             out.append(Image(data=search.contact_sheet(store, ids), format="jpeg"))
@@ -67,6 +69,7 @@ def build(store, indexer):
         lens: str | None = None,
         formats: list[str] | None = None,
         has_raw: bool | None = None,
+        media: Literal["photo", "video"] | None = None,
         place: str | None = None,
         place_source: list[PlaceSource] | None = None,
         iso_min: int | None = None,
@@ -95,7 +98,7 @@ def build(store, indexer):
         limit 最多 60；翻页时把上次返回的 next_cursor 传给 cursor。"""
         given = {"q": text, "exclude": exclude_text, "scene": scene, "lighting": lighting, "traits": traits, "color_mood": color_mood,
                  "people": people, "time_of_day": time_of_day, "weather": weather, "hide_defects": hide_defects, "starred": starred,
-                 "album_id": album_id, "camera": camera, "lens": lens, "formats": formats, "has_raw": has_raw, "place": place,
+                 "album_id": album_id, "camera": camera, "lens": lens, "formats": formats, "has_raw": has_raw, "media": media, "place": place,
                  "place_source": place_source, "iso_min": iso_min, "iso_max": iso_max, "focal_min": focal_min, "focal_max": focal_max,
                  "aperture_max": aperture_max, "shutter_min": shutter_min, "shutter_max": shutter_max, "date_from": date_from,
                  "date_to": date_to, "added_since": added_since, "min_aesthetic": min_aesthetic}

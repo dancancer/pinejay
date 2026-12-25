@@ -135,8 +135,9 @@ class Views:
     def library(self, request):
         conn, s = self.store.conn, settings.load(self.store.conn)
         photos, first, last = conn.execute(f"SELECT COUNT(*), MIN(taken_at), MAX(taken_at) FROM photos p WHERE {copies.SHOWN}").fetchone()
+        videos = conn.execute(f"SELECT COUNT(*) FROM photos p WHERE p.is_video=1 AND {copies.SHOWN}").fetchone()[0]
         return {
-            "version": __version__, "platform": sys.platform, "photos": photos, "first_taken_at": first, "last_taken_at": last,
+            "version": __version__, "platform": sys.platform, "photos": photos, "videos": videos, "first_taken_at": first, "last_taken_at": last,
             "copies": conn.execute("SELECT COUNT(*) FROM photos WHERE copy_of IS NOT NULL").fetchone()[0],
             "starred": search.count(conn, {"starred": True}), "albums": conn.execute("SELECT COUNT(*) FROM u.albums").fetchone()[0],
             "features": {
@@ -348,13 +349,7 @@ class Views:
         else:
             self.indexer.trigger()
 
-    async def file_original(self, request):
-        found = await run_in_threadpool(lambda: search.original_file(self.store.conn, request.path_params["id"]))
-        headers = {
-            "ETag": found.etag,
-            "Cache-Control": "private, no-cache",
-            "Content-Disposition": _attachment(found.name),
-        }
+    def _serve_file(self, request, found: search.OriginalFile, media_type: str, headers: dict[str, str]):
         # RFC 9110 §13.2.2：If-None-Match 优先于 Range，命中直接回 304
         inm = [t.strip().removeprefix("W/") for t in request.headers.get("if-none-match", "").split(",")]
         if found.etag in inm or "*" in inm:
@@ -367,8 +362,23 @@ class Views:
             except RangeNotSatisfiable as exc:
                 raise ApiError("invalid_request", "Range 请求范围超出文件大小", 416,
                                headers={"Content-Range": f"bytes */{exc.max_size}"}) from None
-        media_type = mimetypes.guess_type(found.name)[0] or "application/octet-stream"
         return FileResponse(found.path, media_type=media_type, headers=headers, stat_result=found.stat)
+
+    async def file_original(self, request):
+        found = await run_in_threadpool(lambda: search.original_file(self.store.conn, request.path_params["id"]))
+        headers = {
+            "ETag": found.etag,
+            "Cache-Control": "private, no-cache",
+            "Content-Disposition": _attachment(found.name),
+        }
+        media_type = mimetypes.guess_type(found.name)[0] or "application/octet-stream"
+        return self._serve_file(request, found, media_type, headers)
+
+    async def photo_video(self, request):
+        part = query_int(request.query_params, "part", 0)
+        found, media_type = await run_in_threadpool(lambda: search.video_file(self.store.conn, request.path_params["id"], part))
+        headers = {"ETag": found.etag, "Cache-Control": "private, no-cache"}
+        return self._serve_file(request, found, media_type, headers)
 
     # ---------- 相册 ----------
 
@@ -514,7 +524,8 @@ class Views:
         return folders.browse(self.store, request.query_params.get("path"), request.query_params.get("parent") == "true")
 
     def folder_children(self, request):
-        return folders.children(self.store.conn, request.path_params["id"], request.query_params.get("dir") or "")
+        q = request.query_params
+        return folders.children(self.store.conn, request.path_params["id"], q.get("dir") or "", q.get("media") or None)
 
     def scan_status(self, request):
         return self.indexer.status()
@@ -698,6 +709,7 @@ def routes(store, indexer, checker: auth.Auth) -> list[Route]:
         *table("/photos/{id:int}/small", GET=v.image("small")),
         *table("/photos/{id:int}/thumb", GET=v.image("thumb")),
         *table("/photos/{id:int}/preview", GET=v.image("preview")),
+        *table("/photos/{id:int}/video", GET=v.photo_video),
         *table("/files/{id:int}/original", GET=v.file_original),
         *table("/trips", GET=read(v.trips)),
         *table("/albums", GET=read(v.albums), POST=write(v.create_album)),

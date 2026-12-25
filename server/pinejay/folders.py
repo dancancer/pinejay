@@ -203,10 +203,13 @@ def browse(store, raw: str | None, parent: bool = False) -> dict:
             "folders": [{"name": n, "path": str(path / n)} for n in names]}
 
 
-def children(conn, folder_id: int, raw_dir: str = "") -> dict:
+def children(conn, folder_id: int, raw_dir: str = "", media: str | None = None) -> dict:
     """按层级列出某个照片文件夹某一层的直接子文件夹、各含照片数和封面；不查磁盘，离线时照常可用。"""
     from . import search
 
+    if media not in (None, "", "photo", "video"):
+        raise search.bad("media", "应为 photo 或 video")
+    media_sql = " AND is_video=0" if media == "photo" else " AND is_video=1" if media == "video" else ""
     row = conn.execute(
         """SELECT f.id, f.exclude, fs.status FROM u.folders f
            LEFT JOIN folder_state fs ON fs.folder_id=f.id
@@ -218,13 +221,13 @@ def children(conn, folder_id: int, raw_dir: str = "") -> dict:
     if parent:
         # 分两支走 (folder_id, dir, stem) 覆盖索引，避免扫过同前缀兄弟目录（如 2024-01）
         prefix = parent + "/"
-        sql = """SELECT dir, COUNT(*), MAX(id) FROM photos WHERE folder_id=? AND dir=? GROUP BY dir
+        sql = f"""SELECT dir, COUNT(*), MAX(id) FROM photos WHERE folder_id=? AND dir=?{media_sql} GROUP BY dir
                  UNION ALL
-                 SELECT dir, COUNT(*), MAX(id) FROM photos WHERE folder_id=? AND dir>=? AND dir<? GROUP BY dir"""
+                 SELECT dir, COUNT(*), MAX(id) FROM photos WHERE folder_id=? AND dir>=? AND dir<?{media_sql} GROUP BY dir"""
         grouped = conn.execute(sql, (folder_id, parent, folder_id, prefix, parent + "0")).fetchall()
     else:
         prefix = ""
-        grouped = conn.execute("SELECT dir, COUNT(*), MAX(id) FROM photos WHERE folder_id=? GROUP BY dir", (folder_id,)).fetchall()
+        grouped = conn.execute(f"SELECT dir, COUNT(*), MAX(id) FROM photos WHERE folder_id=?{media_sql} GROUP BY dir", (folder_id,)).fetchall()
 
     direct_photos = total_photos = 0
     # name -> [total, direct, has_children, cover_photo_id]
