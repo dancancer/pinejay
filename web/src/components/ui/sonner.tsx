@@ -7,10 +7,17 @@ import {
 } from "lucide-react"
 import { Toaster as Sonner, type ToasterProps } from "sonner"
 
-const Toaster = ({ theme = "system", ...props }: ToasterProps) => {
+const Toaster = ({
+  theme = "system",
+  offset = { bottom: 96 },
+  mobileOffset = { bottom: "calc(132px + env(safe-area-inset-bottom))" },
+  ...props
+}: ToasterProps) => {
   return (
     <Sonner
       theme={theme}
+      offset={offset}
+      mobileOffset={mobileOffset}
       className="toaster group"
       icons={{
         success: <CircleCheckIcon className="size-4" />,

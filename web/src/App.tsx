@@ -155,16 +155,13 @@ function FilterPanel({ q, n }: { q: URLSearchParams; n: number }) {
       <div className="grid gap-1.5"><Label htmlFor="filter-from" className="text-muted-foreground font-normal">{t.from}</Label><Input id="filter-from" type="date" value={q.get("from") ?? ""} max={q.get("to") ?? undefined} onChange={e => setParams({ from: e.target.value }, true)} /></div>
       <div className="grid gap-1.5"><Label htmlFor="filter-to" className="text-muted-foreground font-normal">{t.to}</Label><Input id="filter-to" type="date" value={q.get("to") ?? ""} min={q.get("from") ?? undefined} onChange={e => setParams({ to: e.target.value }, true)} /></div>
     </div>
-    <div className="flex items-center gap-2.5">
+    <label htmlFor="filter-raw" className="flex min-h-10 items-center gap-2.5 py-1.5 text-[15px] cursor-pointer">
       <Checkbox id="filter-raw" checked={q.get("raw") === "1"} onCheckedChange={v => setParams({ raw: v === true ? "1" : null }, true)} />
-      <Label htmlFor="filter-raw" className="text-[15px] font-normal cursor-pointer">{t.onlyRaw}</Label>
-    </div>
+      <span>{t.onlyRaw}</span>
+    </label>
     {n > 0 && <Button variant="secondary" className="w-full" onClick={() => setParams({ camera: null, lens: null, raw: null, from: null, to: null }, true)}>{t.reset}</Button>}
   </div>;
 }
-
-const SEG_CLASS = "rounded-[10px] bg-secondary p-[3px] gap-0.5";
-const SEG_ITEM = "h-[30px] !rounded-[7px] px-3.5 text-sm font-normal text-muted-foreground hover:bg-transparent hover:text-foreground data-[state=on]:bg-background data-[state=on]:text-foreground data-[state=on]:font-medium data-[state=on]:shadow-xs";
 
 interface Shared { photo: number; albums: Album[] | undefined; reloadAlbums(): void; scan: Scan | null }
 function PhotoPage({ path, q, albumId, personId, text, smart, byPicture, ...shared }: Shared & { path: string; q: URLSearchParams; albumId: number; personId: number; text: string; smart: boolean; byPicture: boolean }) {
@@ -177,9 +174,9 @@ function PhotoPage({ path, q, albumId, personId, text, smart, byPicture, ...shar
   if (albumId) return <PhotoLibrary {...shared} byMonth={!!album?.filters} sort={album?.filters ? undefined : "album"} filters={{ ...narrowed, album_id: albumId }} album={album?.filters ? undefined : album} title={album ? <AlbumTitle album={album} reload={shared.reloadAlbums} /> : null} empty={any ? [t.emptySearch, t.emptyFilterHint] : [t.emptyAlbum, t.emptyAlbumHint]} />;
   if (personId) return <PhotoLibrary key={merged} {...shared} byMonth filters={{ ...narrowed, person_id: personId }} person={personId} title={<PersonTitle id={personId} onMerged={() => again(n => n + 1)} />} empty={any ? [t.emptySearch, t.emptyFilterHint] : [t.noPreview, ""]} />;
   if (path === "/search") return <PhotoLibrary {...shared} key={text + byPicture} byMonth={!byPicture} filters={{ ...narrowed, ...(byPicture ? { semantic: text } : { q: text }) }} empty={[t.emptySearch, any ? t.emptyFilterHint : t.emptySearchHint]}
-    title={<><h1>{text}</h1>{smart && <ToggleGroup type="single" value={byPicture ? "picture" : "words"} onValueChange={v => { if (v) setParams({ by: v === "words" ? v : null, photo: null }, true); }} className={SEG_CLASS}>
-      <ToggleGroupItem value="picture" className={SEG_ITEM}>{t.byPicture}</ToggleGroupItem>
-      <ToggleGroupItem value="words" className={SEG_ITEM}>{t.byWords}</ToggleGroupItem>
+    title={<><h1>{text}</h1>{smart && <ToggleGroup type="single" variant="segmented" value={byPicture ? "picture" : "words"} onValueChange={v => { if (v) setParams({ by: v === "words" ? v : null, photo: null }, true); }}>
+      <ToggleGroupItem value="picture">{t.byPicture}</ToggleGroupItem>
+      <ToggleGroupItem value="words">{t.byWords}</ToggleGroupItem>
     </ToggleGroup>}{!byPicture && keep(text, { q: text })}</>} />;
   return <PhotoLibrary {...shared} byMonth filters={narrowed} title={any ? <><h1>{t.filtered}</h1>{keep("")}</> : null} empty={any ? [t.emptySearch, t.emptyFilterHint] : [t.emptyLibrary, t.emptyLibraryHint]} />;
 }

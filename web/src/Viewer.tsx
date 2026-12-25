@@ -122,9 +122,6 @@ function Strip({ burst, start, total, id, onMove }: { burst: Photo[]; start: num
     {x.thumb_url && <img src={x.thumb_url} alt="" loading="lazy" draggable={false} />}{x.starred && <Star size={12} />}</button>)}</div>;
 }
 
-const SEG_CLASS = "mt-2 rounded-[10px] bg-secondary p-[3px] gap-0.5";
-const SEG_ITEM = "h-[30px] !rounded-[7px] px-3.5 text-sm font-normal text-muted-foreground hover:bg-transparent hover:text-foreground data-[state=on]:bg-background data-[state=on]:text-foreground data-[state=on]:font-medium data-[state=on]:shadow-xs";
-
 function Details({ p, onChange }: { p: PhotoDetail; onChange(d: PhotoDetail): void }) {
   const [editing, edit] = useState(false), [value, set] = useState(""), [error, fail] = useState(""), [adjustError, failAdjust] = useState("");
   const d = new Date(p.taken.at), c = p.camera, where = place(p.place), noTime = p.taken.source === "folder";
@@ -162,9 +159,9 @@ function Details({ p, onChange }: { p: PhotoDetail; onChange(d: PhotoDetail): vo
     {p.similar.small.length > 0 && <section><Images size={18} /><div><p>{t.smallAlso(p.similar.small.length)}</p>{p.similar.small.slice(0, 5).map(c => <p key={c.photo_id} className="soft path">{asPath(`${c.path}/${c.name}`)}</p>)}</div></section>}
     {p.adjustment && <section><SlidersHorizontal size={18} /><div><p>{t.autoAdjust}</p>
       <p className="soft num">{p.adjustment.changes.map(x => `${t[`adj_${x.field}`]} ${amount(x.field, x.value)}`).join("，")}</p>
-      <ToggleGroup type="single" value={p.adjustment.keep_original ? "original" : "adjusted"} onValueChange={v => { if (v) void keep(v === "original"); }} aria-label={t.autoAdjust} className={SEG_CLASS}>
-        <ToggleGroupItem value="adjusted" className={SEG_ITEM}>{t.adjustedView}</ToggleGroupItem>
-        <ToggleGroupItem value="original" className={SEG_ITEM}>{t.originalView}</ToggleGroupItem>
+      <ToggleGroup type="single" variant="segmented" value={p.adjustment.keep_original ? "original" : "adjusted"} onValueChange={v => { if (v) void keep(v === "original"); }} aria-label={t.autoAdjust} className="mt-2">
+        <ToggleGroupItem value="adjusted">{t.adjustedView}</ToggleGroupItem>
+        <ToggleGroupItem value="original">{t.originalView}</ToggleGroupItem>
       </ToggleGroup>
       {adjustError && <p className="err" role="alert">{adjustError}</p>}</div></section>}
     {!p.available && <p className="note">{t.offlinePhoto}</p>}

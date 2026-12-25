@@ -20,13 +20,13 @@ import { Care, Clock, Connections, Vision } from "./More";
 declare global { interface Window { pinejayDesktop?: { chooseFolder(): Promise<string | null> } } }
 
 export function SwitchRow({ id, checked, disabled, onChange, title, children }: { id: string; checked: boolean; disabled?: boolean; onChange(v: boolean): void; title: string; children?: ReactNode }) {
-  return <div className="switch-row">
+  return <label htmlFor={id} className="switch-row min-h-10 py-0.5 cursor-pointer has-[button:disabled]:cursor-default">
     <Switch id={id} className="mt-0.5" checked={checked} disabled={disabled} onCheckedChange={onChange} />
-    <div className="grid gap-0.5 min-w-0">
-      <Label htmlFor={id} className="text-[15px] font-medium leading-snug cursor-pointer">{title}</Label>
+    <span className="grid gap-0.5 min-w-0 flex-1">
+      <span className="text-[15px] font-medium leading-snug text-foreground">{title}</span>
       {children}
-    </div>
-  </div>;
+    </span>
+  </label>;
 }
 
 export function useAddFolder(done: () => void) {
@@ -73,9 +73,6 @@ export function SignIn({ onDone }: { onDone(): void }) {
     <Input className="w-[280px] h-[46px]" type="password" autoComplete="current-password" aria-label={t.password} placeholder={t.password} value={password} onChange={e => set(e.target.value)} autoFocus required />
     <Button size="lg" className="mt-3 h-12 rounded-xl px-6 text-[17px]" disabled={busy}>{t.signIn}</Button>{error && <p className="err" role="alert">{error}</p>}</form>;
 }
-
-const SEG_CLASS = "mt-2.5 rounded-[10px] bg-secondary p-[3px] gap-0.5";
-const SEG_ITEM = "h-[30px] !rounded-[7px] px-3.5 text-sm font-normal text-muted-foreground hover:bg-transparent hover:text-foreground data-[state=on]:bg-background data-[state=on]:text-foreground data-[state=on]:font-medium data-[state=on]:shadow-xs";
 
 export function Settings({ theme, setTheme, palette, setPalette, mode, library, changed, scan }: { theme: Theme; setTheme(v: Theme): void; palette: Palette; setPalette(v: Palette): void; mode: string; library?: Library; changed(): void; scan: Scan | null }) {
   const { data: folders, reload } = useAsync(api.folders, []);
@@ -151,8 +148,8 @@ export function Settings({ theme, setTheme, palette, setPalette, mode, library, 
       </SwitchRow></section>
     <Separator />
     <section className="set"><h2>{t.lookAndFeel}</h2>
-      <ToggleGroup type="single" value={theme} onValueChange={v => { if (v) setTheme(v as Theme); }} aria-label={t.lookAndFeel} className={SEG_CLASS}>
-        {(["auto", "light", "dark"] as const).map(v => <ToggleGroupItem key={v} value={v} className={SEG_ITEM}>{t[`theme_${v}`]}</ToggleGroupItem>)}
+      <ToggleGroup type="single" variant="segmented" value={theme} onValueChange={v => { if (v) setTheme(v as Theme); }} aria-label={t.lookAndFeel} className="mt-2.5">
+        {(["auto", "light", "dark"] as const).map(v => <ToggleGroupItem key={v} value={v}>{t[`theme_${v}`]}</ToggleGroupItem>)}
       </ToggleGroup>
       <div className="palettes" role="group" aria-label={t.palette}>
         {PALETTES.map(id => (

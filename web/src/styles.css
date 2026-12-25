@@ -92,6 +92,7 @@
 @keyframes pj-fade-out { from { opacity: 1; } to { opacity: 0; } }
 
 @layer base {
+  *, ::before, ::after { border-color: var(--border); }
   html, body, #root { height: 100%; }
   body {
     font: 400 15px/1.55 -apple-system, "Segoe UI Variable Text", "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei UI", "Noto Sans CJK SC", "Noto Sans SC", sans-serif;
@@ -186,7 +187,7 @@
   .sub { margin-top: 22px; } .sub h3 { font-size: 16px; font-weight: 600; } .form { display: grid; gap: 12px; max-width: 460px; margin-top: 14px; } .form .switch-row { margin-top: 4px; } .row { display: flex; gap: 8px; max-width: 460px; margin-top: 14px; }
   .lines { margin-top: 12px; } .lines li { display: flex; align-items: center; gap: 14px; padding: 10px 0; border-top: 1px solid var(--border); } .lines .soft, .lines b { display: block; } .lines b { font-weight: 600; } .lines .soft { font-size: 14px; } .lines.short { max-height: 260px; overflow-y: auto; } .fresh { margin-top: 14px; padding: 14px 16px; border-radius: 12px; background: var(--secondary); } .fresh code { display: block; margin-top: 8px; font-size: 14px; user-select: all; }
   .welcome { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 24px; text-align: center; } .welcome h1 { font-size: 28px; margin-top: 10px; } .welcome > p { text-wrap: balance; max-width: 34em; color: var(--muted-foreground); font-size: 16px; }
-  .browse { max-height: 320px; overflow-y: auto; margin: 4px -8px 0; } .here-path { padding: 9px 12px; border-radius: var(--radius); background: var(--secondary); font-size: 14px; }
+  .browse { max-height: 320px; overflow-y: auto; overflow-x: hidden; margin: 4px 0 0; } .here-path { padding: 9px 12px; border-radius: var(--radius); background: var(--secondary); font-size: 14px; }
 
   /* 地图 */
   .mapview { flex: 1; min-height: 0; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); } .mapview.split { grid-template-columns: minmax(0, 1fr) minmax(300px, 36%); } .mapbox { position: relative; overflow: hidden; container-type: inline-size; } .canvas { position: absolute !important; inset: 0; background: var(--sea); }
@@ -202,6 +203,7 @@
     .years { right: 2px; top: 74px; bottom: 74px; } .years button { padding: 0 6px; font-size: 11px; color: transparent; text-shadow: none; } .years [aria-current] { font-size: 12px; }
     .bar { left: 8px; right: 8px; bottom: calc(70px + env(safe-area-inset-bottom)); transform: none; overflow-x: auto; padding-left: 14px; } .viewer.with-info { grid-template: minmax(0, 58fr) minmax(0, 42fr) / minmax(0, 1fr); } .with-info .stage > img { max-height: calc(58dvh - 70px); } .with-info .stage.has-strip > img { max-height: calc(58dvh - 146px); }
     .mapview.split { grid-template: minmax(0, 1fr) minmax(0, 1fr) / minmax(0, 1fr); } .albums { grid-template-columns: 1fr 1fr; gap: 18px 12px; }
+    [data-sonner-toaster] { --offset-bottom: calc(132px + env(safe-area-inset-bottom)) !important; }
   }
 
   .set .after { margin-top: 14px; }
