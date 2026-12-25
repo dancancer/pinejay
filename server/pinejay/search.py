@@ -14,6 +14,7 @@ from typing import NamedTuple
 from PIL import Image, ImageDraw, ImageFont
 
 from . import copies, edits, geo, people, places, scan, settings, similar, video, vocab
+from .access import OWNER, Access
 from .errors import ApiError
 from .store import split_tags
 
@@ -124,7 +125,7 @@ def _date(name: str, text: str, length: int = 10) -> str:
         raise bad(name, "日期不对") from None
 
 
-def build_where(f: dict) -> tuple[str, list]:
+def build_where(f: dict, access: Access = OWNER) -> tuple[str, list]:
     # 指定了文件夹时照实列出那里的全部照片
     conds, args = ["1" if f.get("include_copies") or "folder_id" in f or "dir" in f else copies.SHOWN], []
 
@@ -218,6 +219,9 @@ def build_where(f: dict) -> tuple[str, list]:
         add("p.taken_at >= ?", _date("date_from", f["date_from"]))
     if "date_to" in f:
         add("p.taken_at < ?", _date("date_to", f["date_to"]) + "~")
+    f_sql, f_args = access.folder_clause("p")
+    if f_sql:
+        add(f_sql, *f_args)
     return " AND ".join(conds), args
 
 
@@ -433,13 +437,13 @@ def cover_urls(conn, photo_ids: list[int], size: str = "small") -> dict[int, str
     return out
 
 
-def _fetch(conn, ids: list[int], include_file: bool = False) -> list[dict]:
+def _fetch(conn, ids: list[int], include_file: bool = False, access: Access = OWNER) -> list[dict]:
     if not ids:
         return []
     rows = {r["id"]: r for r in conn.execute(f"{ITEM} FROM {FROM}{ADJUSTED} WHERE p.id IN ({','.join('?' * len(ids))})", ids)}
     vids = _video_infos(conn, [i for i in ids if i in rows and rows[i]["is_video"]])
     renders = _photo_renders(conn, [i for i in ids if i in rows and not rows[i]["is_video"]])
-    files = _primary_files(conn, ids) if include_file else None
+    files = _primary_files(conn, ids) if include_file and access.is_owner else None
     return [item(rows[i], vids.get(i), renders.get(i)) | ({"file": files.get(i)} if files is not None else {}) for i in ids if i in rows]
 
 
@@ -518,6 +522,7 @@ class _Ctx(NamedTuple):
     people_zh: list[tuple[str, tuple[int, str]]]
     vocab: _Vocab
     english: bool
+    access: Access = OWNER
 
 
 class _Rule(NamedTuple):
@@ -540,17 +545,21 @@ def _stored_vocab(conn) -> str | None:
     return row[0] if row else None
 
 
-def _places_vocab(conn) -> list[dict]:
+def _places_vocab(conn, access: Access = OWNER) -> list[dict]:
+    f_sql, f_args = access.folder_clause("p")
+    extra = f" AND {f_sql}" if f_sql else ""
     return [{"country": r[0], "province": r[1], "city": r[2], "count": r[3]} for r in conn.execute(
         f"""SELECT g.country, g.province, g.city, COUNT(*) FROM places g JOIN photos p ON p.id=g.photo_id
-            WHERE (g.country IS NOT NULL OR g.province IS NOT NULL OR g.city IS NOT NULL) AND {copies.SHOWN}
-            GROUP BY 1, 2, 3 ORDER BY 4 DESC, 1, 2, 3""")]
+            WHERE (g.country IS NOT NULL OR g.province IS NOT NULL OR g.city IS NOT NULL) AND {copies.SHOWN}{extra}
+            GROUP BY 1, 2, 3 ORDER BY 4 DESC, 1, 2, 3""", f_args)]
 
 
-def _cameras_vocab(conn) -> tuple[list[str], list[str]]:
+def _cameras_vocab(conn, access: Access = OWNER) -> tuple[list[str], list[str]]:
+    f_sql, f_args = access.folder_clause("p")
+    extra = f" AND {f_sql}" if f_sql else ""
     cameras, lenses = set(), set()
     for make, model, lens in conn.execute(
-        f"SELECT DISTINCT m.make, m.model, m.lens FROM meta m JOIN photos p ON p.id=m.photo_id WHERE {copies.SHOWN}"):
+        f"SELECT DISTINCT m.make, m.model, m.lens FROM meta m JOIN photos p ON p.id=m.photo_id WHERE {copies.SHOWN}{extra}", f_args):
         if name := " ".join(x for x in (make, model) if x):
             cameras.add(name)
         if lens:
@@ -574,16 +583,16 @@ def refresh_vocab(store, *, places_only: bool = False) -> None:
             c.execute("INSERT OR REPLACE INTO main.state(key, value) VALUES(?, ?)", (VOCAB_KEY, text))
 
 
-def vocab_data(conn) -> dict:
-    """读取 state 里存的词表：{"places": [{"country", "province", "city", "count"}], "cameras": [...], "lenses": [...]}。"""
-    if (raw := _stored_vocab(conn)) is not None:
+def vocab_data(conn, access: Access = OWNER) -> dict:
+    """读取词表；有隐藏文件夹时不复用主人的缓存，现算可见范围。"""
+    if not access.has_hidden and (raw := _stored_vocab(conn)) is not None:
         return json.loads(raw)
-    cameras, lenses = _cameras_vocab(conn)
-    return {"places": _places_vocab(conn), "cameras": cameras, "lenses": lenses}
+    cameras, lenses = _cameras_vocab(conn, access)
+    return {"places": _places_vocab(conn, access), "cameras": cameras, "lenses": lenses}
 
 
-def _vocab(conn) -> _Vocab:
-    data = vocab_data(conn)
+def _vocab(conn, access: Access = OWNER) -> _Vocab:
+    data = vocab_data(conn, access)
     place_map: dict[str, tuple[str, str, str]] = {}
     place_zh: dict[str, tuple[str, str, str]] = {}
     en_hits: dict[str, list[tuple[str, str]]] = {}
@@ -707,17 +716,19 @@ def _match_file(span: str, ctx: _Ctx):
         return None
     if not (any(ch.isascii() and ch.isalpha() for ch in span) and any(ch.isascii() and ch.isdigit() for ch in span)):
         return None
+    f_sql, f_args = ctx.access.folder_clause("p")
+    extra = f" AND {f_sql}" if f_sql else ""
     base, dot, ext = span.rpartition(".")
     if dot and ext.lower() in scan.KINDS and base:
         row = ctx.conn.execute(
-            f"SELECT 1 FROM photos p WHERE p.stem IN (?, ?) AND instr(',' || p.formats || ',', ?) > 0 AND {copies.SHOWN} LIMIT 1",
-            (base.casefold(), span.casefold(), f",{ext.lower()},")).fetchone()
+            f"SELECT 1 FROM photos p WHERE p.stem IN (?, ?) AND instr(',' || p.formats || ',', ?) > 0 AND {copies.SHOWN}{extra} LIMIT 1",
+            (base.casefold(), span.casefold(), f",{ext.lower()},", *f_args)).fetchone()
         return (span, {"q": span if ext.lower() in scan.VIDEO_EXT else base}) if row else None
     prefix = span.casefold()
     upper = prefix[:-1] + chr(ord(prefix[-1]) + 1)
     row = ctx.conn.execute(
-        f"SELECT 1 FROM photos p WHERE p.stem >= ? AND p.stem < ? AND {copies.SHOWN} LIMIT 1",
-        (prefix, upper)).fetchone()
+        f"SELECT 1 FROM photos p WHERE p.stem >= ? AND p.stem < ? AND {copies.SHOWN}{extra} LIMIT 1",
+        (prefix, upper, *f_args)).fetchone()
     return (span, {"q": span}) if row else None
 
 
@@ -731,7 +742,7 @@ _UNDERSTAND_RULES = (
 )
 
 
-def understand(conn, q: str, plain: list[str] | None = None) -> dict:
+def understand(conn, q: str, plain: list[str] | None = None, access: Access = OWNER) -> dict:
     """把搜索词里能认出的人名、地点、年份、相机和文件名拆出来，其余留在 rest 里。只读、不查照片列表。"""
     tokens = q.split()
     if not tokens:
@@ -739,15 +750,26 @@ def understand(conn, q: str, plain: list[str] | None = None) -> dict:
     plain_set = {" ".join(p.casefold().split()) for p in (plain or ()) if p and p.strip()}
     people_map: dict[str, tuple[int, str]] = {}
     people_zh: list[tuple[str, tuple[int, str]]] = []
-    for pid, name in conn.execute("SELECT id, name FROM u.people WHERE name IS NOT NULL AND hidden=0 ORDER BY id"):
+    f_sql, f_args = access.folder_clause("p")
+    if f_sql:
+        p_rows = conn.execute(
+            f"""SELECT k.id, k.name FROM u.people k WHERE k.name IS NOT NULL AND k.hidden=0
+                AND EXISTS (SELECT 1 FROM faces fa JOIN photos p ON p.content_id=fa.content_id
+                            WHERE fa.person_id=k.id AND {copies.SHOWN} AND {f_sql})
+                ORDER BY k.id""",
+            f_args,
+        )
+    else:
+        p_rows = conn.execute("SELECT id, name FROM u.people WHERE name IS NOT NULL AND hidden=0 ORDER BY id")
+    for pid, name in p_rows:
         key = " ".join(name.casefold().split())
         if key and key not in people_map:
             people_map[key] = (pid, name)
             if _is_cjk(name) and len(name) >= 2:
                 people_zh.append((name, (pid, name)))
     people_zh.sort(key=lambda x: -len(x[0]))
-    vocab = _vocab(conn)
-    ctx = _Ctx(conn, people_map, people_zh, vocab, places.language.get() == "en")
+    vocab = _vocab(conn, access)
+    ctx = _Ctx(conn, people_map, people_zh, vocab, places.language.get() == "en", access)
     max_words = max([vocab.max_words, *(k.count(" ") + 1 for k in people_map)])
     parts, rest, used_once, i = [], [], set(), 0
     while i < len(tokens):
@@ -803,10 +825,16 @@ def album_filters(conn, album_id: int) -> dict | None:
     return json.loads(row[0]) if row and row[0] else None
 
 
-def _opened(conn, f: dict) -> dict:
-    """条件里指定了自动相册时，换成它自己的那组条件。"""
+def _opened(conn, f: dict, access: Access = OWNER) -> dict:
+    """条件里指定了自动相册时，换成它自己的那组条件；家人看不到任何可见照片的自动相册视同不存在。"""
     inner = album_filters(conn, f["album_id"]) if "album_id" in f else None
-    return f if inner is None else {k: v for k, v in f.items() if k != "album_id"} | {"inside": inner}
+    if inner is None:
+        return f
+    if access.is_family:
+        where, args = build_where({"inside": inner}, access)
+        if conn.execute(f"SELECT 1 FROM {_source(where)} WHERE {where} LIMIT 1", args).fetchone() is None:
+            return f
+    return {k: v for k, v in f.items() if k != "album_id"} | {"inside": inner}
 
 
 _JOIN_PREFIXES = ("m.", "c.", "v.", "g.", "x.")
@@ -818,8 +846,8 @@ def _source(where: str, keys=()) -> str:
     return FROM if any(p in text for p in _JOIN_PREFIXES) else "photos p"
 
 
-def count(conn, f: dict) -> int:
-    where, args = build_where(_opened(conn, f))
+def count(conn, f: dict, access: Access = OWNER) -> int:
+    where, args = build_where(_opened(conn, f, access), access)
     return conn.execute(f"SELECT COUNT(*) FROM {_source(where)} WHERE {where}", args).fetchone()[0]
 
 
@@ -831,7 +859,7 @@ def _has_videos(conn, where: str, args: list, f: dict, total: int) -> bool:
     return conn.execute(f"SELECT 1 FROM {_source(where)} WHERE {where} AND p.is_video=1 LIMIT 1", args).fetchone() is not None
 
 
-def page(conn, f: dict, sort: str, cursor: str | None, limit: int, include_file: bool = False) -> dict:
+def page(conn, f: dict, sort: str, cursor: str | None, limit: int, include_file: bool = False, access: Access = OWNER) -> dict:
     """按排序键翻页（不用 OFFSET）：翻到第十万张和第一张一样快，中途有新照片入库也不会错位。"""
     if sort not in SORTS:
         raise bad("sort", "没有这种排序")
@@ -839,11 +867,11 @@ def page(conn, f: dict, sort: str, cursor: str | None, limit: int, include_file:
         raise bad("sort", "按相册顺序排列时要指定 album_id")
     if not 1 <= limit <= MAX_LIMIT:
         raise bad("limit", f"应在 1~{MAX_LIMIT} 之间")
-    f = _opened(conn, f)
+    f = _opened(conn, f, access)
     if sort == "album" and "inside" in f:
         sort = "newest"  # 自动相册没有手排的顺序
     keys, direction = SORTS[sort]
-    where, args = build_where(f)
+    where, args = build_where(f, access)
     source, first = _source(where, keys), []
     if sort == "album":
         # 两份标记对应同一张照片时只出现一次
@@ -858,10 +886,10 @@ def page(conn, f: dict, sort: str, cursor: str | None, limit: int, include_file:
     rows = conn.execute(f"SELECT {', '.join(keys)} FROM {source} WHERE {where} ORDER BY {order} LIMIT ?",
                         [*first, *args, *after, limit + 1]).fetchall()
     more, rows = len(rows) > limit, rows[:limit]
-    photos = _fetch(conn, [r[-1] for r in rows], include_file=include_file)
+    photos = _fetch(conn, [r[-1] for r in rows], include_file=include_file, access=access)
     out = {"photos": photos, "next_cursor": _encode([sort, *rows[-1]]) if more else None}
     if not cursor:
-        out["total"] = count(conn, f) if more else len(rows)
+        out["total"] = count(conn, f, access) if more else len(rows)
         out["has_videos"] = any(p["video"] is not None for p in photos) or (more and _has_videos(conn, where, args, f, out["total"]))
     return out
 
@@ -892,7 +920,7 @@ def _text_matches(conn, where: str, args: list, text: str) -> list[int]:
         f"SELECT p.id FROM {FROM} WHERE {where} AND {extra} ORDER BY p.taken_at DESC, p.id DESC", [*args, *terms])]
 
 
-def ranked_page(conn, f: dict, rank, cursor: str | None, limit: int, enough=None, pin: str | None = None, loose: bool = False, include_file: bool = False) -> dict:
+def ranked_page(conn, f: dict, rank, cursor: str | None, limit: int, enough=None, pin: str | None = None, loose: bool = False, include_file: bool = False, access: Access = OWNER) -> dict:
     """按相似程度排序。rank([(photo_id, content_id)]) -> [(photo_id, 分数)]；enough(结果) 返回前多少张算相关，其余不列出、只报张数。
     传了 pin 时分三段排：用户自己写过的内容排最前，画面过线的在中间，texts.text 包含全部词但画面未过线的兜底在最后。"""
     if not 1 <= limit <= MAX_LIMIT:
@@ -900,7 +928,8 @@ def ranked_page(conn, f: dict, rank, cursor: str | None, limit: int, enough=None
     offset = _decode(cursor, "relevance", 1)[0] if cursor else 0
     if not isinstance(offset, int) or offset < 0:
         raise ApiError("invalid_cursor", "翻页位置无效，请从头加载")
-    where, args = build_where(_opened(conn, f))
+    opened = _opened(conn, f, access)
+    where, args = build_where(opened, access)
     pinned = _user_text_matches(conn, where, args, pin) if pin else []
     fallback = _text_matches(conn, where, args, pin) if pin else []
     candidates = [tuple(r) for r in conn.execute(f"SELECT p.id, p.content_id FROM {FROM} WHERE {where} AND p.content_id IS NOT NULL", args)]
@@ -915,7 +944,7 @@ def ranked_page(conn, f: dict, rank, cursor: str | None, limit: int, enough=None
     tail = [pid for pid, _ in visual[n:] if pid not in seen]
     strict = pinned + close + extra
     ordered = strict + tail if loose or not enough else strict
-    photos = _fetch(conn, ordered[offset:offset + limit], include_file=include_file)
+    photos = _fetch(conn, ordered[offset:offset + limit], include_file=include_file, access=access)
     for p in photos:
         if p["id"] in visual_scores:
             p["score"] = round(visual_scores[p["id"]], 4)
@@ -924,7 +953,7 @@ def ranked_page(conn, f: dict, rank, cursor: str | None, limit: int, enough=None
     if not cursor:
         out["total"] = len(ordered)
         out["has_videos"] = any(p["video"] is not None for p in photos) or (
-            len(ordered) > len(photos) and _has_videos(conn, where, args, _opened(conn, f), len(ordered))
+            len(ordered) > len(photos) and _has_videos(conn, where, args, opened, len(ordered))
         )
         if enough and not loose:
             out["less_similar"] = len(tail)
@@ -932,10 +961,10 @@ def ranked_page(conn, f: dict, rank, cursor: str | None, limit: int, enough=None
     return out
 
 
-def timeline(conn, f: dict) -> dict:
+def timeline(conn, f: dict, access: Access = OWNER) -> dict:
     """每个月有多少张，新的在前。界面据此画时间轴、预留滚动高度，再按月取照片。"""
-    opened = _opened(conn, f)
-    where, args = build_where(opened)
+    opened = _opened(conn, f, access)
+    where, args = build_where(opened, access)
     months = [{"month": r[0], "count": r[1]} for r in conn.execute(
         f"SELECT substr(p.taken_at,1,7), COUNT(*) FROM {_source(where)} WHERE {where} GROUP BY 1 ORDER BY 1 DESC", args)]
     total = sum(m["count"] for m in months)
@@ -945,15 +974,17 @@ def timeline(conn, f: dict) -> dict:
 CLUSTER_PX = 56  # 地图上相距不到这么多像素的照片合成一个点
 
 
-def map_points(conn, f: dict, zoom: int, view: str | None) -> dict:
+def map_points(conn, f: dict, zoom: int, view: str | None, access: Access = OWNER) -> dict:
     """地图当前范围内的照片，按屏幕上的格子聚合。推测的只有大致位置，单独成点。"""
     south, west, north, east = parse_bbox(view) if view else (-90, -180, 90, 180)
-    where, args = build_where(_opened(conn, f))
-    total = count(conn, f)
+    where, args = build_where(_opened(conn, f, access), access)
+    total = count(conn, f, access)
     scale = 256 * 2 ** max(0, min(zoom, 19)) / CLUSTER_PX
     cells: dict[tuple, list] = {}
     placed = shown = 0
     for pid, lat, lon, source, ref in conn.execute(f"SELECT p.id, g.lat, g.lon, g.source, g.ref FROM {FROM} WHERE {where} AND g.lat IS NOT NULL", args):
+        if not access.is_owner and source == "nearby":
+            lat, lon = round(lat, 2), round(lon, 2)
         placed += 1
         if not (south <= lat <= north and (west <= lon <= east if west <= east else lon >= west or lon <= east)):
             continue
@@ -974,27 +1005,29 @@ def map_points(conn, f: dict, zoom: int, view: str | None) -> dict:
     return {"total": total, "in_view": shown, "without_place": total - placed, "points": points}
 
 
-def facets(conn) -> dict:
+def facets(conn, access: Access = OWNER) -> dict:
     """筛选项：有哪些相机、镜头、地点、格式、标签，各多少张。"""
-    counts = lambda sql: [{"value": r[0], "count": r[1]} for r in conn.execute(sql) if r[0] not in (None, "")]
-    meta = f"FROM photos p JOIN meta m ON m.photo_id=p.id WHERE {copies.SHOWN} GROUP BY 1 ORDER BY 2 DESC, 1"
+    f_sql, f_args = access.folder_clause("p")
+    extra = f" AND {f_sql}" if f_sql else ""
+    counts = lambda sql: [{"value": r[0], "count": r[1]} for r in conn.execute(sql, f_args) if r[0] not in (None, "")]
+    meta = f"FROM photos p JOIN meta m ON m.photo_id=p.id WHERE {copies.SHOWN}{extra} GROUP BY 1 ORDER BY 2 DESC, 1"
     formats: dict[str, int] = {}
-    for combo, n in conn.execute(f"SELECT formats, COUNT(*) FROM photos p WHERE {copies.SHOWN} GROUP BY 1"):
+    for combo, n in conn.execute(f"SELECT formats, COUNT(*) FROM photos p WHERE {copies.SHOWN}{extra} GROUP BY 1", f_args):
         for ext in filter(None, combo.split(",")):
             formats[ext] = formats.get(ext, 0) + n
     tags: dict[str, dict] = {k: dict.fromkeys(values, 0) for k, values in vocab.VOCAB.items()}
     keys = [k for k in tags if k != "defects"]
-    for r in conn.execute(f"SELECT {', '.join('v.' + k for k in keys)} FROM photos p JOIN vision v ON v.content_id=p.content_id WHERE {copies.SHOWN}"):
+    for r in conn.execute(f"SELECT {', '.join('v.' + k for k in keys)} FROM photos p JOIN vision v ON v.content_id=p.content_id WHERE {copies.SHOWN}{extra}", f_args):
         for k, value in zip(keys, r):
             for tag in split_tags(value):
                 if tag in tags[k]:
                     tags[k][tag] += 1
     return {
         "cameras": counts(f"SELECT {CAMERA}, COUNT(*) {meta}"), "lenses": counts(f"SELECT m.lens, COUNT(*) {meta}"),
-        "years": counts(f"SELECT CAST(substr(taken_at,1,4) AS INTEGER), COUNT(*) FROM photos p WHERE {copies.SHOWN} GROUP BY 1 ORDER BY 1 DESC"),
+        "years": counts(f"SELECT CAST(substr(taken_at,1,4) AS INTEGER), COUNT(*) FROM photos p WHERE {copies.SHOWN}{extra} GROUP BY 1 ORDER BY 1 DESC"),
         "formats": [{"value": k, "count": n} for k, n in sorted(formats.items(), key=lambda x: (-x[1], x[0]))],
         "places": [dict(zip(geo.LEVELS, places.shown(*r[:3])), count=r[3]) for r in conn.execute(
-            f"SELECT country, province, city, COUNT(*) FROM places g JOIN photos p ON p.id=g.photo_id WHERE country IS NOT NULL AND {copies.SHOWN} GROUP BY 1,2,3 ORDER BY 4 DESC")],
+            f"SELECT country, province, city, COUNT(*) FROM places g JOIN photos p ON p.id=g.photo_id WHERE country IS NOT NULL AND {copies.SHOWN}{extra} GROUP BY 1,2,3 ORDER BY 4 DESC", f_args)],
         "tags": {k: [{"value": t, "count": n} for t, n in tags[k].items()] for k in keys},
     }
 
@@ -1011,15 +1044,15 @@ def changes(edits: dict) -> list[dict]:
     return [{"field": k, "value": v} for k, v in found if v]
 
 
-def detail(conn, photo_id: int) -> dict:
+def detail(conn, photo_id: int, access: Access = OWNER) -> dict:
     r = conn.execute(f"""{ITEM}, p.dir, p.folder_id, m.camera_at, m.auto_at, m.auto_src, m.make, m.model, m.lens, m.focal_mm, m.focal35_mm, m.fnumber,
         m.exposure_s, m.iso, m.ev_comp, m.flash, m.white_balance, m.picture_style, m.sensor, m.gps_alt, m.width AS mw, m.height AS mh,
         g.lat, g.lon, g.ref, g.gap_s,
         v.model AS vision_model, v.description AS model_description, v.keywords, v.subjects, v.scene, v.people, v.time_of_day, v.weather, v.lighting,
-        v.color_mood, v.colors, v.traits, v.defects, v.aesthetic, f.path AS folder_path,
+        v.color_mood, v.colors, v.traits, v.defects, v.aesthetic, f.path AS folder_path, f.name AS folder_name,
         p.content_id, a.recipe, {AUTO_ADJUST} AS auto_adjust, {KEEP_ORIGINAL} AS keep_original
         FROM {FROM}{ADJUSTED} JOIN u.folders f ON f.id=p.folder_id WHERE p.id=?""", (photo_id,)).fetchone()
-    if r is None:
+    if r is None or not access.can_see_folder(r["folder_id"]):
         raise ApiError("not_found", f"没有编号 {photo_id} 的照片", 404, {"photo_id": photo_id})
     ren = None if r["is_video"] else _photo_renders(conn, [photo_id]).get(photo_id)
     out = item(r, _video_infos(conn, [photo_id]).get(photo_id) if r["is_video"] else None, ren)
@@ -1027,11 +1060,21 @@ def detail(conn, photo_id: int) -> dict:
     out["added_at"] = r["added_at"]
     out["adjustment"] = None if r["recipe"] is None or not r["auto_adjust"] or r["preview_edge"] is None else {
         "keep_original": bool(r["keep_original"]), "changes": changes(json.loads(r["recipe"])["edits"])}
+    is_nearby = r["place_source"] == "nearby"
+    if access.is_owner:
+        from_pid = int(r["ref"]) if is_nearby and r["ref"] else None
+        minutes_apart = round(r["gap_s"] / 60) if r["gap_s"] is not None else None
+        p_lat, p_lon = r["lat"], r["lon"]
+    else:
+        from_pid = None
+        minutes_apart = None if is_nearby else (round(r["gap_s"] / 60) if r["gap_s"] is not None else None)
+        p_lat = round(r["lat"], 2) if is_nearby and r["lat"] is not None else r["lat"]
+        p_lon = round(r["lon"], 2) if is_nearby and r["lon"] is not None else r["lon"]
     out["place"] = None if r["place_source"] is None else {
         "source": r["place_source"], "inferred": r["place_source"] in ("nearby", "model"), "name_inferred": bool(r["name_inferred"]),
-        "lat": r["lat"], "lon": r["lon"], **dict(zip(geo.LEVELS, places.shown(*(r[k] for k in geo.LEVELS)))),
-        "from_photo_id": int(r["ref"]) if r["place_source"] == "nearby" else None,
-        "minutes_apart": round(r["gap_s"] / 60) if r["gap_s"] is not None else None}
+        "lat": p_lat, "lon": p_lon, **dict(zip(geo.LEVELS, places.shown(*(r[k] for k in geo.LEVELS)))),
+        "from_photo_id": from_pid,
+        "minutes_apart": minutes_apart}
     out["description"] = None if r["description"] is None else {
         "text": r["description"], "source": "manual" if r["described"] else "model",
         "inferred": not r["described"], "model_text": r["model_description"]}
@@ -1043,27 +1086,43 @@ def detail(conn, photo_id: int) -> dict:
         "inferred": True, "model": r["vision_model"], "people": r["people"], "time_of_day": r["time_of_day"], "weather": r["weather"],
         "aesthetic": r["aesthetic"], **{k: split_tags(r[k]) for k in ("keywords", "subjects", "scene", "lighting", "color_mood",
                                                                      "colors", "traits", "defects")}}
-    out["folder"] = {"id": r["folder_id"], "path": r["folder_path"], "dir": r["dir"]}
-    out["files"] = [dict(x, download_url=f"/api/v1/files/{x['id']}/original") for x in conn.execute(
+    out["folder"] = ({"id": r["folder_id"], "name": r["folder_name"], "path": r["folder_path"], "dir": r["dir"]}
+                     if access.see_paths else {"id": r["folder_id"], "name": r["folder_name"], "dir": r["dir"]})
+    raw_files = [dict(x, download_url=f"/api/v1/files/{x['id']}/original") for x in conn.execute(
         """SELECT f.id, f.rel_path, f.name, f.kind, f.role, f.size, c.fingerprint FROM files f
            LEFT JOIN contents c ON c.id=f.content_id WHERE f.photo_id=?
            ORDER BY f.role='derivative',
                     CASE f.kind WHEN 'video' THEN 0 WHEN 'raw' THEN 1 WHEN 'proxy' THEN 3 WHEN 'thumb' THEN 4 WHEN 'sidecar' THEN 5 ELSE 2 END,
                     f.role<>'primary', f.rel_path""", (photo_id,))]
-    out["edits"] = edits.for_photo(conn, photo_id)
+    raw_edits = edits.for_photo(conn, photo_id)
+    edited_ids = {e["file_id"] for e in raw_edits}
+    primary = _file_summary(min(raw_files, key=lambda x: _file_rank(x, x["id"] in edited_ids))) if raw_files else None
+    if access.is_owner:
+        out["files"] = raw_files
+        out["edits"] = raw_edits
+        out["file"] = primary
+    else:
+        out["files"] = [{k: v for k, v in x.items() if k != "fingerprint"} for x in raw_files]
+        ordered_edits = sorted(raw_edits, key=lambda e: (ren is None or e["file_id"] != ren["file_id"],))
+        out["edits"] = [
+            {
+                "summary": {"look": e["summary"]["look"]} if (e["summary"] and e["summary"].get("look")) else None,
+                "updated_at": e["updated_at"],
+            }
+            for e in ordered_edits
+        ]
+        out["file"] = {k: v for k, v in primary.items() if k != "fingerprint"} if primary is not None else None
     out["render"] = None if ren is None else {
         "version": ren["version"], "current": ren["version"] == ren["edit_version"], "full": bool(ren["full"]),
         "width": ren["width"], "height": ren["height"], "size": ren["size"],
         "download_url": f"/api/v1/files/{ren['file_id']}/edited" if ren["full"] else None,
     }
-    edited_ids = {e["file_id"] for e in out["edits"]}
-    out["file"] = _file_summary(min(out["files"], key=lambda x: _file_rank(x, x["id"] in edited_ids))) if out["files"] else None
-    out["copies"] = copies.of(conn, photo_id)
-    out["similar"] = similar.of(conn, photo_id, _fetch)
+    out["copies"] = copies.of(conn, photo_id) if access.is_owner else []
+    out["similar"] = similar.of(conn, photo_id, lambda c, ids: _fetch(c, ids, access=access), access=access)
     out["album_ids"] = [x[0] for x in conn.execute(
         "SELECT DISTINCT i.album_id FROM u.album_items i JOIN u.links l ON l.mark_id=i.mark_id WHERE l.photo_id=? ORDER BY 1", (photo_id,))]
-    out["people"] = people.in_photo(conn, r["content_id"]) if settings.load(conn).people_enabled else []
-    out["problems"] = [dict(x) for x in conn.execute("SELECT stage, attempts, message FROM errors WHERE photo_id=?", (photo_id,))]
+    out["people"] = people.in_photo(conn, r["content_id"], access=access) if settings.load(conn).people_enabled else []
+    out["problems"] = [dict(x) for x in conn.execute("SELECT stage, attempts, message FROM errors WHERE photo_id=?", (photo_id,))] if access.is_owner else []
     return out
 
 
@@ -1085,12 +1144,12 @@ _ADJUSTED_KIND = {"small": "adjusted-small", "thumb": "adjusted-thumb", "preview
 _EDITED_KIND = {"small": "edited-small", "thumb": "edited-thumb", "preview": "edited"}
 
 
-def image_info(conn, photo_id: int, size: str, view: str | None = None) -> ImageInfo:
+def image_info(conn, photo_id: int, size: str, view: str | None = None, access: Access = OWNER) -> ImageInfo:
     """view 为 original / adjusted / edited 时指定要哪一张；不指定按手动修图 → 自动修图 → 原图。"""
-    r = conn.execute(f"""SELECT p.is_video, c.id, c.fingerprint, c.preview_edge, c.color, rc.id AS raw_id, rc.fingerprint AS raw_fp, a.engine,
+    r = conn.execute(f"""SELECT p.folder_id, p.is_video, c.id, c.fingerprint, c.preview_edge, c.color, rc.id AS raw_id, rc.fingerprint AS raw_fp, a.engine,
                                 {SHOW_ADJUSTED} AS adjusted, {AVAILABLE} AS available
                          FROM photos p LEFT JOIN contents c ON c.id=p.content_id{ADJUSTED} WHERE p.id=?""", (photo_id,)).fetchone()
-    if r is None:
+    if r is None or not access.can_see_folder(r["folder_id"]):
         raise ApiError("not_found", f"没有编号 {photo_id} 的照片", 404, {"photo_id": photo_id})
     online = bool(r["available"])
     if not r["is_video"] and view in (None, "edited") and (ren := _photo_renders(conn, [photo_id]).get(photo_id)):
@@ -1117,16 +1176,16 @@ class OriginalFile(NamedTuple):
     etag: str
 
 
-def original_file(conn, file_id: int) -> OriginalFile:
+def original_file(conn, file_id: int, access: Access = OWNER) -> OriginalFile:
     """校验已登记文件的归属、连通性、路径安全与一致性，返回可安全流式读取的原文件信息。"""
     r = conn.execute(
-        """SELECT f.id, f.rel_path, f.name, f.size, f.mtime, d.path AS folder_path,
+        """SELECT f.id, f.folder_id, f.rel_path, f.name, f.size, f.mtime, d.path AS folder_path,
                   fs.status AS folder_status
            FROM files f
            JOIN u.folders d ON d.id=f.folder_id AND d.removed_at IS NULL
            LEFT JOIN folder_state fs ON fs.folder_id=f.folder_id
            WHERE f.id=?""", (file_id,)).fetchone()
-    if r is None:
+    if r is None or not access.can_see_folder(r["folder_id"]):
         raise ApiError("not_found", f"没有编号 {file_id} 的文件", 404, {"file_id": file_id})
     rel = r["rel_path"]
     if not rel or "\x00" in rel or "\\" in rel or rel.startswith("/"):
@@ -1168,14 +1227,14 @@ def original_file(conn, file_id: int) -> OriginalFile:
     return OriginalFile(resolved, r["name"], st, etag)
 
 
-def video_file(conn, photo_id: int, part: int = 0, source: str | None = None) -> tuple[OriginalFile, str]:
+def video_file(conn, photo_id: int, part: int = 0, source: str | None = None, access: Access = OWNER) -> tuple[OriginalFile, str]:
     """为 GET /photos/{id}/video?part=N 选出播放文件；source=original 直接返回 MP4/MOV 原片，默认优先小副本其次可直播原片。"""
     if part < 0:
         raise bad("part", "应为不小于 0 的整数")
     if source not in (None, "", "original"):
         raise bad("source", "只能为 original")
-    row = conn.execute("SELECT is_video FROM photos WHERE id=?", (photo_id,)).fetchone()
-    if row is None:
+    row = conn.execute("SELECT is_video, folder_id FROM photos WHERE id=?", (photo_id,)).fetchone()
+    if row is None or not access.can_see_folder(row["folder_id"]):
         raise ApiError("not_found", f"没有编号 {photo_id} 的照片", 404, {"photo_id": photo_id})
     if not row["is_video"]:
         raise ApiError("not_playable", "这不是视频，无法播放", 404, {"photo_id": photo_id})

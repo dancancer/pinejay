@@ -3075,6 +3075,309 @@ test("修图成片：角标、筛选“修过的”、大图原片切换、RawLa
   assert.deepEqual(errors, []);
 });
 
+test("家人只读密码、隐藏文件夹隔离与相册分享（真服务端）", async () => {
+  // 1. 桌面版（token 模式）设置里不显示“家人密码”和“不给家人看”
+  await page.goto(`${address.url}/settings`);
+  await page.getByRole("heading", { name: "照片文件夹" }).waitFor();
+  assert.equal(await page.getByText("家人密码").count(), 0);
+  assert.equal(await page.getByLabel("不给家人看").count(), 0);
+
+  // 2. 启动一台独立的密码模式真实服务端（NAS 版）
+  const nasDir = mkdtempSync(join(tmpdir(), "pinejay-family-e2e-"));
+  const pubRoot = join(nasDir, "public_photos");
+  const secRoot = join(nasDir, "secret_photos");
+  const dataDir = join(nasDir, "data");
+  let nasServer;
+  try {
+    execFileSync("uv", ["run", "python", "-c", `
+import sys
+from pathlib import Path
+from tests.conftest import make_photo
+pub, sec = Path(sys.argv[1]), Path(sys.argv[2])
+for i in range(4):
+    make_photo(pub / f"trip/pub_{i}.jpg", seed=700 + i, taken=f"2024-05-0{i + 1}T10:00:00", make="Canon", model="R6", gps=(39.9042, 116.4074))
+for i in range(3):
+    make_photo(sec / f"vault/sec_{i}.jpg", seed=800 + i, taken=f"2024-06-0{i + 1}T10:00:00", make="SecretCam", model="X9", gps=(29.6525, 91.1721))
+`, pubRoot, secRoot], { cwd: SERVER });
+    execFileSync("uv", ["run", "pinejay", "--data-dir", dataDir, "add-folder", pubRoot], { cwd: SERVER });
+    execFileSync("uv", ["run", "pinejay", "--data-dir", dataDir, "add-folder", secRoot], { cwd: SERVER });
+    execFileSync("uv", ["run", "pinejay", "--data-dir", dataDir, "scan"], { cwd: SERVER });
+
+    nasServer = spawn("uv", ["run", "pinejay", "--data-dir", dataDir, "serve", "--host", "127.0.0.1", "--port", "0"], {
+      cwd: SERVER,
+      stdio: ["ignore", "pipe", "ignore"],
+      env: { ...process.env, PINEJAY_PASSWORD: "owner-pass-1234", PINEJAY_RELIEF_URL: "http://127.0.0.1:1/" },
+    });
+    const nasUrl = await new Promise((resolve, reject) => {
+      let buf = "";
+      nasServer.stdout.on("data", chunk => {
+        buf += String(chunk);
+        const m = buf.match(/http:\/\/127\.0\.0\.1:\d+/);
+        if (m) resolve(m[0]);
+      });
+      nasServer.once("exit", code => reject(new Error(`NAS server exited early: ${code}`)));
+    });
+
+    const ownerCtx = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: "zh-CN", permissions: ["clipboard-read", "clipboard-write"] });
+    const ownerPage = await ownerCtx.newPage();
+    const nasErrors = [];
+    ownerPage.on("pageerror", e => nasErrors.push(e.message));
+    try {
+      // 主人登录
+      await ownerPage.goto(nasUrl);
+      await ownerPage.getByLabel("密码").fill("owner-pass-1234");
+      await ownerPage.getByRole("button", { name: "登录" }).click();
+      await ownerPage.locator(".tile img").first().waitFor();
+      await ownerPage.locator(".title", { hasText: "7 张" }).waitFor();
+
+      // 设置里配置家人密码并勾选“不给家人看”
+      await ownerPage.getByRole("link", { name: "设置" }).click();
+      await ownerPage.getByRole("heading", { name: "家人与分享" }).waitFor();
+      await ownerPage.getByRole("button", { name: "设置家人密码" }).click();
+      await ownerPage.getByLabel("密码", { exact: true }).fill("family-pass-5678");
+      await ownerPage.getByRole("button", { name: "保存" }).click();
+      await ownerPage.getByText("已开启家人密码").waitFor();
+
+      const secLi = ownerPage.locator(".folders li", { hasText: "secret_photos" });
+      await secLi.getByLabel("不给家人看").click();
+      await secLi.getByText("家人不可见").waitFor();
+
+      // 主人建一本相册并生成分享链接（开启允许下载原图，确认提示“原图里可能带有拍摄地点”与局域网复制提示）
+      await ownerPage.getByRole("link", { name: "照片" }).click();
+      await ownerPage.locator(".tile").nth(1).waitFor();
+      for (const i of [3, 4]) { // 选公共照片（5月的排在6月后面）
+        await ownerPage.locator(".tile").nth(i).hover();
+        await ownerPage.locator(".tile .pick").nth(i).click();
+      }
+      await ownerPage.getByRole("button", { name: "放进相册" }).click();
+      await ownerPage.getByRole("button", { name: "新建相册" }).click();
+      await ownerPage.getByLabel("相册名称").fill("全家出游");
+      await ownerPage.getByRole("button", { name: "新建", exact: true }).click();
+      await ownerPage.getByRole("link", { name: "相册" }).click();
+      await ownerPage.getByRole("button", { name: /全家出游/ }).click();
+      await ownerPage.getByRole("button", { name: "分享相册" }).click();
+      await ownerPage.getByText("原图里可能带有拍摄地点").waitFor();
+      assert.equal(await ownerPage.getByText("可以播放视频").count(), 0, "纯照片相册不应显示“可以播放视频”");
+      await ownerPage.getByLabel(/允许下载原图/).click();
+      await ownerPage.getByRole("button", { name: "生成分享链接" }).click();
+      await ownerPage.getByText("这个链接只有这台电脑能打开。请用局域网地址打开松鸦，再复制链接").waitFor();
+      assert.equal(await ownerPage.locator('[role="dialog"] .fresh').count(), 0, "刚生成的链接不应在上方重复显示");
+      const shareUrl = (await ownerPage.locator('[role="dialog"] ul.lines.short code').first().innerText()).trim();
+      assert.match(shareUrl, /\/s\/[A-Za-z0-9_-]{43}$/);
+
+      // 模拟 http:// 局域网无 navigator.clipboard：先走 execCommand 回退成功，再测全失败时选中链接并提示手动复制
+      await ownerPage.evaluate(() => {
+        Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined });
+      });
+      await ownerPage.locator('[role="dialog"] ul.lines.short').getByRole("button", { name: "复制链接" }).first().click();
+      await ownerPage.getByText("这个链接只有这台电脑能打开。请用局域网地址打开松鸦，再复制链接").waitFor();
+      await ownerPage.evaluate(() => { document.execCommand = () => false; });
+      await ownerPage.locator('[role="dialog"] ul.lines.short').getByRole("button", { name: "复制链接" }).first().click();
+      await ownerPage.getByText("按 Ctrl+C / ⌘C 复制").waitFor();
+      const selectedUrl = await ownerPage.evaluate(() => window.getSelection()?.toString() ?? "");
+      assert.equal(selectedUrl, shareUrl);
+
+      // 截图：相册分享弹窗 & 设置里的“家人与分享”
+      const shotDir = process.env.FAMILY_SHOT;
+      if (shotDir) {
+        mkdirSync(shotDir, { recursive: true });
+        await ownerPage.waitForTimeout(200);
+        await ownerPage.screenshot({ path: join(shotDir, "share-dialog-tabs-light-desktop.png"), animations: "disabled" });
+      }
+      await ownerPage.getByRole("button", { name: "完成" }).click();
+
+      await ownerPage.getByRole("link", { name: "设置" }).click();
+      await ownerPage.locator("#set-family", { hasText: "全家出游" }).waitFor();
+      if (shotDir) {
+        await ownerPage.locator("#set-family").scrollIntoViewIfNeeded();
+        await ownerPage.waitForTimeout(200);
+        await ownerPage.screenshot({ path: join(shotDir, "settings-family-tabs-light-desktop.png"), animations: "disabled" });
+      }
+
+      // 3. 匿名浏览器打开分享链接：无需登录、不加载 App-*.js、带 noindex/no-referrer、可左右翻与下载
+      const guestCtx = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: "zh-CN" });
+      const guestPage = await guestCtx.newPage();
+      const guestScripts = [];
+      guestPage.on("pageerror", e => nasErrors.push(e.message));
+      guestPage.on("request", r => { if (r.resourceType() === "script") guestScripts.push(r.url()); });
+      try {
+        await guestPage.goto(shareUrl);
+        await guestPage.getByRole("heading", { name: "全家出游" }).waitFor();
+        await guestPage.locator(".tile img").first().waitFor();
+        assert.equal(await guestPage.locator(".tile").count(), 2);
+        assert.equal(await guestPage.locator('meta[name="robots"]').getAttribute("content"), "noindex, nofollow");
+        assert.equal(await guestPage.locator('meta[name="referrer"]').getAttribute("content"), "no-referrer");
+        assert.ok(!guestScripts.some(u => /\/(main|App)-[^/]+\.js/.test(u)), `分享页不应加载主界面模块：${guestScripts}`);
+        assert.ok(guestScripts.some(u => /\/share-[^/]+\.js/.test(u)), `分享页应走独立入口包：${guestScripts}`);
+        if (shotDir) await guestPage.screenshot({ path: join(shotDir, "shared-album-tabs-light-desktop.png") });
+
+        await guestPage.locator(".tile .open").first().click();
+        const firstSrc = await guestPage.locator(".stage > img").getAttribute("src");
+        await guestPage.getByRole("button", { name: "下载原图" }).waitFor();
+        assert.equal(await guestPage.getByRole("button", { name: /星标/ }).count(), 0);
+        assert.equal(await guestPage.getByRole("button", { name: "照片信息" }).count(), 0);
+        await guestPage.keyboard.press("ArrowRight");
+        await guestPage.waitForFunction(src => document.querySelector(".stage > img")?.getAttribute("src") !== src, firstSrc);
+        await guestPage.keyboard.press("Escape");
+        await guestPage.locator(".viewer").waitFor({ state: "detached" });
+
+        // 乱写链接和带句点乱写链接都返回 404 且展示统一失效页
+        const badResp = await guestPage.goto(`${nasUrl}/s/totally-wrong-link-123`);
+        assert.equal(badResp.status(), 404);
+        await guestPage.getByRole("heading", { name: "这个链接已经失效，请向分享的人再要一个" }).waitFor();
+        const dotResp = await guestPage.goto(`${nasUrl}/s/totally-wrong-link-123.`);
+        assert.equal(dotResp.status(), 404);
+        await guestPage.getByRole("heading", { name: "这个链接已经失效，请向分享的人再要一个" }).waitFor();
+      } finally {
+        await guestCtx.close();
+      }
+
+      // 4. 家人用同一个登录框登录：只看到公共照片、无任何写按钮和设置入口、看不到完整路径
+      const famCtx = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: "zh-CN" });
+      const famPage = await famCtx.newPage();
+      famPage.on("pageerror", e => nasErrors.push(e.message));
+      try {
+        await famPage.goto(nasUrl);
+        await famPage.getByLabel("密码").fill("family-pass-5678");
+        await famPage.getByRole("button", { name: "登录" }).click();
+        await famPage.locator(".tile img").first().waitFor();
+        await famPage.locator(".title", { hasText: "4 张" }).waitFor();
+        assert.equal(await famPage.locator(".tile").count(), 4);
+        assert.equal(await famPage.getByRole("link", { name: "设置" }).count(), 0);
+        assert.equal(await famPage.locator(".tile .pick").count(), 0);
+        assert.equal(await famPage.locator(".tile .fav").count(), 0);
+        await famPage.getByRole("button", { name: "退出登录" }).waitFor();
+
+        // 家人登录也能用全屏轮播，且不放出隐藏文件夹里的照片
+        const visibleIds = new Set(await famPage.evaluate(() => [...document.querySelectorAll(".tile")].map(el => el.getAttribute("data-id"))));
+        await famPage.getByRole("button", { name: "播放" }).click();
+        await famPage.locator(".slideshow .ss-layer img").first().waitFor();
+        for (let step = 0; step < 5; step++) {
+          const shownIds = (await famPage.locator(".slideshow .ss-layer").last().getAttribute("data-slide-ids") ?? "").split(",");
+          for (const id of shownIds) assert.ok(visibleIds.has(id), `家人轮播不应出现隐藏文件夹照片：${id}`);
+          await famPage.keyboard.press("ArrowRight");
+          await famPage.waitForTimeout(80);
+        }
+        await famPage.keyboard.press("Escape");
+        await famPage.locator(".slideshow").waitFor({ state: "detached" });
+
+        // 打开大图与信息栏：无星标/待修/修改按钮，路径不露服务器绝对路径
+        await famPage.locator(".tile .open").first().click();
+        await famPage.locator(".stage > img").waitFor();
+        assert.equal(await famPage.getByRole("button", { name: /星标/ }).count(), 0);
+        assert.equal(await famPage.getByRole("button", { name: /待修/ }).count(), 0);
+        await famPage.getByRole("button", { name: "下载原图" }).waitFor();
+        if (await famPage.locator(".details").count() === 0) await famPage.keyboard.press("i");
+        await famPage.locator(".details").waitFor();
+        const detailText = await famPage.locator(".details").innerText();
+        assert.ok(detailText.includes("public_photos"), `应显示文件夹名：${detailText}`);
+        assert.ok(!detailText.includes(nasDir), `不应暴露服务器完整路径：${detailText}`);
+        assert.equal(await famPage.locator(".details", { hasText: "改时间" }).count(), 0);
+        assert.equal(await famPage.locator(".details", { hasText: "改地点" }).count(), 0);
+        assert.equal(await famPage.locator(".details", { hasText: "写一句话" }).count(), 0);
+        if (shotDir) await famPage.screenshot({ path: join(shotDir, "family-viewer-tabs-light-desktop.png") });
+        await famPage.keyboard.press("Escape");
+
+        // 相册页无新建/分享/改名/删除按钮
+        await famPage.getByRole("link", { name: "相册" }).click();
+        await famPage.getByRole("button", { name: /全家出游/ }).waitFor();
+        assert.equal(await famPage.getByRole("button", { name: "新建相册" }).count(), 0);
+        await famPage.getByRole("button", { name: /全家出游/ }).click();
+        await famPage.getByRole("heading", { name: "全家出游" }).waitFor();
+        assert.equal(await famPage.getByRole("button", { name: "分享相册" }).count(), 0);
+        assert.equal(await famPage.getByRole("button", { name: "改名" }).count(), 0);
+        assert.equal(await famPage.getByRole("button", { name: "删除相册" }).count(), 0);
+
+        // 手动访问 /settings 自动跳回首页
+        await famPage.goto(`${nasUrl}/settings`);
+        await famPage.waitForURL(u => u.pathname === "/");
+        await famPage.locator(".tile img").first().waitFor();
+
+        // 双主题 × 深浅 × 电脑/手机宽度检查无横向溢出（按需截图）
+        if (shotDir) {
+          const famState = await famCtx.storageState();
+          for (const look of ["tabs", "calendar"]) {
+            for (const theme of ["light", "dark"]) {
+              for (const [kind, vp] of [["desktop", { width: 1280, height: 800 }], ["mobile", { width: 390, height: 844 }]]) {
+                const c1 = await browser.newContext({ viewport: vp, locale: "zh-CN", storageState: famState });
+                const p1 = await c1.newPage();
+                try {
+                  await p1.addInitScript(([l, th]) => { localStorage.setItem("look", l); localStorage.setItem("theme", th); }, [look, theme]);
+                  await p1.goto(nasUrl);
+                  await p1.locator(".tile img").first().waitFor();
+                  await p1.waitForTimeout(150);
+                  const ov = await p1.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+                  assert.ok(ov <= 0, `family-${look}-${theme}-${kind} 横向溢出 ${ov}px`);
+                  await p1.screenshot({ path: join(shotDir, `family-${look}-${theme}-${kind}.png`) });
+                } finally { await c1.close(); }
+
+                const c2 = await browser.newContext({ viewport: vp, locale: "zh-CN", colorScheme: theme });
+                const p2 = await c2.newPage();
+                try {
+                  await p2.addInitScript(l => { localStorage.setItem("look", l); }, look);
+                  await p2.goto(shareUrl);
+                  await p2.locator(".tile img").first().waitFor();
+                  await p2.waitForTimeout(150);
+                  const ov = await p2.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+                  assert.ok(ov <= 0, `shared-${look}-${theme}-${kind} 横向溢出 ${ov}px`);
+                  await p2.screenshot({ path: join(shotDir, `shared-${look}-${theme}-${kind}.png`) });
+                } finally { await c2.close(); }
+              }
+            }
+          }
+        }
+
+        // 家人点击退出登录回到登录页
+        await famPage.getByRole("button", { name: "退出登录" }).click();
+        await famPage.getByRole("button", { name: "登录" }).waitFor();
+      } finally {
+        await famCtx.close();
+      }
+
+      // 5. 主人在设置里收回分享链接 -> 原链接立刻变 404
+      await ownerPage.locator("#set-family").getByRole("button", { name: "收回" }).click();
+      await ownerPage.getByText("还没有正在分享的相册").waitFor();
+      const revokedCtx = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: "zh-CN" });
+      const revokedPage = await revokedCtx.newPage();
+      try {
+        await revokedPage.goto(shareUrl);
+        await revokedPage.getByRole("heading", { name: "这个链接已经失效，请向分享的人再要一个" }).waitFor();
+        if (shotDir) await revokedPage.screenshot({ path: join(shotDir, "shared-404-tabs-light-desktop.png") });
+      } finally {
+        await revokedCtx.close();
+      }
+
+      // 6. 相册包含“不给家人看”的照片时，分享弹窗提示具体张数，但照常可生成链接
+      const hiddenAlbId = await ownerPage.evaluate(async () => {
+        const list = (await (await fetch("/api/v1/photos?limit=20")).json()).photos;
+        const sec = list.find(p => p.taken.at.startsWith("2024-06"));
+        const res = await fetch("/api/v1/albums", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ title: "含私密照片相册", photo_ids: [sec.id] }),
+        });
+        return (await res.json()).id;
+      });
+      await ownerPage.goto(`${nasUrl}/albums/${hiddenAlbId}`);
+      await ownerPage.getByRole("button", { name: "分享相册" }).click();
+      await ownerPage.getByText("这本相册里有 1 张不给家人看的照片，打开链接的人能看到").waitFor();
+      await ownerPage.getByRole("button", { name: "生成分享链接" }).click();
+      await ownerPage.locator('[role="dialog"] ul.lines.short code').first().waitFor();
+      await ownerPage.getByRole("button", { name: "完成" }).click();
+      assert.deepEqual(nasErrors, []);
+    } finally {
+      await ownerCtx.close();
+    }
+  } finally {
+    if (nasServer) {
+      const done = new Promise(resolve => nasServer.once("exit", resolve));
+      nasServer.kill("SIGTERM");
+      await done;
+    }
+    rmSync(nasDir, { recursive: true, force: true });
+  }
+  assert.deepEqual(errors, []);
+});
+
 test("全屏轮播：多入口、顺序/随机、暂停、键盘、刷新直播、竖图并排、视频两种模式、断网恢复、300 张稳态与手机桌面清单", async () => {
   // 1）验证 PWA 清单、图标、无 Service Worker 与主题状态栏颜色
   const manifestRes = await page.evaluate(async () => {
@@ -3286,16 +3589,21 @@ test("全屏轮播：多入口、顺序/随机、暂停、键盘、刷新直播�
       await sp.locator('.slideshow .ss-layer[data-slide-ids="9004"]').waitFor();
     }
 
-    // 断网恢复：当前在 9101，断网时下一张（9102）加载不到，停在 9101 并提示；恢复后自动切到 9102
+    // 断网恢复：/api/v1/health 与图片同时断连，停在 9101 并提示；恢复后自动切到 9102
     const netPhotos = [
       { ...fixturePhotos[3], id: 9101, preview_url: "/ss-img/9101.svg", small_url: "/ss-img/9101.svg", thumb_url: "/ss-img/9101.svg" },
       { ...fixturePhotos[3], id: 9102, preview_url: "/ss-img/9102.svg", small_url: "/ss-img/9102.svg", thumb_url: "/ss-img/9102.svg" },
+      { ...fixturePhotos[3], id: 9103, preview_url: "/ss-img/9103.svg", small_url: "/ss-img/9103.svg", thumb_url: "/ss-img/9103.svg" },
     ];
     let blockNext = true;
     await sp.unroute("**/ss-img/*.svg");
     await sp.route("**/ss-img/*.svg", async route => {
       if (blockNext && route.request().url().includes("9102")) return route.abort("internetdisconnected");
       await route.fulfill({ status: 200, contentType: "image/svg+xml", body: `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600"><rect width="800" height="600" fill="#3a6b8c"/></svg>` });
+    });
+    await sp.route("**/api/v1/health", async route => {
+      if (blockNext) return route.abort("internetdisconnected");
+      await route.fulfill({ status: 200, json: { ok: true } });
     });
     await sp.unroute("**/api/v1/photos?*");
     await sp.route("**/api/v1/photos?*", async route => {
@@ -3309,6 +3617,104 @@ test("全屏轮播：多入口、顺序/随机、暂停、键盘、刷新直播�
     await sp.evaluate(() => window.dispatchEvent(new Event("online")));
     await sp.locator('.slideshow .ss-layer[data-slide-ids="9102"] img').waitFor({ timeout: 6000 });
     assert.equal(await sp.locator(".ss-status").count(), 0);
+    await sp.unroute("**/api/v1/health");
+
+    // 坏图跳过与整轮坏图进空态：/api/v1/health 正常时单张 404 直接跳到下一张，不误报断网；全坏图进空态不死循环
+    await sp.unroute("**/ss-img/*.svg");
+    await sp.route("**/ss-img/*.svg", async route => {
+      if (route.request().url().includes("9102")) return route.fulfill({ status: 404, body: "missing" });
+      await route.fulfill({ status: 200, contentType: "image/svg+xml", body: `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600"><rect width="800" height="600" fill="#3a6b8c"/></svg>` });
+    });
+    await sp.goto(`${address.url}/starred?play=1`);
+    await sp.locator('.slideshow .ss-layer[data-slide-ids="9101"] img').waitFor();
+    await sp.keyboard.press("ArrowRight");
+    await sp.locator('.slideshow .ss-layer[data-slide-ids="9103"] img').waitFor({ timeout: 5000 });
+    assert.equal(await sp.locator(".ss-status").count(), 0, "单张坏图不应误报网络已断开");
+
+    await sp.unroute("**/ss-img/*.svg");
+    await sp.route("**/ss-img/*.svg", route => route.fulfill({ status: 404, body: "missing" }));
+    await sp.goto(`${address.url}/starred?play=1`);
+    await sp.locator(".ss-empty", { hasText: "没有可以播放的照片" }).waitFor({ timeout: 5000 });
+    assert.equal(await sp.locator(".ss-controls").count(), 0, "空态不渲染底部隐藏工具栏");
+
+    // 播放途中列表变空：多页列表第一页 8 张，播到剩余不足 6 张时服务端变空，请求次数有上限且退出后不再发请求
+    await sp.unroute("**/ss-img/*.svg");
+    await sp.route("**/ss-img/*.svg", async route => {
+      await route.fulfill({ status: 200, contentType: "image/svg+xml", body: `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600"><rect width="800" height="600" fill="#3a6b8c"/></svg>` });
+    });
+    const page1Photos = Array.from({ length: 8 }, (_, i) => ({
+      ...fixturePhotos[3], id: 9401 + i,
+      preview_url: `/ss-img/${9401 + i}.svg`, small_url: `/ss-img/${9401 + i}.svg`, thumb_url: `/ss-img/${9401 + i}.svg`,
+    }));
+    let listEmptied = false;
+    let photoApiCalls = 0;
+    await sp.unroute("**/api/v1/photos?*");
+    await sp.route("**/api/v1/photos?*", async route => {
+      photoApiCalls++;
+      if (listEmptied) return route.fulfill({ json: { photos: [], next_cursor: null, total: 0 } });
+      return route.fulfill({ json: { photos: page1Photos, next_cursor: "p2", total: 20 } });
+    });
+    await sp.goto(`${address.url}/starred?play=1`);
+    await sp.locator('.slideshow .ss-layer[data-slide-ids="9401"] img').waitFor();
+    listEmptied = true;
+    for (let i = 1; i < 8; i++) {
+      await sp.keyboard.press("ArrowRight");
+      await sp.locator(`.slideshow .ss-layer[data-slide-ids="${9401 + i}"] img`).waitFor();
+    }
+    await sp.keyboard.press("ArrowRight");
+    await sp.locator(".ss-empty", { hasText: "没有可以播放的照片" }).waitFor({ timeout: 5000 });
+    assert.ok(photoApiCalls <= 8, `列表变空时请求数应有上限，实际 ${photoApiCalls}`);
+    await sp.keyboard.press("Escape");
+    await sp.locator(".slideshow").waitFor({ state: "detached" });
+    const afterExitCalls = photoApiCalls;
+    await sp.waitForTimeout(300);
+    assert.equal(photoApiCalls, afterExitCalls, "退出轮播后不应再有 /api/v1/photos 请求");
+
+    // 控制条 3 秒隐藏后 visibility:hidden 且焦点回根容器，按 Enter 暂停不误触隐藏设置按钮
+    await sp.unroute("**/api/v1/photos?*");
+    await sp.route("**/api/v1/photos?*", async route => {
+      await route.fulfill({ json: { photos: netPhotos, next_cursor: null, total: netPhotos.length } });
+    });
+    await sp.goto(`${address.url}/starred?play=1`);
+    await sp.locator('.slideshow .ss-layer[data-slide-ids="9101"] img').waitFor();
+    await sp.keyboard.press("ArrowUp");
+    await sp.locator(".ss-controls.visible").waitFor();
+    await sp.getByRole("button", { name: "播放设置" }).focus();
+    await sp.waitForTimeout(3300);
+    const hiddenCheck = await sp.evaluate(() => {
+      const ctrl = document.querySelector(".ss-controls");
+      return {
+        vis: ctrl ? getComputedStyle(ctrl).visibility : null,
+        insideCtrl: ctrl ? ctrl.contains(document.activeElement) : false,
+      };
+    });
+    assert.equal(hiddenCheck.vis, "hidden", "隐藏时工具栏应为 visibility: hidden");
+    assert.equal(hiddenCheck.insideCtrl, false, "隐藏时焦点不应留在隐藏工具栏按钮上");
+    await sp.keyboard.press("Enter");
+    assert.equal(await sp.getByRole("button", { name: "继续播放" }).getAttribute("aria-pressed"), "true", "隐藏后按 Enter 应暂停播放而非误触隐藏按钮");
+    assert.equal(await sp.getByRole("radio", { name: "10 秒" }).count(), 0, "按 Enter 不应误打开设置浮层");
+
+    // 目录同时有直属照片与子文件夹时，点播放包含子文件夹（include_subfolders=true）
+    let folderPlayUrl = "";
+    await sp.route("**/api/v1/folders/*/children*", async route => {
+      await route.fulfill({
+        json: {
+          folder_id: 1, dir: "", status: "online", photos: 5, direct_photos: 1, has_videos: false,
+          children: [{ name: "sub", dir: "sub", photos: 4, direct_photos: 4, has_children: false, has_videos: false, cover_photo_id: 9101, cover_thumb_url: "/ss-img/9101.svg" }],
+        },
+      });
+    });
+    await sp.unroute("**/api/v1/photos?*");
+    await sp.route("**/api/v1/photos?*", async route => {
+      const u = route.request().url();
+      if (u.includes("include_subfolders=true")) folderPlayUrl = u;
+      await route.fulfill({ json: { photos: netPhotos, next_cursor: null, total: netPhotos.length } });
+    });
+    await sp.goto(`${address.url}/?view=folders`);
+    await sp.getByRole("button", { name: "播放" }).click();
+    await sp.locator('.slideshow .ss-layer[data-slide-ids="9101"] img').waitFor();
+    assert.ok(folderPlayUrl.includes("include_subfolders=true"), `含子文件夹的目录播放应带上 include_subfolders=true，实际 ${folderPlayUrl}`);
+    await sp.unroute("**/api/v1/folders/*/children*");
 
     // 300 张长时间播放：连续切换 300 次跨页循环，图片 DOM 节点数始终保持不变
     const many = Array.from({ length: 320 }, (_, i) => ({
@@ -3421,6 +3827,15 @@ test("全屏轮播：多入口、顺序/随机、暂停、键盘、刷新直播�
           }
           if (metrics.length === 2) {
             assert.ok(metrics[0].right <= metrics[1].left + 1, `${vw}x${vh} 并排竖图重叠：${JSON.stringify(metrics)}`);
+          }
+          if (vw === 844 && vh === 390 && i === expectedSlides.length - 1) {
+            await fp.locator(".ss-controls.visible").waitFor();
+            const overlap = await fp.evaluate(() => {
+              const c = document.querySelector(".ss-caption")?.getBoundingClientRect();
+              const b = document.querySelector(".ss-controls")?.getBoundingClientRect();
+              return c && b ? { cBottom: Math.round(c.bottom), bTop: Math.round(b.top) } : null;
+            });
+            assert.ok(overlap && overlap.cBottom <= overlap.bTop + 1, `844x390 字幕与控制条重叠：${JSON.stringify(overlap)}`);
           }
           if (process.env.SLIDESHOW_SHOT && i === expectedSlides.length - 1) {
             mkdirSync(process.env.SLIDESHOW_SHOT, { recursive: true });

@@ -51,11 +51,14 @@ def test_everything_except_the_shell_needs_login(library):
         for path, method in [*paths, ("/mcp", "POST"), ("/mcp", "GET"), ("/api/v1/nothing", "GET"), ("/api/v2/x", "GET")]:
             if (method, path) in {("GET", "/api/v1/health"), ("GET", "/api/v1/session"), ("POST", "/api/v1/session")}:
                 continue
-            r = c.request(method, path.replace("{id:int}", "1"), headers={"Origin": "http://127.0.0.1:8686"})
-            assert r.status_code == 401, (method, path)
+            r = c.request(method, path.replace("{id:int}", "1").replace("{token:str}", "missing"), headers={"Origin": "http://127.0.0.1:8686"})
+            if method in ("GET", "HEAD") and path.startswith("/api/v1/shared/"):
+                assert r.status_code == 404, (method, path)
+            else:
+                assert r.status_code == 401, (method, path)
         assert c.get("/").status_code == 200
         assert c.get("/api/v1/health").json() == {"status": "ok"}
-        assert c.get("/api/v1/session").json() == {"authenticated": False, "mode": "token"}
+        assert c.get("/api/v1/session").json() == {"authenticated": False, "mode": "token", "role": None}
 
 
 def test_token_link_sets_cookie_and_leaves_no_token_in_address(library):

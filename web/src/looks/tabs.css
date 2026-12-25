@@ -111,10 +111,10 @@
     .app.with-rail { grid-template-columns: 206px minmax(0, 1fr) 52px; }
     .rail-board { background: var(--board); height: 100%; }
     .side { gap: 5px; padding: calc(16px + env(safe-area-inset-top)) 12px calc(14px + env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left)); border-right: 1px solid var(--sidebar-border); }
-    .side > a:not(.brand) { gap: 11px; height: 40px; font-size: 15px; }
-    .side > a:not(.brand) svg { flex: none; color: var(--sidebar-foreground); transition: color .2s ease-out; }
-    .side > a:not(.brand):not([aria-current]):hover { background: color-mix(in srgb, var(--foreground) 5%, transparent); }
-    .side > a:not(.brand):not([aria-current]):hover svg { color: var(--sidebar-foreground); }
+    .side > :is(a, button):not(.brand) { gap: 11px; height: 40px; font-size: 15px; }
+    .side > :is(a, button):not(.brand) svg { flex: none; color: var(--sidebar-foreground); transition: color .2s ease-out; }
+    .side > :is(a, button):not(.brand):not([aria-current]):hover { background: color-mix(in srgb, var(--foreground) 5%, transparent); }
+    .side > :is(a, button):not(.brand):not([aria-current]):hover svg { color: var(--sidebar-foreground); }
     .side > a[aria-current] { background: var(--nav-active); color: var(--sidebar-foreground); font-weight: 600; }
     .side > a[aria-current] svg { color: var(--primary); }
     .app[data-hue] .side > a[aria-current] svg { color: var(--y-accent); }
@@ -263,7 +263,7 @@
       .app.with-rail main { border-right: 0; }
       .rail-board { display: none; }
       .side { border-right: 0; border-top: 1px solid var(--sidebar-border); }
-      .side > a:not(.brand):hover { background: none; }
+      .side > :is(a, button):not(.brand):hover { background: none; }
       .side > a[aria-current] { background: none; color: var(--sidebar-foreground); }
       .side > a[aria-current] svg { color: var(--primary); }
       .app[data-hue] .side > a[aria-current] svg { color: var(--y-ink); }

@@ -37,6 +37,14 @@ function makePhoto(id: number, overrides: Partial<Photo> = {}): Photo {
   };
 }
 
+function makeRng(seed = 42): () => number {
+  let s = seed;
+  return () => {
+    s = (s * 1664525 + 1013904223) % 4294967296;
+    return s / 4294967296;
+  };
+}
+
 describe("slideshow preferences & ambient color", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
@@ -94,21 +102,16 @@ describe("SlideDeck", () => {
     const backend: DeckBackend = {
       photos: async (): Promise<PhotoPage> => ({ photos: list, next_cursor: null, total: list.length }),
     };
-    const deck = new SlideDeck(backend, {}, false, false);
+    const deck = new SlideDeck(backend, {}, false);
 
     const s1 = await deck.next(true);
     expect(s1?.photos.map(p => p.id)).toEqual([1]);
     const peeked = await deck.peek(2, true);
     expect(peeked.map(s => s.photos.map(p => p.id))).toEqual([[2, 3], [4]]);
 
-    const s2 = await deck.next(true);
-    expect(s2?.photos.map(p => p.id)).toEqual([2, 3]);
-    const s3 = await deck.next(true);
-    expect(s3?.photos.map(p => p.id)).toEqual([4]);
-    // 循环回到第一张
-    const s4 = await deck.next(true);
-    expect(s4?.photos.map(p => p.id)).toEqual([1]);
-    // 上一张回到历史
+    expect((await deck.next(true))?.photos.map(p => p.id)).toEqual([2, 3]);
+    expect((await deck.next(true))?.photos.map(p => p.id)).toEqual([4]);
+    expect((await deck.next(true))?.photos.map(p => p.id)).toEqual([1]);
     expect(deck.prev()?.photos.map(p => p.id)).toEqual([4]);
     expect(deck.prev()?.photos.map(p => p.id)).toEqual([2, 3]);
   });
@@ -121,12 +124,143 @@ describe("SlideDeck", () => {
     const backend: DeckBackend = {
       photos: async () => ({ photos: list, next_cursor: null, total: list.length }),
     };
-    const deck = new SlideDeck(backend, {}, false, false);
+    const deck = new SlideDeck(backend, {}, false);
     expect((await deck.next(false))?.photos.map(p => p.id)).toEqual([1]);
     expect((await deck.next(false))?.photos.map(p => p.id)).toEqual([2]);
   });
 
-  it("shuffles without immediate boundary repeat and keeps bounded memory across 350 slides", async () => {
+  it("stops cleanly with bounded requests when a multi-page list becomes empty mid-playback", async () => {
+    let emptied = false;
+    let calls = 0;
+    const firstPage = Array.from({ length: 10 }, (_, i) => makePhoto(i + 1));
+    const backend: DeckBackend = {
+      photos: async (f) => {
+        calls++;
+        if (emptied) return { photos: [], next_cursor: null, total: 0 };
+        if (!f.cursor) return { photos: firstPage, next_cursor: "p2", total: 20 };
+        return { photos: [], next_cursor: null, total: 10 };
+      },
+    };
+    const deck = new SlideDeck(backend, {}, false, 10);
+    // 播前 5 张后列表变空（缓冲里剩 5 张 < minPhotos 6）
+    for (let i = 0; i < 5; i++) expect(await deck.next(true)).not.toBeNull();
+    emptied = true;
+    const beforeCalls = calls;
+    const remaining: number[] = [];
+    for (let i = 0; i < 10; i++) {
+      const s = await deck.next(true);
+      if (!s) break;
+      remaining.push(s.photos[0]!.id);
+    }
+    expect(remaining).toEqual([6, 7, 8, 9, 10]);
+    expect(await deck.next(true)).toBeNull();
+    // 列表变空后最多拉取 2 次即终止，绝不死循环
+    expect(calls - beforeCalls).toBeLessThanOrEqual(2);
+  });
+
+  it("filters photos without preview URLs and removes marked bad photos without looping", async () => {
+    const list = [
+      makePhoto(1, { preview_url: null, thumb_url: null, small_url: null }),
+      makePhoto(2),
+      makePhoto(3),
+    ];
+    const backend: DeckBackend = {
+      photos: async () => ({ photos: list, next_cursor: null, total: list.length }),
+    };
+    const deck = new SlideDeck(backend, {}, false);
+    expect((await deck.peek(1, true))[0]?.photos.map(p => p.id)).toEqual([2]);
+    deck.markBad([2]);
+    expect((await deck.next(true))?.photos.map(p => p.id)).toEqual([3]);
+    deck.markBad([3]);
+    expect(await deck.peek(1, true)).toEqual([]);
+    expect(await deck.next(true)).toBeNull();
+  });
+
+  it("samples 30k photos proportionally across months in shuffle mode with no duplicates in a round", async () => {
+    // 50 个月共 30,000 张（各月张数不等，其中 2023-06 占 600 张即真实占比 2.0%）
+    const months = Array.from({ length: 50 }, (_, idx) => {
+      const y = 2020 + Math.floor(idx / 12);
+      const m = String((idx % 12) + 1).padStart(2, "0");
+      const month = `${y}-${m}`;
+      const count = month === "2023-06" ? 600 : (idx % 2 === 0 ? 1000 : 200);
+      return { month, count };
+    });
+    // 调整最后一个月使总张数严格为 30,000
+    const diff = 30000 - months.reduce((s, x) => s + x.count, 0);
+    months[months.length - 1]!.count += diff;
+    const targetMonth = "2023-06";
+    expect(months.some(m => m.month === targetMonth && m.count === 600)).toBe(true);
+    expect(months.reduce((s, x) => s + x.count, 0)).toBe(30000);
+
+    const makeBackend = (): DeckBackend => ({
+      timeline: async () => ({ total: 30000, months }),
+      photos: async (f) => {
+        const month = String(f.month ?? "");
+        const mIdx = months.findIndex(x => x.month === month);
+        const start = f.cursor ? Number(f.cursor) : 0;
+        const limit = Number(f.limit ?? 20);
+        const count = mIdx >= 0 ? months[mIdx]!.count : 0;
+        const end = Math.min(count, start + limit);
+        const photos: Photo[] = [];
+        for (let i = start; i < end; i++) {
+          photos.push(makePhoto(mIdx * 1000 + i + 1, { taken: { at: `${month}-15T12:00:00+08:00`, source: "camera", inferred: false } }));
+        }
+        return { photos, next_cursor: end < count ? String(end) : null, total: count };
+      },
+    });
+
+    // 跨 10 组种子各取前 100 张（覆盖文件夹/相册/搜索等非按月视图），2024-06 占比应接近 2.0%
+    let targetHits = 0;
+    const totalDrawn = 10 * 100;
+    for (let run = 0; run < 10; run++) {
+      const deck = new SlideDeck(makeBackend(), { folder_id: 1, include_subfolders: true, sort: "name" }, true, 200, makeRng(100 + run));
+      const seen = new Set<number>();
+      for (let i = 0; i < 100; i++) {
+        const s = await deck.next(true);
+        expect(s).not.toBeNull();
+        const p = s!.photos[0]!;
+        expect(seen.has(p.id), "前 100 张内不应出现重复照片").toBe(false);
+        seen.add(p.id);
+        if (p.taken.at.startsWith(targetMonth)) targetHits++;
+      }
+      expect(deck.historySize).toBeLessThanOrEqual(50);
+    }
+    const share = targetHits / totalDrawn;
+    expect(share).toBeGreaterThanOrEqual(0.01);
+    expect(share).toBeLessThanOrEqual(0.035);
+
+    // 验证一整轮（多月合计 360 张 > pageLimit 200）内所有照片恰好各出现一次，无重复
+    const smallMonths = [
+      { month: "2024-01", count: 120 },
+      { month: "2024-02", count: 120 },
+      { month: "2024-03", count: 120 },
+    ];
+    const fullRoundBackend: DeckBackend = {
+      timeline: async () => ({ total: 360, months: smallMonths }),
+      photos: async (f) => {
+        const month = String(f.month ?? "");
+        const mIdx = smallMonths.findIndex(x => x.month === month);
+        const start = f.cursor ? Number(f.cursor) : 0;
+        const limit = Number(f.limit ?? 20);
+        const end = Math.min(120, start + limit);
+        const photos: Photo[] = [];
+        for (let i = start; i < end; i++) {
+          photos.push(makePhoto(mIdx * 1000 + i + 1, { taken: { at: `${month}-10T12:00:00+08:00`, source: "camera", inferred: false } }));
+        }
+        return { photos, next_cursor: end < 120 ? String(end) : null, total: 120 };
+      },
+    };
+    const roundDeck = new SlideDeck(fullRoundBackend, { album_id: 5, sort: "album" }, true, 200, makeRng(7));
+    const roundIds = new Set<number>();
+    for (let i = 0; i < 360; i++) {
+      const s = await roundDeck.next(true);
+      expect(s).not.toBeNull();
+      roundIds.add(s!.photos[0]!.id);
+    }
+    expect(roundIds.size).toBe(360);
+  });
+
+  it("shuffles cursor fallback cleanly and keeps bounded memory across 350 slides", async () => {
     const all = Array.from({ length: 120 }, (_, i) => makePhoto(i + 1));
     const backend: DeckBackend = {
       photos: async (f) => {
@@ -137,21 +271,14 @@ describe("SlideDeck", () => {
         return { photos: slice, next_cursor: next, total: all.length };
       },
     };
-    let seed = 42;
-    const rng = () => {
-      seed = (seed * 1664525 + 1013904223) % 4294967296;
-      return seed / 4294967296;
-    };
-    const deck = new SlideDeck(backend, {}, false, true, 30, rng);
+    const deck = new SlideDeck(backend, { similar_to: 1 }, true, 30, makeRng(42));
     const seenIds: number[] = [];
     for (let i = 0; i < 350; i++) {
       const s = await deck.next(true);
       expect(s).not.toBeNull();
       seenIds.push(s!.photos[0]!.id);
     }
-    // 随机顺序不等同于原始顺序
     expect(seenIds.slice(0, 30)).not.toEqual(all.slice(0, 30).map(p => p.id));
-    // 长时间播放历史和缓冲保持常数上限
     expect(deck.historySize).toBeLessThanOrEqual(50);
     expect(deck.bufferSize).toBeLessThanOrEqual(60);
   });
@@ -186,21 +313,19 @@ describe("SlidePreloader", () => {
     await preloader.waitForSlide(s2);
     expect(preloader.isSlideReady(s2)).toBe(true);
 
-    // 切到第 2 张，保留 2 并预加载 3、4；旧图如果不在集合里会被释放
     preloader.sync(["/p/2"], ["/p/3", "/p/4"]);
     expect(preloader.size).toBe(3);
 
-    // 第 3 张加载失败（模拟断网），重试后成功
     controls.get("/p/3")!(false);
     expect(await preloader.waitForSlide(s3)).toBe(false);
     expect(preloader.hasError(s3)).toBe(true);
+    expect(preloader.failedPhotoIds(s3)).toEqual([3]);
 
     preloader.retry(s3);
     controls.get("/p/3")!(true);
     expect(await preloader.waitForSlide(s3)).toBe(true);
     expect(preloader.isSlideReady(s3)).toBe(true);
 
-    // 切到第 3 张并推进，第 2 张被释放
     preloader.sync(["/p/3"], ["/p/4"]);
     expect(disposed).toContain("/p/2");
     expect(preloader.size).toBe(2);

@@ -313,22 +313,24 @@ export function useAsync<T>(load: () => Promise<T>, deps: unknown[]): { data: T 
 }
 
 /** 整理进度：忙时两秒看一次，闲时二十秒。lost 是连不上服务端，还没问到时是 null。 */
-export function useScan(): { scan: Scan | null; lost: boolean | null; poke: () => void } {
+export function useScan(enabled = true): { scan: Scan | null; lost: boolean | null; poke: () => void } {
   const [scan, set] = useState<Scan | null>(null);
   const [lost, setLost] = useState<boolean | null>(null);
   const timer = useRef(0);
   const tick = useCallback(async () => {
+    if (!enabled) return;
     clearTimeout(timer.current);
     let busy = false;
     try { const s = await api.scan(); busy = s.running || !!s.video?.running || s.insight.running || !!s.relief.download; set(s); setLost(false); } catch (e) { setLost((e as { code?: string }).code === "offline"); busy = true; }
     timer.current = window.setTimeout(tick, document.hidden ? 30000 : busy ? 2000 : 20000);
-  }, []);
+  }, [enabled]);
   useEffect(() => {
+    if (!enabled) return;
     void tick();
     const on = () => { if (!document.hidden) void tick(); };
     document.addEventListener("visibilitychange", on);
     return () => { clearTimeout(timer.current); document.removeEventListener("visibilitychange", on); };
-  }, [tick]);
+  }, [enabled, tick]);
   return { scan, lost, poke: tick };
 }
 

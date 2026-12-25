@@ -15,6 +15,7 @@ from pathlib import Path
 from PIL import Image, ImageOps
 
 from . import preview
+from .access import OWNER, Access
 from .content import fingerprint as file_fingerprint
 from .errors import ApiError
 from .store import MAX_ATTEMPTS, now
@@ -396,12 +397,12 @@ def rebuild_missing_renders(store, *, orphan_age_s: int = ORPHAN_AGE_S) -> int:
     return rebuilt
 
 
-def render_file(store, file_id: int) -> tuple[Path, str, os.stat_result, str]:
+def render_file(store, file_id: int, access: Access = OWNER) -> tuple[Path, str, os.stat_result, str]:
     """返回可下载的修好全尺寸图信息；没有全尺寸图或磁盘文件不匹配时 404 not_ready。"""
     r = store.conn.execute(
-        "SELECT f.id, f.name, c.fingerprint FROM files f LEFT JOIN contents c ON c.id=f.content_id WHERE f.id=?",
+        "SELECT f.id, f.folder_id, f.name, c.fingerprint FROM files f LEFT JOIN contents c ON c.id=f.content_id WHERE f.id=?",
         (file_id,)).fetchone()
-    if r is None:
+    if r is None or not access.can_see_folder(r["folder_id"]):
         raise ApiError("not_found", f"没有编号 {file_id} 的文件", 404, {"file_id": file_id})
     fp = r["fingerprint"]
     if fp is None:

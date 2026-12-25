@@ -25,13 +25,13 @@ function rememberLoaded(url: string) {
 interface Laid { blocks: Block[]; height: number }
 interface Props {
   source: PhotoSource; picked: Set<number>; label: string;
-  flat?: boolean; compact?: boolean; hideYears?: boolean;
+  flat?: boolean; compact?: boolean; hideYears?: boolean; readonly?: boolean;
   onYearChange?(year: string | null): void;
   onOpen(id: number): void; onPick(id: number, range: boolean): void; onStar(p: Photo): void;
 }
 
 /** 照片墙：只画屏幕附近的行。没取回的月份先占估计的高度，取回后保持眼前的照片不动。 */
-export function Wall({ source, picked, label, flat, compact, hideYears, onYearChange, onOpen, onPick, onStar }: Props) {
+export function Wall({ source, picked, label, flat, compact, hideYears, readonly, onYearChange, onOpen, onPick, onStar }: Props) {
   const spec = useLookSpec();
   const box = useRef<HTMLDivElement>(null), scroller = useRef<HTMLElement | null>(null);
   const [width, setWidth] = useState(0), [view, setView] = useState({ top: 0, height: 900 });
@@ -346,16 +346,16 @@ export function Wall({ source, picked, label, flat, compact, hideYears, onYearCh
         from={view.top - p.top - view.height} to={view.top - p.top + view.height * 2}
         visFrom={view.top - p.top} visTo={view.top - p.top + view.height}
         dir={motion.dir} fast={motion.fast} idle={motion.idle}
-        m={m} flat={isFlat} useSide={useSide} spec={spec} picked={picked} onOpen={onOpen} onPick={onPick} onStar={onStar} retry={() => void source.more(p.s)} />)}
+        m={m} flat={isFlat} useSide={useSide} readonly={readonly} spec={spec} picked={picked} onOpen={onOpen} onPick={onPick} onStar={onStar} retry={() => void source.more(p.s)} />)}
     </div>
     {source.byMonth && !isFlat && !hideYears && <Years sections={source.sections} current={current} jump={jump} />}
   </>;
 }
 
 interface SectionProps extends Omit<Props, "source" | "label" | "flat" | "compact" | "hideYears" | "onYearChange"> {
-  s: Section; top: number; yearHead: number; year: string; laid: Laid; height: number; from: number; to: number; visFrom: number; visTo: number; dir: 1 | -1; fast: boolean; idle: boolean; m: Metrics; flat: boolean; useSide: boolean; spec: LookSpec; retry(): void;
+  s: Section; top: number; yearHead: number; year: string; laid: Laid; height: number; from: number; to: number; visFrom: number; visTo: number; dir: 1 | -1; fast: boolean; idle: boolean; m: Metrics; flat: boolean; useSide: boolean; readonly?: boolean; spec: LookSpec; retry(): void;
 }
-function SectionView({ s, top, yearHead, year, laid, height, from, to, visFrom, visTo, dir, fast, idle, m, flat, useSide, spec, picked, onOpen, onPick, onStar, retry }: SectionProps) {
+function SectionView({ s, top, yearHead, year, laid, height, from, to, visFrom, visTo, dir, fast, idle, m, flat, useSide, readonly, spec, picked, onOpen, onPick, onStar, retry }: SectionProps) {
   const YearSep = spec.YearSep;
   const DayHeader = spec.DayHeader;
   return <section style={{ position: "absolute", top, left: 0, right: 0, height }}>
@@ -374,7 +374,7 @@ function SectionView({ s, top, yearHead, year, laid, height, from, to, visFrom, 
       return s.photos.slice(b.start, b.end).map(p => {
         const w = ratio(p) * b.height, x = left;
         left += w + m.gap;
-        return <Tile key={p.id} p={p} x={x} y={y} w={w} h={b.height} rank={rank} fast={fast} idle={idle} flat={flat} TileMeta={spec.TileMeta} picked={picked.has(p.id)} picking={picked.size > 0} onOpen={onOpen} onPick={onPick} onStar={onStar} />;
+        return <Tile key={p.id} p={p} x={x} y={y} w={w} h={b.height} rank={rank} fast={fast} idle={idle} flat={flat} readonly={readonly} TileMeta={spec.TileMeta} picked={picked.has(p.id)} picking={picked.size > 0} onOpen={onOpen} onPick={onPick} onStar={onStar} />;
       });
     })}
     {!s.done && (s.failed
@@ -383,9 +383,9 @@ function SectionView({ s, top, yearHead, year, laid, height, from, to, visFrom, 
   </section>;
 }
 
-interface TileProps { p: Photo; x: number; y: number; w: number; h: number; rank: 0 | 1 | 2; fast: boolean; idle: boolean; flat: boolean; TileMeta: LookSpec["TileMeta"]; picked: boolean; picking: boolean; onOpen(id: number): void; onPick(id: number, range: boolean): void; onStar(p: Photo): void }
-const Tile = memo(function Tile({ p, x, y, w, h, rank, fast, idle, flat, TileMeta, picked, picking, onOpen, onPick, onStar }: TileProps) {
-  const click = (e: MouseEvent) => picking || e.metaKey || e.ctrlKey || e.shiftKey ? onPick(p.id, e.shiftKey) : onOpen(p.id);
+interface TileProps { p: Photo; x: number; y: number; w: number; h: number; rank: 0 | 1 | 2; fast: boolean; idle: boolean; flat: boolean; readonly?: boolean; TileMeta: LookSpec["TileMeta"]; picked: boolean; picking: boolean; onOpen(id: number): void; onPick(id: number, range: boolean): void; onStar(p: Photo): void }
+const Tile = memo(function Tile({ p, x, y, w, h, rank, fast, idle, flat, readonly, TileMeta, picked, picking, onOpen, onPick, onStar }: TileProps) {
+  const click = (e: MouseEvent) => !readonly && (picking || e.metaKey || e.ctrlKey || e.shiftKey) ? onPick(p.id, e.shiftKey) : onOpen(p.id);
   const dur = p.video ? duration(p.video.duration) : "";
   const name = [t.day(day(p.taken.at)), p.place_name, p.description, !p.video && p.edited && t.editedBadge, p.video && (dur ? `${t.video} ${dur}` : t.video), p.burst > 0 && t.burst(p.burst)].filter(Boolean).join(lang === "en" ? ", " : "，");
   const src = USE_SMALL
@@ -422,8 +422,8 @@ const Tile = memo(function Tile({ p, x, y, w, h, rank, fast, idle, flat, TileMet
   return <div data-id={p.id} className={`tile${p.starred ? " starred" : ""}${picked ? " picked" : ""}`}
     style={{ transform: `translate(${x.toFixed(2)}px,${y.toFixed(2)}px)`, width: w, height: h, ...(p.color && !picked && { backgroundColor: p.color }) }}>
     <button className="open" aria-label={name} onClick={click}>{activeSrc ? <img ref={bindImg} src={activeSrc} alt="" decoding="async" fetchPriority={IS_PHONE ? (rank === 0 ? "high" : "low") : undefined} draggable={false} onLoad={IS_PHONE ? () => rememberLoaded(activeSrc) : undefined} /> : null}</button>
-    <button className="pick" aria-label={t.select} aria-pressed={picked} onClick={e => onPick(p.id, e.shiftKey)}><Check size={14} strokeWidth={3} /></button>
-    <button className="fav" aria-label={p.starred ? t.unstar : t.star} aria-pressed={p.starred} onClick={() => onStar(p)}><Star size={18} /></button>
+    {!readonly && <button className="pick" aria-label={t.select} aria-pressed={picked} onClick={e => onPick(p.id, e.shiftKey)}><Check size={14} strokeWidth={3} /></button>}
+    {!readonly && <button className="fav" aria-label={p.starred ? t.unstar : t.star} aria-pressed={p.starred} onClick={() => onStar(p)}><Star size={18} /></button>}
     <TileMeta photo={p} flat={flat} />
     {((!p.video && p.edited) || p.video || p.burst > 0) && <span className="tile-badges" aria-hidden="true">
       {!p.video && p.edited && <span className="edited-mark" data-edited="true"><SlidersHorizontal size={12} /></span>}

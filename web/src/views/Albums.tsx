@@ -11,7 +11,7 @@ import type { Album, Trip } from "../types";
 const day = (text: string) => new Date(`${text}T00:00:00`);
 export const span = (trip: Pick<Trip, "from" | "to">) => t.span(day(trip.from), day(trip.to));
 
-export function Albums({ albums, todoAlbumId, onOpen, onNew }: { albums: Album[] | undefined; todoAlbumId?: number | null; onOpen(id: number): void; onNew(): void }) {
+export function Albums({ albums, todoAlbumId, readonly, onOpen, onNew }: { albums: Album[] | undefined; todoAlbumId?: number | null; readonly?: boolean; onOpen(id: number): void; onNew(): void }) {
   const spec = useLookSpec();
   const { data: trips } = useAsync(api.trips, []), [all, showAll] = useState(false);
   const ordered = useMemo(() => {
@@ -25,7 +25,7 @@ export function Albums({ albums, todoAlbumId, onOpen, onNew }: { albums: Album[]
     {!!trips?.length && <TripsList trips={trips} all={all} onToggleAll={() => showAll(v => !v)} />}
     <header className={trips?.length ? "title albums-section-title" : "title"}>
       <h1>{t.albums}</h1>
-      <Button variant="secondary" className="ml-auto" onClick={onNew}><Plus className="size-4" />{t.newAlbum}</Button>
+      {!readonly && <Button variant="secondary" className="ml-auto" onClick={onNew}><Plus className="size-4" />{t.newAlbum}</Button>}
     </header>
     {ordered && !ordered.length && <div className="empty"><h2>{t.emptyAlbums}</h2><p>{t.emptyAlbumsHint}</p></div>}
     <ul className="albums">
