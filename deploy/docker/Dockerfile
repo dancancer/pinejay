@@ -8,9 +8,9 @@ RUN npm run build
 
 FROM python:3.12-slim-bookworm
 
-# exiftool 认得的相机和格式最全；没有它也能用，但 CR3、RAF 等格式读不出拍摄参数
+# exiftool 认得的相机和格式最全；ffmpeg 用于读取视频信息和抽取封面
 RUN apt-get update \
- && apt-get install -y --no-install-recommends libimage-exiftool-perl \
+ && apt-get install -y --no-install-recommends libimage-exiftool-perl ffmpeg \
  && rm -rf /var/lib/apt/lists/*
 
 COPY --from=ghcr.io/astral-sh/uv:0.9 /uv /usr/local/bin/uv
