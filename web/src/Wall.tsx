@@ -13,7 +13,7 @@ const IS_PHONE = typeof matchMedia === "function" && matchMedia("(max-width: 760
 const USE_SMALL = typeof matchMedia === "function" && matchMedia("(max-width: 760px) and (orientation: portrait)").matches;
 const DWELL_MS = 80;
 const BEHIND_DWELL_MS = 180;
-const FAST_SPEED = 2400; // 超过每秒 2400 像素视为飞快掠过，不请求掠过的图片
+const FAST_SPEED = 2400; // 仅手机端生效：超过每秒 2400 像素视为飞快掠过，不请求掠过的图片
 const loadedUrls = new Set<string>();
 function rememberLoaded(url: string) {
   if (loadedUrls.size > 5000) loadedUrls.clear();
@@ -51,29 +51,31 @@ export function Wall({ source, picked, label, flat, compact, hideYears, onYearCh
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
         const nextTop = sc.scrollTop - el.offsetTop;
-        const now = performance.now();
-        const prev = scrollRef.current;
-        if (prev.time > 0) {
-          const dt = Math.max(1, now - prev.time);
-          const dy = nextTop - prev.top;
-          if (Math.abs(dy) > 0.5) {
-            const instant = (Math.abs(dy) * 1000) / dt;
-            // 突然高速甩屏立刻拉高速度并暂停加载，减速时平滑回落
-            prev.speed = instant > prev.speed ? instant : prev.speed * 0.5 + instant * 0.5;
-            prev.dir = dy > 0 ? 1 : -1;
+        if (IS_PHONE) {
+          const now = performance.now();
+          const prev = scrollRef.current;
+          if (prev.time > 0) {
+            const dt = Math.max(1, now - prev.time);
+            const dy = nextTop - prev.top;
+            if (Math.abs(dy) > 0.5) {
+              const instant = (Math.abs(dy) * 1000) / dt;
+              // 突然高速甩屏立刻拉高速度并暂停预取，减速时平滑回落
+              prev.speed = instant > prev.speed ? instant : prev.speed * 0.5 + instant * 0.5;
+              prev.dir = dy > 0 ? 1 : -1;
+            }
           }
+          prev.top = nextTop;
+          prev.time = now;
+          const fast = prev.speed > FAST_SPEED;
+          setMotion(cur => (cur.dir === prev.dir && cur.fast === fast && !cur.idle ? cur : { dir: prev.dir, fast, idle: false }));
+          clearTimeout(settle);
+          settle = window.setTimeout(() => {
+            scrollRef.current.speed = 0;
+            scrollRef.current.time = 0;
+            setMotion(cur => (cur.fast || !cur.idle ? { ...cur, fast: false, idle: true } : cur));
+          }, 90);
         }
-        prev.top = nextTop;
-        prev.time = now;
-        const fast = prev.speed > FAST_SPEED;
-        setMotion(cur => (cur.dir === prev.dir && cur.fast === fast && !cur.idle ? cur : { dir: prev.dir, fast, idle: false }));
         setView({ top: nextTop, height: sc.clientHeight });
-        clearTimeout(settle);
-        settle = window.setTimeout(() => {
-          scrollRef.current.speed = 0;
-          scrollRef.current.time = 0;
-          setMotion(cur => (cur.fast || !cur.idle ? { ...cur, fast: false, idle: true } : cur));
-        }, 90);
       });
     };
     measure();
@@ -143,18 +145,44 @@ export function Wall({ source, picked, label, flat, compact, hideYears, onYearCh
       : { key: p.s.key, photo: -1, offset: top - p.top };
   }, [placed, view, m.head, useSide]);
 
-  // 桌面列表多取两屏、手机只多取前后一屏；图片统一预取前后一屏，飞快掠过时不请求
+  // 电脑保持原本“多画一屏、多取两屏 + 60ms 停顿防抖”；手机只多取前后一屏，停稳即取、中速节流、高速掠过不取
   const fetchPad = IS_PHONE ? 1 : 2;
   const near = placed.filter(p => p.top + p.height > view.top - view.height && p.top < view.top + view.height * 2);
-  useEffect(() => {
-    if (motion.fast) return;
-    const list = motion.dir > 0 ? placed : [...placed].reverse();
+  const askMoreRef = useRef<() => void>(() => {});
+  askMoreRef.current = () => {
+    const list = IS_PHONE && motion.dir < 0 ? [...placed].reverse() : placed;
     for (const p of list) {
       if (p.s.done || p.s.loading || p.s.failed) continue;
       const start = p.top + p.yearHead + p.laid.height;
       if (start < view.top + view.height * (fetchPad + 1) && p.top + p.height > view.top - view.height * fetchPad) void source.more(p.s);
     }
-  }, [placed, view, source, fetchPad, motion.fast, motion.dir]);
+  };
+  const phoneMoreTimer = useRef(0);
+  useEffect(() => () => clearTimeout(phoneMoreTimer.current), []);
+  useEffect(() => {
+    if (!IS_PHONE) {
+      // 电脑端沿用原本做法：拖着滚动条飞快掠过时不取，停下来再取
+      const timer = setTimeout(() => askMoreRef.current(), 60);
+      return () => clearTimeout(timer);
+    }
+    if (motion.fast) {
+      clearTimeout(phoneMoreTimer.current);
+      phoneMoreTimer.current = 0;
+      return;
+    }
+    if (motion.idle) {
+      clearTimeout(phoneMoreTimer.current);
+      phoneMoreTimer.current = 0;
+      askMoreRef.current();
+      return;
+    }
+    if (!phoneMoreTimer.current) {
+      phoneMoreTimer.current = window.setTimeout(() => {
+        phoneMoreTimer.current = 0;
+        askMoreRef.current();
+      }, 60);
+    }
+  }, [placed, view, source, fetchPad, motion.fast, motion.idle, motion.dir]);
 
   const oldest = source.filters.sort === "oldest";
   const jump = useCallback((key: string) => {
@@ -222,8 +250,9 @@ function SectionView({ s, top, yearHead, year, laid, height, from, to, visFrom, 
       }
       let left = b.left;
       const y = b.top + yearHead;
-      // 0：屏幕内最先请求；1：前进方向预取一屏；2：身后一屏（仅停下时补预取，滚过未完成则取消）
-      const rank: 0 | 1 | 2 = (y + b.height > visFrom && y < visTo) ? 0
+      // 电脑端不做分区限流（保持常量避免 memo 重绘）；手机端：0 屏幕内最先请求，1 前进方向预取一屏，2 身后一屏
+      const rank: 0 | 1 | 2 = !IS_PHONE ? 0
+        : (y + b.height > visFrom && y < visTo) ? 0
         : (dir > 0 ? y >= visTo : y + b.height <= visFrom) ? 1 : 2;
       return s.photos.slice(b.start, b.end).map(p => {
         const w = ratio(p) * b.height, x = left;
@@ -244,18 +273,28 @@ const Tile = memo(function Tile({ p, x, y, w, h, rank, fast, idle, flat, TileMet
   const src = USE_SMALL
     ? (p.small_url ?? p.thumb_url)
     : (h > 260 && p.preview_url ? p.preview_url : p.thumb_url);
-  const [activeSrc, setActiveSrc] = useState<string | null>(() => (src && (loadedUrls.has(src) || (!fast && rank === 0)) ? src : null));
+  // 电脑端直接按原本方式加载，不做停留、测速或卸载
+  const [activeSrc, setActiveSrc] = useState<string | null>(() => {
+    if (!src) return null;
+    if (!IS_PHONE) return src;
+    return loadedUrls.has(src) || (!fast && rank === 0) ? src : null;
+  });
   const prevImg = useRef<HTMLImageElement | null>(null);
   const bindImg = useCallback((node: HTMLImageElement | null) => {
     const prev = prevImg.current;
-    if (prev && prev !== node && !prev.complete) prev.src = "";
+    if (IS_PHONE && prev && prev !== node && !prev.complete) prev.src = "";
     prevImg.current = node;
   }, []);
 
   useEffect(() => {
+    if (!IS_PHONE) { setActiveSrc(src); return; }
     if (!src) { setActiveSrc(null); return; }
     if (loadedUrls.has(src)) { setActiveSrc(src); return; }
-    if (fast) { setActiveSrc(null); return; }
+    if (fast) {
+      // 手机上已经在屏幕里开始下载的，不因为一时滚快了就取消
+      if (rank !== 0) setActiveSrc(null);
+      return;
+    }
     if (rank === 0) { setActiveSrc(src); return; }
     if (rank === 2 && !idle) { setActiveSrc(null); return; }
     const timer = window.setTimeout(() => setActiveSrc(src), rank === 1 ? DWELL_MS : BEHIND_DWELL_MS);
@@ -264,7 +303,7 @@ const Tile = memo(function Tile({ p, x, y, w, h, rank, fast, idle, flat, TileMet
 
   return <div data-id={p.id} className={`tile${p.starred ? " starred" : ""}${picked ? " picked" : ""}`}
     style={{ transform: `translate(${x.toFixed(2)}px,${y.toFixed(2)}px)`, width: w, height: h, ...(p.color && !picked && { backgroundColor: p.color }) }}>
-    <button className="open" aria-label={name} onClick={click}>{activeSrc ? <img ref={bindImg} src={activeSrc} alt="" decoding="async" fetchPriority={rank === 0 ? "high" : "low"} draggable={false} onLoad={() => rememberLoaded(activeSrc)} /> : null}</button>
+    <button className="open" aria-label={name} onClick={click}>{activeSrc ? <img ref={bindImg} src={activeSrc} alt="" decoding="async" fetchPriority={IS_PHONE ? (rank === 0 ? "high" : "low") : undefined} draggable={false} onLoad={IS_PHONE ? () => rememberLoaded(activeSrc) : undefined} /> : null}</button>
     <button className="pick" aria-label={t.select} aria-pressed={picked} onClick={e => onPick(p.id, e.shiftKey)}><Check size={14} strokeWidth={3} /></button>
     <button className="fav" aria-label={p.starred ? t.unstar : t.star} aria-pressed={p.starred} onClick={() => onStar(p)}><Star size={18} /></button>
     <TileMeta photo={p} flat={flat} />

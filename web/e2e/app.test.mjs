@@ -1518,7 +1518,7 @@ test("相册换顺序、刷新不闪错序、正序年份条跳转与普通相�
     await page.getByRole("link", { name: "相册" }).click();
     const card = page.locator(".albums button", { hasText: "顺序封面测试" });
     await card.waitFor();
-    assert.ok((await card.locator("img").getAttribute("src")).includes(`/photos/${coverCandidate}/thumb`), "相册列表未立刻更新为新封面");
+    assert.ok((await card.locator("img").getAttribute("src")).includes(`/photos/${coverCandidate}/small`), "相册列表未立刻更新为新封面");
 
     // 把封面照片移出相册后，封面回到自动选的第一张
     await card.click();
@@ -1530,7 +1530,7 @@ test("相册换顺序、刷新不闪错序、正序年份条跳转与普通相�
     await removed;
     await page.getByRole("link", { name: "相册" }).click();
     await card.waitFor();
-    assert.ok((await card.locator("img").getAttribute("src")).includes(`/photos/${setup.picked[0]}/thumb`), "移出封面后未回到自动选的第一张");
+    assert.ok((await card.locator("img").getAttribute("src")).includes(`/photos/${setup.picked[0]}/small`), "移出封面后未回到自动选的第一张");
 
     // 2. 普通相册切到从早到晚：右侧年份正序排，年份标签月份框和挂历年份跳转都对，Shift 连选也对
     await card.click();
@@ -1818,9 +1818,12 @@ make_photo(root / "西湖晨雾.jpg", seed=902, taken="2025-06-02T07:00:00")
     const added = await req("/api/v1/folders", { method: "POST", body: JSON.stringify({ path: dlDir, name: "下载测试" }) });
     assert.equal(added.status, 201);
     folderId = added.body.id;
-    await waitIdle();
-
-    const list = (await req(`/api/v1/photos?folder_id=${folderId}`)).body.photos;
+    let list = [];
+    for (let i = 0; i < 80; i++) {
+      list = (await req(`/api/v1/photos?folder_id=${folderId}`)).body.photos;
+      if (list.length === 2) break;
+      await page.waitForTimeout(100);
+    }
     assert.equal(list.length, 2);
     const details = await Promise.all(list.map(async x => (await req(`/api/v1/photos/${x.id}`)).body));
     const single = details.find(d => d.files.length === 1);
@@ -1892,6 +1895,28 @@ test("三档预览：电脑用 480 WebP、手机竖屏用 320 WebP 与每页 100
   });
   assert.ok(desktopInfo.bg && desktopInfo.bg.startsWith("rgb("), `格子未铺平均色：${desktopInfo.bg}`);
   assert.match(desktopInfo.src, /\/thumb\?.*v=/, `电脑端应加载 /thumb：${desktopInfo.src}`);
+
+  // 电脑端快速滚动（3000 px/s）不触发测速卸载，所有可见格子都保留 <img>
+  const desktopFastMissingImg = await page.evaluate(async () => {
+    const sc = document.querySelector("[data-scroll]"), box = sc.getBoundingClientRect();
+    let withoutImg = 0, total = 0, t0 = performance.now(), last = t0;
+    while (performance.now() - t0 < 800) {
+      await new Promise(r => requestAnimationFrame(r));
+      const n = performance.now();
+      sc.scrollTop += 3000 * (n - last) / 1000;
+      last = n;
+      for (const el of document.querySelectorAll(".tile")) {
+        const q = el.getBoundingClientRect();
+        if (q.bottom > box.top && q.top < box.bottom) {
+          total++;
+          if (!el.querySelector("img")) withoutImg++;
+        }
+      }
+    }
+    return { withoutImg, total };
+  });
+  assert.ok(desktopFastMissingImg.total > 0 && desktopFastMissingImg.withoutImg === 0,
+    `电脑端快滚时不应卸载可见格子的 img：${JSON.stringify(desktopFastMissingImg)}`);
 
   // 校验 AVIF 与不认 AVIF 的浏览器回落 JPEG（带 Vary: Accept）
   const firstPhoto = await page.evaluate(async () => (await (await fetch("/api/v1/photos?limit=1")).json()).photos[0]);
