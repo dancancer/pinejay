@@ -1187,3 +1187,65 @@ test("localStorage 抛错时首屏仍有默认主题和系统深浅，手机地�
   }
   assert.deepEqual(errors, []);
 });
+
+test("三档预览：电脑用 480 WebP、手机竖屏用 320 WebP 与每页 100 张、格子带平均色、封面与地图长期缓存、旧浏览器自动回落 JPEG", async () => {
+  await home();
+  await page.locator(".tile img").first().waitFor();
+  const desktopInfo = await page.evaluate(() => {
+    const tile = document.querySelector(".tile");
+    const img = tile.querySelector("img");
+    return { bg: tile.style.backgroundColor, src: img.getAttribute("src") };
+  });
+  assert.ok(desktopInfo.bg && desktopInfo.bg.startsWith("rgb("), `格子未铺平均色：${desktopInfo.bg}`);
+  assert.match(desktopInfo.src, /\/thumb\?.*v=/, `电脑端应加载 /thumb：${desktopInfo.src}`);
+
+  // 校验 AVIF 与不认 AVIF 的浏览器回落 JPEG（带 Vary: Accept）
+  const firstPhoto = await page.evaluate(async () => (await (await fetch("/api/v1/photos?limit=1")).json()).photos[0]);
+  const avifRes = await page.request.get(`${address.url}${firstPhoto.preview_url}`, { headers: { Accept: "image/avif,image/webp,*/*" } });
+  assert.equal(avifRes.headers()["content-type"], "image/avif");
+  assert.equal(avifRes.headers()["vary"], "Accept");
+  const jpegRes = await page.request.get(`${address.url}${firstPhoto.preview_url}`, { headers: { Accept: "image/webp,*/*" } });
+  assert.equal(jpegRes.headers()["content-type"], "image/jpeg");
+  assert.equal(jpegRes.headers()["vary"], "Accept");
+
+  // 相册与旅行封面带版本号并允许长期缓存
+  await page.goto(`${address.url}/albums`);
+  await page.locator(".cover img").first().waitFor();
+  const coverSrc = await page.locator(".cover img").first().getAttribute("src");
+  assert.match(coverSrc, /\/small\?.*v=/, `封面应带版本号：${coverSrc}`);
+  const coverRes = await page.request.get(`${address.url}${coverSrc}`);
+  assert.match(coverRes.headers()["cache-control"], /immutable/);
+
+  // 地图圆点图带版本号并允许长期缓存
+  await page.goto(`${address.url}/map`);
+  await page.locator(".pin img").first().waitFor();
+  const pinSrc = await page.locator(".pin img").first().getAttribute("src");
+  assert.match(pinSrc, /\/small\?.*v=/, `地图圆点应带版本号：${pinSrc}`);
+  const pinRes = await page.request.get(`${address.url}${pinSrc}`);
+  assert.match(pinRes.headers()["cache-control"], /immutable/);
+
+  // 手机竖屏：每页 100 张 + 320 WebP，缩放窗口后不换档
+  const mobile = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: "zh-CN", storageState: await page.context().storageState() });
+  const mp = await mobile.newPage();
+  const reqs = [];
+  mp.on("request", r => reqs.push(r.url()));
+  try {
+    await mp.goto(address.url);
+    await mp.locator(".tile img").first().waitFor();
+    await mp.waitForTimeout(150);
+    const listReq = reqs.find(u => u.includes("/api/v1/photos?") && u.includes("limit="));
+    assert.ok(listReq && listReq.includes("limit=100"), `手机端应每页取 100 张：${listReq}`);
+    const smallSrcs = await mp.locator(".tile img").evaluateAll(els => els.map(el => el.getAttribute("src")));
+    assert.ok(smallSrcs.length > 0 && smallSrcs.every(s => s.includes("/small?")), `手机竖屏应全部用 /small：${smallSrcs.slice(0, 3)}`);
+    const smallRes = await mp.request.get(`${address.url}${smallSrcs[0]}`);
+    assert.equal(smallRes.headers()["content-type"], "image/webp");
+    // 窗口放大后不切换已定好的清晰度档位
+    await mp.setViewportSize({ width: 1280, height: 800 });
+    await mp.waitForTimeout(150);
+    const afterResize = await mp.locator(".tile img").first().getAttribute("src");
+    assert.ok(afterResize.includes("/small?"), `缩放窗口后不应换档：${afterResize}`);
+  } finally {
+    await mobile.close();
+  }
+  assert.deepEqual(errors, []);
+});

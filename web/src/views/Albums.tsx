@@ -27,7 +27,7 @@ export function Albums({ albums, onOpen, onNew }: { albums: Album[] | undefined;
       {albums?.map(a => (
         <li key={a.id}>
           <button onClick={() => onOpen(a.id)}>
-            <AlbumCover id={a.cover_photo_id} album={a} />
+            <AlbumCover id={a.cover_photo_id} url={a.cover_url} album={a} />
             <b>{a.title}</b>
             <span className="meta soft num inline-flex items-center gap-2">
               <span>{t.count(a.photos)}</span>

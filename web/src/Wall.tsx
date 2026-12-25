@@ -8,6 +8,15 @@ import { useLookSpec, type LookSpec } from "./looks";
 import type { Photo } from "./types";
 
 const day = (s: string) => new Date(`${s.slice(0, 10)}T12:00`);
+// 屏幕尺寸与清晰度档位启动时一次定好，缩放窗口不重新拉整墙图片
+const IS_PHONE = typeof matchMedia === "function" && matchMedia("(max-width: 760px)").matches;
+const USE_SMALL = typeof matchMedia === "function" && matchMedia("(max-width: 760px) and (orientation: portrait)").matches;
+const DWELL_MS = 80;
+const loadedUrls = new Set<string>();
+function rememberLoaded(url: string) {
+  if (loadedUrls.size > 5000) loadedUrls.clear();
+  loadedUrls.add(url);
+}
 
 interface Laid { blocks: Block[]; height: number }
 interface Props {
@@ -97,20 +106,22 @@ export function Wall({ source, picked, label, flat, compact, hideYears, onYearCh
       : { key: p.s.key, photo: -1, offset: top - p.top };
   }, [placed, view, m.head, useSide]);
 
-  // 多画一屏，多取两屏
+  // 桌面多取两屏、手机只多取前后一屏；手机只在可视区内才触发图片请求
+  const fetchPad = IS_PHONE ? 1 : 2;
+  const imgPad = IS_PHONE ? 0 : view.height;
   const near = placed.filter(p => p.top + p.height > view.top - view.height && p.top < view.top + view.height * 2);
   useEffect(() => {
     const ask = () => {
       for (const p of placed) {
         if (p.s.done || p.s.loading || p.s.failed) continue;
         const start = p.top + p.yearHead + p.laid.height;
-        if (start < view.top + view.height * 3 && p.top + p.height > view.top - view.height * 2) void source.more(p.s);
+        if (start < view.top + view.height * (fetchPad + 1) && p.top + p.height > view.top - view.height * fetchPad) void source.more(p.s);
       }
     };
     // 拖着滚动条飞快掠过时不取，停下来再取
     const timer = setTimeout(ask, 60);
     return () => clearTimeout(timer);
-  }, [placed, view, source]);
+  }, [placed, view, source, fetchPad]);
 
   const jump = useCallback((key: string) => {
     const p = placed.find(p => p.s.key <= key) ?? placed.at(-1);
@@ -152,6 +163,7 @@ export function Wall({ source, picked, label, flat, compact, hideYears, onYearCh
     <div ref={box} className={picked.size ? "wall picking" : "wall"} role="group" aria-label={label} style={{ height: total }} onKeyDown={onKey}>
       {near.map(p => <SectionView key={p.s.key} s={p.s} top={p.top} yearHead={p.yearHead} year={p.year} laid={p.laid} height={p.height}
         from={view.top - p.top - view.height} to={view.top - p.top + view.height * 2}
+        imgFrom={view.top - p.top - imgPad} imgTo={view.top - p.top + view.height + imgPad}
         m={m} flat={isFlat} useSide={useSide} spec={spec} picked={picked} onOpen={onOpen} onPick={onPick} onStar={onStar} retry={() => void source.more(p.s)} />)}
     </div>
     {source.byMonth && !isFlat && !hideYears && <Years sections={source.sections} current={current} jump={jump} />}
@@ -159,9 +171,9 @@ export function Wall({ source, picked, label, flat, compact, hideYears, onYearCh
 }
 
 interface SectionProps extends Omit<Props, "source" | "label" | "flat" | "compact" | "hideYears" | "onYearChange"> {
-  s: Section; top: number; yearHead: number; year: string; laid: Laid; height: number; from: number; to: number; m: Metrics; flat: boolean; useSide: boolean; spec: LookSpec; retry(): void;
+  s: Section; top: number; yearHead: number; year: string; laid: Laid; height: number; from: number; to: number; imgFrom: number; imgTo: number; m: Metrics; flat: boolean; useSide: boolean; spec: LookSpec; retry(): void;
 }
-function SectionView({ s, top, yearHead, year, laid, height, from, to, m, flat, useSide, spec, picked, onOpen, onPick, onStar, retry }: SectionProps) {
+function SectionView({ s, top, yearHead, year, laid, height, from, to, imgFrom, imgTo, m, flat, useSide, spec, picked, onOpen, onPick, onStar, retry }: SectionProps) {
   const YearSep = spec.YearSep;
   const DayHeader = spec.DayHeader;
   return <section style={{ position: "absolute", top, left: 0, right: 0, height }}>
@@ -172,10 +184,12 @@ function SectionView({ s, top, yearHead, year, laid, height, from, to, m, flat, 
         return <DayHeader key={b.date} block={b} photos={list} sectionKey={s.key} offsetY={yearHead} useSide={useSide} />;
       }
       let left = b.left;
+      const y = b.top + yearHead;
+      const inZone = y + b.height > imgFrom && y < imgTo;
       return s.photos.slice(b.start, b.end).map(p => {
         const w = ratio(p) * b.height, x = left;
         left += w + m.gap;
-        return <Tile key={p.id} p={p} x={x} y={b.top + yearHead} w={w} h={b.height} flat={flat} TileMeta={spec.TileMeta} picked={picked.has(p.id)} picking={picked.size > 0} onOpen={onOpen} onPick={onPick} onStar={onStar} />;
+        return <Tile key={p.id} p={p} x={x} y={y} w={w} h={b.height} inZone={inZone} flat={flat} TileMeta={spec.TileMeta} picked={picked.has(p.id)} picking={picked.size > 0} onOpen={onOpen} onPick={onPick} onStar={onStar} />;
       });
     })}
     {!s.done && (s.failed
@@ -184,12 +198,35 @@ function SectionView({ s, top, yearHead, year, laid, height, from, to, m, flat, 
   </section>;
 }
 
-interface TileProps { p: Photo; x: number; y: number; w: number; h: number; flat: boolean; TileMeta: LookSpec["TileMeta"]; picked: boolean; picking: boolean; onOpen(id: number): void; onPick(id: number, range: boolean): void; onStar(p: Photo): void }
-const Tile = memo(function Tile({ p, x, y, w, h, flat, TileMeta, picked, picking, onOpen, onPick, onStar }: TileProps) {
+interface TileProps { p: Photo; x: number; y: number; w: number; h: number; inZone: boolean; flat: boolean; TileMeta: LookSpec["TileMeta"]; picked: boolean; picking: boolean; onOpen(id: number): void; onPick(id: number, range: boolean): void; onStar(p: Photo): void }
+const Tile = memo(function Tile({ p, x, y, w, h, inZone, flat, TileMeta, picked, picking, onOpen, onPick, onStar }: TileProps) {
   const click = (e: MouseEvent) => picking || e.metaKey || e.ctrlKey || e.shiftKey ? onPick(p.id, e.shiftKey) : onOpen(p.id);
   const name = [t.day(day(p.taken.at)), p.place_name, p.description, p.burst > 0 && t.burst(p.burst)].filter(Boolean).join("，");
-  return <div data-id={p.id} className={`tile${p.starred ? " starred" : ""}${picked ? " picked" : ""}`} style={{ transform: `translate(${x.toFixed(2)}px,${y.toFixed(2)}px)`, width: w, height: h }}>
-    <button className="open" aria-label={name} onClick={click}>{p.thumb_url ? <img src={h > 260 && p.preview_url ? p.preview_url : p.thumb_url} alt="" decoding="async" draggable={false} /> : null}</button>
+  const src = USE_SMALL
+    ? (p.small_url ?? p.thumb_url)
+    : (h > 260 && p.preview_url ? p.preview_url : p.thumb_url);
+  const [activeSrc, setActiveSrc] = useState<string | null>(() => (src && inZone && loadedUrls.has(src) ? src : null));
+  const prevImg = useRef<HTMLImageElement | null>(null);
+  const bindImg = useCallback((node: HTMLImageElement | null) => {
+    const prev = prevImg.current;
+    if (prev && prev !== node && !prev.complete) prev.src = "";
+    prevImg.current = node;
+  }, []);
+
+  useEffect(() => {
+    if (!src) { setActiveSrc(null); return; }
+    if (!inZone) {
+      if (!loadedUrls.has(src)) setActiveSrc(null);
+      return;
+    }
+    if (loadedUrls.has(src)) { setActiveSrc(src); return; }
+    const timer = window.setTimeout(() => setActiveSrc(src), DWELL_MS);
+    return () => clearTimeout(timer);
+  }, [src, inZone]);
+
+  return <div data-id={p.id} className={`tile${p.starred ? " starred" : ""}${picked ? " picked" : ""}`}
+    style={{ transform: `translate(${x.toFixed(2)}px,${y.toFixed(2)}px)`, width: w, height: h, ...(p.color && !picked && { backgroundColor: p.color }) }}>
+    <button className="open" aria-label={name} onClick={click}>{activeSrc ? <img ref={bindImg} src={activeSrc} alt="" decoding="async" draggable={false} onLoad={() => rememberLoaded(activeSrc)} /> : null}</button>
     <button className="pick" aria-label={t.select} aria-pressed={picked} onClick={e => onPick(p.id, e.shiftKey)}><Check size={14} strokeWidth={3} /></button>
     <button className="fav" aria-label={p.starred ? t.unstar : t.star} aria-pressed={p.starred} onClick={() => onStar(p)}><Star size={18} /></button>
     <TileMeta photo={p} flat={flat} />

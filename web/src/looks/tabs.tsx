@@ -324,13 +324,14 @@ function TabsViewerDate({ photo: p, editing, onBeginEdit, onUndoFix, editForm }:
   );
 }
 
-function TabsCover({ id, year }: { id: number | null; year?: string | null }) {
+function TabsCover({ id, url, year }: { id: number | null; url?: string | null; year?: string | null }) {
   const hue = yearHue(year);
+  const src = url ?? (id ? `/api/v1/photos/${id}/small` : null);
   return (
     <span className="cover-wrap">
       {year && hue != null && <span className="cover-tab digits" data-hue={hue}>{year}</span>}
       <span className="cover">
-        {id ? <img src={`/api/v1/photos/${id}/thumb`} alt="" loading="lazy" onError={e => { e.currentTarget.style.visibility = "hidden"; }} /> : <Images size={30} strokeWidth={1.4} />}
+        {src ? <img src={src} alt="" loading="lazy" onError={e => { e.currentTarget.style.visibility = "hidden"; }} /> : <Images size={30} strokeWidth={1.4} />}
       </span>
     </span>
   );
@@ -344,8 +345,8 @@ function albumYear(a?: Album): string | null {
   return to && from === to ? to : null;
 }
 
-function TabsAlbumCover({ id, album }: AlbumCoverProps) {
-  return <TabsCover id={id} year={albumYear(album)} />;
+function TabsAlbumCover({ id, url, album }: AlbumCoverProps) {
+  return <TabsCover id={id} url={url} year={albumYear(album)} />;
 }
 
 function TabsTripsList({ trips, all, onToggleAll }: TripsListProps) {
@@ -362,7 +363,7 @@ function TabsTripsList({ trips, all, onToggleAll }: TripsListProps) {
       {trips.slice(0, all ? undefined : FIRST_TRIPS).map(x => (
         <li key={x.from}>
           <button onClick={() => go(`/trip?from=${x.from}&to=${x.to}`)}>
-            <TabsCover id={x.cover_photo_id} year={x.to.slice(0, 4)} />
+            <TabsCover id={x.cover_photo_id} url={x.cover_url} year={x.to.slice(0, 4)} />
             <b>{x.title}</b>
             <span className="soft num">{span(x)}</span>
             <span className="soft num">{t.count(x.photos)}</span>

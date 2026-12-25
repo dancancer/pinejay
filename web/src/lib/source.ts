@@ -5,7 +5,9 @@ export interface Backend {
   timeline(f: Filters, signal?: AbortSignal): Promise<{ total: number; months: MonthCount[] }>;
   photos(f: Filters, signal?: AbortSignal): Promise<PhotoPage>;
 }
-const PAGE = 300;
+export const DESKTOP_PAGE = 300;
+export const MOBILE_PAGE = 100;
+const DEFAULT_PAGE = typeof matchMedia === "function" && matchMedia("(max-width: 760px)").matches ? MOBILE_PAGE : DESKTOP_PAGE;
 
 /**
  * 照片墙的数据：时间线按月分段、滚到才取；搜索结果和相册只有一段，往下滚继续取。
@@ -25,7 +27,7 @@ export class PhotoSource {
   private stop = new AbortController();
   private pending = new Map<Section, Promise<void>>();
 
-  constructor(private backend: Backend, readonly filters: Filters, readonly byMonth: boolean) {}
+  constructor(private backend: Backend, readonly filters: Filters, readonly byMonth: boolean, readonly pageSize: number = DEFAULT_PAGE) {}
 
   subscribe = (fn: () => void) => { this.listeners.add(fn); return () => { this.listeners.delete(fn); }; };
   snapshot = () => this.version;
@@ -50,7 +52,7 @@ export class PhotoSource {
       this.total = total;
       return months.map(m => section(m.month, m.count));
     }
-    const page = await this.backend.photos({ ...this.filters, ...(this.loose && { loose: true }), limit: PAGE }, this.stop.signal);
+    const page = await this.backend.photos({ ...this.filters, ...(this.loose && { loose: true }), limit: this.pageSize }, this.stop.signal);
     this.total = page.total ?? page.photos.length;
     this.lessSimilar = page.less_similar ?? 0;
     this.lessCursor = page.less_similar_cursor ?? null;
@@ -64,7 +66,7 @@ export class PhotoSource {
     if (running) return running;
     s.loading = true; s.failed = false;
     const loose = this.loose;
-    const job = this.backend.photos({ ...this.filters, ...(s.key && { month: s.key }), ...(this.loose && { loose: true }), limit: PAGE, ...(s.cursor && { cursor: s.cursor }) }, this.stop.signal)
+    const job = this.backend.photos({ ...this.filters, ...(s.key && { month: s.key }), ...(this.loose && { loose: true }), limit: this.pageSize, ...(s.cursor && { cursor: s.cursor }) }, this.stop.signal)
       .then(page => {
         const seen = new Set(s.photos.map(p => p.id));
         s.photos = s.photos.concat(page.photos.filter(p => !seen.has(p.id)));

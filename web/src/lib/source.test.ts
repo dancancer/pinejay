@@ -1,10 +1,11 @@
 import { expect, test } from "vitest";
 import type { Filters, Photo } from "../types";
-import { PhotoSource, type Backend } from "./source";
+import { MOBILE_PAGE, PhotoSource, type Backend } from "./source";
 
 const photo = (id: number, month: string): Photo => ({
   id, taken: { at: `${month}-01T10:00:00`, source: "camera", inferred: false }, width: 3, height: 2, starred: false,
-  available: true, has_raw: false, adjusted: false, burst: 0, description: null, place_name: null, place_inferred: false, thumb_url: `/t/${id}`, preview_url: `/p/${id}`,
+  available: true, has_raw: false, adjusted: false, burst: 0, description: null, place_name: null, place_inferred: false,
+  small_url: `/s/${id}`, thumb_url: `/t/${id}`, preview_url: `/p/${id}`, color: "#667788",
 });
 
 function fake(months: Record<string, number>) {
@@ -125,4 +126,14 @@ test("看不太像的照片时接在后面，前面的留在原处", async () =>
   busy.showLessSimilar();
   await running;
   expect(await ids(busy)).toEqual(every);
+});
+
+test("手机端每页取 100 张", async () => {
+  const { backend, calls } = fake({ "2024-06": 250 });
+  const s = new PhotoSource(backend, {}, true, MOBILE_PAGE);
+  await s.start();
+  await s.more(s.sections[0]!);
+  expect(calls[0]?.limit).toBe(100);
+  expect(s.sections[0]!.photos).toHaveLength(100);
+  expect(s.sections[0]!.done).toBe(false);
 });

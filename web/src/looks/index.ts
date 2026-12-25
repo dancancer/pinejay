@@ -41,6 +41,7 @@ export interface TripsListProps {
 
 export interface AlbumCoverProps {
   id: number | null;
+  url?: string | null;
   album?: Album;
 }
 
