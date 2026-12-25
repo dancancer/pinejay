@@ -82,7 +82,7 @@ def lib(library, ort):
     library.index()
     home = library.store.cfg.data_dir / "models"
     home.mkdir()
-    (home / embed.VOCAB.name).write_text("[UNK]\n[CLS]\n[SEP]", encoding="utf-8")
+    (home / embed.VOCAB.name).write_text("[UNK]\n[CLS]\n[SEP]", encoding="utf-8", newline="\n")
     for model in embed.MODELS.values():
         for path in embed._halves(library.store.cfg, model).values():
             path.write_bytes(b"")
