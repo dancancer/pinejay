@@ -132,25 +132,26 @@ def _legacy_jpeg_sha(im: Image.Image) -> str:
 
 
 def encode_tiers(im: Image.Image, small_edge: int, thumb_edge: int, preview_edge: int, *,
-                 adjusted: bool = False, include_large: bool = True, include_smalls: bool = True, want_sha: bool = False):
+                 adjusted: bool = False, prefix: str | None = None, include_large: bool = True, include_smalls: bool = True, want_sha: bool = False):
     """统一缩图与编码：按需产出 1600 AVIF、480 WebP、320 WebP、平均色与旧规 JPEG 校验值。"""
     im = _flatten(im)
     blobs: list[tuple[str, str, bytes, str | None]] = []
     size, color, sha = im.size, None, None
+    large_kind = prefix or ("adjusted" if adjusted else "preview")
+    small_kinds = (f"{prefix}-thumb", f"{prefix}-small") if prefix else (("adjusted-thumb", "adjusted-small") if adjusted else ("thumb", "small"))
     if include_large:
         im.thumbnail((preview_edge, preview_edge), Image.Resampling.LANCZOS)
         size = im.size
-        if want_sha and not adjusted:
+        if want_sha and not adjusted and not prefix:
             sha = _legacy_jpeg_sha(im)
-        blobs.append(("adjusted" if adjusted else "preview", "image/avif", _encode(im, "AVIF", quality=AVIF_QUALITY, speed=AVIF_SPEED), sha))
+        blobs.append((large_kind, "image/avif", _encode(im, "AVIF", quality=AVIF_QUALITY, speed=AVIF_SPEED), sha))
     if include_smalls:
         im.thumbnail((thumb_edge, thumb_edge), Image.Resampling.LANCZOS)
         thumb = _encode(im, "WEBP", quality=WEBP_QUALITY, method=4)
         im.thumbnail((small_edge, small_edge), Image.Resampling.LANCZOS)
         small = _encode(im, "WEBP", quality=WEBP_QUALITY, method=4)
         color = avg_color(im)
-        kinds = ("adjusted-thumb", "adjusted-small") if adjusted else ("thumb", "small")
-        blobs.extend([(kinds[0], "image/webp", thumb, None), (kinds[1], "image/webp", small, None)])
+        blobs.extend([(small_kinds[0], "image/webp", thumb, None), (small_kinds[1], "image/webp", small, None)])
     return size, color, sha, blobs
 
 

@@ -21,13 +21,13 @@ from . import places
 log = logging.getLogger(__name__)
 
 LIBRARY_VERSION = 7
-USER_VERSION = 5
+USER_VERSION = 6
 PREVIEWS_VERSION = 1
 
 PREVIEWS_SCHEMA = """
-CREATE TABLE previews(          -- 三档预览图（原图与自动修图），可以整个重建，不进每日备份
+CREATE TABLE previews(          -- 三档预览图（原图、自动修图与手动修图），可以整个重建，不进每日备份
   fingerprint TEXT NOT NULL,
-  kind TEXT NOT NULL,           -- small / thumb / preview / adjusted-small / adjusted-thumb / adjusted
+  kind TEXT NOT NULL,           -- small / thumb / preview / adjusted-small / adjusted-thumb / adjusted / edited-small / edited-thumb / edited
   mime TEXT NOT NULL,
   data BLOB NOT NULL,
   sha TEXT,                     -- 仅 preview 大图行记录旧规 1600 JPEG 校验值，供重建 library.db 沿用
@@ -101,6 +101,18 @@ CREATE TABLE edit_snapshots(    -- 冲突时被替换下来的版本快照，每
 );
 CREATE INDEX edit_snapshots_fp ON edit_snapshots(fingerprint, id DESC);
 """
+RENDERS = """
+CREATE TABLE IF NOT EXISTS renders(  -- RawLab 渲染好的修图结果，按文件内容指纹保存，每个指纹只留最新一份
+  fingerprint TEXT PRIMARY KEY REFERENCES edits(fingerprint) ON DELETE CASCADE,
+  version INTEGER NOT NULL,
+  full INTEGER NOT NULL DEFAULT 1,
+  width INTEGER NOT NULL,
+  height INTEGER NOT NULL,
+  size INTEGER NOT NULL,
+  color TEXT,
+  created_at TEXT NOT NULL
+);
+"""
 # 从旧版本升上来要补的语句：键是升到的版本
 COPIES = "CREATE INDEX photos_copies ON photos(copy_of) WHERE copy_of IS NOT NULL;\n"
 SIMILAR = "CREATE INDEX photos_like ON photos(like_of) WHERE like_of IS NOT NULL;\n"
@@ -110,7 +122,7 @@ LIBRARY_UPGRADES = {2: ADJUSTMENTS_V2, 3: FACES, 4: "ALTER TABLE photos ADD COLU
                     6: "ALTER TABLE embeddings RENAME TO embeddings_5;" + EMBEDDINGS + "INSERT INTO embeddings SELECT content_id, model, vec FROM embeddings_5;\n"
                        "INSERT INTO state(key, value) SELECT 'embed_model', model FROM embeddings_5 LIMIT 1;\nDROP TABLE embeddings_5;\n",
                     7: "ALTER TABLE contents ADD COLUMN color TEXT;\nALTER TABLE adjustments ADD COLUMN color TEXT;\n"}
-USER_UPGRADES = {2: "ALTER TABLE marks ADD COLUMN keep_original INTEGER;", 3: PEOPLE, 4: "ALTER TABLE albums ADD COLUMN filters TEXT;", 5: EDITS}
+USER_UPGRADES = {2: "ALTER TABLE marks ADD COLUMN keep_original INTEGER;", 3: PEOPLE, 4: "ALTER TABLE albums ADD COLUMN filters TEXT;", 5: EDITS, 6: RENDERS}
 
 LIBRARY_SCHEMA = """
 CREATE TABLE contents(          -- 一份文件内容；预览、标注和向量都挂在内容上，与文件放在哪、叫什么无关
@@ -254,7 +266,7 @@ CREATE TABLE sessions(          -- 只存令牌的摘要；name 非空的是给�
   created_at TEXT NOT NULL, seen_at TEXT NOT NULL, expires_at TEXT
 );
 CREATE TABLE kv(key TEXT PRIMARY KEY, value TEXT);
-""" + PEOPLE + EDITS
+""" + PEOPLE + EDITS + RENDERS
 
 # 某一步失败达到这个次数后不再自动重试，要用户在界面上点重试
 MAX_ATTEMPTS = 3
@@ -320,6 +332,8 @@ class Store:
         self._local = threading.local()
         # 时间和地点的推算要通读全库再写回；与手动修正同时进行时会用旧结果盖掉新的，用这把锁排队
         self.derive_lock = threading.RLock()
+        # 渲染图替换、清除和重建预览涉及磁盘文件、previews.db 与 user.db，用这把锁保证一致
+        self.render_lock = threading.RLock()
         self._bind()
         self._bind_previews()
 
@@ -470,6 +484,8 @@ class Store:
         """只查预览是否存在及类型，不读图片字节、不解码，供 304 快速校验。"""
         if mime := self._get_mime(fingerprint, kind):
             return mime
+        if kind.startswith("edited"):
+            return None
         adj = kind.startswith("adjusted")
         if kind in ("small", "adjusted-small"):
             bigger = "adjusted-thumb" if adj else "thumb"
@@ -510,9 +526,14 @@ class Store:
             return None
 
     def read_preview(self, fingerprint: str, kind: str) -> tuple[str, bytes] | None:
-        """优先从 previews.db 读；旧图转换期间回退磁盘旧文件（绝不返回坏字节）；缺小图但有大图时现缩 WebP。"""
+        """优先从 previews.db 读；手动修图缺预览时从 renders/ 原文件重做；旧图转换期间回退磁盘旧文件。"""
         if found := self.get_preview(fingerprint, kind):
             return found
+        if kind.startswith("edited"):
+            from . import edits
+            if edits.rebuild_render_previews(self, fingerprint):
+                return self.get_preview(fingerprint, kind)
+            return None
         adj = kind.startswith("adjusted")
         large = "adjusted" if adj else "preview"
         if kind in ("small", "adjusted-small"):
@@ -543,6 +564,19 @@ class Store:
         conn.execute("BEGIN IMMEDIATE")
         try:
             conn.executemany("INSERT OR REPLACE INTO previews(fingerprint, kind, mime, data, sha) VALUES(?,?,?,?,?)", rows)
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
+        conn.execute("COMMIT")
+
+    def delete_previews(self, fingerprint: str, *kinds: str) -> None:
+        if not kinds:
+            return
+        marks = ",".join("?" * len(kinds))
+        conn = self.preview_conn
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            conn.execute(f"DELETE FROM previews WHERE fingerprint=? AND kind IN ({marks})", (fingerprint, *kinds))
         except BaseException:
             conn.execute("ROLLBACK")
             raise

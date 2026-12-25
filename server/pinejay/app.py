@@ -3,6 +3,7 @@ import gzip
 import ipaddress
 import logging
 import mimetypes
+import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -30,6 +31,12 @@ NO_COMPRESS = ("/api/v1/session", "/api/v1/password", "/api/v1/tokens", "/open")
 MIN_GZIP = 500
 UNSAFE = {"POST", "PUT", "PATCH", "DELETE"}
 MAX_BODY = 4 * 2 ** 20
+MAX_RENDER_BODY = 80 * 2 ** 20
+_RENDER_UPLOAD_RE = re.compile(r"^/api/v1/edits/[^/]+/render$")
+
+
+def _is_render_upload(method: str, path: str) -> bool:
+    return method == "PUT" and _RENDER_UPLOAD_RE.fullmatch(path) is not None
 
 
 class JsonGzip:
@@ -136,7 +143,14 @@ class Gate:
         if site not in (None, "same-origin", "none"):
             raise ApiError("cross_site_request", "拒绝来自其他网站的请求", 403)
         if method in UNSAFE:
-            if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json" and (
+            ctype = request.headers.get("content-type", "").split(";")[0].strip().lower()
+            if _is_render_upload(method, path):
+                if ctype != "image/jpeg":
+                    raise ApiError("unsupported_media_type", "修好的图应以 image/jpeg 上传", 415)
+                raw_len = request.headers.get("content-length")
+                if raw_len and raw_len.isdigit() and int(raw_len) > MAX_RENDER_BODY:
+                    raise ApiError("request_too_large", "修好的图不能超过 80 MB", 413)
+            elif ctype != "application/json" and (
                     int(request.headers.get("content-length") or 0) or "transfer-encoding" in request.headers):
                 # 网页表单能不经询问就跨站提交，但发不出这个类型
                 raise ApiError("unsupported_media_type", "请求内容应为 application/json", 415)
@@ -161,6 +175,7 @@ class Gate:
             return  # 没有 WebSocket 接口，一律不接
         started = False
         size = 0
+        max_body = MAX_RENDER_BODY if _is_render_upload(scope["method"], scope["path"]) else MAX_BODY
 
         async def send_with_headers(message):
             nonlocal started
@@ -177,8 +192,8 @@ class Gate:
             nonlocal size
             message = await receive()
             size += len(message.get("body", b""))
-            if size > MAX_BODY:
-                raise ApiError("request_too_large", "请求内容太大", 413)
+            if size > max_body:
+                raise ApiError("request_too_large", "修好的图不能超过 80 MB" if max_body == MAX_RENDER_BODY else "请求内容太大", 413)
             return message
 
         request = Request(scope, limited_receive)

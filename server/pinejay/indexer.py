@@ -56,6 +56,7 @@ class Context:
 def derive(store) -> None:
     """重新校正时间、确定地点、更新搜索文字。手动修正撤销后也用它恢复自动结果。"""
     edits.sync_locations(store)
+    edits.rebuild_missing_renders(store)
     copies.refresh(store)
     similar.refresh(store)
     clock.run(store)

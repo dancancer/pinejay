@@ -563,6 +563,7 @@ def test_library_uuid_backup_restore_epoch_rotation_and_v4_upgrade(env, tmp_path
     old_db = tmp_path / "user-v4-backup.db"
     shutil.copy2(bak, old_db)
     conn = sqlite3.connect(old_db)
+    conn.execute("DROP TABLE IF EXISTS renders")
     conn.execute("DROP TABLE edit_snapshots")
     conn.execute("DROP TABLE edits")
     conn.execute("DELETE FROM kv WHERE key IN ('library_uuid', 'edit_seq')")
