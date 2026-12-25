@@ -1,9 +1,16 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Separator } from "@/components/ui/separator";
 import { api, ApiError } from "../api";
 import { Ask } from "../Dialog";
 import { lang, t } from "../i18n";
 import { useAsync } from "../lib/hooks";
 import type { Library, Scan, SettingsData } from "../types";
+import { SwitchRow } from "./Settings";
 
 interface Common { settings: SettingsData | undefined; reread(): void; changed(): void }
 const useRun = () => {
@@ -14,13 +21,18 @@ const Problem = ({ children }: { children: ReactNode }) => children ? <p classNa
 
 const NO_THINKING = { chat_template_kwargs: { enable_thinking: false } };
 const noThinking = (s: SettingsData) => (s.vision_extra_body.chat_template_kwargs as { enable_thinking?: boolean } | undefined)?.enable_thinking === false;
+const TYPED_VALUE = "__typed__";
 
 /** 同时看几张。写完离开输入框才算数，写错了恢复原来的。 */
-function AtOnce({ value, onSet }: { value: number; onSet(n: number): void }) {
+function AtOnce({ id, value, onSet }: { id: string; value: number; onSet(n: number): void }) {
   const [text, type] = useState(String(value));
   useEffect(() => type(String(value)), [value]);
   const settle = () => { const n = Math.round(Number(text)); if (n >= 1 && n <= 32) { type(String(n)); if (n !== value) onSet(n); } else type(String(value)); };
-  return <label>{t.visionAtOnce}<input className="field few" type="number" min={1} max={32} step={1} required value={text} onChange={e => type(e.target.value)} onBlur={settle} onKeyDown={e => { if (e.key === "Enter") settle(); }} /><span className="soft small">{t.visionAtOnceHint}</span></label>;
+  return <div className="grid gap-1.5">
+    <Label htmlFor={id}>{t.visionAtOnce}</Label>
+    <Input id={id} className="w-24" type="number" min={1} max={32} step={1} required value={text} onChange={e => type(e.target.value)} onBlur={settle} onKeyDown={e => { if (e.key === "Enter") settle(); }} />
+    <span className="soft small">{t.visionAtOnceHint}</span>
+  </div>;
 }
 
 /** 看图模型：先连上服务、挑一个模型，再开始；模型在外面时要先同意把照片发过去。 */
@@ -61,21 +73,28 @@ export function Vision({ settings, reread, changed, library, scan }: Common & { 
   };
   return <div className="sub"><h3>{t.vision}</h3>
     {on && !open ? <><p className="soft">{t.visionOn(settings.vision_model)}{progress?.total ? ` ${t.visionDone(progress.done ?? 0, progress.total)}` : ""}</p>{scan?.insight.waiting_for_model && <p className="note">{t.visionWaiting}</p>}
-      <label className="switch"><input type="checkbox" checked={settings.guess_places} onChange={e => run(api.saveSettings({ guess_places: e.target.checked }), done)} /><span><b>{t.guessPlaces}</b><span className="soft">{t.guessPlacesHint}</span></span></label>
-      <div className="form"><AtOnce value={settings.vision_concurrency} onSet={n => run(api.saveSettings({ vision_concurrency: n }), done)} /></div>
-      <div className="acts"><button className="btn" onClick={() => show(true)}>{t.visionChange}</button><button className="btn" onClick={() => run(api.saveSettings({ vision_enabled: false }), done)}>{t.visionStop}</button></div></>
-      : <><p className="soft">{t.visionHint}</p>{!open ? <div className="acts"><button className="btn" onClick={() => show(true)}>{t.visionSetUp}</button></div>
+      <SwitchRow id="sw-guess-places" checked={settings.guess_places} onChange={v => run(api.saveSettings({ guess_places: v }), done)} title={t.guessPlaces}>
+        <span className="soft text-sm">{t.guessPlacesHint}</span>
+      </SwitchRow>
+      <div className="form"><AtOnce id="vision-at-once-live" value={settings.vision_concurrency} onSet={n => run(api.saveSettings({ vision_concurrency: n }), done)} /></div>
+      <div className="acts"><Button variant="secondary" onClick={() => show(true)}>{t.visionChange}</Button><Button variant="secondary" onClick={() => run(api.saveSettings({ vision_enabled: false }), done)}>{t.visionStop}</Button></div></>
+      : <><p className="soft">{t.visionHint}</p>{!open ? <div className="acts"><Button variant="secondary" onClick={() => show(true)}>{t.visionSetUp}</Button></div>
         : <form className="form" onSubmit={e => { e.preventDefault(); if (models) void begin(); else void connect(); }}>
-          <label>{t.visionUrl}<input className="field" type="url" required placeholder="http://127.0.0.1:11434/v1" value={url} onChange={e => { setUrl(e.target.value); found(undefined); }} /></label>
+          <div className="grid gap-1.5"><Label htmlFor="vision-url">{t.visionUrl}</Label><Input id="vision-url" type="url" required placeholder="http://127.0.0.1:11434/v1" value={url} onChange={e => { setUrl(e.target.value); found(undefined); }} /></div>
           <p className="soft small">{t.visionUrlHint}</p>
-          <label>{t.visionKey}<input className="field" type="password" autoComplete="off" placeholder={settings.vision_api_key_set ? t.visionKeySet : t.visionKeyNone} value={key} onChange={e => { setKey(e.target.value); found(undefined); }} /></label>
-          <label>{t.visionModel}{models && models.length > 0 && !typed
-            ? <select className="field" value={model} onChange={e => e.target.value ? choose(e.target.value) : (type(true), choose(""))}>{models.map(m => <option key={m}>{m}</option>)}<option value="">{t.visionTyped}…</option></select>
-            : <input className="field" required={!!models} autoComplete="off" spellCheck={false} value={model} onChange={e => choose(e.target.value)} />}</label>
+          <div className="grid gap-1.5"><Label htmlFor="vision-key">{t.visionKey}</Label><Input id="vision-key" type="password" autoComplete="off" placeholder={settings.vision_api_key_set ? t.visionKeySet : t.visionKeyNone} value={key} onChange={e => { setKey(e.target.value); found(undefined); }} /></div>
+          <div className="grid gap-1.5"><Label htmlFor="vision-model">{t.visionModel}</Label>{models && models.length > 0 && !typed
+            ? <Select value={model || TYPED_VALUE} onValueChange={v => v === TYPED_VALUE ? (type(true), choose("")) : choose(v)}>
+                <SelectTrigger id="vision-model" className="w-full"><SelectValue /></SelectTrigger>
+                <SelectContent>{models.map(m => <SelectItem key={m} value={m}>{m}</SelectItem>)}<SelectItem value={TYPED_VALUE}>{t.visionTyped}…</SelectItem></SelectContent>
+              </Select>
+            : <Input id="vision-model" required={!!models} autoComplete="off" spellCheck={false} value={model} onChange={e => choose(e.target.value)} />}</div>
           {!models && <p className="soft small">{t.visionModelHint}</p>}
-          <AtOnce value={atOnce} onSet={together} />
-          <label className="switch"><input type="checkbox" checked={direct} onChange={e => skip(e.target.checked)} /><span><b>{t.visionDirect}</b><span className="soft">{t.visionDirectHint}</span></span></label>
-          <div className="acts"><button className="btn main" disabled={busy}>{busy ? models ? t.visionTrying : t.connecting : models ? t.visionStart : t.connect}</button><button type="button" className="btn" onClick={() => { show(false); found(undefined); fail(""); }}>{t.cancel}</button></div></form>}</>}
+          <AtOnce id="vision-at-once" value={atOnce} onSet={together} />
+          <SwitchRow id="sw-vision-direct" checked={direct} onChange={skip} title={t.visionDirect}>
+            <span className="soft text-sm">{t.visionDirectHint}</span>
+          </SwitchRow>
+          <div className="acts"><Button type="submit" disabled={busy}>{busy ? models ? t.visionTrying : t.connecting : models ? t.visionStart : t.connect}</Button><Button type="button" variant="secondary" onClick={() => { show(false); found(undefined); fail(""); }}>{t.cancel}</Button></div></form>}</>}
     <Problem>{error}</Problem>
     {host && <Ask title={t.visionOutside} text={t.visionOutsideAsk(host)} yes={t.visionAgree} onNo={() => ask("")} onYes={() => void begin(true)} />}</div>;
 }
@@ -98,10 +117,16 @@ export function Clock({ settings, reread, changed }: Common) {
   if (!settings) return null;
   const here = Intl.DateTimeFormat().resolvedOptions().timeZone, done = () => { reread(); reload(); changed(); };
   return <section className="set"><h2>{t.clock}</h2><p className="soft">{t.clockHint}</p>
-    <div className="form"><label>{t.homeZone}<select className="field" value={settings.home_timezone} onChange={e => run(api.saveSettings({ home_timezone: e.target.value }), done)}><option value="">{t.zoneAuto(here)}</option>{zones().map(z => <option key={z}>{z}</option>)}</select></label></div>
-    <label className="switch"><input type="checkbox" checked={settings.camera_clock === "home"} onChange={e => run(api.saveSettings({ camera_clock: e.target.checked ? "home" : "local" }), done)} /><span><b>{t.clockHome}</b><span className="soft">{t.clockHomeHint}</span></span></label>
+    <div className="form"><div className="grid gap-1.5"><Label htmlFor="home-zone">{t.homeZone}</Label>
+      <NativeSelect id="home-zone" className="w-full" value={settings.home_timezone} onChange={e => run(api.saveSettings({ home_timezone: e.target.value }), done)}>
+        <NativeSelectOption value="">{t.zoneAuto(here)}</NativeSelectOption>
+        {zones().map(z => <NativeSelectOption key={z} value={z}>{z}</NativeSelectOption>)}
+      </NativeSelect></div></div>
+    <SwitchRow id="sw-clock-home" checked={settings.camera_clock === "home"} onChange={v => run(api.saveSettings({ camera_clock: v ? "home" : "local" }), done)} title={t.clockHome}>
+      <span className="soft text-sm">{t.clockHomeHint}</span>
+    </SwitchRow>
     {!!rules?.length && <ul className="lines">{rules.map((r, i) => <li key={i}><div className="grow"><b>{r.model}</b><span className="soft">{[r.dir, r.from && r.to ? r.from.slice(0, 10) === r.to.slice(0, 10) ? r.from.slice(0, 10) : `${r.from.slice(0, 10)} – ${r.to.slice(0, 10)}` : !r.dir && t.clockAll].filter(Boolean).join("，")}</span><span className="soft">{t.clockMoved(gap(r.offset_s), r.offset_s > 0)}</span></div>
-      <button className="btn" onClick={() => run(api.saveClockRules(rules.filter(x => x !== r)), done)}>{t.clockUndo}</button></li>)}</ul>}
+      <Button variant="secondary" onClick={() => run(api.saveClockRules(rules.filter(x => x !== r)), done)}>{t.clockUndo}</Button></li>)}</ul>}
     <Problem>{error}</Problem></section>;
 }
 
@@ -109,20 +134,21 @@ export function Care({ scan, changed }: { scan: Scan | null; changed(): void }) 
   const failed = Object.values(scan?.progress ?? {}).reduce<number>((n, p) => n + (typeof p === "object" ? p.failed ?? 0 : 0), 0);
   const { data: problems, reload } = useAsync(() => failed ? api.problems() : Promise.resolve(undefined), [failed]), { data: backups, reload: again } = useAsync(api.backups, []), { error, run } = useRun();
   const last = backups?.backups[0]?.name.match(/(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)/);
-  return <>{!!problems?.total && <section className="set"><h2>{t.problems}</h2><p className="soft">{t.problemsHint(problems.total)}</p>
+  return <>{!!problems?.total && <><Separator /><section className="set"><h2>{t.problems}</h2><p className="soft">{t.problemsHint(problems.total)}</p>
     <ul className="lines short">{problems.problems.map(p => <li key={`${p.photo_id} ${p.stage}`}><div className="grow"><span className="path">{p.rel_path ?? p.photo_id}</span><span className="soft" title={p.message ?? ""}>{t[`failed_${p.stage}`]}</span></div></li>)}</ul>
-    <div className="acts"><button className="btn" onClick={() => run(api.retryProblems(), () => { reload(); changed(); })}>{t.retryAll}</button></div></section>}
+    <div className="acts"><Button variant="secondary" onClick={() => run(api.retryProblems(), () => { reload(); changed(); })}>{t.retryAll}</Button></div></section></>}
+    <Separator />
     <section className="set"><h2>{t.backup}</h2><p className="soft">{t.backupHint}</p>
-      {backups && <p>{last ? t.backupLast(t.day(new Date(+last[1]!, +last[2]! - 1, +last[3]!)), `${last[4]}:${last[5]}`, backups.backups.length) : t.backupNone}</p>}{backups && <p className="soft path small">{backups.folder}</p>}
-      <div className="acts"><button className="btn" onClick={() => run(api.makeBackup(), again)}>{t.backupNow}</button></div><Problem>{error}</Problem></section></>;
+      {backups && <p className="mt-2">{last ? t.backupLast(t.day(new Date(+last[1]!, +last[2]! - 1, +last[3]!)), `${last[4]}:${last[5]}`, backups.backups.length) : t.backupNone}</p>}{backups && <p className="soft path small">{backups.folder}</p>}
+      <div className="acts"><Button variant="secondary" onClick={() => run(api.makeBackup(), again)}>{t.backupNow}</Button></div><Problem>{error}</Problem></section></>;
 }
 
 export function Connections() {
   const { data: tokens, reload } = useAsync(api.tokens, []), [name, set] = useState(""), [fresh, made] = useState<{ name: string; token: string }>(), [copied, copy] = useState(false), { error, fail, run } = useRun();
   const create = () => void api.createToken(name.trim()).then(x => { made(x); copy(false); set(""); fail(""); reload(); }, (e: Error) => fail(e.message));
   return <section className="set"><h2>{t.connections}</h2><p className="soft">{t.connectionsHint}</p><p className="soft path small">{t.connectionsAddress(`${location.origin}/mcp`)}</p>
-    {!!tokens?.length && <ul className="lines">{tokens.map(x => <li key={x.id}><div className="grow"><b>{x.name}</b><span className="soft">{t.tokenSeen(t.day(new Date(x.seen_at)))}</span></div><button className="btn" onClick={() => run(api.deleteToken(x.id), reload)}>{t.tokenRevoke}</button></li>)}</ul>}
-    {fresh && <div className="fresh"><p><b>{fresh.name}</b> {t.tokenOnce}</p><code className="path">{fresh.token}</code><div className="acts"><button className="btn" onClick={() => void navigator.clipboard.writeText(fresh.token).then(() => copy(true), () => fail(t.tokenCopyFailed))}>{copied ? t.copied : t.copy}</button><button className="btn" onClick={() => made(undefined)}>{t.done}</button></div></div>}
-    <form className="row" onSubmit={e => { e.preventDefault(); create(); }}><input className="field" required maxLength={100} aria-label={t.tokenName} placeholder={t.tokenName} value={name} onChange={e => set(e.target.value)} /><button className="btn" disabled={!name.trim()}>{t.tokenCreate}</button></form>
+    {!!tokens?.length && <ul className="lines">{tokens.map(x => <li key={x.id}><div className="grow"><b>{x.name}</b><span className="soft">{t.tokenSeen(t.day(new Date(x.seen_at)))}</span></div><Button variant="secondary" onClick={() => run(api.deleteToken(x.id), reload)}>{t.tokenRevoke}</Button></li>)}</ul>}
+    {fresh && <div className="fresh"><p><b>{fresh.name}</b> {t.tokenOnce}</p><code className="path">{fresh.token}</code><div className="acts"><Button variant="outline" className="bg-popover" onClick={() => void navigator.clipboard.writeText(fresh.token).then(() => copy(true), () => fail(t.tokenCopyFailed))}>{copied ? t.copied : t.copy}</Button><Button variant="outline" className="bg-popover" onClick={() => made(undefined)}>{t.done}</Button></div></div>}
+    <form className="row" onSubmit={e => { e.preventDefault(); create(); }}><Input required maxLength={100} aria-label={t.tokenName} placeholder={t.tokenName} value={name} onChange={e => set(e.target.value)} /><Button type="submit" variant="secondary" disabled={!name.trim()}>{t.tokenCreate}</Button></form>
     <Problem>{error}</Problem></section>;
 }

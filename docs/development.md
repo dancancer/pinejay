@@ -111,6 +111,7 @@ npm run dev        # 边改边看，接口转给 127.0.0.1:8686（用 PINEJAY_SE
 ```
 
 - 照片墙只画屏幕附近的行，月份滚到才取（`src/lib/layout.ts`、`src/lib/source.ts`）。
+- 界面控件使用 shadcn/ui（放在 `src/components/ui/`），需要新组件时在 `web/` 里运行 `npx shadcn@latest add 组件名`。
 - 文字全部写在 `src/i18n.ts`，中英文各一份，缺一条编译就会报错。
 - 地图底图来自 [painted-atlas](https://github.com/dancancer/painted-atlas)，海岸线、城市名和插画都打包进界面，不访问任何外部网站。改地名和插画要到那个仓库去改，再在 `web/` 里运行 `npm update painted-atlas`（需要 git）。
 - 地形是可选的，默认不下载。开启“画出地形”后，`pinejay/relief.py` 下载一包 0～5 级的图块，解开放进 `数据目录/relief`。

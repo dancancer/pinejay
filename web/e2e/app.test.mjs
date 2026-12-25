@@ -161,7 +161,7 @@ test("连拍收成一叠：大图下面能逐张看，设置里能关掉", async
   const count = () => page.evaluate(async () => (await (await fetch("/api/v1/library")).json()).photos);
   const before = await count();
   await page.goto(`${address.url}/settings`);
-  await page.getByRole("checkbox", { name: /把相似的照片收到一起/ }).click();
+  await page.getByRole("switch", { name: /把相似的照片收到一起/ }).click();
   for (let i = 0; i < 50 && await count() !== before + 3; i++) await page.waitForTimeout(100);
   assert.equal(await count(), before + 3);
 });
@@ -183,7 +183,7 @@ test("旅行列在相册页，能存成自动相册；自动相册不出现在�
   assert.equal(await page.getByRole("button", { name: "移出相册" }).count(), 0);
   await page.getByRole("button", { name: "放进相册" }).click();
   await page.getByRole("button", { name: "新建相册" }).waitFor();
-  assert.equal(await page.locator("dialog button", { hasText: "那年京都" }).count(), 0);
+  assert.equal(await page.locator('[role="dialog"] button', { hasText: "那年京都" }).count(), 0);
   await page.keyboard.press("Escape");
 });
 
@@ -220,7 +220,7 @@ test("第一次接看图模型：选好的模型、同时看几张和跳过思�
     await form.getByLabel("跳过思考").check();
     await form.getByLabel("服务地址").fill(`http://127.0.0.1:${model.address().port}/v1`);
     await form.getByRole("button", { name: "连接" }).click();
-    await form.locator("select").waitFor();
+    await form.getByRole("combobox", { name: "用哪个模型" }).waitFor();
     await form.getByLabel("同时看几张").fill("8");
     await form.getByRole("button", { name: "开始看照片" }).click();
     await page.getByText("正在使用 see-1").waitFor();
@@ -241,12 +241,13 @@ test("换找图用的模型：说清要下多少、下到哪了、用的是不�
     await save({ analysis_paused: true, semantic_enabled: true }); // 暂停着，不会真的去下载
     await change("**/api/v1/library", d => { d.features.semantic_search = "ready"; });
     await change("**/api/v1/scan", d => { Object.assign(d.insight, insight); Object.assign(d.progress.embed, embed); });
-    const shows = async text => { await page.goto(`${address.url}/settings`); await page.locator(".switch", { hasText: "用一句话找图" }).getByText(text).waitFor(); };
+    const shows = async text => { await page.goto(`${address.url}/settings`); await page.locator(".switch-row", { hasText: "用一句话找图" }).getByText(text).waitFor(); };
     await shows("已看 5 / 20 张");
-    const choice = page.getByLabel("找图用的模型");
-    assert.deepEqual(await choice.locator("option").allTextContents(), ["标准（约 191 MB）", "更准确（约 1.6 GB）"]);
+    const choice = page.getByRole("combobox", { name: "找图用的模型" });
+    await choice.click();
+    assert.deepEqual(await page.getByRole("option").allTextContents(), ["标准（约 191 MB）", "更准确（约 1.6 GB）"]);
     const saved = page.waitForResponse(r => r.url().endsWith("/settings") && r.request().method() === "PATCH");
-    await choice.selectOption("accurate");
+    await page.getByRole("option", { name: "更准确（约 1.6 GB）" }).click();
     await saved;
     assert.equal((await save({})).semantic_model, "accurate");
     Object.assign(insight, { running: true, stage: "embed", semantic_download: { done: 4e8, total: 1.6e9 } });
@@ -272,7 +273,7 @@ test("打开地形：说清下到哪了；下好以后地图自己重画，关�
     await change();
     await page.route("**/relief/**", route => { asked.push(new URL(route.request().url()).pathname); return route.fulfill({ status: 404 }); });
     await page.goto(`${address.url}/settings`);
-    const land = page.locator(".switch", { hasText: "画出地形" }), box = land.getByRole("checkbox");
+    const land = page.locator(".switch-row", { hasText: "画出地形" }), box = land.getByRole("switch");
     assert.equal(await box.isChecked(), false);
     let saving = saved();
     Object.assign(relief, { download: { done: 2e7, total: 56_940_544 } });
@@ -308,4 +309,178 @@ test("问不到整理进度时，地图的底图照样画", async () => {
   } finally {
     await page.unrouteAll({ behavior: "wait" });
   }
+});
+
+test("设置里切换主题配色马上生效，刷新后仍然保持", async () => {
+  await page.goto(`${address.url}/settings`);
+  const group = page.getByRole("group", { name: "配色" });
+  const pine = group.getByRole("button", { name: "松林绿" });
+  await pine.click();
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.palette), "pine");
+  assert.equal(await pine.getAttribute("aria-pressed"), "true");
+  await page.reload();
+  await page.getByRole("group", { name: "配色" }).waitFor();
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.palette), "pine");
+  await page.getByRole("group", { name: "配色" }).getByRole("button", { name: "松鸦蓝" }).click();
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.palette), "jay");
+  assert.deepEqual(errors, []);
+});
+
+test("大图里操作时间单选组时方向键不翻页、不误关大图", async () => {
+  await home();
+  await page.locator(".tile .open").first().click();
+  const src = await page.locator(".stage > img").getAttribute("src");
+  await page.getByRole("button", { name: "改时间" }).click();
+  const one = page.getByRole("radio", { name: "只改这一张" });
+  await one.waitFor();
+  await one.focus();
+  await page.keyboard.press("ArrowRight");
+  assert.equal(await page.locator(".stage > img").getAttribute("src"), src);
+  assert.equal(await page.locator(".viewer").count(), 1);
+  await page.getByRole("button", { name: "取消", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await page.locator(".viewer").waitFor({ state: "detached" });
+  assert.deepEqual(errors, []);
+});
+
+test("弹窗关闭后焦点回到原按钮；原按钮消失时落到主区域不丢到 body", async () => {
+  await page.goto(`${address.url}/albums`);
+  const createBtn = page.getByRole("button", { name: "新建相册" });
+  await createBtn.click();
+  await page.getByLabel("相册名称").waitFor();
+  await page.keyboard.press("Escape");
+  await page.getByRole("dialog").waitFor({ state: "detached" });
+  assert.equal(await page.evaluate(() => document.activeElement?.textContent?.trim()), "新建相册");
+
+  // 建一个临时相册再删除，原删除按钮卸载后焦点应落在 main 而非 body
+  await createBtn.click();
+  await page.getByLabel("相册名称").fill("待删相册");
+  await page.getByRole("button", { name: "新建", exact: true }).click();
+  await page.locator(".title h1", { hasText: "待删相册" }).waitFor();
+  await page.getByRole("button", { name: "删除相册" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "删除相册" }).click();
+  await page.waitForURL(`${address.url}/albums`);
+  assert.equal(await page.evaluate(() => document.activeElement?.tagName), "MAIN");
+  assert.deepEqual(errors, []);
+});
+
+test("多选后在放进相册弹窗按 Esc 不清空已选；无 Tooltip 时一次 Esc 关大图", async () => {
+  await home();
+  for (const i of [0, 1]) { await page.locator(".tile").nth(i).hover(); await page.locator(".tile .pick").nth(i).click(); }
+  await page.locator(".bar", { hasText: "已选 2 张" }).waitFor();
+  await page.getByRole("button", { name: "放进相册" }).click();
+  await page.getByRole("dialog").waitFor();
+  await page.keyboard.press("Escape");
+  await page.getByRole("dialog").waitFor({ state: "detached" });
+  assert.equal(await page.locator(".bar", { hasText: "已选 2 张" }).count(), 1);
+  await page.keyboard.press("Escape");
+  await page.locator(".bar").waitFor({ state: "detached" });
+
+  // 聚焦大图顶栏图标按钮后按一次 Esc 直接退出大图
+  await page.locator(".tile .open").first().click();
+  await page.locator(".viewer").waitFor();
+  await page.locator(".vbar .star").focus();
+  await page.keyboard.press("Escape");
+  await page.locator(".viewer").waitFor({ state: "detached" });
+  assert.deepEqual(errors, []);
+});
+
+test("大图末尾是自动修图切换组时按 Tab 焦点回绕不逃出大图", async () => {
+  await page.route("**/api/v1/photos/*", async route => {
+    if (!/\/api\/v1\/photos\/\d+$/.test(route.request().url())) return route.continue();
+    const data = await (await route.fetch()).json();
+    data.description = null;
+    data.adjustment = { keep_original: false, changes: [{ field: "exposure", value: 0.5 }] };
+    await route.fulfill({ json: data });
+  });
+  try {
+    await home();
+    await page.locator(".tile .open").first().click();
+    const adjusted = page.getByRole("radio", { name: "修过的" });
+    await adjusted.waitFor();
+    await adjusted.focus();
+    await page.keyboard.press("Tab");
+    const inside = await page.evaluate(() => {
+      const a = document.activeElement;
+      return !!a && a !== document.body && !!a.closest(".viewer");
+    });
+    assert.equal(inside, true);
+    await page.keyboard.press("Escape");
+    await page.locator(".viewer").waitFor({ state: "detached" });
+  } finally {
+    await page.unroute("**/api/v1/photos/*");
+  }
+  assert.deepEqual(errors, []);
+});
+
+test("提示条避开多选工具条与手机底栏；超长相册名一行截断不撑破弹窗", async () => {
+  // 电脑端：多选报错时提示条在 .bar 上方不重叠
+  await page.route("**/api/v1/photos/star", route => route.fulfill({ status: 500, json: { error: { code: "internal_error", message: "星标保存失败" } } }));
+  try {
+    await home();
+    await page.locator(".tile").first().hover();
+    await page.locator(".tile .pick").first().click();
+    await page.locator(".bar").getByRole("button", { name: /星标/ }).click();
+    await page.locator("[data-sonner-toast]").first().waitFor();
+    const gapDesktop = await page.evaluate(() => {
+      const bar = document.querySelector(".bar").getBoundingClientRect();
+      const toast = document.querySelector("[data-sonner-toast]").getBoundingClientRect();
+      return bar.top - toast.bottom;
+    });
+    assert.ok(gapDesktop >= 0, `桌面端提示条盖住了多选栏：gap=${gapDesktop}`);
+  } finally {
+    await page.unroute("**/api/v1/photos/star");
+  }
+
+  // 超长相册名在放进相册弹窗中截断且不撑破弹窗
+  const longName = "非常长的相册名称".repeat(20);
+  await page.route("**/api/v1/albums", async route => {
+    if (route.request().method() !== "GET") return route.continue();
+    const data = await (await route.fetch()).json();
+    data.albums = [{ id: 9999, title: longName, photos: 12, not_found: 0, cover_photo_id: null, cover_chosen: false, filters: null }, ...data.albums];
+    await route.fulfill({ json: data });
+  });
+  try {
+    await home();
+    await page.locator(".tile").first().hover();
+    await page.locator(".tile .pick").first().click();
+    await page.getByRole("button", { name: "放进相册" }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByText("12 张").waitFor();
+    const fit = await page.evaluate(() => {
+      const d = document.querySelector('[role="dialog"]').getBoundingClientRect();
+      const btn = document.querySelector('[role="dialog"] .browse li:nth-child(2) button');
+      const label = btn.querySelector("span:first-child");
+      const count = btn.querySelector("span:last-child").getBoundingClientRect();
+      return { width: d.width, truncated: label.scrollWidth > label.clientWidth, countInside: count.right <= d.right };
+    });
+    assert.ok(fit.width <= 460, `弹窗被长相册名撑宽：${fit.width}`);
+    assert.equal(fit.truncated, true);
+    assert.equal(fit.countInside, true);
+    await page.keyboard.press("Escape");
+  } finally {
+    await page.unroute("**/api/v1/albums");
+  }
+
+  // 手机端：提示条避开底部导航栏
+  const mobile = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: "zh-CN", storageState: await page.context().storageState() });
+  const mp = await mobile.newPage();
+  try {
+    await mp.route("**/api/v1/photos/star", route => route.fulfill({ status: 500, json: { error: { code: "internal_error", message: "手机端提示测试" } } }));
+    await mp.goto(address.url);
+    await mp.locator(".tile .pick").first().waitFor({ state: "attached" });
+    await mp.locator(".tile .pick").first().click({ force: true });
+    await mp.locator(".bar").getByRole("button", { name: /星标/ }).click();
+    await mp.locator("[data-sonner-toast]").first().waitFor();
+    const rects = await mp.evaluate(() => ({
+      nav: document.querySelector("nav.side").getBoundingClientRect(),
+      bar: document.querySelector(".bar").getBoundingClientRect(),
+      toast: document.querySelector("[data-sonner-toast]").getBoundingClientRect(),
+    }));
+    assert.ok(rects.toast.bottom <= rects.nav.top, `手机端提示条盖住底栏：toast=${rects.toast.bottom}, nav=${rects.nav.top}`);
+    assert.ok(rects.toast.bottom <= rects.bar.top, `手机端提示条盖住多选栏：toast=${rects.toast.bottom}, bar=${rects.bar.top}`);
+  } finally {
+    await mobile.close();
+  }
+  assert.deepEqual(errors, []);
 });
