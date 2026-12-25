@@ -1,9 +1,11 @@
-import { Aperture, ChevronDown, ChevronLeft, ChevronRight, Copy, File, Images, Info, MapPin, MessageSquareText, ScanSearch, SlidersHorizontal, Star, UsersRound, X, ZoomIn, ZoomOut } from "lucide-react";
+import { Aperture, ChevronDown, ChevronLeft, ChevronRight, Copy, Download, File, Images, Info, MapPin, MessageSquareText, ScanSearch, SlidersHorizontal, Star, UsersRound, X, ZoomIn, ZoomOut } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { toast } from "sonner";
 import { ErrorMsg } from "@/components/ErrorMsg";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
@@ -17,7 +19,7 @@ import type { PhotoSource } from "./lib/source";
 import { readStorage, writeStorage } from "./lib/theme";
 import { clamp, FIT, MIN_SCALE, pan, pinch, toggleZoom, zoomAt, type Bounds, type Point, type Zoom } from "./lib/zoom";
 import { useLookSpec } from "./looks";
-import type { AdjustField, ClockScope, Photo, PhotoDetail, PlaceCandidate } from "./types";
+import type { AdjustField, ClockScope, Photo, PhotoDetail, PhotoFile, PlaceCandidate } from "./types";
 
 const place = (p: PhotoDetail["place"]) => { if (!p) return ""; const names = [...new Set([p.country, p.province, p.city].filter(Boolean))]; return lang === "en" ? names.reverse().join(", ") : names.join(" "); };
 /** 库里一律用 / 分隔；Windows 的文件夹（C:\\… 或 \\\\NAS\\…）显示成那边习惯的 \\。 */
@@ -26,6 +28,33 @@ const shutter = (s: number) => s >= 0.4 ? `${+s.toFixed(1)}s` : `1/${Math.round(
 
 const signed = (n: number) => (n > 0 ? "+" : "−") + Math.abs(n);
 const amount = (field: AdjustField, v: number) => field === "temperature" ? `${v}K` : field === "exposure" ? `${signed(v)} EV` : signed(field === "tint" ? v : Math.round(v * 100));
+
+const fileFormat = (f: PhotoFile) => {
+  const ext = f.rel_path.split(".").at(-1)?.toUpperCase() ?? "";
+  const base = f.kind === "raw" ? `RAW (${ext})` : f.kind === "jpeg" ? "JPEG" : ext || f.kind.toUpperCase();
+  return f.role === "derivative" ? `${base} · ${t.enhancedFile}` : base;
+};
+
+/** 先用 HEAD 确认原文件可读再交给浏览器流式下载，既不把大文件读进内存，也能在文件变动或断连时弹出人话提示。 */
+async function downloadFile(f: PhotoFile) {
+  try {
+    const r = await fetch(f.download_url, { method: "HEAD" });
+    if (!r.ok) {
+      const res = await fetch(f.download_url);
+      const body = await res.json().catch(() => null);
+      toast.error(body?.error?.message || t.downloadFailed);
+      return;
+    }
+    const a = document.createElement("a");
+    a.href = f.download_url;
+    a.setAttribute("download", "");
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  } catch {
+    toast.error(t.downloadFailed);
+  }
+}
 
 interface Props { id: number; source: PhotoSource; canFindSimilar?: boolean; onMove(id: number): void; onClose(): void; onStar(p: { id: number; starred: boolean }): void }
 
@@ -254,6 +283,7 @@ export function Viewer({ id, source, canFindSimilar, onMove, onClose, onStar }: 
         <span className="grow" />
         {shown?.preview_url && <Button variant="ghost" size="icon" className="size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15 aria-pressed:bg-white/20" aria-label={zoomed ? t.zoomReset : t.zoomIn} title={`${zoomed ? t.zoomReset : t.zoomIn}  + / - / 0`} aria-pressed={zoomed} onClick={() => setZoom(z => toggleZoom(z, bounds()))}>{zoomed ? <ZoomOut className="size-6" /> : <ZoomIn className="size-6" />}</Button>}
         {canFindSimilar && <Button variant="ghost" size="icon" className="size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15" aria-label={t.findSimilar} title={t.findSimilar} onClick={() => go(`/similar/${id}`)}><ScanSearch className="size-6" /></Button>}
+        <DownloadButton available={shown?.available ?? true} files={p?.files ?? null} />
         <Button variant="ghost" size="icon" className="star size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15" aria-label={shown?.starred ? t.unstar : t.star} title={`${shown?.starred ? t.unstar : t.star}  S`} aria-pressed={!!shown?.starred} onClick={star}><Star className="size-6" /></Button>
         <Button variant="ghost" size="icon" className="size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15 aria-pressed:bg-white/20" aria-label={t.info} title={`${t.info}  I`} aria-pressed={showInfo} onClick={() => setInfo(v => !v)}><Info className="size-6" /></Button>
       </div>
@@ -266,6 +296,30 @@ export function Viewer({ id, source, canFindSimilar, onMove, onClose, onStar }: 
     </div>
     {showInfo && <aside className="details" aria-label={t.info}>{p && <Details key={p.id} p={p} onChange={d => { setDetail(d); source.patch([d.id], { taken: d.taken, adjusted: d.adjusted, thumb_url: d.thumb_url, preview_url: d.preview_url, width: d.width, height: d.height, place_name: d.place_name, place_inferred: d.place_inferred, description: d.description?.text ?? null }); }} />}</aside>}
   </div>;
+}
+
+function DownloadButton({ available, files }: { available: boolean; files: PhotoFile[] | null }) {
+  const cls = "size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15";
+  if (!available) {
+    return <Button variant="ghost" size="icon" className={`${cls} opacity-45`} aria-disabled="true" aria-label={t.downloadOffline} title={t.downloadOffline} onClick={() => toast(t.downloadOffline)}><Download className="size-6" /></Button>;
+  }
+  if (!files || files.length === 0) {
+    return <Button variant="ghost" size="icon" className={cls} disabled aria-label={t.download} title={t.download}><Download className="size-6" /></Button>;
+  }
+  if (files.length === 1) {
+    return <Button variant="ghost" size="icon" className={cls} aria-label={t.download} title={t.download} onClick={() => void downloadFile(files[0]!)}><Download className="size-6" /></Button>;
+  }
+  return <DropdownMenu>
+    <DropdownMenuTrigger asChild>
+      <Button variant="ghost" size="icon" className={cls} aria-label={t.download} title={t.download}><Download className="size-6" /></Button>
+    </DropdownMenuTrigger>
+    <DropdownMenuContent align="end" className="min-w-52">
+      {files.map(f => <DropdownMenuItem key={f.id} className="justify-between gap-4 py-2 text-[14px]" onSelect={() => void downloadFile(f)}>
+        <span>{fileFormat(f)}</span>
+        <span className="num text-[13px] text-muted-foreground">{size(f.size)}</span>
+      </DropdownMenuItem>)}
+    </DropdownMenuContent>
+  </DropdownMenu>;
 }
 
 function Strip({ burst, start, total, id, onMove }: { burst: Photo[]; start: number; total: number; id: number; onMove(id: number): void }) {

@@ -39,6 +39,7 @@ const zh = {
   zoomReset: "还原大小", writeNote: "写一句话", noteHint: "记下这张照片的故事或细节", clearNote: "清空恢复", showModelNote: "查看模型原来的描述", hideModelNote: "收起模型原来的描述", fixPlace: "改地点", undoPlace: "恢复原来的地点", placeHint: "输入城市或地名", useTypedPlace: (v: string) => `就用“${v}”`, findSimilar: "找相似", similarTitle: "和这张相似的", similarNotReady: "这张照片还没看完画面，过一会儿再来找相似的。", similarEmpty: "没找到画面相似的照片", similarEmptyHint: "等其他照片看完画面后，再试试看。", backToPhoto: "回到原来那张",
   searchIn: (n: string) => `在“${n}”里找`, onlyIn: (n: string) => `只在“${n}”里找`, searchEverywhere: "去全部照片找", removeScope: (n: string) => `不再只限“${n}”，去全部照片找`,
   tagPerson: (n: string) => `人物：${n}`, tagPlace: (n: string) => `地点：${n}`, tagYear: (n: string) => `${n} 年`, tagCamera: (n: string) => `相机：${n}`, tagFile: (n: string) => `文件：${n}`, asPicture: "当成画面找", asPlainWord: "当成普通词找",
+  download: "下载原图", downloadOffline: "文件夹没有连上，接回后再下载", downloadFailed: "没能下载原图，请稍后再试", enhancedFile: "增强",
 };
 type Words = { [K in keyof typeof zh]: (typeof zh)[K] extends (...a: infer A) => string ? (...a: A) => string : (typeof zh)[K] extends string ? string : (typeof zh)[K] };
 const en: Words = {
@@ -82,6 +83,7 @@ const en: Words = {
   zoomReset: "Reset zoom", writeNote: "Add a note", noteHint: "Write what this photo is about", clearNote: "Clear", showModelNote: "Show model description", hideModelNote: "Hide model description", fixPlace: "Change place", undoPlace: "Restore original place", placeHint: "Type a city or place", useTypedPlace: v => `Use “${v}”`, findSimilar: "Find similar", similarTitle: "Similar to this photo", similarNotReady: "This photo has not been looked at yet. Try finding similar photos in a little while.", similarEmpty: "No similar photos found", similarEmptyHint: "Try again once more photos have been looked at.", backToPhoto: "Back to original photo",
   searchIn: n => `Search in “${n}”`, onlyIn: n => `Only in “${n}”`, searchEverywhere: "Search all photos", removeScope: n => `Search all photos instead of only “${n}”`,
   tagPerson: n => `Person: ${n}`, tagPlace: n => `Place: ${n}`, tagYear: n => n, tagCamera: n => `Camera: ${n}`, tagFile: n => `File: ${n}`, asPicture: "Search as picture", asPlainWord: "Search as plain text",
+  download: "Download original", downloadOffline: "Folder not connected. Reconnect it to download", downloadFailed: "Could not download the original file", enhancedFile: "Enhanced",
 };
 export const lang = navigator.language.toLowerCase().startsWith("zh") ? "zh" : "en";
 export const t: Words = lang === "zh" ? zh : en;
