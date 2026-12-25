@@ -1,9 +1,12 @@
 """统一搜索：认词接口（understand）与按画面找图的文字优先。"""
+import numpy as np
 import pytest
 
+from pinejay import embed, settings, vocab
 from pinejay.store import now
 
 from .conftest import make_photo
+from .test_embed import STANDARD, look, ort  # noqa: F401
 
 
 def _add_person(store, name: str | None, *, hidden: int = 0) -> int:
@@ -157,3 +160,133 @@ def test_understand_picks_up_new_places_immediately(library, client):
     assert client.get("/api/v1/photos/understand", params={"q": "青岛"}).json()["parts"] == [
         {"text": "青岛", "kind": "place", "label": "青岛", "filters": {"place": "青岛"}},
     ]
+
+
+def _prepare_semantic(library):
+    home = library.store.cfg.data_dir / "models"
+    home.mkdir(exist_ok=True)
+    (home / embed.VOCAB.name).write_text("[UNK]\n[CLS]\n[SEP]", encoding="utf-8", newline="\n")
+    for model in embed.MODELS.values():
+        for path in embed._halves(library.store.cfg, model).values():
+            path.write_bytes(b"")
+    settings.update(library.store, {"semantic_enabled": True})
+
+
+def _set_score(store, photo_id: int, score: float | None) -> None:
+    cid = store.conn.execute("SELECT content_id FROM photos WHERE id=?", (photo_id,)).fetchone()[0]
+    with store.tx() as c:
+        if score is None:
+            c.execute("DELETE FROM embeddings WHERE content_id=?", (cid,))
+        else:
+            c.execute("INSERT OR REPLACE INTO embeddings(content_id, model, vec) VALUES(?,?,?)",
+                      (cid, STANDARD.name, np.array([score, 1.0], dtype=np.float32).tobytes()))
+
+
+def _walk_semantic(client, **params):
+    ids, cursor, first = [], None, None
+    while True:
+        r = client.get("/api/v1/photos", params={**params, **({"cursor": cursor} if cursor else {})}).json()
+        first = first or r
+        ids += [p["id"] for p in r["photos"]]
+        cursor = r["next_cursor"]
+        if not cursor:
+            return ids, first
+
+
+def test_semantic_pins_user_text_ahead_and_pages_cleanly(library, client, ort):
+    make_photo(library.root / "2024/a.jpg", seed=1, taken="2024-02-09T20:00:00")
+    make_photo(library.root / "2024/b.jpg", seed=2, taken="2024-02-09T19:00:00")
+    make_photo(library.root / "年夜饭/c.jpg", seed=3, taken="2024-02-09T18:00:00")
+    make_photo(library.root / "2024/d.jpg", seed=4, taken="2024-02-09T17:00:00")
+    make_photo(library.root / "2024/e.jpg", seed=5, taken="2024-02-09T16:00:00")
+    make_photo(library.root / "2024/f.jpg", seed=6, taken="2024-02-09T15:00:00")
+    library.index()
+    _prepare_semantic(library)
+    look(library)
+
+    a, b, c, d, e, f = (library.id(p) for p in ("2024/a.jpg", "2024/b.jpg", "年夜饭/c.jpg", "2024/d.jpg", "2024/e.jpg", "2024/f.jpg"))
+    # a：手写说明包含全部词，且画面得分极低；b：手写说明包含全部词，且没有图像向量；c：文件夹名匹配，画面得分高
+    client.patch(f"/api/v1/photos/{a}", json={"description": "全家最后一顿年夜饭"})
+    client.patch(f"/api/v1/photos/{b}", json={"description": "最后一顿年夜饭合影"})
+    # f：只有模型写的描述，不是用户手写的，不应被置顶
+    with library.store.tx() as tx:
+        cid_f = tx.execute("SELECT content_id FROM photos WHERE id=?", (f,)).fetchone()[0]
+        tx.execute("INSERT INTO vision(content_id, model, prompt_ver, created_at, description, search_text) VALUES(?,?,?,?,?,?)",
+                   (cid_f, "m", vocab.PROMPT_VER, now(), "最后一顿年夜饭", "最后一顿年夜饭"))
+
+    _set_score(library.store, a, 0.01)   # 画面不像，但手写说明对得上
+    _set_score(library.store, b, None)   # 还没算向量，但手写说明对得上
+    _set_score(library.store, c, 0.90)   # 文件夹名对得上，画面也像（只出现一次）
+    _set_score(library.store, d, 0.80)   # 画面像（高于 0.9 * 0.7 = 0.63）
+    _set_score(library.store, e, 0.30)   # 不太像
+    _set_score(library.store, f, 0.20)   # 模型描述，画面也不太像
+
+    # 搜“最后一顿 年夜饭”：a、b 置顶，c 只有“年夜饭”没含“最后一顿”不置顶，按画面排在后面
+    strict_ids, first = _walk_semantic(client, semantic="最后一顿 年夜饭", limit=1)
+    assert strict_ids == [a, b, c, d]
+    assert first["total"] == 4 and first["less_similar"] == 2
+    assert "score" not in client.get("/api/v1/photos", params={"semantic": "最后一顿 年夜饭", "limit": 2}).json()["photos"][1]
+
+    # 接着从 less_similar_cursor 取不太像的，不重不漏
+    tail_ids, _ = _walk_semantic(client, semantic="最后一顿 年夜饭", loose="true", cursor=first["less_similar_cursor"], limit=1)
+    assert tail_ids == [e, f]
+    assert len(strict_ids + tail_ids) == len(set(strict_ids + tail_ids)) == 6
+
+    # 直接 loose=true 从头翻页，与 strict + tail 完全一致
+    all_ids, all_first = _walk_semantic(client, semantic="最后一顿 年夜饭", loose="true", limit=2)
+    assert all_ids == [a, b, c, d, e, f] and all_first["total"] == 6
+
+    # 搜“年夜饭”：a、b、c 都匹配（含文件夹名），c 不在视觉结果里重复出现
+    ids2, first2 = _walk_semantic(client, semantic="年夜饭", limit=2)
+    assert ids2 == [a, b, c, d] and first2["total"] == 4 and first2["less_similar"] == 2
+    tail2, _ = _walk_semantic(client, semantic="年夜饭", loose="true", cursor=first2["less_similar_cursor"], limit=2)
+    assert tail2 == [e, f]
+
+
+def test_semantic_shows_text_matches_even_when_visual_finds_none(library, client, ort):
+    make_photo(library.root / "2024/dinner_2024.jpg", seed=1, taken="2024-02-09T20:00:00")
+    make_photo(library.root / "2024/other.jpg", seed=2, taken="2024-02-09T19:00:00")
+    library.index()
+    _prepare_semantic(library)
+    look(library)
+
+    a, b = library.id("2024/dinner_2024.jpg"), library.id("2024/other.jpg")
+    # 两张画面得分都低于 STANDARD.floor (0.05)，纯画面找不到任何一张
+    _set_score(library.store, a, 0.01)
+    _set_score(library.store, b, 0.02)
+
+    r = client.get("/api/v1/photos", params={"semantic": "dinner_2024"}).json()
+    assert [p["id"] for p in r["photos"]] == [a] and r["total"] == 1 and r["less_similar"] == 1
+    more = client.get("/api/v1/photos", params={"semantic": "dinner_2024", "loose": "true", "cursor": r["less_similar_cursor"]}).json()
+    assert [p["id"] for p in more["photos"]] == [b]
+
+
+def test_scoped_search_in_manual_and_auto_albums(library, client, ort):
+    make_photo(library.root / "2024/a.jpg", seed=1, taken="2024-05-01T10:00:00", make="FOTO", model="X-T3")
+    make_photo(library.root / "2024/b.jpg", seed=2, taken="2024-05-02T10:00:00", make="FOTO", model="X-T3")
+    make_photo(library.root / "2023/c.jpg", seed=3, taken="2023-05-01T10:00:00", make="ACME", model="Cam-1")
+    library.index()
+    _prepare_semantic(library)
+    look(library)
+
+    a, b, c = library.id("2024/a.jpg"), library.id("2024/b.jpg"), library.id("2023/c.jpg")
+    for pid in (a, b, c):
+        client.patch(f"/api/v1/photos/{pid}", json={"description": "海边日落"})
+        _set_score(library.store, pid, 0.8)
+
+    manual = client.post("/api/v1/albums", json={"title": "精选", "photo_ids": [a]}).json()["id"]
+    auto = client.post("/api/v1/albums", json={"title": "2024年", "filters": {"year": 2024}}).json()["id"]
+
+    # 普通相册里搜索不带出相册外的照片（文字和画面都一样）
+    assert [p["id"] for p in client.get("/api/v1/photos", params={"album_id": manual, "q": "海边"}).json()["photos"]] == [a]
+    assert [p["id"] for p in client.get("/api/v1/photos", params={"album_id": manual, "semantic": "海边"}).json()["photos"]] == [a]
+    # 自动相册里搜索不带出自动相册外的照片
+    assert [p["id"] for p in client.get("/api/v1/photos", params={"album_id": auto, "q": "海边"}).json()["photos"]] == [b, a]
+    assert [p["id"] for p in client.get("/api/v1/photos", params={"album_id": auto, "semantic": "海边"}).json()["photos"]] == [b, a]
+
+    # 关掉找图时，用 understand 认出来的条件加 q 一样能搜
+    settings.update(library.store, {"semantic_enabled": False})
+    u = client.get("/api/v1/photos/understand", params={"q": "2024 X-T3 日落"}).json()
+    assert [p["kind"] for p in u["parts"]] == ["year", "camera"] and u["rest"] == "日落"
+    params = {"album_id": auto, "year": 2024, "q": "X-T3 日落"}
+    assert [p["id"] for p in client.get("/api/v1/photos", params=params).json()["photos"]] == [b, a]

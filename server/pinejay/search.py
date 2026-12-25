@@ -592,31 +592,55 @@ def page(conn, f: dict, sort: str, cursor: str | None, limit: int) -> dict:
     return out
 
 
-def ranked_page(conn, f: dict, rank, cursor: str | None, limit: int, enough=None) -> dict:
-    """按相似程度排序。rank([(photo_id, content_id)]) -> [(photo_id, 分数)]；enough(结果) 返回前多少张算相关，其余不列出、只报张数。"""
+def _user_text_matches(conn, where: str, args: list, text: str) -> list[int]:
+    """用户自己写过的内容（手动描述、文件夹名、文件名）包含全部搜索词的照片，按拍摄时间新到旧排。"""
+    terms = text.casefold().split()
+    if not terms:
+        return []
+    # SQLite 的 lower() 只折叠 ASCII，中文不受影响；含非 ASCII 大小写字母（如 Café）时再在 Python 里核对一遍
+    if any(not t.isascii() and t != t.swapcase() for t in terms):
+        rows = conn.execute(
+            f"SELECT p.id, p.description, p.dir, p.stem FROM {FROM} WHERE {where} ORDER BY p.taken_at DESC, p.id DESC", args)
+        return [r[0] for r in rows if all(t in f"{r[1] or ''} {r[2]} {r[3]}".casefold() for t in terms)]
+    own = "lower(COALESCE(p.description,'') || ' ' || p.dir || ' ' || p.stem)"
+    extra = " AND ".join(f"instr({own}, ?) > 0" for _ in terms)
+    return [r[0] for r in conn.execute(
+        f"SELECT p.id FROM {FROM} WHERE {where} AND {extra} ORDER BY p.taken_at DESC, p.id DESC", [*args, *terms])]
+
+
+def ranked_page(conn, f: dict, rank, cursor: str | None, limit: int, enough=None, pin: str | None = None) -> dict:
+    """按相似程度排序。rank([(photo_id, content_id)]) -> [(photo_id, 分数)]；enough(结果) 返回前多少张算相关，其余不列出、只报张数。
+    传了 pin 时，用户自己写过的内容包含全部词的照片排在最前面，即使画面不像或还没算向量也会列出。"""
     if not 1 <= limit <= MAX_LIMIT:
         raise bad("limit", f"应在 1~{MAX_LIMIT} 之间")
     offset = _decode(cursor, "relevance", 1)[0] if cursor else 0
     if not isinstance(offset, int) or offset < 0:
         raise ApiError("invalid_cursor", "翻页位置无效，请从头加载")
     where, args = build_where(_opened(conn, f))
+    pinned = _user_text_matches(conn, where, args, pin) if pin else []
+    pinned_set = set(pinned)
     candidates = [tuple(r) for r in conn.execute(f"SELECT p.id, p.content_id FROM {FROM} WHERE {where} AND p.content_id IS NOT NULL", args)]
-    ranked = rank(candidates)
+    visual = rank(candidates)
+    visual_scores = dict(visual)
     rest = 0
     if enough:
-        n = enough(ranked)
-        ranked, rest = ranked[:n], len(ranked) - n
-    scores = dict(ranked[offset:offset + limit])
-    photos = _fetch(conn, list(scores))
+        n = enough(visual)
+        close = [pid for pid, _ in visual[:n] if pid not in pinned_set]
+        rest = sum(1 for pid, _ in visual[n:] if pid not in pinned_set)
+        ordered = pinned + close
+    else:
+        ordered = pinned + [pid for pid, _ in visual if pid not in pinned_set]
+    photos = _fetch(conn, ordered[offset:offset + limit])
     for p in photos:
-        p["score"] = round(scores[p["id"]], 4)
+        if p["id"] in visual_scores:
+            p["score"] = round(visual_scores[p["id"]], 4)
     end = offset + limit
-    out = {"photos": photos, "next_cursor": _encode(["relevance", end]) if end < len(ranked) else None}
+    out = {"photos": photos, "next_cursor": _encode(["relevance", end]) if end < len(ordered) else None}
     if not cursor:
-        out["total"] = len(ranked)
+        out["total"] = len(ordered)
         if enough:
             out["less_similar"] = rest
-            out["less_similar_cursor"] = _encode(["relevance", len(ranked)]) if rest else None
+            out["less_similar_cursor"] = _encode(["relevance", len(ordered)]) if rest else None
     return out
 
 
