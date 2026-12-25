@@ -11,6 +11,7 @@ import numpy as np
 from PIL import Image
 
 from . import copies, edits, settings, video
+from .access import OWNER, Access
 
 BURST_GAP = 3        # 秒；相机记的时间只到秒
 BURST_MIN = 3        # 两张太常见（多按一次保险），不收
@@ -89,16 +90,22 @@ def _small_ones(rows) -> dict[int, int]:
     """没有相机信息、像素更少，而画面和某张原图一样的：聊天软件压缩过，或从别处另存的。"""
     looks = lambda some: np.frombuffer(b"".join(r["look"] for r in some), dtype=np.uint64).reshape(-1, 2)
     small = [r for r in rows if not r["model"] and r["width"] and PLAIN <= int.from_bytes(r["look"]).bit_count() <= 128 - PLAIN]
-    whole = [r for r in rows if r["model"] and r["width"]]
+    whole = sorted((r for r in rows if r["model"] and r["width"]), key=lambda r: (bool(r["family_hidden"]), r["id"]))
     if not small or not whole:
         return {}
     A, B, out = looks(small), looks(whole), {}
     shape = np.log(np.array([r["width"] / r["height"] for r in whole]))
     pixels = np.array([r["pixels"] for r in whole])
+    hidden_whole = np.array([bool(r["family_hidden"]) for r in whole])
     for i in range(0, len(small), 256):
         part = small[i:i + 256]
         far = np.bitwise_count(A[i:i + 256, None, 0] ^ B[None, :, 0]) + np.bitwise_count(A[i:i + 256, None, 1] ^ B[None, :, 1])
-        fits = (np.abs(np.log([[r["width"] / r["height"]] for r in part]) - shape) < SAME_SHAPE) & (np.array([[r["pixels"]] for r in part]) < pixels)
+        small_visible = np.array([[not r["family_hidden"]] for r in part])
+        fits = (
+            (np.abs(np.log([[r["width"] / r["height"]] for r in part]) - shape) < SAME_SHAPE)
+            & (np.array([[r["pixels"]] for r in part]) < pixels)
+            & ~(small_visible & hidden_whole[None, :])
+        )
         far = np.where(fits, far, 255)
         for r, j, d in zip(part, far.argmin(1), far.min(1)):
             if d <= SAME_PICTURE:
@@ -156,8 +163,9 @@ def refresh(store) -> None:
     rows = conn.execute(
         f"""SELECT p.id, p.folder_id, p.dir, p.stem, m.camera_at, COALESCE(m.make,'')||COALESCE(m.model,'') AS model, c.look, c.sharp, c.width, c.height,
                   COALESCE(m.width*m.height, c.width*c.height) AS pixels,
+                  COALESCE(d.family_hidden, 0) AS family_hidden,
                   (EXISTS(SELECT 1 FROM u.links l WHERE l.photo_id=p.id) OR p.id IN ({edits.EDITED_PHOTO_IDS_SQL})) AS marked
-           FROM photos p JOIN contents c ON c.id=p.content_id LEFT JOIN meta m ON m.photo_id=p.id
+           FROM photos p JOIN contents c ON c.id=p.content_id LEFT JOIN meta m ON m.photo_id=p.id LEFT JOIN u.folders d ON d.id=p.folder_id
            WHERE p.copy_of IS NULL AND p.is_video=0 AND length(c.look)=16""").fetchall()
     if settings.load(conn).group_similar:
         found = {i: (main, "burst") for i, main in _bursts(rows).items()} | {i: (main, "small") for i, main in _small_ones(rows).items()}
@@ -168,16 +176,20 @@ def refresh(store) -> None:
             c.executemany("UPDATE photos SET like_of=?, like_kind=? WHERE id=?", changed)
 
 
-def of(conn, photo_id: int, fetch) -> dict:
+def of(conn, photo_id: int, fetch, access: Access = OWNER) -> dict:
     """和这张归在一起的：burst 是这一叠里前后相邻的连拍（含自己，按时间），small 是压缩过的那些放在哪。"""
     r = conn.execute("SELECT like_of, like_kind FROM photos WHERE id=?", (photo_id,)).fetchone()
     main = r["like_of"] if r["like_kind"] == "burst" else photo_id
-    ids = [x[0] for x in conn.execute("SELECT id FROM photos WHERE id=:main OR (like_of=:main AND like_kind='burst') ORDER BY taken_at, id", {"main": main})]
+    f_sql, f_args = access.folder_clause("p")
+    extra = f" AND {f_sql}" if f_sql else ""
+    ids = [x[0] for x in conn.execute(
+        f"SELECT p.id FROM photos p WHERE (p.id=? OR (p.like_of=? AND p.like_kind='burst')){extra} ORDER BY p.taken_at, p.id",
+        [main, main, *f_args])]
     if len(ids) == 1:
         ids = []
-    at = ids.index(photo_id) if ids else 0
+    at = ids.index(photo_id) if ids and photo_id in ids else 0
     start = max(0, at - NEARBY)
     burst = sorted(fetch(conn, ids[start:at + NEARBY + 1]), key=lambda p: (p["taken"]["at"], p["id"])) if ids else []
-    small = [x[0] for x in conn.execute("SELECT id FROM photos WHERE like_of=? AND like_kind='small' ORDER BY id LIMIT 500", (photo_id,))]
+    small = [x[0] for x in conn.execute("SELECT id FROM photos WHERE like_of=? AND like_kind='small' ORDER BY id LIMIT 500", (photo_id,))] if access.is_owner else []
     return {"burst": burst, "burst_start": start, "burst_total": len(ids), "burst_cover": main if ids else None,
             "small": list(copies.places(conn, small).values()) if small else []}

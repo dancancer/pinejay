@@ -15,6 +15,7 @@ import numpy as np
 from PIL import Image
 
 from . import copies, settings
+from .access import OWNER, Access
 from .errors import ApiError
 from .models import ModelFile
 from .store import clear_error, now, record_error, retryable
@@ -316,33 +317,74 @@ BEST_FACE = """SELECT a.id FROM faces a JOIN contents ct ON ct.id=a.content_id
                ORDER BY a.w*a.h*a.score DESC, a.id LIMIT 1"""
 
 
-def listing(conn, hidden: bool = False, only: int | None = None) -> list[dict]:
-    rows = conn.execute(f"""SELECT k.id, k.name, k.hidden, COUNT(DISTINCT p.id) AS photos, ({BEST_FACE.format(pid='k.id')}) AS face_id
-                            FROM u.people k LEFT JOIN faces a ON a.person_id=k.id LEFT JOIN photos p ON p.content_id=a.content_id AND {copies.SHOWN}
-                            WHERE {'k.id=:only' if only else 'k.hidden=:hidden'} GROUP BY k.id
-                            HAVING photos>0 OR k.name IS NOT NULL OR :only IS NOT NULL
-                            ORDER BY k.name IS NULL, photos DESC, k.id""", {"hidden": int(hidden), "only": only}).fetchall()
+def _best_face_sql(pid_expr: str, access: Access) -> tuple[str, list]:
+    """选头像用同一段查询；有隐藏文件夹时只从可见照片里挑，避免家人看到被藏照片的裁脸。"""
+    f_sql, f_args = access.folder_clause("fp")
+    if not f_sql:
+        return BEST_FACE.format(pid=pid_expr), []
+    sql = (f"SELECT a.id FROM faces a JOIN contents ct ON ct.id=a.content_id "
+           f"WHERE a.person_id={pid_expr} AND ct.preview_edge IS NOT NULL "
+           f"AND EXISTS (SELECT 1 FROM photos fp WHERE fp.content_id=a.content_id AND {copies.SHOWN.replace('p.', 'fp.')} AND {f_sql}) "
+           f"ORDER BY a.w*a.h*a.score DESC, a.id LIMIT 1")
+    return sql, f_args
+
+
+def listing(conn, hidden: bool = False, only: int | None = None, access: Access = OWNER) -> list[dict]:
+    if access.is_family and hidden:
+        return []
+    f_sql, f_args = access.folder_clause("p")
+    face_sql, face_args = _best_face_sql("k.id", access)
+    join_extra = f" AND {f_sql}" if f_sql else ""
+    if only is not None:
+        where_sql = "k.id=? AND k.hidden=0" if access.is_family else "k.id=?"
+        where_args = [only]
+    else:
+        where_sql = "k.hidden=?"
+        where_args = [int(hidden)]
+    having_sql = "HAVING photos>0" if access.is_family else "HAVING photos>0 OR k.name IS NOT NULL OR ? IS NOT NULL"
+    having_args = [] if access.is_family else [only]
+    rows = conn.execute(
+        f"""SELECT k.id, k.name, k.hidden, COUNT(DISTINCT p.id) AS photos, ({face_sql}) AS face_id
+            FROM u.people k LEFT JOIN faces a ON a.person_id=k.id LEFT JOIN photos p ON p.content_id=a.content_id AND {copies.SHOWN}{join_extra}
+            WHERE {where_sql} GROUP BY k.id
+            {having_sql}
+            ORDER BY k.name IS NULL, photos DESC, k.id""",
+        [*face_args, *f_args, *where_args, *having_args],
+    ).fetchall()
     return [{"id": r["id"], "name": r["name"], "hidden": bool(r["hidden"]), "photos": r["photos"],
              "face_url": r["face_id"] and f"/api/v1/people/{r['id']}/face?v={r['face_id']}"} for r in rows]
 
 
-def in_photo(conn, content_id: int | None) -> list[dict]:
+def in_photo(conn, content_id: int | None, access: Access = OWNER) -> list[dict]:
+    if not access.has_hidden:
+        return [dict(r) for r in conn.execute(
+            """SELECT k.id, k.name, MIN(a.x) AS x FROM faces a JOIN u.people k ON k.id=a.person_id
+               WHERE a.content_id=? AND k.hidden=0 GROUP BY k.id ORDER BY x""", (content_id,))]
+    f_sql, f_args = access.folder_clause("p")
     return [dict(r) for r in conn.execute(
-        """SELECT k.id, k.name, MIN(a.x) AS x FROM faces a JOIN u.people k ON k.id=a.person_id
-           WHERE a.content_id=? AND k.hidden=0 GROUP BY k.id ORDER BY x""", (content_id,))]
+        f"""SELECT k.id, k.name, MIN(a.x) AS x FROM faces a JOIN u.people k ON k.id=a.person_id
+            WHERE a.content_id=? AND k.hidden=0
+              AND EXISTS (SELECT 1 FROM faces a2 JOIN photos p ON p.content_id=a2.content_id
+                          WHERE a2.person_id=k.id AND {copies.SHOWN} AND {f_sql})
+            GROUP BY k.id ORDER BY x""", [content_id, *f_args])]
 
 
-def face_id(conn, person_id: int) -> int | None:
+def face_id(conn, person_id: int, access: Access = OWNER) -> int | None:
     """只查最清楚且有预览图那张脸的编号，不读预览图也不裁剪，供 304 快速校验。"""
-    _require(conn, person_id)
-    r = conn.execute(BEST_FACE.format(pid="?"), (person_id,)).fetchone()
+    row = _require(conn, person_id)
+    if access.is_family and row["hidden"]:
+        raise ApiError("not_found", "没有这个人物", 404)
+    sql, args = _best_face_sql("?", access)
+    r = conn.execute(sql, [person_id, *args]).fetchone()
+    if access.is_family and r is None:
+        raise ApiError("not_found", "没有这个人物", 404)
     return r[0] if r else None
 
 
-def face(store, person_id: int, edge: int = 240) -> tuple[bytes, int]:
+def face(store, person_id: int, edge: int = 240, access: Access = OWNER) -> tuple[bytes, int]:
     """最清楚且有预览图的那张脸，四周留一点头发和下巴。返回 (JPEG 字节, 脸部编号)。"""
     conn = store.conn
-    fid = face_id(conn, person_id)
+    fid = face_id(conn, person_id, access=access)
     r = conn.execute("SELECT a.*, ct.fingerprint FROM faces a JOIN contents ct ON ct.id=a.content_id WHERE a.id=?", (fid,)).fetchone() if fid else None
     found = store.read_preview(r["fingerprint"], "preview") if r else None
     if found is None:

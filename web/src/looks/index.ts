@@ -28,6 +28,7 @@ export interface TileMetaProps {
 export interface ViewerDateProps {
   photo: PhotoDetail;
   editing: boolean;
+  readonly?: boolean;
   onBeginEdit(): void;
   onUndoFix(): void;
   editForm: ReactNode;

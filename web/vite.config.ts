@@ -12,5 +12,14 @@ export default defineConfig({
   resolve: { alias: { "@": resolve(import.meta.dirname, "./src") } },
   server: { proxy: { "/api": forward, "/open": forward, "/relief": forward } },
   test: { include: ["src/**/*.test.ts"] }, // e2e/ 由 node --test 跑
-  build: { target: "es2023", chunkSizeWarningLimit: 1200 },
+  build: {
+    target: "es2023",
+    chunkSizeWarningLimit: 1200,
+    rollupOptions: {
+      input: {
+        main: resolve(import.meta.dirname, "index.html"),
+        share: resolve(import.meta.dirname, "share.html"),
+      },
+    },
+  },
 });

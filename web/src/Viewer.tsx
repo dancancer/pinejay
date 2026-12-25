@@ -1,5 +1,5 @@
 import { Aperture, ChevronDown, ChevronLeft, ChevronRight, Copy, Download, File, Film, Images, Info, ListTodo, MapPin, MessageSquareText, Play, ScanSearch, SlidersHorizontal, Star, UsersRound, X, ZoomIn, ZoomOut } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { ErrorMsg } from "@/components/ErrorMsg";
 import { Badge } from "@/components/ui/badge";
@@ -88,9 +88,9 @@ export const formatEditTime = (iso: string) => {
   return `${t.day(d)} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 };
 
-interface Props { id: number; source: PhotoSource; canFindSimilar?: boolean; singleFolder?: boolean; todoAlbumId?: number | null; onMove(id: number): void; onClose(): void; onStar(p: { id: number; starred: boolean }): void; onTodo(id: number, on: boolean): Promise<number | null> }
+interface Props { id: number; source: PhotoSource; canFindSimilar?: boolean; singleFolder?: boolean; todoAlbumId?: number | null; readonly?: boolean; onMove(id: number): void; onClose(): void; onStar(p: { id: number; starred: boolean }): void; onTodo(id: number, on: boolean): Promise<number | null> }
 
-export function Viewer({ id, source, canFindSimilar, singleFolder, todoAlbumId, onMove, onClose, onStar, onTodo }: Props) {
+export function Viewer({ id, source, canFindSimilar, singleFolder, todoAlbumId, readonly, onMove, onClose, onStar, onTodo }: Props) {
   const box = useRef<HTMLDivElement>(null), stage = useRef<HTMLDivElement>(null), pic = useRef<HTMLImageElement>(null), videoEl = useRef<HTMLVideoElement>(null);
   const from = useRef(document.activeElement as HTMLElement | null);
   const [detail, setDetail] = useState<PhotoDetail | null>(null), [failed, setFailed] = useState(false);
@@ -118,12 +118,16 @@ export function Viewer({ id, source, canFindSimilar, singleFolder, todoAlbumId, 
   // 连拍里没列在外面的那几张，前后翻页从这一叠的封面算起
   const anchor = listed ? id : burst.length && detail?.similar.burst_cover || id;
 
-  useEffect(() => {
+  // 要赶在新照片画出来之前还原，否则会先按上一张的放大倍数闪一下
+  useLayoutEffect(() => {
     setZoom(FIT);
     setViewOriginal(false);
     setPlaying(false);
     setPlayFailed(false);
     setPartIdx(0);
+  }, [id]);
+
+  useEffect(() => {
     const stop = new AbortController();
     setFailed(false);
     api.photo(id, stop.signal).then(setDetail, () => { if (!stop.signal.aborted) setFailed(true); });
@@ -227,7 +231,7 @@ export function Viewer({ id, source, canFindSimilar, singleFolder, todoAlbumId, 
         if (!playFailedRef.current && canPlayVideo(vidRef.current)) a.togglePlay();
         else return;
       }
-      else if (e.key.toLowerCase() === "s") a.star();
+      else if (e.key.toLowerCase() === "s" && !readonly) a.star();
       else if (e.key.toLowerCase() === "i") setInfo(v => !v);
       else if (e.key === "+" || e.key === "=") a.zoomBy(1.4);
       else if (e.key === "-" || e.key === "_") a.zoomBy(1 / 1.4);
@@ -391,8 +395,8 @@ export function Viewer({ id, source, canFindSimilar, singleFolder, todoAlbumId, 
         {previewSrc && !vid && <Button variant="ghost" size="icon" className="size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15 aria-pressed:bg-white/20" aria-label={zoomed ? t.zoomReset : t.zoomIn} title={`${zoomed ? t.zoomReset : t.zoomIn}  + / - / 0`} aria-pressed={zoomed} onClick={() => setZoom(z => toggleZoom(z, bounds()))}>{zoomed ? <ZoomOut className="size-6" /> : <ZoomIn className="size-6" />}</Button>}
         {canFindSimilar && <Button variant="ghost" size="icon" className="size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15" aria-label={t.findSimilar} title={t.findSimilar} onClick={() => go(`/similar/${id}`)}><ScanSearch className="size-6" /></Button>}
         <DownloadButton available={shown?.available ?? true} files={downloadFiles} isVideo={!!vid} edited={!vid && (p?.edited ?? shown?.edited ?? false)} render={vid ? null : (p?.render ?? null)} />
-        <Button variant="ghost" size="icon" className="size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15 aria-pressed:bg-white/25 aria-pressed:ring-1 aria-pressed:ring-white/45" aria-label={inTodo ? t.removeFromTodo : t.addToTodo} title={inTodo ? t.removeFromTodo : t.addToTodo} aria-pressed={inTodo} disabled={!p || todoBusy} onClick={() => void toggleTodo()}><ListTodo className="size-6" /></Button>
-        <Button variant="ghost" size="icon" className="star size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15" aria-label={shown?.starred ? t.unstar : t.star} title={`${shown?.starred ? t.unstar : t.star}  S`} aria-pressed={!!shown?.starred} onClick={star}><Star className="size-6" /></Button>
+        {!readonly && <Button variant="ghost" size="icon" className="size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15 aria-pressed:bg-white/25 aria-pressed:ring-1 aria-pressed:ring-white/45" aria-label={inTodo ? t.removeFromTodo : t.addToTodo} title={inTodo ? t.removeFromTodo : t.addToTodo} aria-pressed={inTodo} disabled={!p || todoBusy} onClick={() => void toggleTodo()}><ListTodo className="size-6" /></Button>}
+        {!readonly && <Button variant="ghost" size="icon" className="star size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15" aria-label={shown?.starred ? t.unstar : t.star} title={`${shown?.starred ? t.unstar : t.star}  S`} aria-pressed={!!shown?.starred} onClick={star}><Star className="size-6" /></Button>}
         <Button variant="ghost" size="icon" className="size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15 aria-pressed:bg-white/20" aria-label={t.info} title={`${t.info}  I`} aria-pressed={showInfo} onClick={() => setInfo(v => !v)}><Info className="size-6" /></Button>
       </div>
       {activePart
@@ -411,7 +415,7 @@ export function Viewer({ id, source, canFindSimilar, singleFolder, todoAlbumId, 
       <Button variant="ghost" size="icon" className="turn right size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15 disabled:opacity-0 max-[760px]:hidden" aria-label={t.next} disabled={!ends.next} onClick={() => void move(1)}><ChevronRight className="size-[30px]" /></Button>
       {burst.length > 0 && <Strip burst={burst} start={detail!.similar.burst_start} total={detail!.similar.burst_total} id={id} onMove={onMove} />}
     </div>
-    {showInfo && <aside className="details" aria-label={t.info}>{p && <Details key={p.id} p={p} singleFolder={singleFolder} viewOriginal={viewOriginal} onViewOriginal={switchOriginal} onChange={d => { if (d.preview_url !== detail?.preview_url) setZoom(FIT); setDetail(d); source.patch([d.id], { taken: d.taken, adjusted: d.adjusted, edited: d.edited, small_url: d.small_url, thumb_url: d.thumb_url, preview_url: d.preview_url, color: d.color, width: d.width, height: d.height, place_name: d.place_name, place_inferred: d.place_inferred, description: d.description?.text ?? null, video: d.video }); }} />}</aside>}
+    {showInfo && <aside className="details" aria-label={t.info}>{p && <Details key={p.id} p={p} singleFolder={singleFolder} readonly={readonly} viewOriginal={viewOriginal} onViewOriginal={switchOriginal} onChange={d => { if (d.preview_url !== detail?.preview_url) setZoom(FIT); setDetail(d); source.patch([d.id], { taken: d.taken, adjusted: d.adjusted, edited: d.edited, small_url: d.small_url, thumb_url: d.thumb_url, preview_url: d.preview_url, color: d.color, width: d.width, height: d.height, place_name: d.place_name, place_inferred: d.place_inferred, description: d.description?.text ?? null, video: d.video }); }} />}</aside>}
   </div>;
 }
 
@@ -461,7 +465,7 @@ function Strip({ burst, start, total, id, onMove }: { burst: Photo[]; start: num
     {(x.small_url ?? x.thumb_url) && <img src={(x.small_url ?? x.thumb_url)!} alt="" loading="lazy" draggable={false} />}{x.starred && <Star size={12} />}</button>)}</div>;
 }
 
-function Details({ p, singleFolder, viewOriginal, onViewOriginal, onChange }: { p: PhotoDetail; singleFolder?: boolean; viewOriginal: boolean; onViewOriginal(v: boolean): void; onChange(d: PhotoDetail): void }) {
+function Details({ p, singleFolder, readonly, viewOriginal, onViewOriginal, onChange }: { p: PhotoDetail; singleFolder?: boolean; readonly?: boolean; viewOriginal: boolean; onViewOriginal(v: boolean): void; onChange(d: PhotoDetail): void }) {
   const spec = useLookSpec();
   const [editing, edit] = useState(false), [value, set] = useState(""), [error, fail] = useState(""), [adjustError, failAdjust] = useState("");
   const c = p.camera, where = place(p.place);
@@ -497,22 +501,22 @@ function Details({ p, singleFolder, viewOriginal, onViewOriginal, onChange }: { 
     <ErrorMsg>{error}</ErrorMsg>
   </form>;
   return <>
-    <ViewerDate photo={p} editing={editing} onBeginEdit={begin} onUndoFix={() => void save(null)} editForm={editForm} />
+    <ViewerDate photo={p} editing={editing} readonly={readonly} onBeginEdit={begin} onUndoFix={() => void save(null)} editForm={editForm} />
     <section><MapPin size={18} /><div>
       {where ? <p>{where}{(p.place!.inferred || p.place!.name_inferred) && <Badge variant="outline" className="ml-2 border-dashed border-guess text-guess bg-transparent font-normal">{t.guessedPlace}</Badge>}</p> : p.place?.lat != null ? <p className="num">{p.place.lat.toFixed(4)}, {p.place.lon!.toFixed(4)}</p> : <p className="soft">{t.noPlace}</p>}
-      <PlaceEditor p={p} onChange={onChange} />
+      {!readonly && <PlaceEditor p={p} onChange={onChange} />}
     </div></section>
-    <NoteSection p={p} onChange={onChange} />
+    {(!readonly || p.description) && <NoteSection p={p} readonly={readonly} onChange={onChange} />}
     {p.people.length > 0 && <section><UsersRound size={18} /><div><p className="chips">{p.people.map(x => <Button key={x.id} variant="link" className="h-auto p-0 text-sm font-normal" onClick={() => go(`/people/${x.id}`)}>{x.name ?? t.whoIsThis}</Button>)}</p></div></section>}
     {p.video && videoSpecs && <section><Film size={18} /><div><p>{t.video}</p><p className="soft num">{videoSpecs}</p></div></section>}
     {c?.name && <section><Aperture size={18} /><div><p>{c.name}</p>{c.lens && <p className="soft">{c.lens}</p>}{shot && <p className="soft num shot">{shot}</p>}</div></section>}
     {main && <section><File size={18} /><div><p className="path">{main.rel_path.split("/").at(-1)}</p>
-      <p><Button variant="link" className="h-auto p-0 text-left text-sm font-normal whitespace-normal path" title={t.openFolder} onClick={() => go(folderUrl(singleFolder && !p.folder.dir ? null : p.folder.id, p.folder.dir))}>{asPath([p.folder.path, p.folder.dir].filter(Boolean).join("/"))}</Button></p>
+      <p><Button variant="link" className="h-auto p-0 text-left text-sm font-normal whitespace-normal path" title={t.openFolder} onClick={() => go(folderUrl(singleFolder && !p.folder.dir ? null : p.folder.id, p.folder.dir))}>{asPath([p.folder.path ?? p.folder.name, p.folder.dir].filter(Boolean).join("/"))}</Button></p>
       <p className="soft num">{[c?.width && c.height && !p.video && `${c.width} × ${c.height}`, size(totalBytes), videoFiles.length > 1 && t.videoParts(videoFiles.length)].filter(Boolean).join(lang === "en" ? ", " : "，")}</p></div></section>}
     {p.copies.length > 0 && <section><Copy size={18} /><div><p>{t.copiesAlso(p.copies.length)}</p>{p.copies.slice(0, 5).map(c => <p key={c.photo_id} className="soft path">{asPath(`${c.path}/${c.name}`)}</p>)}</div></section>}
     {p.similar.small.length > 0 && <section><Images size={18} /><div><p>{t.smallAlso(p.similar.small.length)}</p>{p.similar.small.slice(0, 5).map(c => <p key={c.photo_id} className="soft path">{asPath(`${c.path}/${c.name}`)}</p>)}</div></section>}
     {!p.video && p.edits?.length > 0 && (() => {
-      const ed = p.edits.find(e => e.file_id === p.file?.id) ?? p.edits[0]!;
+      const ed = p.edits.find(e => e.file_id != null && e.file_id === p.file?.id) ?? p.edits[0]!;
       return <section><SlidersHorizontal size={18} /><div>
         <p>{t.editedInRawLab}</p>
         <p className="soft num">{[ed.summary?.look, formatEditTime(ed.updated_at)].filter(Boolean).join(" · ")}</p>
@@ -524,16 +528,16 @@ function Details({ p, singleFolder, viewOriginal, onViewOriginal, onChange }: { 
     })()}
     {!p.video && !p.render && p.adjustment && <section><SlidersHorizontal size={18} /><div><p>{t.autoAdjust}</p>
       <p className="soft num">{p.adjustment.changes.map(x => `${t[`adj_${x.field}`]} ${amount(x.field, x.value)}`).join("，")}</p>
-      <ToggleGroup type="single" variant="segmented" value={p.adjustment.keep_original ? "original" : "adjusted"} onValueChange={v => { if (v) void keep(v === "original"); }} aria-label={t.autoAdjust} className="mt-2">
+      {!readonly && <ToggleGroup type="single" variant="segmented" value={p.adjustment.keep_original ? "original" : "adjusted"} onValueChange={v => { if (v) void keep(v === "original"); }} aria-label={t.autoAdjust} className="mt-2">
         <ToggleGroupItem value="adjusted">{t.adjustedView}</ToggleGroupItem>
         <ToggleGroupItem value="original">{t.originalView}</ToggleGroupItem>
-      </ToggleGroup>
+      </ToggleGroup>}
       <ErrorMsg>{adjustError}</ErrorMsg></div></section>}
     {!p.available && <p className="note">{t.offlinePhoto}</p>}
   </>;
 }
 
-function NoteSection({ p, onChange }: { p: PhotoDetail; onChange(d: PhotoDetail): void }) {
+function NoteSection({ p, readonly, onChange }: { p: PhotoDetail; readonly?: boolean; onChange(d: PhotoDetail): void }) {
   const trigger = useRef<HTMLButtonElement>(null);
   const [editing, setEditing] = useState(false), [value, setValue] = useState(""), [saving, setSaving] = useState(false), [error, setError] = useState("");
   const [modelOpen, setModelOpen] = useState(false);
@@ -562,10 +566,10 @@ function NoteSection({ p, onChange }: { p: PhotoDetail; onChange(d: PhotoDetail)
     </form> : <>
       {manual && <p className="whitespace-pre-wrap">{p.description!.text}</p>}
       {!manual && modelText && <><p className="whitespace-pre-wrap">{modelText}</p><p className="soft small mt-1">{t.modelSaid}</p></>}
-      <p className={manual || modelText ? "mt-1" : undefined}>
+      {!readonly && <p className={manual || modelText ? "mt-1" : undefined}>
         <Button ref={trigger} variant="link" className="h-auto p-0 mr-3.5 text-sm font-normal" onClick={begin}>{t.writeNote}</Button>
         {manual && <Button variant="link" className="h-auto p-0 text-sm font-normal" onClick={() => void save(null)}>{t.clearNote}</Button>}
-      </p>
+      </p>}
       {manual && modelText && <Collapsible open={modelOpen} onOpenChange={setModelOpen} className="mt-2">
         <CollapsibleTrigger asChild>
           <Button variant="link" className="h-auto p-0 text-sm font-normal text-muted-foreground gap-1">

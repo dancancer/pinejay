@@ -379,10 +379,12 @@ def test_previews_db_rebuild_library_rebuild_and_v5_upgrade(env):
         dl = c3.get(f"/api/v1/files/{new_row['id']}/edited")
         assert dl.status_code == 200 and dl.content == edited_jpg
 
-    # 4) v5 旧库升级到 v6
+    # 4) v5 旧库升级到最新版本
     env.store.close()
     conn = sqlite3.connect(cfg.user_db)
-    conn.execute("DROP TABLE renders")
+    conn.executescript(
+        "DROP TABLE renders; DROP TABLE shares; ALTER TABLE sessions DROP COLUMN role; ALTER TABLE folders DROP COLUMN family_hidden;"
+    )
     conn.execute("PRAGMA user_version=5")
     conn.commit()
     conn.close()

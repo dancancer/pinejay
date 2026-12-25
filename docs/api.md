@@ -2,30 +2,39 @@
 
 所有接口都在 `/api/v1` 路径下，请求和响应体都使用 UTF-8 编码的 JSON。网页界面、桌面版和后续手机 App 共用这一套接口。小版本更新只会新增字段，不会修改或删除已有字段。需要做不兼容改动时，会另开 `/api/v2`。
 
-当请求头带有 `Accept-Encoding: gzip` 且 JSON 响应体不小于 500 字节时，服务端自动启用 gzip 压缩并返回 `Vary: Accept-Encoding`；图片接口以及登录、改密码、令牌相关接口（`/session`、`/password`、`/tokens`、`/open`）从不压缩。
+当请求头带有 `Accept-Encoding: gzip` 且 JSON 响应体不小于 500 字节时，服务端自动启用 gzip 压缩并返回 `Vary: Accept-Encoding`；图片接口以及登录、改密码、家人密码、令牌相关接口（`/session`、`/password`、`/family-password`、`/tokens`、`/open`）从不压缩。
 
 ## 身份验证和会话
 
 服务端支持两种登录模式，客户端可以通过 `GET /session` 查询当前模式：
 
 - `token` 模式用于桌面版和仅监听本机且未设密码的情况。每次启动生成随机令牌，浏览器访问 `/open?token=…` 时会换成 Cookie 并以 303 跳转到首页，令牌不会留在地址栏里。无效令牌或非 `token` 模式返回 403 纯文本。
-- `password` 模式用于 NAS 和局域网访问。
+- `password` 模式用于 NAS 和局域网访问。支持可选的**家人只读密码**，与主人密码共用同一个登录入口；输哪个密码就是哪种身份（`role: "owner" | "family"`）。
 
 | 方法与路径 | 说明 |
 | --- | --- |
 | `GET /health` | 免登录。返回 `{"status": "ok"}` |
-| `GET /session` | 免登录。返回 `{"authenticated": bool, "mode": "token" \| "password"}` |
-| `POST /session` | 免登录。传 `{"password": "…"}`，成功后写入 HttpOnly Cookie，有效期 30 天并在使用中顺延，返回 `200 {"authenticated": true}` |
-| `POST /session` 带 `"device"` | 给 App 使用，`"device"` 为 1 到 100 字的名称。不设 Cookie，返回 `201 {"authenticated": true, "token": "…"}`，长期有效直到撤销 |
-| `DELETE /session` | 退出当前会话，清除 Cookie 并返回 204 |
-| `PUT /password` | 传 `{"current", "new"}`，新密码长度为 8 到 1024 个字符。使所有已登录会话和长期令牌失效，为当前浏览器签发新 Cookie，返回 `200 {"authenticated": true}` |
-| `GET /tokens` | 返回所有长期令牌列表 `{"tokens": [{"id", "name", "created_at", "seen_at"}]}` |
-| `POST /tokens` | 传 `{"name"}`，名称 1 到 100 字。返回 `201 {"name", "token"}`，令牌原文只在创建时返回一次 |
-| `DELETE /tokens/{id}` | 撤销指定令牌，成功返回 204，不存在返回 404 |
+| `GET /session` | 免登录。返回 `{"authenticated": bool, "mode": "token" \| "password", "role": "owner" \| "family" \| null}` |
+| `POST /session` | 免登录。传 `{"password": "…"}`，成功后写入 HttpOnly Cookie，有效期 30 天并在使用中顺延，返回 `200 {"authenticated": true, "role": "owner" \| "family"}` |
+| `POST /session` 带 `"device"` | 仅主人（家人传 `"device"` 返回 403）。给 App 使用，`"device"` 为 1 到 100 字的名称。不设 Cookie，返回 `201 {"authenticated": true, "role": "owner", "token": "…"}`，长期有效直到撤销 |
+| `DELETE /session` | 退出当前会话（主人和家人均可），清除 Cookie 并附带 `Clear-Site-Data: "cache"`，返回 204 |
+| `PUT /password` | 仅主人。传 `{"current", "new"}`，新密码长度为 8 到 1024 个字符，且不能与家人密码相同（否则 400 `same_password`）。使所有已登录会话和长期令牌失效，为当前浏览器签发新 Cookie，返回 `200 {"authenticated": true}` |
+| `GET /family-password` | 仅主人且仅 `password` 模式（`token` 模式返回 404）。返回 `{"enabled": bool}` |
+| `PUT /family-password` | 仅主人且仅 `password` 模式。传 `{"password"}`（8 到 1024 字符，不能与主人密码相同），保存加盐散列并让所有已登录的家人会话立刻失效，返回 `{"enabled": true}` |
+| `DELETE /family-password` | 仅主人且仅 `password` 模式。停用家人密码并让所有已登录的家人会话立刻失效，返回 204 |
+| `GET /tokens` | 仅主人。返回所有长期令牌列表 `{"tokens": [{"id", "name", "created_at", "seen_at"}]}` |
+| `POST /tokens` | 仅主人。传 `{"name"}`，名称 1 到 100 字。返回 `201 {"name", "token"}`，令牌原文只在创建时返回一次 |
+| `DELETE /tokens/{id}` | 仅主人。撤销指定令牌，成功返回 204，不存在返回 404 |
 
 原生客户端和脚本使用 `Authorization: Bearer 令牌` 请求头。浏览器使用 `pinejay_session` Cookie。`POST`、`PUT`、`PATCH` 和 `DELETE` 请求必须来自同一站点，服务端会检查 `Host`、`Origin` 和 `Sec-Fetch-Site`，且带请求体的请求必须设置 `Content-Type: application/json`，请求体上限为 4 MB。
 
-同一来源连续输错 5 次密码后触发锁定，IPv6 按 `/64` 网段合并统计。锁定时长从 30 秒起逐次翻倍，最长 15 分钟，即 900 秒。锁定期间返回 429 `too_many_attempts`，响应头的 `Retry-After` 和响应体 `details.retry_after` 为剩余秒数。
+同一来源连续输错 5 次密码后触发锁定（主人密码和家人密码共用同一计数），IPv6 按 `/64` 网段合并统计。锁定时长从 30 秒起逐次翻倍，最长 15 分钟，即 900 秒。锁定期间返回 429 `too_many_attempts`，响应头的 `Retry-After` 和响应体 `details.retry_after` 为剩余秒数。
+
+### 家人只读权限
+
+路由表默认只允许主人访问，家人访问未开放的接口（所有写接口以及设置、令牌、扫描、问题、备份、重复照片、RawLab 编辑参数/快照/成片上传、浏览服务器目录、地名候选、`/mcp` 等）一律返回 403 `forbidden`。
+
+照片文件夹勾选 `family_hidden: true` 后，其中的照片对家人完全不可见（列表、总数、时间线、地图、人物与头像、相册计数与封面、旅行、找相似、连拍、一句话搜索、筛选项、直接按编号访问图片/视频/原文件/修好的图均不出现；只在隐藏文件夹中出现的人物、相册、旅行也一并隐藏）。家人在 `GET /folders` 和 `GET /photos/{id}` 中看不到服务器完整路径，只看到文件夹名称和相对路径；看修过的可见照片时默认显示修好的图、可切原片并调用 `GET /files/{id}/edited` 下载，但 `edits` 只保留 `summary.look` 与 `updated_at`，不暴露编辑参数、快照与文件指纹。
 
 ## 语言
 
@@ -43,9 +52,9 @@
 
 | HTTP 状态码 | code |
 | --- | --- |
-| 400 | `invalid_request`、`invalid_parameter`、`invalid_cursor`、`invalid_setting`、`weak_password`、`folder_not_found`、`folder_contains_data` |
+| 400 | `invalid_request`、`invalid_parameter`、`invalid_cursor`、`invalid_setting`、`weak_password`、`same_password`、`folder_not_found`、`folder_contains_data` |
 | 401 | `not_authenticated`、`wrong_password` |
-| 403 | `cross_site_request`、`path_not_allowed` |
+| 403 | `forbidden`、`cross_site_request`、`path_not_allowed` |
 | 404 | `not_found`、`photo_not_ready`、`file_missing`、`not_playable` |
 | 405 | `method_not_allowed` |
 | 413 | `request_too_large` |
@@ -402,15 +411,30 @@
 | `POST /albums/{id}/photos/move` | 传 `{"photo_ids", "before": 照片编号 \| null}` 将照片按给定顺序移动到 `before` 之前，为 `null` 时移到末尾。`before` 不能出现在 `photo_ids` 中 |
 | `GET /trips` | 返回 `{"trips": [{"title", "from", "to", "photos", "cover_photo_id", "cover_url"}]}`，最近的在前。识别规则为离开当年常住地 80 公里以上、时间跨度 2 到 60 天且间隔不超过 2 天、带准确日期且总数不少于 8 张。行程照片可用 `GET /photos?date_from=&date_to=` 获取 |
 
+## 分享相册
+
+主人可以为任意普通相册或自动相册生成带 256 位随机串的免登录分享链接（网页入口 `/s/{token}`）。公开接口位于独立的 `/api/v1/shared/{token}…` 路径下，自动附加 `X-Robots-Tag: noindex, nofollow` 与 `Referrer-Policy: no-referrer`，主机名（`Host`）与跨站（`Origin`/`Sec-Fetch-Site`）校验与主接口一致，不放宽。过期、收回或不存在的链接统一返回 404。
+
+| 方法与路径 | 说明 |
+| --- | --- |
+| `POST /albums/{id}/shares` | 仅主人。传 `{"expires_days": 7 \| 30 \| null, "allow_download": bool, "allow_video": bool}`（默认 7 天、不允许下载原图、不允许播放视频；开启 `allow_download` 自动包含 `allow_video`），返回 `201 {"id", "token", "url", "album_id", "album_title", "allow_download", "allow_video", "created_at", "expires_at", "hidden_photos"}`（`hidden_photos` 为该相册里属于“不给家人看”文件夹的照片张数） |
+| `GET /shares` | 仅主人。可选查询参数 `album_id`，返回所有尚未过期的分享链接 `{"shares": […]}`（带 `album_id` 时附 `hidden_photos` 与 `has_videos`） |
+| `DELETE /shares/{id}` | 仅主人。立即收回分享链接，返回 204 |
+| `GET /shared/{token}` | 免登录。返回 `{"title", "photos", "allow_download", "allow_video"}` |
+| `GET /shared/{token}/photos` | 免登录。参数 `cursor` 和 `limit`（1 到 500，默认 100）。每项仅返回 `{"id", "width", "height", "date", "is_video", "color", "small_url", "thumb_url", "preview_url"}`（修过的照片显示修好的图；视频附精简 `video`，未开放视频时仅 `blocked: true` 无播放地址，`original` 仅在允许下载时给出；允许下载时附不含文件名的 `downloads`，有修好全尺寸图时为 `kind: "edited"`，否则为原图，不含附属文件），不返回路径、文件名、定位、地名、人名、说明和相机 |
+| `GET /shared/{token}/photos/{id}/small`、`thumb`、`preview` | 免登录。每次核对链接有效且照片此刻仍在该相册内；修过的照片返回修好的预览；预览图不含 EXIF/GPS 定位信息，不设长期 `immutable` 缓存 |
+| `GET /shared/{token}/photos/{id}/video` | 免登录。每次核对链接与相册归属；未开放视频返回 403，`source=original` 仅在开启 `allow_download` 时允许（否则 403），支持 `part` 与 `Range` 分段播放 |
+| `GET /shared/{token}/files/{id}` | 免登录。仅当该分享开启 `allow_download`、文件所属照片仍在相册内且非附属文件（`.SRT`/`.XML`/`.XMP`/`thumb`/`proxy` 一律 404）时允许下载（未开启返回 403）；有修好全尺寸图时优先返回修好的 JPEG，否则返回原图；下载文件名使用 `photo-{id}.ext` / `video-{id}.ext`，不暴露原文件名 |
+
 ## 照片文件夹
 
 文件夹 `status` 可取 `pending`、`online`、`offline` 和 `suspicious`。一次扫描发现文件减少一半以上且原有文件不少于 20 个时标记为 `suspicious`。`offline` 和 `suspicious` 状态下都保留原有照片记录，不当作删除处理，具体说明见 `message`。
 
 | 方法与路径 | 说明 |
 | --- | --- |
-| `GET /folders` | 返回 `{"folders": [{"id", "path", "name", "exclude", "added_at", "photos", "cover_photo_id", "cover_thumb_url", "status", "message", "scanned_at"}]}` |
+| `GET /folders` | 返回 `{"folders": [{"id", "path", "name", "exclude", "family_hidden", "added_at", "photos", "has_videos", "cover_photo_id", "cover_thumb_url", "status", "message", "scanned_at"}]}`（家人访问时不返回 `path`、`exclude`、`family_hidden`、`message` 且过滤掉隐藏文件夹） |
 | `POST /folders` | 传 `{"path", "name"?, "exclude"?}` 添加文件夹并自动开始扫描，返回 201。`exclude` 是不收录的相对子路径列表 |
-| `PATCH /folders/{id}` | 修改 `path`、`name` 或 `exclude`，并触发扫描 |
+| `PATCH /folders/{id}` | 修改 `path`、`name`、`exclude` 或 `family_hidden`（布尔值，是否不给家人看），并触发扫描 |
 | `POST /folders/{id}/check` | 传 `{"path"}`，核对新位置里有没有原来登记的文件，不修改任何数据。从已有文件均匀抽最多 50 个比对相对路径和大小（不跟随软链接），返回 `{"checked", "found", "missing"}`（`missing` 最多列 5 个）。路径不存在、包含数据目录或与其他文件夹重叠时按添加文件夹的规则报错 |
 | `POST /folders/{id}/exclude` | 传 `{"path"}`（完整路径），服务端解析真实路径并校验在该文件夹之下后加入 `exclude`，触发扫描并返回更新后的文件夹 |
 | `DELETE /folders/{id}` | 从松鸦中移除文件夹，不碰磁盘文件，保留星标和相册记录，返回 204 |
