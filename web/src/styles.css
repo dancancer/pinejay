@@ -289,6 +289,7 @@
   @container (max-width: 700px) { .mapnote { bottom: 52px; max-width: calc(100% - 88px); } }
   .empty.over { position: absolute; inset: 0; align-content: center; padding: 0; background: color-mix(in srgb, var(--background) 74%, transparent); }
 
+  .library > .title { flex-wrap: wrap; row-gap: 8px; }
   .library > .title > .soft + .soft { margin-left: -6px; }
   .library > .title > .soft:not(:last-child) { margin-right: 0; }
 }
@@ -308,7 +309,8 @@
     .top { grid-template-columns: minmax(0, 1fr) auto; }
     .top .search { grid-column: 1; }
     .tile { border-radius: 0; }
-    .bar { left: 8px; right: 8px; bottom: calc(70px + env(safe-area-inset-bottom)); transform: none; overflow-x: auto; padding-left: 14px; }
+    .bar { left: 8px; right: 8px; bottom: calc(70px + env(safe-area-inset-bottom)); transform: none; flex-wrap: wrap; gap: 6px; padding: 8px 10px 8px 12px; }
+    .bar > button:last-child { margin-left: auto; }
     .viewer.with-info { grid-template: minmax(0, 56fr) minmax(0, 44fr) / minmax(0, 1fr); }
     .viewer.with-info:has(.details input:focus, .details textarea:focus) { grid-template: minmax(0, 32fr) minmax(0, 68fr) / minmax(0, 1fr); }
     .viewer.with-info:has(.details input:focus, .details textarea:focus) .stage > img { max-height: calc(32dvh - 70px); }

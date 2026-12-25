@@ -1,4 +1,4 @@
-import { Album as AlbumIcon, Images, ListFilter, Map as MapIcon, Pencil, Search, Settings as Gear, Star, StarOff, Trash2, UserRoundX, UsersRound, X } from "lucide-react";
+import { Album as AlbumIcon, Image as ImageIcon, Images, ListFilter, Map as MapIcon, Pencil, Search, Settings as Gear, Star, StarOff, Trash2, UserRoundX, UsersRound, X } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { ErrorMsg } from "@/components/ErrorMsg";
@@ -11,6 +11,7 @@ import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Progress } from "@/components/ui/progress";
 import { Toaster } from "@/components/ui/sonner";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { api, ApiError, signedOut } from "./api";
 import { Ask, ChooseAlbum, NameAlbum } from "./Dialog";
 import { Guard } from "./Guard";
@@ -18,6 +19,7 @@ import { t } from "./i18n";
 import { go, setParams, useAlbums, useAsync, useLocation, useScan, useSource } from "./lib/hooks";
 import { buildSearch, exitSearchUrl, readScope, searchUrl, withoutScopeUrl, withPlainUrl, type SearchScope } from "./lib/search";
 import { size } from "./lib/size";
+import { parseOrder, type Order } from "./lib/source";
 import { readLook, readPalette, readTheme, resolveTheme, saveLook, savePalette, saveTheme, yearHue, type Look, type Palette, type Theme } from "./lib/theme";
 import { cn } from "./lib/utils";
 import { LOOK_SPECS, LookContext } from "./looks";
@@ -212,9 +214,16 @@ function PhotoPage({ path, q, albumId, personId, similarId, text, scope, scopeNa
   const [merged, again] = useState(0); // 合并后照片变多了，重新取一遍
   if (path === "/starred") return <PhotoLibrary {...shared} byMonth filters={{ ...narrowed, starred: true }} title={<h1>{t.starred}</h1>} empty={any ? [t.emptySearch, t.emptyFilterHint] : [t.emptyStar, t.emptyStarHint]} leaveOnUnstar />;
   const keep = (title: string, more: Filters = {}) => <KeepAlbum title={title} filters={Object.fromEntries(Object.entries({ ...narrowed, ...more }).filter(([, v]) => v !== undefined))} reload={shared.reloadAlbums} />;
-  if (path === "/trip") return <TripPage {...shared} filters={narrowed} keep={keep} />;
+  if (path === "/trip") return <TripPage {...shared} q={q} filters={narrowed} keep={keep} />;
   if (similarId > 0) return <SimilarPage {...shared} to={similarId} filters={narrowed} />;
-  if (albumId) return <PhotoLibrary {...shared} byMonth={!!album?.filters} sort={album?.filters ? undefined : "album"} filters={{ ...narrowed, album_id: albumId }} album={album?.filters ? undefined : album} title={album ? <AlbumTitle album={album} reload={shared.reloadAlbums} /> : null} empty={any ? [t.emptySearch, t.emptyFilterHint] : [t.emptyAlbum, t.emptyAlbumHint]} />;
+  if (albumId) {
+    // 刷新直达相册页时，等相册列表回来再按普通/自动相册对应的默认顺序加载，避免先画错再跳
+    if (shared.albums === undefined) return <div className="library" />;
+    const isAuto = !!album?.filters;
+    const order = isAuto ? parseOrder(q.get("order"), AUTO_ALBUM_ORDERS, "newest") : parseOrder(q.get("order"), MANUAL_ALBUM_ORDERS, "album");
+    const orderControl = album && <OrderSwitch value={order} options={isAuto ? AUTO_ALBUM_ORDERS : MANUAL_ALBUM_ORDERS} onChange={v => setParams({ order: v, photo: null }, true)} />;
+    return <PhotoLibrary {...shared} byMonth={order !== "album"} sort={order} filters={{ ...narrowed, album_id: albumId }} album={isAuto ? undefined : album} title={album ? <><AlbumTitle album={album} reload={shared.reloadAlbums} />{orderControl}</> : null} empty={any ? [t.emptySearch, t.emptyFilterHint] : [t.emptyAlbum, t.emptyAlbumHint]} />;
+  }
   if (personId) return <PhotoLibrary key={merged} {...shared} byMonth filters={{ ...narrowed, person_id: personId }} person={personId} title={<PersonTitle id={personId} onMerged={() => again(n => n + 1)} />} empty={any ? [t.emptySearch, t.emptyFilterHint] : [t.noPreview, ""]} />;
   if (path === "/search") return <SearchPage {...shared} q={q} text={text} scope={scope} scopeName={scopeName} narrowed={narrowed} any={any} />;
   return <PhotoLibrary {...shared} byMonth filters={narrowed} title={any ? <><h1>{t.filtered}</h1>{keep("")}</> : null} empty={any ? [t.emptySearch, t.emptyFilterHint] : [t.emptyLibrary, t.emptyLibraryHint]} />;
@@ -268,9 +277,22 @@ function SearchPage({ q, text, scope, scopeName, narrowed, any, ...shared }: Sha
     emptyAction={scope ? <Button className="mt-2" onClick={clearScope}>{t.searchEverywhere}</Button> : undefined} />;
 }
 
-function TripPage({ filters, keep, ...shared }: Shared & { filters: Filters; keep(title: string): React.ReactNode }) {
+const TRIP_ORDERS = ["oldest", "newest"] as const;
+const MANUAL_ALBUM_ORDERS = ["album", "newest", "oldest"] as const;
+const AUTO_ALBUM_ORDERS = ["newest", "oldest"] as const;
+
+function OrderSwitch<T extends Order>({ value, options, onChange }: { value: T; options: readonly T[]; onChange(v: T): void }) {
+  const labels: Record<Order, string> = { oldest: t.order_oldest, newest: t.order_newest, album: t.order_album };
+  return <ToggleGroup type="single" variant="segmented" value={value} onValueChange={v => { if (v) onChange(v as T); }} aria-label={t.sortOrder} className="order-1 max-w-full">
+    {options.map(v => <ToggleGroupItem key={v} value={v} className="px-2.5 sm:px-3.5">{labels[v]}</ToggleGroupItem>)}
+  </ToggleGroup>;
+}
+
+function TripPage({ q, filters, keep, ...shared }: Shared & { q: URLSearchParams; filters: Filters; keep(title: string): React.ReactNode }) {
   const { data: trips } = useAsync(api.trips, []), trip = trips?.find(x => x.from === filters.date_from && x.to === filters.date_to), title = trip?.title ?? t.trip;
-  return <PhotoLibrary {...shared} byMonth filters={filters} title={trips && <><h1>{title}</h1>{trip && <span className="soft">{span(trip)}</span>}{keep(trip ? title : "")}</>} empty={[t.emptySearch, t.emptyFilterHint]} />;
+  const order = parseOrder(q.get("order"), TRIP_ORDERS, "oldest");
+  const orderControl = <OrderSwitch value={order} options={TRIP_ORDERS} onChange={v => setParams({ order: v, photo: null }, true)} />;
+  return <PhotoLibrary {...shared} byMonth sort={order} filters={filters} title={trips && <><h1>{title}</h1>{trip && <span className="soft">{span(trip)}</span>}{orderControl}{keep(trip ? title : "")}</>} empty={[t.emptySearch, t.emptyFilterHint]} />;
 }
 
 function SimilarPage({ to, filters, ...shared }: Shared & { to: number; filters: Filters }) {
@@ -363,6 +385,7 @@ function PhotoLibrary({ filters, byMonth, flat, compact, hideYears, sort, title,
     {picked.size > 0 && !photo && <div className="bar" role="toolbar" aria-label={t.selected(picked.size)}><b>{t.selected(picked.size)}</b>
       <Button variant="secondary" onClick={() => void star(ids, !allStarred)}>{allStarred ? <StarOff className="size-4" /> : <Star className="size-4" />}{allStarred ? t.unstar : t.star}</Button>
       <Button variant="secondary" onClick={() => act("choose")}><AlbumIcon className="size-4" />{t.addToAlbum}</Button>
+      {album && picked.size === 1 && <Button variant="secondary" onClick={() => void api.editAlbum(album.id, { cover_photo_id: ids[0]! }).then(() => { reloadAlbums(); setPicked(new Set()); say(t.coverSet); }, (e: Error) => say(e.message))}><ImageIcon className="size-4" />{t.setCover}</Button>}
       {album && <Button variant="secondary" onClick={() => void api.removeFromAlbum(album.id, ids).then(() => { source.drop(ids); setPicked(new Set()); reloadAlbums(); }, (e: Error) => say(e.message))}>{t.removeFromAlbum}</Button>}
       {person && <Button variant="secondary" onClick={() => void api.notPerson(person, ids).then(() => { source.drop(ids); setPicked(new Set()); }, (e: Error) => say(e.message))}><UserRoundX className="size-4" />{t.notThisPerson}</Button>}
       <Button variant="ghost" size="icon" className="size-9 rounded-full" aria-label={t.cancelSelect} title={t.cancelSelect} onClick={() => setPicked(new Set())}><X className="size-[19px]" /></Button></div>}
