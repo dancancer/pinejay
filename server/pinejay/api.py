@@ -241,6 +241,7 @@ class Views:
                                  FROM meta WHERE photo_id=photos.id) WHERE id=?""", (pid,))
             if {"taken_at", "place"} & set(fields):
                 geo.refresh(store, only=pid)
+                search.refresh_vocab(store, places_only=True)
             search.refresh_texts(store, pid)
         return search.detail(store.conn, pid)
 
@@ -401,6 +402,7 @@ class Views:
 
     def remove_folder(self, request):
         folders.remove(self.store, request.path_params["id"])
+        search.refresh_vocab(self.store)
 
     def browse(self, request):
         return folders.browse(self.store, request.query_params.get("path"))

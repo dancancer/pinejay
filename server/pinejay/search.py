@@ -3,9 +3,7 @@ import base64
 import io
 import json
 import math
-import os
 import re
-import threading
 import unicodedata
 from pathlib import Path
 from typing import NamedTuple
@@ -250,17 +248,18 @@ def refresh_texts(store, photo_id: int | None = None) -> None:
             c.executemany("INSERT OR REPLACE INTO texts(photo_id, text) SELECT id, ? FROM photos WHERE id=?",
                           [(text, pid) for pid, text in changed])
     if photo_id is None:
-        _vocab(store.conn)
+        refresh_vocab(store)
 
 
+VOCAB_KEY = "search_vocab"
 _FILLERS = "的在去于和跟"
 _YEAR_RE = re.compile(r"(\d{4})年?")
 _FILE_RE = re.compile(r"[A-Za-z0-9_.-]+")
 
 
 class _Vocab(NamedTuple):
-    places: dict[str, tuple[str, str]]
-    places_zh: list[tuple[str, tuple[str, str]]]
+    places: dict[str, tuple[str, str, str]]         # folded -> (filters.place, zh_label, en_label)
+    places_zh: list[tuple[str, tuple[str, str, str]]]
     cameras: dict[str, str]
     max_words: int
 
@@ -280,10 +279,6 @@ class _Rule(NamedTuple):
     split: object = None
 
 
-_VOCAB_LOCK = threading.Lock()
-_VOCAB_CACHE: dict[str, tuple[tuple, dict[int, tuple[int, int]], _Vocab]] = {}
-
-
 def _is_cjk(text: str) -> bool:
     return bool(text) and all("\u3400" <= ch <= "\u9fff" for ch in text)
 
@@ -292,32 +287,61 @@ def _strip_accents(text: str) -> str:
     return "".join(c for c in unicodedata.normalize("NFD", text) if not unicodedata.combining(c))
 
 
-def _db_stamp(conn) -> tuple[str, tuple] | None:
-    if conn.in_transaction:
-        return None
-    path = conn.execute("PRAGMA database_list").fetchone()[2]
-    if not path:
-        return None
-    files = []
-    for p in (path, path + "-wal"):
-        try:
-            st = os.stat(p)
-            files.append((st.st_mtime_ns, st.st_size))
-        except OSError:
-            files.append(None)
-    return path, tuple(files)
+def _stored_vocab(conn) -> str | None:
+    row = conn.execute("SELECT value FROM main.state WHERE key=?", (VOCAB_KEY,)).fetchone()
+    return row[0] if row else None
 
 
-def _conn_ver(conn) -> tuple[int, int]:
-    return conn.execute("PRAGMA main.data_version").fetchone()[0], conn.total_changes
+def _places_vocab(conn) -> list[dict]:
+    return [{"country": r[0], "province": r[1], "city": r[2], "count": r[3]} for r in conn.execute(
+        f"""SELECT g.country, g.province, g.city, COUNT(*) FROM places g JOIN photos p ON p.id=g.photo_id
+            WHERE (g.country IS NOT NULL OR g.province IS NOT NULL OR g.city IS NOT NULL) AND {copies.SHOWN}
+            GROUP BY 1, 2, 3 ORDER BY 4 DESC, 1, 2, 3""")]
 
 
-def _load_vocab(conn) -> _Vocab:
-    """缓存库里实际出现的地点与相机/镜头词汇；10 万张时避免每次搜索都通读两张表。"""
-    place_map: dict[str, tuple[str, str]] = {}
-    place_zh: dict[str, tuple[str, str]] = {}
-    for row in conn.execute("SELECT DISTINCT country, province, city FROM places"):
-        zh_parts = (row[0], row[1], row[2])
+def _cameras_vocab(conn) -> tuple[list[str], list[str]]:
+    cameras, lenses = set(), set()
+    for make, model, lens in conn.execute(
+        f"SELECT DISTINCT m.make, m.model, m.lens FROM meta m JOIN photos p ON p.id=m.photo_id WHERE {copies.SHOWN}"):
+        if name := " ".join(x for x in (make, model) if x):
+            cameras.add(name)
+        if lens:
+            lenses.add(lens)
+    return sorted(cameras), sorted(lenses)
+
+
+def refresh_vocab(store, *, places_only: bool = False) -> None:
+    """汇总库里实际有的地点（含国家、省、市与张数）与相机/镜头写进 state，供 understand 和地点候选直接读取。"""
+    conn = store.conn
+    old_text = _stored_vocab(conn)
+    if places_only and old_text is not None:
+        data = json.loads(old_text)
+        data["places"] = _places_vocab(conn)
+    else:
+        cameras, lenses = _cameras_vocab(conn)
+        data = {"places": _places_vocab(conn), "cameras": cameras, "lenses": lenses}
+    text = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+    if text != old_text:
+        with store.tx() as c:
+            c.execute("INSERT OR REPLACE INTO main.state(key, value) VALUES(?, ?)", (VOCAB_KEY, text))
+
+
+def vocab_data(conn) -> dict:
+    """读取 state 里存的词表：{"places": [{"country", "province", "city", "count"}], "cameras": [...], "lenses": [...]}。"""
+    if (raw := _stored_vocab(conn)) is not None:
+        return json.loads(raw)
+    cameras, lenses = _cameras_vocab(conn)
+    return {"places": _places_vocab(conn), "cameras": cameras, "lenses": lenses}
+
+
+def _vocab(conn) -> _Vocab:
+    data = vocab_data(conn)
+    place_map: dict[str, tuple[str, str, str]] = {}
+    place_zh: dict[str, tuple[str, str, str]] = {}
+    en_hits: dict[str, list[tuple[str, str]]] = {}
+
+    for row in data.get("places", ()):
+        zh_parts = (row.get("country"), row.get("province"), row.get("city"))
         if not any(zh_parts):
             continue
         en_parts = places.english(*zh_parts)
@@ -325,7 +349,8 @@ def _load_vocab(conn) -> _Vocab:
             if not zh:
                 continue
             base = places.short(zh)
-            entry = (base, en or base)
+            en_label = en or base
+            entry = (base, base, en_label)
             aliases = [zh, base]
             if _is_cjk(base) and len(base) >= 2 and not zh.endswith(("市", "省", "自治区", "特别行政区", "州", "府")):
                 if level == 2:
@@ -341,46 +366,29 @@ def _load_vocab(conn) -> _Vocab:
                     place_zh[alias] = entry
             if en:
                 for en_alias in {en.casefold(), _strip_accents(en).casefold()}:
-                    if en_alias not in place_map or len(base) < len(place_map[en_alias][0]):
-                        place_map[en_alias] = entry
+                    en_hits.setdefault(en_alias, []).append((base, en))
+
+    for en_alias, hits in en_hits.items():
+        if en_alias in place_map:
+            continue
+        bases = {b for b, _ in hits}
+        shortest = min(bases, key=len)
+        # 英文写法命中时 filters.place 用去变音的英文名，避免苏州/宿州、格鲁吉亚/佐治亚州等英文同名地漏掉另一处照片
+        zh_label = shortest if all(b.startswith(shortest) for b in bases) else hits[0][1]
+        en_label = hits[0][1]
+        place_map[en_alias] = (_strip_accents(en_label), zh_label, en_label)
 
     camera_map: dict[str, str] = {}
-    for make, model, lens in conn.execute("SELECT DISTINCT make, model, lens FROM meta"):
-        for text in (" ".join(x for x in (make, model) if x), lens or ""):
-            words = [w for raw in text.split() if (w := raw.strip(".,()[]"))]
-            for start in range(len(words)):
-                for end in range(start + 1, min(len(words), start + 4) + 1):
-                    phrase = " ".join(words[start:end])
-                    if len(phrase) >= 2 and any(ch.isalpha() for ch in phrase):
-                        camera_map.setdefault(phrase.casefold(), phrase)
+    for text in (*data.get("cameras", ()), *data.get("lenses", ())):
+        words = [w for raw in text.split() if (w := raw.strip(".,()[]"))]
+        for start in range(len(words)):
+            for end in range(start + 1, min(len(words), start + 8) + 1):
+                phrase = " ".join(words[start:end])
+                if len(phrase) >= 2 and any(ch.isalpha() for ch in phrase):
+                    camera_map.setdefault(phrase.casefold(), phrase)
 
     max_words = max([1, *(k.count(" ") + 1 for k in place_map), *(k.count(" ") + 1 for k in camera_map)])
     return _Vocab(place_map, sorted(place_zh.items(), key=lambda x: -len(x[0])), camera_map, max_words)
-
-
-def _vocab(conn) -> _Vocab:
-    stamp = _db_stamp(conn)
-    if stamp is None:
-        return _load_vocab(conn)
-    path, files = stamp
-    ver = _conn_ver(conn)
-    with _VOCAB_LOCK:
-        cached = _VOCAB_CACHE.get(path)
-        if cached is not None and cached[0] == files:
-            seen = cached[1]
-            if seen.get(id(conn), ver) == ver:
-                if len(seen) > 64:
-                    seen.clear()
-                seen[id(conn)] = ver
-                return cached[2]
-    loaded = _load_vocab(conn)
-    after = _db_stamp(conn)
-    if after is not None and after == (path, files):
-        with _VOCAB_LOCK:
-            if len(_VOCAB_CACHE) >= 8 and path not in _VOCAB_CACHE:
-                _VOCAB_CACHE.clear()
-            _VOCAB_CACHE[path] = (files, {id(conn): _conn_ver(conn)}, loaded)
-    return loaded
 
 
 def _split_cjk(token: str, names: list[tuple[str, object]], plain: set[str]):
@@ -423,7 +431,7 @@ def _split_person(token: str, ctx: _Ctx, plain: set[str]):
 
 def _match_place(span: str, ctx: _Ctx):
     hit = ctx.vocab.places.get(span.casefold())
-    return (hit[1 if ctx.english else 0], {"place": hit[0]}) if hit else None
+    return (hit[2 if ctx.english else 1], {"place": hit[0]}) if hit else None
 
 
 def _split_place(token: str, ctx: _Ctx, plain: set[str]):
@@ -431,7 +439,7 @@ def _split_place(token: str, ctx: _Ctx, plain: set[str]):
     if hit is None:
         return None
     matched, tail, entry = hit
-    return matched, tail, entry[1 if ctx.english else 0], {"place": entry[0]}
+    return matched, tail, entry[2 if ctx.english else 1], {"place": entry[0]}
 
 
 def _match_year(span: str, _ctx: _Ctx):

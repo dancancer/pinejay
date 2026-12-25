@@ -59,7 +59,7 @@ def test_understand_plain_reverts_name_collision_and_multiword(rich, client):
     # 多个词组成的名字取最长的，且 plain 可以整段退回
     r = client.get("/api/v1/photos/understand", params={"q": "new york sunset"}, headers={"Accept-Language": "en"}).json()
     assert r == {
-        "parts": [{"text": "new york", "kind": "place", "label": "New York", "filters": {"place": "纽约"}}],
+        "parts": [{"text": "new york", "kind": "place", "label": "New York", "filters": {"place": "New York"}}],
         "rest": "sunset",
     }
     assert client.get("/api/v1/photos/understand", params={"q": "new york sunset", "plain": ["new york"]}).json() == {
@@ -126,7 +126,8 @@ def test_understand_priority_limits_and_variants(rich, client):
     assert ask("山东省")["parts"][0]["filters"] == {"place": "山东"}
     assert ask("山东")["parts"][0]["filters"] == {"place": "山东"}
     assert ask("青岛市")["parts"][0]["filters"] == {"place": "青岛"}
-    assert ask("zurich", "en")["parts"][0] == {"text": "zurich", "kind": "place", "label": "Zürich", "filters": {"place": "苏黎世"}}
+    assert ask("zurich", "en")["parts"][0] == {"text": "zurich", "kind": "place", "label": "Zürich", "filters": {"place": "Zurich"}}
+    assert [p["id"] for p in client.get("/api/v1/photos", params={"place": "Zurich"}).json()["photos"]] == [rich.id("2022/zh_01.jpg")]
     assert ask("巴黎")["parts"] == []
 
     # 年份边界：1900~2100
@@ -151,8 +152,48 @@ def test_understand_priority_limits_and_variants(rich, client):
     assert [p["id"] for p in photos] == [rich.id("2019/DSC00123.jpg")]
 
 
-def test_understand_picks_up_new_places_immediately(library, client):
-    make_photo(library.root / "a.jpg", seed=1, taken="2024-01-01T10:00:00")
+def test_understand_english_homonym_places_keep_all_matches(library, client):
+    make_photo(library.root / "suzhou_js.jpg", seed=1, taken="2024-01-01T10:00:00", gps=(31.30, 120.58))  # 江苏 苏州
+    make_photo(library.root / "suzhou_ah.jpg", seed=2, taken="2024-01-02T10:00:00", gps=(33.63, 116.98))  # 安徽 宿州
+    library.index()
+
+    r = client.get("/api/v1/photos/understand", params={"q": "Suzhou sunset"}).json()
+    assert r == {
+        "parts": [{"text": "Suzhou", "kind": "place", "label": "Suzhou", "filters": {"place": "Suzhou"}}],
+        "rest": "sunset",
+    }
+    found = {p["id"] for p in client.get("/api/v1/photos", params=r["parts"][0]["filters"]).json()["photos"]}
+    assert found == {library.id("suzhou_js.jpg"), library.id("suzhou_ah.jpg")}
+    # 用中文写明哪一个时仍只命中对应的城市
+    js = client.get("/api/v1/photos/understand", params={"q": "苏州"}).json()["parts"][0]
+    assert js["filters"] == {"place": "苏州"}
+    assert [p["id"] for p in client.get("/api/v1/photos", params=js["filters"]).json()["photos"]] == [library.id("suzhou_js.jpg")]
+
+
+def test_understand_long_camera_and_lens_names_stay_single_part(library, client):
+    make_photo(library.root / "a.jpg", seed=1, taken="2024-01-01T10:00:00", make="Apple", model="iPhone 15 Pro Max")
+    library.index()
+    with library.store.tx() as c:
+        c.execute("UPDATE meta SET lens=? WHERE photo_id=?", ("FE 24-70mm F2.8 GM II", library.id("a.jpg")))
+    from pinejay import search
+    search.refresh_vocab(library.store)
+
+    r = client.get("/api/v1/photos/understand", params={"q": "Apple iPhone 15 Pro Max 日落"}).json()
+    assert r == {
+        "parts": [{"text": "Apple iPhone 15 Pro Max", "kind": "camera", "label": "Apple iPhone 15 Pro Max", "filters": {"q": "Apple iPhone 15 Pro Max"}}],
+        "rest": "日落",
+    }
+    assert client.get("/api/v1/photos/understand", params={"q": "Apple iPhone 15 Pro Max", "plain": ["Apple iPhone 15 Pro Max"]}).json() == {
+        "parts": [],
+        "rest": "Apple iPhone 15 Pro Max",
+    }
+    r2 = client.get("/api/v1/photos/understand", params={"q": "FE 24-70mm F2.8 GM II"}).json()
+    assert r2["parts"] == [{"text": "FE 24-70mm F2.8 GM II", "kind": "camera", "label": "FE 24-70mm F2.8 GM II", "filters": {"q": "FE 24-70mm F2.8 GM II"}}]
+
+
+def test_understand_vocab_stored_in_state_and_updates_on_edit_and_remove(library, client, tmp_path):
+    from pinejay import search
+    make_photo(library.root / "a.jpg", seed=1, taken="2024-01-01T10:00:00", make="Leica", model="Q3")
     library.index()
     assert client.get("/api/v1/photos/understand", params={"q": "青岛"}).json()["parts"] == []
     pid = library.id("a.jpg")
@@ -160,6 +201,15 @@ def test_understand_picks_up_new_places_immediately(library, client):
     assert client.get("/api/v1/photos/understand", params={"q": "青岛"}).json()["parts"] == [
         {"text": "青岛", "kind": "place", "label": "青岛", "filters": {"place": "青岛"}},
     ]
+    # state 里保存了结构化的地点（带国家、省、市与张数）以及相机和镜头
+    vocab_state = search.vocab_data(library.store.conn)
+    assert vocab_state["places"] == [{"country": "中国", "province": "山东省", "city": "青岛", "count": 1}]
+    assert "Leica Q3" in vocab_state["cameras"]
+
+    # 移除文件夹后词表同步更新，已移除文件夹的地点和相机不再识别
+    assert client.delete(f"/api/v1/folders/{library.folder_id}").status_code == 204
+    assert search.vocab_data(library.store.conn) == {"places": [], "cameras": [], "lenses": []}
+    assert client.get("/api/v1/photos/understand", params={"q": "青岛 Leica Q3"}).json() == {"parts": [], "rest": "青岛 Leica Q3"}
 
 
 def _prepare_semantic(library):
