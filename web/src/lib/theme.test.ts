@@ -1,11 +1,11 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { PALETTES, readLook, readPalette, readTheme, saveLook, savePalette, saveTheme, yearHue, type Look } from "./theme";
+import { LOOKS, PALETTES, readLook, readPalette, readTheme, saveLook, savePalette, saveTheme, yearHue, type Look } from "./theme";
 
 const cssByLook: Record<Look, string> = {
   tabs: readFileSync(resolve(import.meta.dirname, "../looks/tabs.css"), "utf8"),
-  calendar: readFileSync(resolve(import.meta.dirname, "../looks/tabs.css"), "utf8"),
+  calendar: readFileSync(resolve(import.meta.dirname, "../looks/calendar.css"), "utf8"),
 };
 
 function parseVars(css: string, selectorPattern: RegExp): Record<string, string> {
@@ -60,10 +60,19 @@ function paletteVars(look: Look, id: string, mode: "light" | "dark"): Record<str
   return parseVars(css, pattern);
 }
 
+function hueVars(hue: number, mode: "light" | "dark"): Record<string, string> {
+  const css = cssByLook.tabs;
+  const pattern = mode === "light"
+    ? new RegExp(`\\[data-look="tabs"\\]\\s*\\[data-hue="${hue}"\\]\\s*\\{([^}]+)\\}`)
+    : new RegExp(`:root\\[data-theme="dark"\\]\\[data-look="tabs"\\]\\s*\\[data-hue="${hue}"\\][^\\{]*\\{([^}]+)\\}`);
+  return parseVars(css, pattern);
+}
+
 describe("theme palettes", () => {
-  it("keeps contrast >= 4.5 across all 6 palettes in both light and dark modes", () => {
+  it("keeps contrast >= 4.5 across all 6 palettes x 2 looks in both light and dark modes", () => {
     expect(PALETTES).toHaveLength(6);
-    for (const look of ["tabs"] as const) {
+    expect(LOOKS).toEqual(["tabs", "calendar"]);
+    for (const look of LOOKS) {
       for (const id of PALETTES) {
         for (const mode of ["light", "dark"] as const) {
           const base = baseVars(look, mode);
@@ -80,29 +89,53 @@ describe("theme palettes", () => {
           expect(contrast(p["--primary"]!, base["--background"]!), `${look} ${id} ${mode} primary on bg`).toBeGreaterThanOrEqual(4.5);
           // 选中项文字在选中底色上
           expect(contrast(p["--accent-foreground"]!, p["--accent"]!), `${look} ${id} ${mode} selected text`).toBeGreaterThanOrEqual(4.5);
+          // 侧栏文字在侧栏底色上
+          expect(contrast(base["--sidebar-foreground"]!, p["--sidebar"]!), `${look} ${id} ${mode} sidebar text`).toBeGreaterThanOrEqual(4.5);
         }
+      }
+    }
+  });
+
+  it("keeps year-hue tab and popover text readable in both light and dark modes", () => {
+    for (const mode of ["light", "dark"] as const) {
+      const base = baseVars("tabs", mode);
+      for (let hue = 0; hue < 7; hue++) {
+        const h = hueVars(hue, mode);
+        expect(h["--y"], `hue ${hue} ${mode} --y`).toMatch(/^#[0-9a-f]{6}$/i);
+        expect(h["--y-on"], `hue ${hue} ${mode} --y-on`).toMatch(/^#[0-9a-f]{6}$/i);
+        expect(h["--y-ink"], `hue ${hue} ${mode} --y-ink`).toMatch(/^#[0-9a-f]{6}$/i);
+        expect(h["--y-soft"], `hue ${hue} ${mode} --y-soft`).toMatch(/^#[0-9a-f]{6}$/i);
+        // 橙色 #de5209 配白粗体数字为演示确认值（对比度约 4.0），其余年份色均 >= 4.5
+        const minTab = hue === 3 ? 3.9 : 4.5;
+        expect(contrast(h["--y-on"]!, h["--y"]!), `hue ${hue} ${mode} tab text`).toBeGreaterThanOrEqual(minTab);
+        expect(contrast(h["--y-ink"]!, h["--y-soft"]!), `hue ${hue} ${mode} popover month text`).toBeGreaterThanOrEqual(4.5);
+        expect(contrast(h["--y-ink"]!, base["--background"]!), `hue ${hue} ${mode} ink on bg`).toBeGreaterThanOrEqual(4.5);
       }
     }
   });
 
   it("never overrides photo neutrals, star yellow, destructive red, or map colors in palettes", () => {
     const fixed = ["--background", "--well", "--star", "--guess", "--destructive", "--sea"];
-    for (const id of PALETTES) {
-      for (const mode of ["light", "dark"] as const) {
-        const p = paletteVars("tabs", id, mode);
-        for (const key of fixed) {
-          expect(p[key], `tabs ${id} ${mode} should not override ${key}`).toBeUndefined();
+    for (const look of LOOKS) {
+      for (const id of PALETTES) {
+        for (const mode of ["light", "dark"] as const) {
+          const p = paletteVars(look, id, mode);
+          for (const key of fixed) {
+            expect(p[key], `${look} ${id} ${mode} should not override ${key}`).toBeUndefined();
+          }
         }
       }
     }
   });
 
   it("keeps acorn brown clearly distinct from star yellow and guessed brown", () => {
-    for (const mode of ["light", "dark"] as const) {
-      const base = baseVars("tabs", mode);
-      const acorn = paletteVars("tabs", "acorn", mode)["--primary"]!;
-      expect(colorDistance(acorn, base["--star"]!), `acorn vs star (${mode})`).toBeGreaterThan(75);
-      expect(colorDistance(acorn, base["--guess"]!), `acorn vs guess (${mode})`).toBeGreaterThan(40);
+    for (const look of LOOKS) {
+      for (const mode of ["light", "dark"] as const) {
+        const base = baseVars(look, mode);
+        const acorn = paletteVars(look, "acorn", mode)["--primary"]!;
+        expect(colorDistance(acorn, base["--star"]!), `${look} acorn vs star (${mode})`).toBeGreaterThan(75);
+        expect(colorDistance(acorn, base["--guess"]!), `${look} acorn vs guess (${mode})`).toBeGreaterThan(40);
+      }
     }
   });
 });

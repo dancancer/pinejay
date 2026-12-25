@@ -167,7 +167,7 @@ export function estimateMonth(count: number, m: Metrics): number {
   const side = m.side ?? 0;
   const effWidth = side > 0 ? Math.max(120, m.width - side - (m.sideGap ?? 20)) : m.width;
   const days = Math.min(20, Math.ceil(count / 40));
-  const rows = Math.max(1, count * (m.row * 1.35 + m.gap) / effWidth + days * 0.35);
+  const rows = Math.max(1, count * (m.row * 1.18 + m.gap) / effWidth + (days - 1) * 0.25);
   return rows * (m.row + m.gap) + (days - 1) * m.space + (side > 0 ? 0 : days * m.head);
 }
 

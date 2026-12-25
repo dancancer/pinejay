@@ -909,3 +909,106 @@ test("改地点输入后立刻回车会等新候选回来再保存，不误存�
   await page.keyboard.press("Escape");
   assert.deepEqual(errors, []);
 });
+
+
+test("设置里切换主题立即生效且刷新后保留，挂历下点年份跳到正确日期", async () => {
+  await home();
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.look), "tabs");
+  try {
+    await page.goto(`${address.url}/settings`);
+    const calBtn = page.getByRole("button", { name: "挂历" });
+    const tabsBtn = page.getByRole("button", { name: "年份标签" });
+    await calBtn.waitFor();
+    assert.equal(await tabsBtn.getAttribute("aria-pressed"), "true");
+    await calBtn.click();
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.look), "calendar");
+    assert.equal(await calBtn.getAttribute("aria-pressed"), "true");
+
+    await page.reload();
+    await calBtn.waitFor();
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.look), "calendar");
+    assert.equal(await calBtn.getAttribute("aria-pressed"), "true");
+
+    await page.getByRole("link", { name: "照片" }).click();
+    await page.locator(".day-side").first().waitFor();
+    await page.locator(".years button").last().click();
+    await page.waitForFunction(() => document.querySelector(".years [aria-current]")?.textContent === "2008");
+    const day2008 = page.locator(".day-side", { hasText: "2008年" }).first();
+    await day2008.waitFor();
+    const box = await day2008.boundingBox();
+    assert.ok(box && box.y >= 0 && box.y < 800, `2008年日期不在视口内：${JSON.stringify(box)}`);
+  } finally {
+    await page.goto(`${address.url}/settings`);
+    await page.getByRole("button", { name: "年份标签" }).click();
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.look), "tabs");
+  }
+  assert.deepEqual(errors, []);
+});
+
+test("年份标签跳到年份后第一天离顶栏留白 16 到 20 像素，不露前一天照片且改宽仍准", async () => {
+  await home();
+  try {
+    await page.locator('.years button[data-year="2016"]').click();
+    await page.locator(".day", { hasText: "2016年" }).first().waitFor();
+    await page.waitForTimeout(250);
+
+    const checkLanding = () => page.evaluate(() => {
+      const topBottom = document.querySelector(".top").getBoundingClientRect().bottom;
+      const days = [...document.querySelectorAll(".day")];
+      const first2016 = days.find(d => d.textContent?.includes("2016年"));
+      if (!first2016) return null;
+      const dayRect = first2016.getBoundingClientRect();
+      const tiles = [...document.querySelectorAll(".tile")].map(t => t.getBoundingClientRect());
+      const peeking = tiles.filter(r => r.top < dayRect.top && r.bottom > topBottom + 0.5);
+      return { gap: dayRect.top - topBottom, peeking: peeking.length };
+    });
+
+    const beforeResize = await checkLanding();
+    assert.ok(beforeResize, "未找到 2016 年首个日期标题");
+    assert.ok(beforeResize.gap >= 15.5 && beforeResize.gap <= 20.5, `跳转留白不在 16~20px：${beforeResize.gap}`);
+    assert.equal(beforeResize.peeking, 0, "上方露出了前一天照片的边");
+
+    await page.setViewportSize({ width: 1040, height: 800 });
+    await page.waitForTimeout(200);
+    const afterResize = await checkLanding();
+    assert.ok(afterResize && afterResize.gap >= 15.5 && afterResize.gap <= 20.5, `改宽后跳转留白偏移：${JSON.stringify(afterResize)}`);
+    assert.equal(afterResize.peeking, 0, "改宽后上方露出了前一天照片的边");
+  } finally {
+    await page.setViewportSize({ width: 1280, height: 800 });
+  }
+  assert.deepEqual(errors, []);
+});
+
+test("两套主题下手机宽度都没有横向滚动条，主题示意图并排放得下", async () => {
+  const mobile = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: "zh-CN", storageState: await page.context().storageState() });
+  const mp = await mobile.newPage();
+  const mobileErrors = [];
+  mp.on("pageerror", e => mobileErrors.push(e.message));
+  try {
+    for (const look of ["tabs", "calendar"]) {
+      await mp.goto(`${address.url}/settings`);
+      await mp.getByRole("button", { name: look === "tabs" ? "年份标签" : "挂历" }).click();
+      await mp.waitForFunction(v => document.documentElement.dataset.look === v, look);
+      const cards = await mp.locator(".look-card").evaluateAll(els => els.map(e => e.getBoundingClientRect()));
+      assert.equal(cards.length, 2);
+      assert.ok(Math.abs(cards[0].y - cards[1].y) < 4, `${look} 手机上两张主题卡片未并排`);
+      assert.ok(cards[1].right <= 390.5, `${look} 主题卡片超出手机右缘`);
+
+      for (const route of ["/", "/albums", "/people", "/starred", "/settings", "/map"]) {
+        await mp.goto(`${address.url}${route}`);
+        await mp.waitForTimeout(150);
+        const overflow = await mp.evaluate(() => {
+          const doc = document.documentElement.scrollWidth - document.documentElement.clientWidth;
+          const sc = document.querySelector(".scroll");
+          const inner = sc ? sc.scrollWidth - sc.clientWidth : 0;
+          return { doc, inner };
+        });
+        assert.ok(overflow.doc <= 0 && overflow.inner <= 0, `${look} ${route} 出现横向滚动条：${JSON.stringify(overflow)}`);
+      }
+    }
+  } finally {
+    await mobile.close();
+  }
+  assert.deepEqual(mobileErrors, []);
+  assert.deepEqual(errors, []);
+});

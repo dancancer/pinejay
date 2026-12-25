@@ -1,4 +1,4 @@
-import { Folder as FolderIcon, FolderPlus, HardDrive } from "lucide-react";
+import { Check, Folder as FolderIcon, FolderPlus, HardDrive } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ErrorMsg } from "@/components/ErrorMsg";
 import { Button } from "@/components/ui/button";
@@ -14,7 +14,7 @@ import { Ask, Dialog } from "../Dialog";
 import { t } from "../i18n";
 import { go, useAsync } from "../lib/hooks";
 import { size } from "../lib/size";
-import { PALETTES, type Look, type Palette, type Theme } from "../lib/theme";
+import { LOOKS, PALETTES, type Look, type Palette, type Theme } from "../lib/theme";
 import type { Folder, Library, Scan } from "../types";
 import { Care, Clock, Connections, Vision } from "./More";
 
@@ -88,7 +88,7 @@ const SETTINGS_SECTIONS = [
   ["set-connections", () => t.tocConnections],
 ] as const;
 
-export function Settings({ look: _look, setLook: _setLook, theme, setTheme, palette, setPalette, mode, library, changed, scan }: { look: Look; setLook(v: Look): void; theme: Theme; setTheme(v: Theme): void; palette: Palette; setPalette(v: Palette): void; mode: string; library?: Library; changed(): void; scan: Scan | null }) {
+export function Settings({ look, setLook, theme, setTheme, palette, setPalette, mode, library, changed, scan }: { look: Look; setLook(v: Look): void; theme: Theme; setTheme(v: Theme): void; palette: Palette; setPalette(v: Palette): void; mode: string; library?: Library; changed(): void; scan: Scan | null }) {
   const { data: folders, reload } = useAsync(api.folders, []);
   const { data: settings, reload: reread } = useAsync(api.settings, []);
   const [removing, remove] = useState<Folder | null>(null), [error, fail] = useState(""), scanning = !!scan?.running;
@@ -203,7 +203,18 @@ export function Settings({ look: _look, setLook: _setLook, theme, setTheme, pale
           </SwitchRow></div></section>
         <Separator />
         <section id="set-look" className="set"><h2>{t.lookAndFeel}</h2><div className="set-body">
-          <ToggleGroup type="single" variant="segmented" value={theme} onValueChange={v => { if (v) setTheme(v as Theme); }} aria-label={t.lookAndFeel} className="mt-2.5">
+          <div className="looks" role="group" aria-label={t.look}>
+            {LOOKS.map(id => (
+              <button key={id} type="button" className="look-card" aria-pressed={look === id} onClick={() => setLook(id)}>
+                <LookPreview id={id} palette={palette} />
+                <span className="look-foot">
+                  <span className="look-name">{t[`look_${id}`]}</span>
+                  <span className="look-check" aria-hidden="true"><Check size={12} strokeWidth={3} /></span>
+                </span>
+              </button>
+            ))}
+          </div>
+          <ToggleGroup type="single" variant="segmented" value={theme} onValueChange={v => { if (v) setTheme(v as Theme); }} aria-label={t.lookAndFeel} className="mt-4">
             {(["auto", "light", "dark"] as const).map(v => <ToggleGroupItem key={v} value={v}>{t[`theme_${v}`]}</ToggleGroupItem>)}
           </ToggleGroup>
           <div className="palettes" role="group" aria-label={t.palette}>
@@ -233,4 +244,79 @@ export function Settings({ look: _look, setLook: _setLook, theme, setTheme, pale
     {dialog}
     {removing && <Ask title={t.removeFolder} text={t.removeFolderAsk(removing.name || removing.path)} yes={t.removeFolder} onNo={() => remove(null)} onYes={() => { void run(api.removeFolder(removing.id)); remove(null); }} />}
   </div>;
+}
+
+/** 用各主题自己的变量画小示意图，跟着当前深浅和配色自动变化，不触发另一套数字字体下载。 */
+function LookPreview({ id, palette }: { id: Look; palette: Palette }) {
+  if (id === "tabs") {
+    return (
+      <span className="look-shot look-shot-tabs" data-look="tabs" data-palette={palette} aria-hidden="true">
+        <span className="lp-side">
+          <span className="lp-brand" />
+          <span className="lp-nav on" data-hue="3"><span className="lp-dot" /><span className="lp-bar" /></span>
+          <span className="lp-nav"><span className="lp-bar" /></span>
+          <span className="lp-nav"><span className="lp-bar short" /></span>
+        </span>
+        <span className="lp-main" data-hue="3">
+          <span className="lp-top"><span className="lp-search" /></span>
+          <span className="lp-sheet">
+            <span className="lp-day-line"><span className="lp-title-bar" /><span className="lp-pill" data-hue="3" /></span>
+            <span className="lp-row">
+              <span className="lp-ph w2" /><span className="lp-ph w3" /><span className="lp-ph w2" />
+            </span>
+            <span className="lp-row">
+              <span className="lp-ph w3" /><span className="lp-ph w2" /><span className="lp-ph w2" />
+            </span>
+          </span>
+        </span>
+        <span className="lp-board">
+          <span className="lp-tab on" data-hue="3" />
+          <span className="lp-tab" data-hue="0" />
+          <span className="lp-tab" data-hue="2" />
+          <span className="lp-tab" data-hue="5" />
+        </span>
+      </span>
+    );
+  }
+  return (
+    <span className="look-shot look-shot-cal" data-look="calendar" data-palette={palette} aria-hidden="true">
+      <span className="lp-side">
+        <span className="lp-brand" />
+        <span className="lp-nav on"><span className="lp-bar" /></span>
+        <span className="lp-nav"><span className="lp-bar" /></span>
+        <span className="lp-nav"><span className="lp-bar short" /></span>
+      </span>
+      <span className="lp-main">
+        <span className="lp-top"><span className="lp-search" /></span>
+        <span className="lp-cal-body">
+          <span className="lp-cal-group">
+            <span className="lp-cal-col">
+              <span className="lp-cal-num">28</span>
+              <span className="lp-cal-sub" />
+              <span className="lp-cal-sub short" />
+            </span>
+            <span className="lp-cal-grid">
+              <span className="lp-row"><span className="lp-ph w3" /><span className="lp-ph w2" /></span>
+              <span className="lp-row"><span className="lp-ph w2" /><span className="lp-ph w3" /></span>
+            </span>
+          </span>
+          <span className="lp-cal-group">
+            <span className="lp-cal-col">
+              <span className="lp-cal-num sun">27</span>
+              <span className="lp-cal-sub short" />
+            </span>
+            <span className="lp-cal-grid">
+              <span className="lp-row"><span className="lp-ph w2" /><span className="lp-ph w2" /><span className="lp-ph w2" /></span>
+            </span>
+          </span>
+        </span>
+        <span className="lp-cal-years">
+          <span className="lp-y on" />
+          <span className="lp-y" />
+          <span className="lp-y" />
+          <span className="lp-y" />
+        </span>
+      </span>
+    </span>
+  );
 }
