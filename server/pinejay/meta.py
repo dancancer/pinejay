@@ -5,13 +5,18 @@ import os
 import re
 import subprocess
 import threading
-from concurrent.futures import ThreadPoolExecutor
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
+from . import scan, settings, video
 from .scan import RAW_EXT, first_guess, valid_datetime
 from .store import ONLINE, clear_error, record_error, retryable
 
 log = logging.getLogger(__name__)
+
+VIDEO_BATCH_SECONDS = 20.0
+VIDEO_WORKERS = 2
 
 # 末尾带 # 的标签取数值形式，其余取可读文本
 TAGS = [
@@ -247,11 +252,142 @@ PENDING = f"""SELECT p.id, d.path AS root, f.rel_path, f.ext, f.dir, f.mtime, f.
                 AND {retryable('meta')}"""
 
 
-def run(ctx, limit: int) -> int:
-    todo = ctx.store.conn.execute(PENDING + " ORDER BY p.taken_at DESC, p.id DESC LIMIT :limit",
-                                  {"since": ctx.since, "limit": limit, "exiftool": bool(ctx.reader.exe)}).fetchall()
+def _video_row(cid: int, info: dict) -> tuple:
+    return (
+        cid, info.get("duration"), info.get("width"), info.get("height"), info.get("fps"),
+        info.get("codec"), info.get("audio_codec"), info.get("hdr"), info.get("log_profile"),
+        info.get("bitrate"), int(bool(info.get("direct_play"))), info.get("content_identifier"),
+    )
+
+
+def _meta_from_video(info: dict, rel_dir: str, mtime: float) -> tuple[dict, str]:
+    taken = info.get("taken") or {}
+    if taken.get("at"):
+        auto_at, auto_src = taken["at"], taken["source"]
+        camera_at, utc_offset = taken["at"], taken.get("utc_offset")
+        reader = "video_zone" if taken.get("inferred") else "video"
+    else:
+        auto_at, auto_src = first_guess(rel_dir, mtime)
+        camera_at, utc_offset, reader = None, None, "video"
+    place = info.get("place") or {}
+    row = dict.fromkeys(COLUMNS, None)
+    row.update(
+        auto_at=auto_at, auto_src=auto_src, camera_at=camera_at, utc_offset=utc_offset,
+        make=_text(info.get("make")), model=_text(info.get("model")),
+        width=info.get("width"), height=info.get("height"), orientation=1,
+        gps_lat=place.get("lat"), gps_lon=place.get("lon"), gps_alt=place.get("alt"),
+    )
+    return row, reader
+
+
+def _run_videos(ctx, limit: int) -> int:
+    if not scan.has_ffmpeg(ctx.cfg):
+        return 0
+    conn = ctx.store.conn
+    todo = conn.execute(
+        PENDING + """ AND p.is_video=1
+          AND NOT EXISTS (SELECT 1 FROM files vf WHERE vf.photo_id=p.id AND vf.kind IN ('video','proxy') AND vf.content_id IS NULL)
+          ORDER BY p.taken_at DESC, p.id DESC LIMIT :limit""",
+        {"since": ctx.since, "limit": limit, "exiftool": False},
+    ).fetchall()
     if not todo:
         return 0
+    tools = video.Tools(ctx.cfg.ffmpeg, ctx.cfg.ffprobe, "config", "ready", ())
+    home_tz = settings.load(conn).home_timezone or None
+    pids = [r["id"] for r in todo]
+    marks = ",".join("?" * len(pids))
+    all_vfiles = conn.execute(
+        f"""SELECT f.photo_id, f.id, f.rel_path, f.kind, f.role, f.content_id
+            FROM files f WHERE f.photo_id IN ({marks}) AND f.kind IN ('video','proxy')
+            ORDER BY f.photo_id, f.role<>'primary', f.rel_path""", pids,
+    ).fetchall()
+    by_photo: dict[int, list] = {}
+    all_cids = set()
+    for vf in all_vfiles:
+        by_photo.setdefault(vf["photo_id"], []).append(vf)
+        if vf["content_id"] is not None:
+            all_cids.add(vf["content_id"])
+    known_cids = set()
+    if all_cids:
+        cm = ",".join("?" * len(all_cids))
+        known_cids = {r[0] for r in conn.execute(f"SELECT content_id FROM videos WHERE content_id IN ({cm})", list(all_cids))}
+
+    deadline = time.monotonic() + VIDEO_BATCH_SECONDS
+    done = 0
+
+    def probe_one(it):
+        primary_path = Path(it["root"], it["rel_path"])
+        try:
+            info = video.probe(primary_path, tools=tools, timezone=home_tz, stop=ctx.stopped)
+        except video.VideoError as exc:
+            return it, None, [], exc
+        extra_rows = []
+        for vf in by_photo.get(it["id"], ()):
+            cid = vf["content_id"]
+            if cid is None or cid == it["content_id"] or cid in known_cids:
+                continue
+            if ctx.stopped():
+                return it, None, [], video.VideoError("stopped", "已停止")
+            try:
+                sub = video.probe(Path(it["root"], vf["rel_path"]), tools=tools, timezone=home_tz, stop=ctx.stopped)
+                extra_rows.append(_video_row(cid, sub))
+            except video.VideoError as exc:
+                if exc.code == "stopped":
+                    return it, None, [], exc
+                log.warning("读取视频附属文件信息失败 %s: %s", vf["rel_path"], exc.message)
+        return it, info, extra_rows, None
+
+    it_iter = iter(todo)
+    with ThreadPoolExecutor(max_workers=VIDEO_WORKERS) as ex:
+        inflight = set()
+        for _ in range(VIDEO_WORKERS):
+            nxt = next(it_iter, None)
+            if nxt is None or ctx.stopped():
+                break
+            inflight.add(ex.submit(probe_one, nxt))
+        while inflight:
+            for fut in as_completed(list(inflight)):
+                inflight.discard(fut)
+                it, info, extra_rows, err = fut.result()
+                if err is not None:
+                    if err.code != "stopped":
+                        with ctx.store.tx() as c:
+                            record_error(c, it["id"], "meta", err.message)
+                        done += 1
+                else:
+                    row, reader = _meta_from_video(info, it["dir"], it["mtime"])
+                    old_cid = (it["old_sig"] or "").partition(":")[0]
+                    if row["auto_src"] == "file" and it["old_auto_src"] == "file" and it["old_auto_at"] and old_cid == str(it["content_id"]):
+                        row["auto_at"] = it["old_auto_at"]
+                    vrows = [_video_row(it["content_id"], info), *extra_rows]
+                    for vr in vrows:
+                        known_cids.add(vr[0])
+                    with ctx.store.derive_lock, ctx.store.tx() as c:
+                        c.executemany(
+                            """INSERT OR REPLACE INTO videos(content_id, duration_s, width, height, fps, codec, audio, hdr, log, bitrate, playable, apple_id)
+                               VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""", vrows)
+                        c.execute(f"INSERT OR REPLACE INTO meta(photo_id, sig, reader, {', '.join(COLUMNS)}) "
+                                  f"SELECT id, ?, ?, {', '.join('?' * len(COLUMNS))} FROM photos WHERE id=?",
+                                  [it["sig"], reader, *(row[k] for k in COLUMNS), it["id"]])
+                        c.execute("UPDATE photos SET taken_at=?, taken_src=? WHERE id=? AND taken_src<>'manual'",
+                                  (row["auto_at"], row["auto_src"], it["id"]))
+                        clear_error(c, it["id"], "meta")
+                    done += 1
+                if not ctx.stopped() and time.monotonic() < deadline:
+                    nxt = next(it_iter, None)
+                    if nxt is not None:
+                        inflight.add(ex.submit(probe_one, nxt))
+                break
+    return done
+
+
+def run(ctx, limit: int, media: str | None = None) -> int:
+    if media == "video":
+        return _run_videos(ctx, limit)
+    todo = ctx.store.conn.execute(PENDING + " AND p.is_video=0 ORDER BY p.taken_at DESC, p.id DESC LIMIT :limit",
+                                  {"since": ctx.since, "limit": limit, "exiftool": bool(ctx.reader.exe)}).fetchall()
+    if not todo:
+        return 0 if media == "photo" else _run_videos(ctx, limit)
     records = ctx.reader.read([Path(r["root"], r["rel_path"]) for r in todo])
     with ctx.store.derive_lock, ctx.store.tx() as c:
         for it, rec in zip(todo, records):

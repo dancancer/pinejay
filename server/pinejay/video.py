@@ -10,6 +10,7 @@ import statistics
 import struct
 import subprocess
 import sys
+import time
 import xml.etree.ElementTree as ET
 from collections import Counter
 from dataclasses import asdict, dataclass
@@ -187,15 +188,32 @@ def find_tools(cfg=None, *, ffmpeg: str | Path | None = None, ffprobe: str | Pat
 
 # ---------- 进程执行（带超时强杀） ----------
 
-def _run(cmd: list[str], timeout: float) -> tuple[int, bytes, bytes]:
+def _run(cmd: list[str], timeout: float, stop=None) -> tuple[int, bytes, bytes]:
+    if stop and stop():
+        raise VideoError("stopped", "已停止")
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    deadline = time.monotonic() + timeout
     try:
-        out, err = proc.communicate(timeout=timeout)
-        return proc.returncode, out, err
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        proc.communicate()
-        raise VideoError("timeout", "读取视频超时，文件可能无法访问或已损坏") from None
+        while True:
+            if stop and stop():
+                proc.kill()
+                proc.communicate()
+                raise VideoError("stopped", "已停止")
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                proc.kill()
+                proc.communicate()
+                raise VideoError("timeout", "读取视频超时，文件可能无法访问或已损坏")
+            try:
+                out, err = proc.communicate(timeout=min(0.2, rem))
+                return proc.returncode, out, err
+            except subprocess.TimeoutExpired:
+                continue
+    except BaseException:
+        if proc.poll() is None:
+            proc.kill()
+            proc.communicate()
+        raise
 
 
 # ---------- 附属文件、时间与地点解析（纯 Python，不依赖 ffmpeg） ----------
@@ -1012,7 +1030,7 @@ def _classify_probe_error(stderr: str) -> VideoError:
     return VideoError("corrupt", f"读取视频失败：{stderr.strip()[:200] or '未知错误'}")
 
 
-def probe(path: Path | str, *, tools: Tools | None = None, timeout: float = 15.0, timezone: str | None = None) -> dict:
+def probe(path: Path | str, *, tools: Tools | None = None, timeout: float = 15.0, timezone: str | None = None, stop=None) -> dict:
     """用 ffprobe 读取单个视频信息（只读文件头尾），并结合同目录的 Sony XML / DJI SRT 给出时间和地点。"""
     p = Path(path)
     if not p.is_file():
@@ -1029,7 +1047,7 @@ def probe(path: Path | str, *, tools: Tools | None = None, timeout: float = 15.0
         "-probesize", "5000000", "-analyzeduration", "5000000",
         str(p),
     ]
-    code, out, err = _run(cmd, timeout=timeout)
+    code, out, err = _run(cmd, timeout=timeout, stop=stop)
     if code != 0:
         raise _classify_probe_error(err.decode("utf-8", errors="replace"))
     try:
@@ -1126,8 +1144,8 @@ def probe(path: Path | str, *, tools: Tools | None = None, timeout: float = 15.0
         and (bitrate is not None and bitrate <= DIRECT_PLAY_MAX_BITRATE)
     )
 
-    make = (sony_xml or {}).get("make") or low_tags.get("com.apple.quicktime.make") or low_tags.get("make")
-    model = (sony_xml or {}).get("model") or low_tags.get("com.apple.quicktime.model") or low_tags.get("model")
+    make = (sony_xml or {}).get("make") or low_tags.get("com.apple.quicktime.make") or low_tags.get("com.android.manufacturer") or low_tags.get("make")
+    model = (sony_xml or {}).get("model") or low_tags.get("com.apple.quicktime.model") or low_tags.get("com.android.model") or low_tags.get("model")
     camera = " ".join(x for x in (make, model) if x) or None
 
     return {
@@ -1153,6 +1171,8 @@ def probe(path: Path | str, *, tools: Tools | None = None, timeout: float = 15.0
         "has_cover_stream": bool(cover_streams),
         "cover_stream_index": cover_streams[0]["index"] if cover_streams else None,
         "direct_play": direct_play,
+        "make": make,
+        "model": model,
         "camera": camera,
         "content_identifier": low_tags.get("com.apple.quicktime.content.identifier"),
         "taken": taken,
@@ -1183,7 +1203,7 @@ def _hdr_filter(info: dict) -> str:
             "format=gbrpf32le,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=gbr:r=pc,format=rgb24")
 
 
-def _decode_frame(ffmpeg: str, path: Path, seek_s: float | None, vf: str | None, timeout: float, map_spec: str | None = None) -> Image.Image:
+def _decode_frame(ffmpeg: str, path: Path, seek_s: float | None, vf: str | None, timeout: float, map_spec: str | None = None, stop=None) -> Image.Image:
     cmd = [ffmpeg, "-v", "error", "-nostdin"]
     if seek_s is not None and seek_s > 0:
         cmd += ["-ss", f"{seek_s:.3f}"]
@@ -1193,14 +1213,14 @@ def _decode_frame(ffmpeg: str, path: Path, seek_s: float | None, vf: str | None,
     if vf:
         cmd += ["-vf", vf]
     cmd += ["-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "pipe:1"]
-    code, out, err = _run(cmd, timeout=timeout)
+    code, out, err = _run(cmd, timeout=timeout, stop=stop)
     if code != 0 or not out:
         raise VideoError("corrupt", f"抽帧失败：{err.decode('utf-8', errors='replace').strip()[:200] or '没有输出画面'}")
     with Image.open(io.BytesIO(out)) as im:
         return ImageOps.exif_transpose(im).convert("RGB")
 
 
-def _extract_from_video(ffmpeg: str, path: Path, info: dict, timeout: float) -> Image.Image:
+def _extract_from_video(ffmpeg: str, path: Path, info: dict, timeout: float, stop=None) -> Image.Image:
     duration = float(info.get("duration") or 0)
     if duration >= 0.5:
         stops = [min(duration * f, max(0.0, duration - 0.1)) for f in (0.10, 0.25, 0.45)]
@@ -1212,19 +1232,21 @@ def _extract_from_video(ffmpeg: str, path: Path, info: dict, timeout: float) -> 
     last_err: VideoError | None = None
     for sec in stops:
         try:
-            im = _decode_frame(ffmpeg, path, sec, vf, timeout)
+            im = _decode_frame(ffmpeg, path, sec, vf, timeout, stop=stop)
         except VideoError as exc:
-            if vf is not None and exc.code != "timeout":
+            if exc.code in ("timeout", "stopped"):
+                raise
+            if vf is not None:
                 # 极少数精简版 ffmpeg 没有 libzimg 时退回普通抽帧
                 vf = None
                 try:
-                    im = _decode_frame(ffmpeg, path, sec, None, timeout)
+                    im = _decode_frame(ffmpeg, path, sec, None, timeout, stop=stop)
                 except VideoError as exc2:
+                    if exc2.code in ("timeout", "stopped"):
+                        raise
                     last_err = exc2
                     continue
             else:
-                if exc.code == "timeout":
-                    raise
                 last_err = exc
                 continue
         if not _is_blank(im):
@@ -1238,7 +1260,7 @@ def _extract_from_video(ffmpeg: str, path: Path, info: dict, timeout: float) -> 
 
 
 def extract_cover(path: Path | str, *, tools: Tools | None = None, info: dict | None = None,
-                  thumb: Path | str | None = None, proxy: Path | str | None = None, timeout: float = 20.0) -> Image.Image:
+                  thumb: Path | str | None = None, proxy: Path | str | None = None, timeout: float = 20.0, stop=None) -> Image.Image:
     """抽出视频封面，返回 PIL Image，不写盘。优先：内嵌 mjpeg 封面 → 同名 .THM → 小副本 → 原片 1/10 处（避开黑/白屏最多 3 次）。"""
     p = Path(path)
     if not p.is_file():
@@ -1246,15 +1268,16 @@ def extract_cover(path: Path | str, *, tools: Tools | None = None, info: dict | 
     t = tools or find_tools()
     if not t.ffmpeg or not t.ffprobe:
         raise VideoError("tool_missing", t.message or "找不到 ffmpeg / ffprobe")
-    meta = info or probe(p, tools=t, timeout=timeout)
+    meta = info or probe(p, tools=t, timeout=timeout, stop=stop)
     companions = _find_companions_on_disk(p)
 
     # 1. 文件里自带的 mjpeg 封面
     if meta.get("cover_stream_index") is not None:
         try:
-            return _decode_frame(t.ffmpeg, p, None, None, timeout, map_spec=f"0:{meta['cover_stream_index']}")
-        except VideoError:
-            pass
+            return _decode_frame(t.ffmpeg, p, None, None, timeout, map_spec=f"0:{meta['cover_stream_index']}", stop=stop)
+        except VideoError as exc:
+            if exc.code == "stopped":
+                raise
 
     # 2. 同名 .THM 缩略图
     thm_path = Path(thumb) if thumb else (Path(companions["thumb"]) if "thumb" in companions else None)
@@ -1269,13 +1292,14 @@ def extract_cover(path: Path | str, *, tools: Tools | None = None, info: dict | 
     proxy_path = Path(proxy) if proxy else (Path(companions["proxy"]) if "proxy" in companions else None)
     if proxy_path and proxy_path.is_file():
         try:
-            proxy_info = probe(proxy_path, tools=t, timeout=timeout)
-            return _extract_from_video(t.ffmpeg, proxy_path, proxy_info, timeout)
-        except VideoError:
-            pass
+            proxy_info = probe(proxy_path, tools=t, timeout=timeout, stop=stop)
+            return _extract_from_video(t.ffmpeg, proxy_path, proxy_info, timeout, stop=stop)
+        except VideoError as exc:
+            if exc.code == "stopped":
+                raise
 
     # 4. 原片大约 1/10 处（避开黑屏/全白，最多试 3 次）
-    return _extract_from_video(t.ffmpeg, p, meta, timeout)
+    return _extract_from_video(t.ffmpeg, p, meta, timeout, stop=stop)
 
 
 # ---------- 命令行入口：python -m pinejay.video 路径… ----------

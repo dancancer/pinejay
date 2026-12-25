@@ -85,17 +85,24 @@ def index_once(store, accept_missing=(), stop: threading.Event | None = None, re
         if changed:
             userdata.relink(store)
         derived_at, worked = time.monotonic(), changed
-        while not ctx.stopped():
-            n = 0
-            for name, step in FILE_STEPS:
-                if ctx.stopped():
+        # 每一轮先把照片全部做完，再做视频，不让耗时的视频拖慢照片出现
+        for media in ("photo", "video"):
+            phase_worked = False
+            while not ctx.stopped():
+                n = 0
+                for name, step in FILE_STEPS:
+                    if ctx.stopped():
+                        break
+                    report(stage=name)
+                    n += step(ctx, BATCH, media=media)
+                if not n:
                     break
-                report(stage=name)
-                n += step(ctx, BATCH)
-            if not n:
-                break
-            worked = True
-            if time.monotonic() - derived_at > DERIVE_EVERY:
+                worked = phase_worked = True
+                if time.monotonic() - derived_at > DERIVE_EVERY:
+                    userdata.relink(store)
+                    derive(store)
+                    derived_at = time.monotonic()
+            if media == "photo" and phase_worked and not ctx.stopped():
                 userdata.relink(store)
                 derive(store)
                 derived_at = time.monotonic()

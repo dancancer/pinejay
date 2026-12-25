@@ -41,10 +41,12 @@ def _try(path):
         return None, f"{type(exc).__name__}: {exc.strerror}"
 
 
-def run(ctx, limit: int) -> int:
+def run(ctx, limit: int, media: str | None = None) -> int:
     """给还没有指纹的文件算指纹，返回处理的数量。"""
     conn = ctx.store.conn
-    todo = conn.execute(PENDING + " ORDER BY p.taken_at DESC, p.id DESC LIMIT :limit", {"since": ctx.since, "limit": limit}).fetchall()
+    filt = " AND p.is_video=0" if media == "photo" else " AND p.is_video=1" if media == "video" else ""
+    order = " ORDER BY p.is_video ASC, p.taken_at DESC, p.id DESC LIMIT :limit"
+    todo = conn.execute(PENDING + filt + order, {"since": ctx.since, "limit": limit}).fetchall()
     if not todo:
         return 0
     # 时间几乎都花在等磁盘上，用线程即可
