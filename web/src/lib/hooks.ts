@@ -71,7 +71,26 @@ export function useScan(): { scan: Scan | null; lost: boolean | null; poke: () =
   return { scan, lost, poke: tick };
 }
 
-export function useAlbums(): { albums: Album[] | undefined; reload: () => void } {
-  const { data, reload } = useAsync(api.albums, []);
-  return { albums: data, reload };
+export function useAlbums(): { albums: Album[] | undefined; error: unknown; reload: () => void; put: (album: Album) => void } {
+  const [albums, set] = useState<Album[] | undefined>(undefined);
+  const [error, setError] = useState<unknown>(null);
+  const [turn, bump] = useState(0);
+  useEffect(() => {
+    let live = true;
+    setError(null);
+    api.albums().then(
+      data => { if (live) { set(data); setError(null); } },
+      err => { if (live) setError(err); },
+    );
+    return () => { live = false; };
+  }, [turn]);
+  const reload = useCallback(() => bump(n => n + 1), []);
+  const put = useCallback((album: Album) => {
+    set(old => {
+      if (!old) return [album];
+      const i = old.findIndex(x => x.id === album.id);
+      return i >= 0 ? old.map(x => x.id === album.id ? album : x) : [...old, album];
+    });
+  }, []);
+  return { albums, error, reload, put };
 }

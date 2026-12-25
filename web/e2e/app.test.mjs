@@ -1418,3 +1418,156 @@ test("相册换顺序、刷新不闪错序、正序年份条跳转与普通相�
   }
   assert.deepEqual(errors, []);
 });
+
+test("窄桌面和平板宽度下多选工具条不盖住侧栏且关闭按钮可点", async () => {
+  const album = await page.evaluate(async () => {
+    const photos = (await (await fetch("/api/v1/photos?sort=oldest&limit=300")).json()).photos;
+    const picked = [];
+    const seen = new Set();
+    for (const p of photos) {
+      const y = p.taken.at.slice(0, 4);
+      if (seen.size < 3 || seen.has(y)) { seen.add(y); picked.push(p.id); }
+      if (picked.length >= 12) break;
+    }
+    return (await fetch("/api/v1/albums", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title: "窄屏工具条测试", photo_ids: picked }),
+    })).json();
+  });
+
+  const cases = [
+    { width: 768, locale: "zh-CN", closeLabel: "取消选择" },
+    { width: 820, locale: "en-US", closeLabel: "Clear selection" },
+  ];
+  try {
+    for (const { width, locale, closeLabel } of cases) {
+      const ctx = await browser.newContext({ viewport: { width, height: 800 }, locale, storageState: await page.context().storageState() });
+      const p = await ctx.newPage();
+      const ctxErrors = [];
+      p.on("pageerror", e => ctxErrors.push(e.message));
+      try {
+        for (const look of ["tabs", "calendar"]) {
+          await p.addInitScript(l => localStorage.setItem("look", l), look);
+          for (const order of ["album", "oldest"]) {
+            await p.goto(`${address.url}/albums/${album.id}?order=${order}`);
+            await p.locator(".tile img").first().waitFor();
+            await p.locator(".tile .pick").first().click({ force: true });
+            await p.locator(".bar").waitFor();
+
+            const box = await p.evaluate(label => {
+              const bar = document.querySelector(".bar").getBoundingClientRect();
+              const side = document.querySelector(".side").getBoundingClientRect();
+              const rail = document.querySelector(".rail-board")?.getBoundingClientRect() ?? document.querySelector(".years")?.getBoundingClientRect() ?? null;
+              const close = document.querySelector(`.bar button[aria-label="${label}"]`).getBoundingClientRect();
+              return { bar, side, rail, close };
+            }, closeLabel);
+            assert.ok(box.bar.left >= box.side.right - 0.5, `${look} ${width} ${order} 工具条盖住侧栏：${JSON.stringify(box)}`);
+            assert.ok(box.bar.right <= width - 0.5, `${look} ${width} ${order} 工具条越出右缘：${JSON.stringify(box)}`);
+            if (box.rail) assert.ok(box.bar.right <= box.rail.left + 1, `${look} ${width} ${order} 工具条盖住年份条：${JSON.stringify(box)}`);
+            assert.ok(box.close.left >= box.side.right && box.close.right <= width, `${look} ${width} ${order} 关闭按钮超出可见范围：${JSON.stringify(box)}`);
+
+            await p.locator(`.bar button[aria-label="${closeLabel}"]`).click();
+            await p.locator(".bar").waitFor({ state: "detached" });
+          }
+        }
+      } finally {
+        await ctx.close();
+      }
+      assert.deepEqual(ctxErrors, []);
+    }
+  } finally {
+    await page.evaluate(id => fetch(`/api/v1/albums/${id}`, { method: "DELETE" }), album.id);
+  }
+  assert.deepEqual(errors, []);
+});
+
+test("存成自动相册跳转不发错顺序请求，相册列表加载失败显示重试", async () => {
+  let createdId = 0;
+  const reqs = [];
+  const onReq = r => { if (r.url().includes("/api/v1/photos")) reqs.push(r.url()); };
+  page.on("request", onReq);
+  try {
+    await page.goto(`${address.url}/trip?from=2022-07-10&to=2022-07-12`);
+    await page.locator(".tile img").first().waitFor();
+    reqs.length = 0;
+
+    await page.getByRole("button", { name: "存成自动相册" }).click();
+    await page.getByLabel("相册名称").fill("自动相册防闪测试");
+    const created = page.waitForResponse(r => r.url().endsWith("/api/v1/albums") && r.request().method() === "POST" && r.ok());
+    await page.getByRole("button", { name: "新建", exact: true }).click();
+    createdId = (await (await created).json()).id;
+
+    await page.locator(".title h1", { hasText: "自动相册防闪测试" }).waitFor();
+    await page.locator(".tile img").first().waitFor();
+    assert.equal(reqs.some(u => u.includes("sort=album")), false, `存成自动相册跳转后发出了错顺序请求：${JSON.stringify(reqs)}`);
+    assert.equal(await page.locator('[aria-label="排列顺序"]').getByRole("radio", { name: "从晚到早" }).getAttribute("aria-checked"), "true");
+
+    // 首次直达相册页时 /api/v1/albums 失败，应显示“重试”且点重试后能正常加载
+    let failOnce = true;
+    await page.route("**/api/v1/albums", route => {
+      if (route.request().method() === "GET" && failOnce) {
+        failOnce = false;
+        return route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: { code: "internal_error", message: "boom" } }) });
+      }
+      return route.continue();
+    });
+    try {
+      await page.goto(`${address.url}/albums/${createdId}`);
+      await page.getByRole("heading", { name: "没能取到照片" }).waitFor();
+      await page.getByRole("button", { name: "重试" }).click();
+      await page.locator(".title h1", { hasText: "自动相册防闪测试" }).waitFor();
+      await page.locator(".tile img").first().waitFor();
+    } finally {
+      await page.unroute("**/api/v1/albums");
+    }
+  } finally {
+    page.off("request", onReq);
+    if (createdId) await page.evaluate(id => fetch(`/api/v1/albums/${id}`, { method: "DELETE" }), createdId);
+  }
+  assert.deepEqual(errors, []);
+});
+
+test("切换顺序加载期间标题栏右侧控件不左右跳，空相册不显示顺序切换", async () => {
+  const emptyAlbum = await page.evaluate(async () => (await fetch("/api/v1/albums", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ title: "空相册测试", photo_ids: [] }),
+  })).json());
+
+  try {
+    // 1. 空相册不显示顺序切换
+    await page.goto(`${address.url}/albums/${emptyAlbum.id}`);
+    await page.getByRole("heading", { name: "这个相册还是空的" }).waitFor();
+    assert.equal(await page.locator('[aria-label="排列顺序"]').count(), 0, "空相册不应显示顺序切换");
+
+    // 2. 旅行页切换顺序加载期间，右侧排序控件不左右跳动
+    await page.goto(`${address.url}/trip?from=2022-07-10&to=2022-07-12`);
+    await page.locator(".tile img").first().waitFor();
+    const group = page.locator('[aria-label="排列顺序"]');
+    const before = await group.boundingBox();
+    assert.ok(before);
+
+    let release;
+    const held = new Promise(resolve => { release = resolve; });
+    let holdNext = true;
+    await page.route("**/api/v1/photos/timeline*", async route => {
+      if (holdNext) { holdNext = false; await held; }
+      await route.continue();
+    });
+    try {
+      await group.getByRole("radio", { name: "从晚到早" }).click();
+      await page.waitForTimeout(60);
+      const during = await group.boundingBox();
+      release();
+      await page.locator(".tile img").first().waitFor();
+      const after = await group.boundingBox();
+      assert.ok(during && Math.abs(during.x - before.x) <= 1, `加载期间排序切换左右跳动：${before.x} -> ${during?.x}`);
+      assert.ok(after && Math.abs(after.x - before.x) <= 1, `加载完成后排序切换位置偏移：${before.x} -> ${after?.x}`);
+    } finally {
+      release?.();
+      await page.unroute("**/api/v1/photos/timeline*");
+    }
+  } finally {
+    await page.evaluate(id => fetch(`/api/v1/albums/${id}`, { method: "DELETE" }), emptyAlbum.id);
+  }
+  assert.deepEqual(errors, []);
+});
