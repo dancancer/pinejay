@@ -52,6 +52,7 @@ const zh = {
   reliefConfirm: "开启并下载", reliefOn: "已开启画出地形，点击关闭", reliefOff: "画出地形",
   sortOrder: "排列顺序", order_oldest: "从早到晚", order_newest: "从晚到早", order_album: "相册里的顺序", setCover: "设为封面", coverSet: "已设为相册封面",
   viewMode: "查看方式", viewTimeline: "时间线", viewFolders: "文件夹", folderPath: "文件夹路径", allFolders: "全部文件夹", openFolder: "在文件夹里查看", emptyFolder: "这个文件夹里没有照片", emptyFolderHint: "这里还没有收录到的照片或子文件夹。", folderMissing: "找不到这个文件夹", folderOfflineNotice: "这个文件夹现在没有连上，已有的缩略图照常可以看，接回磁盘后再下载原图。",
+  todoAlbum: "待修", addToTodo: "加入待修", removeFromTodo: "移出待修", alreadyInTodo: "已在待修里", removedFromTodo: "已移出待修",
 };
 type Words = { [K in keyof typeof zh]: (typeof zh)[K] extends (...a: infer A) => string ? (...a: A) => string : (typeof zh)[K] extends string ? string : (typeof zh)[K] };
 const en: Words = {
@@ -108,6 +109,7 @@ const en: Words = {
   reliefConfirm: "Turn on and download", reliefOn: "Terrain is on. Click to turn off", reliefOff: "Show terrain",
   sortOrder: "Sort order", order_oldest: "Oldest first", order_newest: "Newest first", order_album: "Album order", setCover: "Set as cover", coverSet: "Album cover updated",
   viewMode: "View mode", viewTimeline: "Timeline", viewFolders: "Folders", folderPath: "Folder path", allFolders: "All folders", openFolder: "View in folders", emptyFolder: "No photos in this folder", emptyFolderHint: "There are no indexed photos or subfolders here yet.", folderMissing: "Folder not found", folderOfflineNotice: "This folder is not connected right now. Existing thumbnails still work; reconnect the drive to download originals.",
+  todoAlbum: "To edit", addToTodo: "Add to to-edit", removeFromTodo: "Remove from to-edit", alreadyInTodo: "Already in to-edit", removedFromTodo: "Removed from to-edit",
 };
 export const lang = navigator.language.toLowerCase().startsWith("zh") ? "zh" : "en";
 export const t: Words = lang === "zh" ? zh : en;

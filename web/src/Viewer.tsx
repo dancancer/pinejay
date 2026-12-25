@@ -1,4 +1,4 @@
-import { Aperture, ChevronDown, ChevronLeft, ChevronRight, Copy, Download, File, Images, Info, MapPin, MessageSquareText, ScanSearch, SlidersHorizontal, Star, UsersRound, X, ZoomIn, ZoomOut } from "lucide-react";
+import { Aperture, ChevronDown, ChevronLeft, ChevronRight, Copy, Download, File, Images, Info, ListTodo, MapPin, MessageSquareText, ScanSearch, SlidersHorizontal, Star, UsersRound, X, ZoomIn, ZoomOut } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { ErrorMsg } from "@/components/ErrorMsg";
@@ -71,12 +71,13 @@ async function downloadFile(f: PhotoFile) {
   }
 }
 
-interface Props { id: number; source: PhotoSource; canFindSimilar?: boolean; singleFolder?: boolean; onMove(id: number): void; onClose(): void; onStar(p: { id: number; starred: boolean }): void }
+interface Props { id: number; source: PhotoSource; canFindSimilar?: boolean; singleFolder?: boolean; todoAlbumId?: number | null; onMove(id: number): void; onClose(): void; onStar(p: { id: number; starred: boolean }): void; onTodo(id: number, on: boolean): Promise<number | null> }
 
-export function Viewer({ id, source, canFindSimilar, singleFolder, onMove, onClose, onStar }: Props) {
+export function Viewer({ id, source, canFindSimilar, singleFolder, todoAlbumId, onMove, onClose, onStar, onTodo }: Props) {
   const box = useRef<HTMLDivElement>(null), stage = useRef<HTMLDivElement>(null), pic = useRef<HTMLImageElement>(null);
   const from = useRef(document.activeElement as HTMLElement | null);
   const [detail, setDetail] = useState<PhotoDetail | null>(null), [failed, setFailed] = useState(false);
+  const [todoBusy, setTodoBusy] = useState(false);
   const [showInfo, setInfo] = useState(() => readStorage("info") !== "off" && innerWidth > 900);
   const [ends, setEnds] = useState({ prev: true, next: true });
   const [zoom, setZoom] = useState<Zoom>(FIT);
@@ -131,6 +132,18 @@ export function Viewer({ id, source, canFindSimilar, singleFolder, onMove, onClo
   }, [anchor, source, source.version]);
   const move = async (step: 1 | -1) => { const n = await source.neighbour(anchor, step); if (n) onMove(n.id); };
   const star = () => { if (!shown) return; setDetail(d => d && { ...d, starred: !shown.starred }); onStar({ id, starred: shown.starred }); };
+  const inTodo = !!(todoAlbumId && p?.album_ids.includes(todoAlbumId));
+  const toggleTodo = async () => {
+    if (!p || todoBusy) return;
+    const next = !inTodo;
+    setTodoBusy(true);
+    try {
+      const tid = await onTodo(id, next);
+      if (tid) setDetail(d => d && d.id === id ? { ...d, album_ids: next ? [...new Set([...d.album_ids, tid])] : d.album_ids.filter(x => x !== tid) } : d);
+    } finally {
+      setTodoBusy(false);
+    }
+  };
   const zoomBy = (factor: number) => { if (pic.current) setZoom(z => zoomAt(z, z.scale * factor, bounds())); };
   const resetZoom = () => setZoom(FIT);
 
@@ -299,6 +312,7 @@ export function Viewer({ id, source, canFindSimilar, singleFolder, onMove, onClo
         {shown?.preview_url && <Button variant="ghost" size="icon" className="size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15 aria-pressed:bg-white/20" aria-label={zoomed ? t.zoomReset : t.zoomIn} title={`${zoomed ? t.zoomReset : t.zoomIn}  + / - / 0`} aria-pressed={zoomed} onClick={() => setZoom(z => toggleZoom(z, bounds()))}>{zoomed ? <ZoomOut className="size-6" /> : <ZoomIn className="size-6" />}</Button>}
         {canFindSimilar && <Button variant="ghost" size="icon" className="size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15" aria-label={t.findSimilar} title={t.findSimilar} onClick={() => go(`/similar/${id}`)}><ScanSearch className="size-6" /></Button>}
         <DownloadButton available={shown?.available ?? true} files={p?.files ?? null} />
+        <Button variant="ghost" size="icon" className="size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15 aria-pressed:bg-white/25 aria-pressed:ring-1 aria-pressed:ring-white/45" aria-label={inTodo ? t.removeFromTodo : t.addToTodo} title={inTodo ? t.removeFromTodo : t.addToTodo} aria-pressed={inTodo} disabled={!p || todoBusy} onClick={() => void toggleTodo()}><ListTodo className="size-6" /></Button>
         <Button variant="ghost" size="icon" className="star size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15" aria-label={shown?.starred ? t.unstar : t.star} title={`${shown?.starred ? t.unstar : t.star}  S`} aria-pressed={!!shown?.starred} onClick={star}><Star className="size-6" /></Button>
         <Button variant="ghost" size="icon" className="size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15 aria-pressed:bg-white/20" aria-label={t.info} title={`${t.info}  I`} aria-pressed={showInfo} onClick={() => setInfo(v => !v)}><Info className="size-6" /></Button>
       </div>
