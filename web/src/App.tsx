@@ -20,14 +20,18 @@ import { size } from "./lib/size";
 import { readPalette, readTheme, resolveTheme, savePalette, saveTheme, type Palette, type Theme } from "./lib/theme";
 import { cn } from "./lib/utils";
 import type { Album, Facets, Filters, Photo, Scan } from "./types";
-import { Viewer } from "./Viewer";
 import { span, Albums } from "./views/Albums";
-import { Copies } from "./views/Copies";
-import { People, PersonTitle } from "./views/People";
-import { Settings, SignIn, Welcome } from "./views/Settings";
 import { Wall } from "./Wall";
 
+const loadViewer = () => import("./Viewer");
+const Viewer = lazy(() => loadViewer().then(m => ({ default: m.Viewer })));
 const MapView = lazy(() => import("./views/MapView").then(m => ({ default: m.MapView })));
+const Settings = lazy(() => import("./views/Settings").then(m => ({ default: m.Settings })));
+const Welcome = lazy(() => import("./views/Settings").then(m => ({ default: m.Welcome })));
+const SignIn = lazy(() => import("./views/Settings").then(m => ({ default: m.SignIn })));
+const Copies = lazy(() => import("./views/Copies").then(m => ({ default: m.Copies })));
+const People = lazy(() => import("./views/People").then(m => ({ default: m.People })));
+const PersonTitle = lazy(() => import("./views/People").then(m => ({ default: m.PersonTitle })));
 const dark = matchMedia("(prefers-color-scheme: dark)");
 
 function useTheme() {
@@ -51,7 +55,7 @@ export function App() {
   useEffect(() => { signedOut.addEventListener("change", reload); return () => signedOut.removeEventListener("change", reload); }, [reload]);
   if (!session) return null;
   const content = !session.authenticated
-    ? (session.mode === "password" ? <SignIn onDone={reload} /> : <div className="welcome outline-none" tabIndex={-1}><img src="/icon-256.png" width={96} height={96} alt="" /><h1>Pinejay</h1><p>{t.offline}</p></div>)
+    ? (session.mode === "password" ? <Suspense><SignIn onDone={reload} /></Suspense> : <div className="welcome outline-none" tabIndex={-1}><img src="/icon-256.png" width={96} height={96} alt="" /><h1>Pinejay</h1><p>{t.offline}</p></div>)
     : <Main mode={session.mode} {...theme} />;
   return <>{content}<Toaster theme={theme.now} position="bottom-center" /></>;
 }
@@ -65,13 +69,20 @@ function Main({ mode, theme, now, palette, setTheme, setPalette }: { mode: strin
   const { data: folders, reload: reloadFolders } = useAsync(api.folders, []);
   const { albums, reload: reloadAlbums } = useAlbums();
   const changed = useCallback(() => { reloadFolders(); reloadLibrary(); void poke(); }, [reloadFolders, reloadLibrary, poke]);
+  // 首页空闲后提前取好大图模块，第一次点开照片不额外等待
+  useEffect(() => {
+    const idle = window.requestIdleCallback ?? ((fn: () => void) => window.setTimeout(fn, 1200));
+    const cancel = window.cancelIdleCallback ?? clearTimeout;
+    const handle = idle(() => { void loadViewer(); });
+    return () => cancel(handle);
+  }, []);
 
   const albumId = Number(/^\/albums\/(\d+)$/.exec(path)?.[1] ?? 0);
   const personId = Number(/^\/people\/(\d+)$/.exec(path)?.[1] ?? 0);
   const text = path === "/search" ? q.get("q") ?? "" : "";
   const smart = library?.features.semantic_search === "ready", byPicture = smart && q.get("by") !== "words";
   const photo = Number(q.get("photo") ?? 0);
-  if (folders && !folders.length && path !== "/settings") return <Welcome onDone={() => { changed(); go("/"); }} />;
+  if (folders && !folders.length && path !== "/settings") return <Suspense><Welcome onDone={() => { changed(); go("/"); }} /></Suspense>;
 
   const open = path === "/" ? "photos" : path.startsWith("/albums") || path === "/trip" ? "albums" : path.startsWith("/people") ? "people" : path === "/copies" ? "settings" : path.slice(1);
   const area = q.get("area");
@@ -86,12 +97,12 @@ function Main({ mode, theme, now, palette, setTheme, setPalette }: { mode: strin
     </nav>
     <main tabIndex={-1} className="outline-none">
       <TopBar key={text} text={text} filterable={wall} />
-      <Guard key={path}>{path === "/map" ? <Suspense><MapView theme={now} relief={scan ? scan.relief.top : lost === null ? undefined : 0} area={area} setArea={a => setParams({ area: a, photo: null })}>{area && <PhotoLibrary key={area} filters={{ bbox: area }} byMonth={false} sort="newest" {...{ photo, albums, reloadAlbums, scan }} title={<h1>{t.here}</h1>} empty={["", ""]} />}</MapView></Suspense>
+      <Guard key={path}><Suspense>{path === "/map" ? <MapView theme={now} relief={scan ? scan.relief.top : lost === null ? undefined : 0} area={area} setArea={a => setParams({ area: a, photo: null })}>{area && <PhotoLibrary key={area} filters={{ bbox: area }} byMonth={false} sort="newest" {...{ photo, albums, reloadAlbums, scan }} title={<h1>{t.here}</h1>} empty={["", ""]} />}</MapView>
         : path === "/settings" ? <div className="scroll" data-scroll><Settings {...{ theme, setTheme, palette, setPalette, mode, library, changed, scan }} /></div>
         : path === "/copies" ? <div className="scroll" data-scroll><Copies /></div>
         : path === "/people" ? <div className="scroll" data-scroll><People {...{ library, scan, changed }} /></div>
         : path === "/albums" ? <div className="scroll" data-scroll><AlbumsPage albums={albums} reload={reloadAlbums} /></div>
-        : <div className="scroll" data-scroll><PhotoPage key={path} {...{ path, q, albumId, personId, text, smart, byPicture, photo, albums, reloadAlbums, scan }} /></div>}</Guard>
+        : <div className="scroll" data-scroll><PhotoPage key={path} {...{ path, q, albumId, personId, text, smart, byPicture, photo, albums, reloadAlbums, scan }} /></div>}</Suspense></Guard>
     </main>
   </div>;
 }
@@ -267,6 +278,6 @@ function PhotoLibrary({ filters, byMonth, sort, title, empty, album, person, pho
       <Button variant="ghost" size="icon" className="size-9 rounded-full" aria-label={t.cancelSelect} title={t.cancelSelect} onClick={() => setPicked(new Set())}><X className="size-[19px]" /></Button></div>}
     {doing === "choose" && <ChooseAlbum albums={(albums ?? []).filter(a => !a.filters)} onNo={() => act(null)} onNew={() => act("new")} onChoose={a => void put(a)} />}
     {doing === "new" && <NameAlbum title={t.newAlbum} yes={t.create} onNo={() => act(null)} onYes={name => { act(null); void api.createAlbum(name, ids).then(a => { say(t.addedTo(ids.length, a.title)); setPicked(new Set()); reloadAlbums(); }, (e: Error) => say(e.message)); }} />}
-    {photo > 0 && <Viewer id={photo} source={source} onMove={id => setParams({ photo: String(id) }, true)} onClose={() => history.state?.inside ? history.back() : setParams({ photo: null }, true)} onStar={p => void star([p.id], !p.starred)} />}
+    {photo > 0 && <Suspense><Viewer id={photo} source={source} onMove={id => setParams({ photo: String(id) }, true)} onClose={() => history.state?.inside ? history.back() : setParams({ photo: null }, true)} onStar={p => void star([p.id], !p.starred)} /></Suspense>}
   </div>;
 }
