@@ -3,6 +3,18 @@ export type PlaceSource = "gps" | "manual" | "nearby" | "model";
 
 export type AdjustField = "exposure" | "temperature" | "tint" | "highlights" | "shadows" | "black_point" | "white_point" | "vibrance";
 
+export interface VideoPart { url: string; duration: number | null }
+export interface VideoInfo {
+  duration: number | null;
+  width: number | null;
+  height: number | null;
+  fps: number | null;
+  codec: string | null;
+  hdr: string | null;
+  playable: boolean;
+  parts: VideoPart[];
+}
+
 export interface Photo {
   id: number;
   taken: { at: string; source: TakenSource; inferred: boolean };
@@ -20,6 +32,7 @@ export interface Photo {
   thumb_url: string | null;
   preview_url: string | null;
   color: string | null;
+  video?: VideoInfo | null;
   score?: number;
 }
 
@@ -48,7 +61,7 @@ export interface PhotoDetail extends Omit<Photo, "description" | "taken"> {
   similar: { burst: Photo[]; burst_start: number; burst_total: number; burst_cover: number | null; small: CopyPlace[] };
 }
 
-export interface PhotoPage { photos: Photo[]; next_cursor: string | null; total?: number; less_similar?: number; less_similar_cursor?: string | null }
+export interface PhotoPage { photos: Photo[]; next_cursor: string | null; total?: number; has_videos?: boolean; less_similar?: number; less_similar_cursor?: string | null }
 export interface MonthCount { month: string; count: number }
 export interface Album { id: number; title: string; photos: number; not_found: number; cover_photo_id: number | null; cover_url?: string | null; cover_chosen: boolean; filters: Filters | null }
 export interface Trip { title: string; from: string; to: string; photos: number; cover_photo_id: number; cover_url?: string | null }
@@ -78,7 +91,7 @@ export interface Token { id: number; name: string; created_at: string; seen_at: 
 export interface MapPoint { count: number; lat: number; lon: number; inferred: boolean; photo_id: number; thumb_url?: string | null; bbox: string }
 export interface Facets { cameras: Facet[]; lenses: Facet[]; years: Facet[] }
 export interface Facet { value: string | number; count: number }
-export interface Library { photos: number; copies: number; features: { semantic_search: "ready" | "preparing" | "off" | "not_installed"; vision: "ready" | "off"; people: "ready" | "off" | "not_installed"; auto_adjust: "ready" | "off" | "not_installed"; place_names: boolean | string; metadata_reader: string } }
+export interface Library { photos: number; videos?: number; copies: number; features: { semantic_search: "ready" | "preparing" | "off" | "not_installed"; vision: "ready" | "off"; people: "ready" | "off" | "not_installed"; auto_adjust: "ready" | "off" | "not_installed"; place_names: boolean | string; metadata_reader: string } }
 
 /** 与接口的筛选参数同名；数组表示可重复的参数。 */
 export type Filters = Record<string, string | number | boolean | string[] | undefined>;

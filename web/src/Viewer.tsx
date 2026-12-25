@@ -1,4 +1,4 @@
-import { Aperture, ChevronDown, ChevronLeft, ChevronRight, Copy, Download, File, Images, Info, MapPin, MessageSquareText, ScanSearch, SlidersHorizontal, Star, UsersRound, X, ZoomIn, ZoomOut } from "lucide-react";
+import { Aperture, ChevronDown, ChevronLeft, ChevronRight, Copy, Download, File, Film, Images, Info, MapPin, MessageSquareText, Play, ScanSearch, SlidersHorizontal, Star, UsersRound, X, ZoomIn, ZoomOut } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { ErrorMsg } from "@/components/ErrorMsg";
@@ -14,7 +14,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { api, signedOut } from "./api";
 import { lang, t } from "./i18n";
 import { go } from "./lib/hooks";
-import { size } from "./lib/size";
+import { duration, size } from "./lib/size";
 import type { PhotoSource } from "./lib/source";
 import { readStorage, writeStorage } from "./lib/theme";
 import { clamp, FIT, MIN_SCALE, pan, pinch, toggleZoom, zoomAt, type Bounds, type Point, type Zoom } from "./lib/zoom";
@@ -31,9 +31,18 @@ const signed = (n: number) => (n > 0 ? "+" : "−") + Math.abs(n);
 const amount = (field: AdjustField, v: number) => field === "temperature" ? `${v}K` : field === "exposure" ? `${signed(v)} EV` : signed(field === "tint" ? v : Math.round(v * 100));
 
 const fileFormat = (f: PhotoFile) => {
+  if (f.kind === "video") return f.rel_path.split("/").at(-1) ?? "VIDEO";
   const ext = f.rel_path.split(".").at(-1)?.toUpperCase() ?? "";
   const base = f.kind === "raw" ? `RAW (${ext})` : f.kind === "jpeg" ? "JPEG" : ext || f.kind.toUpperCase();
   return f.role === "derivative" ? `${base} · ${t.enhancedFile}` : base;
+};
+
+const formatCodec = (codec: string | null) => {
+  if (!codec) return "";
+  const low = codec.toLowerCase();
+  if (low === "h264") return "H.264";
+  if (low === "hevc" || low === "h265") return "HEVC";
+  return codec.toUpperCase();
 };
 
 /** 按错误码给出当前语言的提示，避免英文界面弹出服务端中文兜底文案。 */
@@ -74,28 +83,49 @@ async function downloadFile(f: PhotoFile) {
 interface Props { id: number; source: PhotoSource; canFindSimilar?: boolean; onMove(id: number): void; onClose(): void; onStar(p: { id: number; starred: boolean }): void }
 
 export function Viewer({ id, source, canFindSimilar, onMove, onClose, onStar }: Props) {
-  const box = useRef<HTMLDivElement>(null), stage = useRef<HTMLDivElement>(null), pic = useRef<HTMLImageElement>(null);
+  const box = useRef<HTMLDivElement>(null), stage = useRef<HTMLDivElement>(null), pic = useRef<HTMLImageElement>(null), videoEl = useRef<HTMLVideoElement>(null);
   const from = useRef(document.activeElement as HTMLElement | null);
   const [detail, setDetail] = useState<PhotoDetail | null>(null), [failed, setFailed] = useState(false);
   const [showInfo, setInfo] = useState(() => readStorage("info") !== "off" && innerWidth > 900);
   const [ends, setEnds] = useState({ prev: true, next: true });
   const [zoom, setZoom] = useState<Zoom>(FIT);
+  const [playing, setPlaying] = useState(false);
+  const [partIdx, setPartIdx] = useState(0);
   const zoomRef = useRef(zoom);
   zoomRef.current = zoom;
   const listed: Photo | undefined = source.find(id);
   const p = detail?.id === id ? detail : null, kept = detail?.similar.burst.find(x => x.id === id);
   // 在一叠里换着看时，新的详情到之前先用手上这份，底部那排不闪
   const burst = (p || kept) && detail ? detail.similar.burst : [], shown = p ?? listed ?? kept;
+  const vid = shown?.video ?? null;
+  const vidRef = useRef(vid);
+  vidRef.current = vid;
+  const playingRef = useRef(playing);
+  playingRef.current = playing;
   // 连拍里没列在外面的那几张，前后翻页从这一叠的封面算起
   const anchor = listed ? id : burst.length && detail?.similar.burst_cover || id;
 
   useEffect(() => {
     setZoom(FIT);
+    setPlaying(false);
+    setPartIdx(0);
     const stop = new AbortController();
     setFailed(false);
     api.photo(id, stop.signal).then(setDetail, () => { if (!stop.signal.aborted) setFailed(true); });
     return () => stop.abort();
   }, [id]);
+
+  // 切到别的照片、换段或关掉大图时立刻停播并清掉 src 断开下载
+  useEffect(() => {
+    const v = videoEl.current;
+    return () => {
+      if (v) {
+        v.pause();
+        v.removeAttribute("src");
+        v.load();
+      }
+    };
+  }, [id, partIdx, playing]);
 
   // 舞台尺寸变化（窗口缩放或开关信息栏）时重新把放大后的画面限制在边界内
   const bounds = (): Bounds => {
@@ -131,11 +161,20 @@ export function Viewer({ id, source, canFindSimilar, onMove, onClose, onStar }: 
   }, [anchor, source, source.version]);
   const move = async (step: 1 | -1) => { const n = await source.neighbour(anchor, step); if (n) onMove(n.id); };
   const star = () => { if (!shown) return; setDetail(d => d && { ...d, starred: !shown.starred }); onStar({ id, starred: shown.starred }); };
-  const zoomBy = (factor: number) => { if (pic.current) setZoom(z => zoomAt(z, z.scale * factor, bounds())); };
+  const zoomBy = (factor: number) => { if (pic.current && !vidRef.current) setZoom(z => zoomAt(z, z.scale * factor, bounds())); };
   const resetZoom = () => setZoom(FIT);
+  const togglePlay = () => {
+    const cur = vidRef.current;
+    if (!cur?.playable || !cur.parts.length) return;
+    if (!playingRef.current) { setPartIdx(0); setPlaying(true); return; }
+    const v = videoEl.current;
+    if (!v) return;
+    if (v.paused) void v.play();
+    else v.pause();
+  };
 
-  const act = useRef({ move, star, onClose, zoomBy, resetZoom });
-  act.current = { move, star, onClose, zoomBy, resetZoom };
+  const act = useRef({ move, star, onClose, zoomBy, resetZoom, togglePlay });
+  act.current = { move, star, onClose, zoomBy, resetZoom, togglePlay };
   useEffect(() => {
     const back = from.current;
     box.current?.focus();
@@ -155,6 +194,10 @@ export function Viewer({ id, source, canFindSimilar, onMove, onClose, onStar }: 
       if (e.key === "Escape") a.onClose();
       else if (e.key === "ArrowLeft") void a.move(-1);
       else if (e.key === "ArrowRight") void a.move(1);
+      else if (e.key === " " && !(target as HTMLElement | null)?.closest("button,a")) {
+        if (vidRef.current?.playable && vidRef.current.parts.length) a.togglePlay();
+        else return;
+      }
       else if (e.key.toLowerCase() === "s") a.star();
       else if (e.key.toLowerCase() === "i") setInfo(v => !v);
       else if (e.key === "+" || e.key === "=") a.zoomBy(1.4);
@@ -172,9 +215,10 @@ export function Viewer({ id, source, canFindSimilar, onMove, onClose, onStar }: 
   useEffect(() => {
     const s = stage.current;
     if (!s) return;
-    const isControl = (el: EventTarget | null) => el instanceof HTMLElement && !!el.closest("button,.vbar,.strip,.turn");
+    // 触摸视频播放器（包括手机上拖进度条）不进入翻页/缩放手势
+    const isControl = (el: EventTarget | null) => el instanceof HTMLElement && !!el.closest("button,video,.vbar,.strip,.turn,.vplayer,.vnotice");
     const onWheel = (e: WheelEvent) => {
-      if (!pic.current || isControl(e.target)) return;
+      if (!pic.current || vidRef.current || isControl(e.target)) return;
       e.preventDefault();
       const factor = Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.002));
       setZoom(z => zoomAt(z, z.scale * factor, bounds(), toPoint(e.clientX, e.clientY, z)));
@@ -196,7 +240,7 @@ export function Viewer({ id, source, canFindSimilar, onMove, onClose, onStar }: 
       }
     };
     const onTouchMove = (e: TouchEvent) => {
-      if (e.touches.length === 2 && two && pic.current) {
+      if (e.touches.length === 2 && two && pic.current && !vidRef.current) {
         e.preventDefault();
         const a = e.touches[0]!, b = e.touches[1]!;
         const next: [Point, Point] = [{ x: a.clientX, y: a.clientY }, { x: b.clientX, y: b.clientY }];
@@ -218,7 +262,7 @@ export function Viewer({ id, source, canFindSimilar, onMove, onClose, onStar }: 
     const onTouchEnd = (e: TouchEvent) => {
       if (two && e.touches.length < 2) {
         // 双指轻点放大/还原
-        if (!two.moved && Date.now() - two.at < 260 && pic.current) {
+        if (!two.moved && Date.now() - two.at < 260 && pic.current && !vidRef.current) {
           const mx = (two.pts[0].x + two.pts[1].x) / 2, my = (two.pts[0].y + two.pts[1].y) / 2;
           setZoom(z => toggleZoom(z, bounds(), toPoint(mx, my, z)));
         }
@@ -229,7 +273,7 @@ export function Viewer({ id, source, canFindSimilar, onMove, onClose, onStar }: 
       const end = single; single = null;
       if (hadPinch) { hadPinch = false; return; }
       const c = e.changedTouches[0]!;
-      if (!end.moved && pic.current) {
+      if (!end.moved && pic.current && !vidRef.current) {
         const now = Date.now();
         if (lastTap && now - lastTap.at < 300 && Math.hypot(c.clientX - lastTap.x, c.clientY - lastTap.y) < 32) {
           lastTap = null;
@@ -286,47 +330,57 @@ export function Viewer({ id, source, canFindSimilar, onMove, onClose, onStar }: 
     setDragging(false);
   };
   const onDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (!pic.current || (e.target as HTMLElement).closest("button,.vbar,.strip,.turn")) return;
+    if (!pic.current || vidRef.current || (e.target as HTMLElement).closest("button,video,.vbar,.strip,.turn,.vplayer,.vnotice")) return;
     setZoom(z => toggleZoom(z, bounds(), toPoint(e.clientX, e.clientY, z)));
   };
 
   const zoomed = zoom.scale > MIN_SCALE;
+  const activePart = vid && playing && vid.playable ? vid.parts[partIdx] ?? null : null;
+  const downloadFiles = p?.files ? (p.video ? p.files.filter(f => f.kind === "video") : p.files) : null;
   return <div ref={box} className={showInfo ? "viewer with-info" : "viewer"} role="dialog" aria-modal="true" aria-label={t.photos} tabIndex={-1}>
     <div ref={stage} className={burst.length ? "stage has-strip" : "stage"} onDoubleClick={onDoubleClick} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={endDrag} onPointerCancel={endDrag}>
       <div className="vbar">
         <Button variant="ghost" size="icon" className="size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15" aria-label={t.back} title={t.back} onClick={onClose}><X className="size-6" /></Button>
+        {activePart && vid && vid.parts.length > 1 && <span className="vpart num">{t.videoPart(partIdx + 1, vid.parts.length)}</span>}
         <span className="grow" />
-        {shown?.preview_url && <Button variant="ghost" size="icon" className="size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15 aria-pressed:bg-white/20" aria-label={zoomed ? t.zoomReset : t.zoomIn} title={`${zoomed ? t.zoomReset : t.zoomIn}  + / - / 0`} aria-pressed={zoomed} onClick={() => setZoom(z => toggleZoom(z, bounds()))}>{zoomed ? <ZoomOut className="size-6" /> : <ZoomIn className="size-6" />}</Button>}
+        {shown?.preview_url && !vid && <Button variant="ghost" size="icon" className="size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15 aria-pressed:bg-white/20" aria-label={zoomed ? t.zoomReset : t.zoomIn} title={`${zoomed ? t.zoomReset : t.zoomIn}  + / - / 0`} aria-pressed={zoomed} onClick={() => setZoom(z => toggleZoom(z, bounds()))}>{zoomed ? <ZoomOut className="size-6" /> : <ZoomIn className="size-6" />}</Button>}
         {canFindSimilar && <Button variant="ghost" size="icon" className="size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15" aria-label={t.findSimilar} title={t.findSimilar} onClick={() => go(`/similar/${id}`)}><ScanSearch className="size-6" /></Button>}
-        <DownloadButton available={shown?.available ?? true} files={p?.files ?? null} />
+        <DownloadButton available={shown?.available ?? true} files={downloadFiles} isVideo={!!vid} />
         <Button variant="ghost" size="icon" className="star size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15" aria-label={shown?.starred ? t.unstar : t.star} title={`${shown?.starred ? t.unstar : t.star}  S`} aria-pressed={!!shown?.starred} onClick={star}><Star className="size-6" /></Button>
         <Button variant="ghost" size="icon" className="size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15 aria-pressed:bg-white/20" aria-label={t.info} title={`${t.info}  I`} aria-pressed={showInfo} onClick={() => setInfo(v => !v)}><Info className="size-6" /></Button>
       </div>
-      {shown?.preview_url
-        ? <img ref={pic} key={shown.preview_url} src={shown.preview_url} alt={listed?.description ?? p?.description?.text ?? ""} data-scale={zoom.scale.toFixed(2)} style={{ ...((USE_SMALL ? shown.small_url ?? shown.thumb_url : shown.thumb_url) && { backgroundImage: `url("${USE_SMALL ? shown.small_url ?? shown.thumb_url : shown.thumb_url}")` }), ...(zoomed && { transform: `translate3d(${zoom.x}px, ${zoom.y}px, 0) scale(${zoom.scale})`, cursor: dragging ? "grabbing" : "grab" }) }} width={shown.width ?? undefined} height={shown.height ?? undefined} draggable={false} />
-        : <p className="soft">{failed ? t.loadFailed : t.noPreview}</p>}
+      {activePart
+        ? <video ref={videoEl} key={`${id}:${partIdx}`} className="vplayer" src={activePart.url} poster={shown?.preview_url ?? undefined} controls autoPlay playsInline onKeyDown={e => { if (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === " ") e.preventDefault(); }} onEnded={() => { if (vid && partIdx + 1 < vid.parts.length) setPartIdx(i => i + 1); }} />
+        : <>
+          {shown?.preview_url
+            ? <img ref={pic} key={shown.preview_url} src={shown.preview_url} alt={listed?.description ?? p?.description?.text ?? ""} data-scale={zoom.scale.toFixed(2)} style={{ ...((USE_SMALL ? shown.small_url ?? shown.thumb_url : shown.thumb_url) && { backgroundImage: `url("${USE_SMALL ? shown.small_url ?? shown.thumb_url : shown.thumb_url}")` }), ...(!vid && zoomed && { transform: `translate3d(${zoom.x}px, ${zoom.y}px, 0) scale(${zoom.scale})`, cursor: dragging ? "grabbing" : "grab" }) }} width={shown.width ?? undefined} height={shown.height ?? undefined} draggable={false} />
+            : <p className="soft">{failed ? t.loadFailed : t.noPreview}</p>}
+          {vid?.playable && vid.parts.length > 0 && <button type="button" className="vplay" aria-label={t.playVideo} title={`${t.playVideo}  Space`} onClick={() => { setPartIdx(0); setPlaying(true); }}><Play className="size-8 translate-x-0.5" fill="currentColor" /></button>}
+          {vid && !vid.playable && <p className="vnotice" role="status">{t.videoNotPlayable}</p>}
+        </>}
       <Button variant="ghost" size="icon" className="turn left size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15 disabled:opacity-0 max-[760px]:hidden" aria-label={t.previous} disabled={!ends.prev} onClick={() => void move(-1)}><ChevronLeft className="size-[30px]" /></Button>
       <Button variant="ghost" size="icon" className="turn right size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15 disabled:opacity-0 max-[760px]:hidden" aria-label={t.next} disabled={!ends.next} onClick={() => void move(1)}><ChevronRight className="size-[30px]" /></Button>
       {burst.length > 0 && <Strip burst={burst} start={detail!.similar.burst_start} total={detail!.similar.burst_total} id={id} onMove={onMove} />}
     </div>
-    {showInfo && <aside className="details" aria-label={t.info}>{p && <Details key={p.id} p={p} onChange={d => { setDetail(d); source.patch([d.id], { taken: d.taken, adjusted: d.adjusted, small_url: d.small_url, thumb_url: d.thumb_url, preview_url: d.preview_url, color: d.color, width: d.width, height: d.height, place_name: d.place_name, place_inferred: d.place_inferred, description: d.description?.text ?? null }); }} />}</aside>}
+    {showInfo && <aside className="details" aria-label={t.info}>{p && <Details key={p.id} p={p} onChange={d => { setDetail(d); source.patch([d.id], { taken: d.taken, adjusted: d.adjusted, small_url: d.small_url, thumb_url: d.thumb_url, preview_url: d.preview_url, color: d.color, width: d.width, height: d.height, place_name: d.place_name, place_inferred: d.place_inferred, description: d.description?.text ?? null, video: d.video }); }} />}</aside>}
   </div>;
 }
 
-function DownloadButton({ available, files }: { available: boolean; files: PhotoFile[] | null }) {
+function DownloadButton({ available, files, isVideo }: { available: boolean; files: PhotoFile[] | null; isVideo?: boolean }) {
   const cls = "size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15";
+  const label = isVideo ? t.downloadVideo : t.download;
   if (!available) {
     return <Button variant="ghost" size="icon" className={`${cls} opacity-45`} aria-disabled="true" aria-label={t.downloadOffline} title={t.downloadOffline} onClick={() => toast(t.downloadOffline)}><Download className="size-6" /></Button>;
   }
   if (!files || files.length === 0) {
-    return <Button variant="ghost" size="icon" className={cls} disabled aria-label={t.download} title={t.download}><Download className="size-6" /></Button>;
+    return <Button variant="ghost" size="icon" className={cls} disabled aria-label={label} title={label}><Download className="size-6" /></Button>;
   }
   if (files.length === 1) {
-    return <Button variant="ghost" size="icon" className={cls} aria-label={t.download} title={t.download} onClick={() => void downloadFile(files[0]!)}><Download className="size-6" /></Button>;
+    return <Button variant="ghost" size="icon" className={cls} aria-label={label} title={label} onClick={() => void downloadFile(files[0]!)}><Download className="size-6" /></Button>;
   }
   return <DropdownMenu>
     <DropdownMenuTrigger asChild>
-      <Button variant="ghost" size="icon" className={cls} aria-label={t.download} title={t.download}><Download className="size-6" /></Button>
+      <Button variant="ghost" size="icon" className={cls} aria-label={label} title={label}><Download className="size-6" /></Button>
     </DropdownMenuTrigger>
     <DropdownMenuContent align="end" className="min-w-52">
       {files.map(f => <DropdownMenuItem key={f.id} className="justify-between gap-4 py-2 text-[14px]" onSelect={() => void downloadFile(f)}>
@@ -353,7 +407,16 @@ function Details({ p, onChange }: { p: PhotoDetail; onChange(d: PhotoDetail): vo
   const save = async (taken_at: string | null) => { try { onChange(taken_at && scope ? await api.fixClock(p.id, taken_at, scope) : await api.edit(p.id, { taken_at })); edit(false); fail(""); } catch (e) { fail((e as Error).message); } };
   const keep = async (keep_original: boolean) => { try { onChange(await api.edit(p.id, { keep_original })); failAdjust(""); } catch (e) { failAdjust((e as Error).message); } };
   const shot = c && [c.focal_mm && `${+c.focal_mm.toFixed(1)}mm`, c.fnumber && `f/${c.fnumber}`, c.exposure_s && shutter(c.exposure_s), c.iso && `ISO ${c.iso}`].filter(Boolean).join("   ");
-  const main = p.files[0];
+  const videoFiles = p.video ? p.files.filter(f => f.kind === "video") : [];
+  const main = videoFiles[0] ?? p.files[0];
+  const totalBytes = videoFiles.length > 1 ? videoFiles.reduce((acc, f) => acc + f.size, 0) : (main?.size ?? 0);
+  const videoSpecs = p.video ? [
+    duration(p.video.duration),
+    p.video.width && p.video.height && `${p.video.width} × ${p.video.height}`,
+    p.video.fps && `${+p.video.fps.toFixed(2)} fps`,
+    formatCodec(p.video.codec),
+    p.video.hdr && (p.video.hdr === "dolby_vision" ? "Dolby Vision" : "HDR"),
+  ].filter(Boolean).join(" · ") : "";
   const ViewerDate = spec.ViewerDate;
   const editForm = <form onSubmit={e => { e.preventDefault(); void save(value); }}>
     <Input type="datetime-local" step="1" required aria-label={t.fixTime} value={value} onChange={e => set(e.target.value)} autoFocus />
@@ -378,9 +441,10 @@ function Details({ p, onChange }: { p: PhotoDetail; onChange(d: PhotoDetail): vo
     </div></section>
     <NoteSection p={p} onChange={onChange} />
     {p.people.length > 0 && <section><UsersRound size={18} /><div><p className="chips">{p.people.map(x => <Button key={x.id} variant="link" className="h-auto p-0 text-sm font-normal" onClick={() => go(`/people/${x.id}`)}>{x.name ?? t.whoIsThis}</Button>)}</p></div></section>}
+    {p.video && videoSpecs && <section><Film size={18} /><div><p>{t.video}</p><p className="soft num">{videoSpecs}</p></div></section>}
     {c?.name && <section><Aperture size={18} /><div><p>{c.name}</p>{c.lens && <p className="soft">{c.lens}</p>}{shot && <p className="soft num shot">{shot}</p>}</div></section>}
     {main && <section><File size={18} /><div><p className="path">{main.rel_path.split("/").at(-1)}</p><p className="soft path">{asPath([p.folder.path, p.folder.dir].filter(Boolean).join("/"))}</p>
-      <p className="soft num">{[c?.width && c.height && `${c.width} × ${c.height}`, size(main.size)].filter(Boolean).join("，")}</p></div></section>}
+      <p className="soft num">{[c?.width && c.height && !p.video && `${c.width} × ${c.height}`, size(totalBytes), videoFiles.length > 1 && t.videoParts(videoFiles.length)].filter(Boolean).join("，")}</p></div></section>}
     {p.copies.length > 0 && <section><Copy size={18} /><div><p>{t.copiesAlso(p.copies.length)}</p>{p.copies.slice(0, 5).map(c => <p key={c.photo_id} className="soft path">{asPath(`${c.path}/${c.name}`)}</p>)}</div></section>}
     {p.similar.small.length > 0 && <section><Images size={18} /><div><p>{t.smallAlso(p.similar.small.length)}</p>{p.similar.small.slice(0, 5).map(c => <p key={c.photo_id} className="soft path">{asPath(`${c.path}/${c.name}`)}</p>)}</div></section>}
     {p.adjustment && <section><SlidersHorizontal size={18} /><div><p>{t.autoAdjust}</p>

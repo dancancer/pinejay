@@ -31,6 +31,7 @@ function CalendarDayPlace({ photos }: { photos: DayHeaderProps["photos"] }) {
 
 function CalendarDayHeader({ block: b, photos, sectionKey, offsetY, useSide }: DayHeaderProps) {
   const d = day(b.date), info = calendarDay(b.date), hasTimeline = !!sectionKey;
+  const countText = photos.some(p => !!p.video) ? t.items(b.count) : t.count(b.count);
   if (useSide) {
     return (
       <div className={`day day-side tone-${info.tone}`} style={{ top: b.top + offsetY, left: b.left, width: b.width, height: b.height }}>
@@ -45,7 +46,7 @@ function CalendarDayHeader({ block: b, photos, sectionKey, offsetY, useSide }: D
             ? <div className="day-fest">{info.festival}</div>
             : info.lunar && <div className="day-lunar">{info.lunar}</div>)}
           <CalendarDayPlace photos={photos} />
-          <div className="day-count num">{t.count(b.count)}</div>
+          <div className="day-count num">{countText}</div>
         </div>
       </div>
     );
@@ -63,7 +64,7 @@ function CalendarDayHeader({ block: b, photos, sectionKey, offsetY, useSide }: D
         </div>
         <div className="day-line2">
           <CalendarDayPlace photos={photos} />
-          <span className="day-count num">{t.count(b.count)}</span>
+          <span className="day-count num">{countText}</span>
         </div>
       </div>
     </div>

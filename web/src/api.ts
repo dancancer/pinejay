@@ -52,7 +52,7 @@ export const api = {
   signOut: () => call<unknown>("DELETE", "/session"),
   library: () => get<Library>("/library"),
 
-  timeline: (f: Filters, signal?: AbortSignal) => get<{ total: number; months: MonthCount[] }>(`/photos/timeline${query(f)}`, signal),
+  timeline: (f: Filters, signal?: AbortSignal) => get<{ total: number; has_videos?: boolean; months: MonthCount[] }>(`/photos/timeline${query(f)}`, signal),
   photos: (f: Filters, signal?: AbortSignal) => get<PhotoPage>(`/photos${query(f)}`, signal),
   photo: (id: number, signal?: AbortSignal) => get<PhotoDetail>(`/photos/${id}`, signal),
   edit: (id: number, change: Record<string, unknown>) => call<PhotoDetail>("PATCH", `/photos/${id}`, change),
