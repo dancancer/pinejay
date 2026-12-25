@@ -148,7 +148,7 @@
 返回字段说明如下：
 
 - `width` 和 `height` 已按照片方向转正，用于在加载图片前计算排版比例。生成预览后给出预览图宽高，之前给出原片宽高，未知时为 `null`。请不要把它们当作原片分辨率，原片分辨率在详情接口的 `camera` 对象里。
-- `small_url`、`thumb_url` 和 `preview_url` 包含内容指纹 `v` 和视图标记 `view`，应当原样请求而不要自行拼接。预览尚未生成时三者为 `null`。`color` 是照片的平均色（`#rrggbb`），图片未加载完前可用作格子底色，未算好时为 `null`。
+- `small_url`、`thumb_url` 和 `preview_url` 包含内容指纹 `v` 和视图标记 `view`，应当原样请求而不要自行拼接。预览尚未生成时三者为 `null`；离线硬盘仅保留小图档位时 `small_url`/`thumb_url` 仍有效而 `preview_url` 为 `null`。`color` 是照片的平均色（`#rrggbb`），图片未加载完前可用作格子底色，未算好时为 `null`。
 - `burst` 在一叠连拍的封面照片上等于整叠张数，其余照片为 `0`。
 - `place_name` 是最具体的一级地名，可能是市、省或国家，未知时为 `null`。`place_inferred` 为 `true` 表示地点或地名是推测的。
 - `available: false` 表示照片所在文件夹目前未连接，缩略图和预览图仍可访问。
@@ -340,7 +340,7 @@
 
 | 方法与路径 | 说明 |
 | --- | --- |
-| `GET /people` | 可传 `hidden=true` 看隐藏人物。返回 `{"people": [{"id", "name", "hidden", "photos", "face_url"}]}`，起过名字的在前，其余按张数降序 |
+| `GET /people` | 可传 `hidden=true` 看隐藏人物。返回 `{"people": [{"id", "name", "hidden", "photos", "face_url"}]}`，起过名字的在前，其余按张数降序；头像只从已有预览图的照片里挑选，暂无可用预览时 `face_url` 为 `null` |
 | `GET /people/{id}` | 返回单个人物对象 |
 | `GET /people/{id}/face` | 返回 240 像素见方的 JPEG 头像。传入正确的 `v` 参数时允许长期缓存（`immutable`），支持 `ETag` 和 304，否则不缓存 |
 | `PATCH /people/{id}` | 可改 `name` 和 `hidden`。`name` 最多 80 字，传 `null` 清除。如果与其他人物重名，返回 409 `name_taken` 并在 `details.person_id` 给出对方编号 |
