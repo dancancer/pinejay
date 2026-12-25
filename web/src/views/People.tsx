@@ -1,5 +1,6 @@
 import { EyeOff, GitMerge, Pencil, UserRound } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
+import { ErrorMsg } from "@/components/ErrorMsg";
 import { Button } from "@/components/ui/button";
 import { api, ApiError } from "../api";
 import { Ask, Dialog, NameAlbum } from "../Dialog";
@@ -17,12 +18,12 @@ export function People({ library, scan, changed }: { library: Library | undefine
   if (!state) return null;
   const enable = () => api.saveSettings({ people_enabled: true }).then(changed, (e: Error) => fail(e.message));
   if (state !== "ready") return <div className="page"><header className="title"><h1>{t.people}</h1></header><div className="empty"><h2>{t.peopleIntro}</h2><p>{state === "off" ? t.peopleIntroHint : t.semanticMissing}</p>
-    {state === "off" && <Button className="mt-2" onClick={() => void enable()}>{t.peopleOn}</Button>}{error && <p className="err" role="alert">{error}</p>}</div></div>;
+    {state === "off" && <Button className="mt-2" onClick={() => void enable()}>{t.peopleOn}</Button>}<ErrorMsg>{error}</ErrorMsg></div></div>;
   const problem = scan?.insight.people_problem, finished = !busy && (progress?.done ?? 0) >= (progress?.total ?? 1);
   return <div className="page"><header className="title"><h1>{hidden ? t.peopleHidden : t.people}</h1><Button variant="secondary" className="ml-auto" onClick={() => showHidden(v => !v)}>{hidden ? t.back : t.peopleHidden}</Button></header>
     {problem && <p className="note">{problem}</p>}
     {data && !data.length && <div className="empty"><h2>{hidden ? t.peopleNoHidden : finished ? t.peopleNone : t.peopleLooking}</h2>{!hidden && <p>{finished ? t.peopleNoneHint : t.usable}</p>}</div>}
-    <ul className="people">{data?.map(p => <li key={p.id}><button onClick={() => go(`/people/${p.id}`)}><Face p={p} /><b className={p.name ? "" : "soft"}>{p.name ?? t.whoIsThis}</b><span className="soft">{t.count(p.photos)}</span></button></li>)}</ul></div>;
+    <ul className="people">{data?.map(p => <li key={p.id}><button onClick={() => go(`/people/${p.id}`)}><Face p={p} /><b className={p.name ? "" : "soft"}>{p.name ?? t.whoIsThis}</b><span className="soft num">{t.count(p.photos)}</span></button></li>)}</ul></div>;
 }
 
 export function PersonTitle({ id, onMerged }: { id: number; onMerged(): void }) {
@@ -39,7 +40,7 @@ export function PersonTitle({ id, onMerged }: { id: number; onMerged(): void }) 
       {p.hidden ? <Button variant="secondary" onClick={() => void run(api.editPerson(id, { hidden: false }))}>{t.unhide}</Button>
         : <Button variant="ghost" size="icon" className="size-10 rounded-full" aria-label={t.hidePerson} title={t.hidePerson} onClick={() => act("hide")}><EyeOff className="size-[18px]" /></Button>}
     </span>
-    {error && <p className="err" role="alert">{error}</p>}
+    <ErrorMsg>{error}</ErrorMsg>
     {doing === "name" && <NameAlbum title={p.name ? t.rename : t.whoIsThis} label={t.personName} value={p.name ?? ""} yes={t.save} onNo={() => act(null)} onYes={name} />}
     {doing === "hide" && <Ask title={t.hidePerson} text={t.hidePersonAsk} yes={t.hidePerson} onNo={() => act(null)} onYes={() => void run(api.editPerson(id, { hidden: true }), () => { go("/people", true); document.querySelector<HTMLElement>("main")?.focus({ preventScroll: true }); })} />}
     {doing === "merge" && <Choose except={id} onNo={() => act(null)} onChoose={other => p.name || !other.name ? merge(id, other.id) : merge(other.id, id)} />}

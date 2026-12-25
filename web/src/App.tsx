@@ -1,6 +1,7 @@
 import { Album as AlbumIcon, Images, ListFilter, Map as MapIcon, Pencil, Search, Settings as Gear, Star, StarOff, Trash2, UserRoundX, UsersRound, X } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
+import { ErrorMsg } from "@/components/ErrorMsg";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -17,8 +18,9 @@ import { t } from "./i18n";
 import { go, setParams, useAlbums, useAsync, useLocation, useScan, useSource } from "./lib/hooks";
 import { buildSearch, exitSearchUrl, readScope, searchUrl, withoutScopeUrl, withPlainUrl, type SearchScope } from "./lib/search";
 import { size } from "./lib/size";
-import { readPalette, readTheme, resolveTheme, savePalette, saveTheme, type Palette, type Theme } from "./lib/theme";
+import { readLook, readPalette, readTheme, resolveTheme, saveLook, savePalette, saveTheme, yearHue, type Look, type Palette, type Theme } from "./lib/theme";
 import { cn } from "./lib/utils";
+import { LOOK_SPECS, LookContext } from "./looks";
 import type { Album, Facets, Filters, Photo, Scan, UnderstandPart, UnderstandResult } from "./types";
 import { span, Albums } from "./views/Albums";
 import { Wall } from "./Wall";
@@ -35,15 +37,18 @@ const PersonTitle = lazy(() => import("./views/People").then(m => ({ default: m.
 const dark = matchMedia("(prefers-color-scheme: dark)");
 
 function useTheme() {
+  const [look, setLookState] = useState<Look>(readLook);
   const [theme, set] = useState<Theme>(readTheme);
   const [palette, setPal] = useState<Palette>(readPalette);
   const [system, setSystem] = useState(dark.matches);
   useEffect(() => { const on = () => setSystem(dark.matches); dark.addEventListener("change", on); return () => dark.removeEventListener("change", on); }, []);
   const now = resolveTheme(theme, system);
+  document.documentElement.dataset.look = look;
   document.documentElement.dataset.theme = now;
   document.documentElement.dataset.palette = palette;
   return {
-    theme, now, palette,
+    look, theme, now, palette,
+    setLook: (v: Look) => { saveLook(v); setLookState(v); },
     setTheme: (v: Theme) => { saveTheme(v); set(v); },
     setPalette: (v: Palette) => { savePalette(v); setPal(v); },
   };
@@ -57,12 +62,13 @@ export function App() {
   const content = !session.authenticated
     ? (session.mode === "password" ? <Suspense><SignIn onDone={reload} /></Suspense> : <div className="welcome outline-none" tabIndex={-1}><img src="/icon-256.png" width={96} height={96} alt="" /><h1>Pinejay</h1><p>{t.offline}</p></div>)
     : <Main mode={session.mode} {...theme} />;
-  return <>{content}<Toaster theme={theme.now} position="bottom-center" /></>;
+  return <LookContext.Provider value={theme.look}>{content}<Toaster theme={theme.now} position="bottom-center" /></LookContext.Provider>;
 }
 
 const NAV = [["/", "photos", Images], ["/map", "map", MapIcon], ["/people", "people", UsersRound], ["/albums", "albums", AlbumIcon], ["/starred", "starred", Star]] as const;
 
-function Main({ mode, theme, now, palette, setTheme, setPalette }: { mode: string } & ReturnType<typeof useTheme>) {
+function Main({ mode, look, setLook, theme, now, palette, setTheme, setPalette }: { mode: string } & ReturnType<typeof useTheme>) {
+  const spec = LOOK_SPECS[look];
   const { path, query: q } = useLocation();
   const { scan, lost, poke } = useScan();
   const { data: library, reload: reloadLibrary } = useAsync(api.library, []);
@@ -90,23 +96,33 @@ function Main({ mode, theme, now, palette, setTheme, setPalette }: { mode: strin
   const open = path === "/" ? "photos" : path.startsWith("/albums") || path === "/trip" ? "albums" : path.startsWith("/people") ? "people" : path === "/copies" ? "settings" : path.slice(1);
   const area = q.get("area");
   const wall = path === "/" || path === "/trip" || path === "/starred" || similarId > 0 || albumId > 0 || personId > 0 || path === "/search" && !!text;
-  return <div className="app">
+  const [activeYear, setActiveYear] = useState<string | null>(null);
+  const [hasRail, setHasRail] = useState(false);
+  useEffect(() => { if (!wall) { setActiveYear(null); setHasRail(false); } }, [wall, path]);
+  const showBoard = spec.hasBoard && hasRail;
+  const activeHue = wall && spec.syncYearHue ? yearHue(activeYear) : null;
+  const isZh = t.photos === "照片";
+  return <div className={showBoard ? "app with-rail" : "app"} data-hue={activeHue ?? undefined}>
     <nav className="side" aria-label={t.mainNav}>
-      <a className="brand" href="/" onClick={e => { e.preventDefault(); go("/"); }}><img src="/icon-64.png" width={30} height={30} alt="" /><b>{t.photos === "照片" ? "松鸦" : "Pinejay"}</b></a>
-      {NAV.map(([href, name, Icon]) => <a key={href} href={href} aria-current={open === name ? "page" : undefined} onClick={e => { if (e.metaKey || e.ctrlKey) return; e.preventDefault(); go(href); }}><Icon size={20} strokeWidth={1.8} /><span>{t[name]}</span></a>)}
+      <a className="brand" href="/" onClick={e => { e.preventDefault(); go("/"); }}>
+        <img src="/icon-64.png" width={32} height={32} alt="" />
+        <span className="brand-text"><b>{isZh ? "松鸦" : "Pinejay"}</b>{spec.brandSub && isZh && <small>Pinejay</small>}</span>
+      </a>
+      {NAV.map(([href, name, Icon]) => <a key={href} href={href} aria-current={open === name ? "page" : undefined} onClick={e => { if (e.metaKey || e.ctrlKey) return; e.preventDefault(); go(href); }}><Icon size={19} strokeWidth={1.8} /><span>{t[name]}</span></a>)}
       <span className="grow" />
       <Status scan={scan} lost={lost} />
-      <a href="/settings" aria-current={open === "settings" ? "page" : undefined} onClick={e => { e.preventDefault(); go("/settings"); }}><Gear size={20} strokeWidth={1.8} /><span>{t.settings}</span></a>
+      <a href="/settings" aria-current={open === "settings" ? "page" : undefined} onClick={e => { e.preventDefault(); go("/settings"); }}><Gear size={19} strokeWidth={1.8} /><span>{t.settings}</span></a>
     </nav>
     <main tabIndex={-1} className="outline-none">
       <TopBar key={text} text={text} filterable={wall} scopeName={scopeName} />
-      <Guard key={path}><Suspense>{path === "/map" ? <MapView theme={now} relief={scan ? scan.relief.top : lost === null ? undefined : 0} area={area} setArea={a => setParams({ area: a, photo: null })}>{area && <PhotoLibrary key={area} filters={{ bbox: area }} byMonth={false} sort="newest" {...{ photo, albums, reloadAlbums, scan, smart }} title={<h1>{t.here}</h1>} empty={["", ""]} />}</MapView>
-        : path === "/settings" ? <div className="scroll" data-scroll><Settings {...{ theme, setTheme, palette, setPalette, mode, library, changed, scan }} /></div>
+      <Guard key={path}><Suspense>{path === "/map" ? <MapView theme={now} relief={scan ? scan.relief.top : lost === null ? undefined : 0} area={area} setArea={a => setParams({ area: a, photo: null })}>{area && <PhotoLibrary key={`${area}:${look}`} filters={{ bbox: area }} {...spec.mapWall} sort={spec.mapWall.byMonth ? undefined : "newest"} {...{ photo, albums, reloadAlbums, scan, smart }} title={<h1>{t.here}</h1>} empty={["", ""]} />}</MapView>
+        : path === "/settings" ? <div className="scroll" data-scroll><Settings {...{ look, setLook, theme, setTheme, palette, setPalette, mode, library, changed, scan }} /></div>
         : path === "/copies" ? <div className="scroll" data-scroll><Copies /></div>
         : path === "/people" ? <div className="scroll" data-scroll><People {...{ library, scan, changed }} /></div>
         : path === "/albums" ? <div className="scroll" data-scroll><AlbumsPage albums={albums} reload={reloadAlbums} /></div>
-        : <div className="scroll" data-scroll><PhotoPage key={path} {...{ path, q, albumId, personId, similarId, text, smart, scope, scopeName, photo, albums, reloadAlbums, scan }} /></div>}</Suspense></Guard>
+        : <div className="scroll" data-scroll><PhotoPage key={path} {...{ path, q, albumId, personId, similarId, text, smart, scope, scopeName, photo, albums, reloadAlbums, scan, onYearChange: setActiveYear, onRailChange: setHasRail }} /></div>}</Suspense></Guard>
     </main>
+    {showBoard && <div className="rail-board" aria-hidden="true" />}
   </div>;
 }
 
@@ -153,9 +169,9 @@ function TopBar({ text, filterable, scopeName }: { text: string; filterable: boo
     </form>
     {filterable && <Popover>
       <PopoverTrigger asChild>
-        <Button variant="ghost" size="icon" className={cn("relative size-10 rounded-full", n > 0 && "text-primary")} aria-label={n ? `${t.filter} ${n}` : t.filter} title={t.filter}>
+        <Button variant="ghost" size="icon" className={cn("filter-trigger relative size-10 rounded-full", n > 0 && "active")} aria-label={n ? `${t.filter} ${n}` : t.filter} title={t.filter}>
           <ListFilter className="size-5" />
-          {n > 0 && <Badge className="absolute right-0.5 top-0.5 h-4 min-w-4 px-1 text-xs leading-none">{n}</Badge>}
+          {n > 0 && <Badge className="filter-badge absolute right-0.5 top-0.5 h-4 min-w-4 px-1 text-xs leading-none digits">{n}</Badge>}
         </Button>
       </PopoverTrigger>
       <PopoverContent align="end" className="w-[320px] max-w-[calc(100vw-20px)] grid gap-3.5 p-[18px]">
@@ -189,7 +205,7 @@ function FilterPanel({ q, n }: { q: URLSearchParams; n: number }) {
   </div>;
 }
 
-interface Shared { photo: number; albums: Album[] | undefined; reloadAlbums(): void; scan: Scan | null; smart: boolean }
+interface Shared { photo: number; albums: Album[] | undefined; reloadAlbums(): void; scan: Scan | null; smart: boolean; onYearChange?(year: string | null): void; onRailChange?(hasRail: boolean): void }
 function PhotoPage({ path, q, albumId, personId, similarId, text, scope, scopeName, ...shared }: Shared & { path: string; q: URLSearchParams; albumId: number; personId: number; similarId: number; text: string; scope: SearchScope | null; scopeName: string | null }) {
   const narrowed: Filters = { camera: q.get("camera") ?? undefined, lens: q.get("lens") ?? undefined, has_raw: q.get("raw") === "1" || undefined, date_from: q.get("from") ?? undefined, date_to: q.get("to") ?? undefined };
   const any = Object.values(narrowed).some(Boolean), album = shared.albums?.find(a => a.id === albumId);
@@ -267,7 +283,7 @@ function SimilarPage({ to, filters, ...shared }: Shared & { to: number; filters:
 
 function KeepAlbum({ title, filters, reload }: { title: string; filters: Filters; reload(): void }) {
   const [naming, name] = useState(false), [error, fail] = useState("");
-  return <><Button variant="secondary" className="order-1" title={t.keepHint} onClick={() => name(true)}>{t.keepAlbum}</Button>{error && <span className="err" role="alert">{error}</span>}
+  return <><Button variant="secondary" className="order-1" title={t.keepHint} onClick={() => name(true)}>{t.keepAlbum}</Button><ErrorMsg>{error}</ErrorMsg>
     {naming && <NameAlbum title={t.keepAlbum} value={title} yes={t.create} onNo={() => name(false)} onYes={value => { name(false); void api.createAutoAlbum(value, filters).then(a => { reload(); go(`/albums/${a.id}`); }, (e: Error) => fail(e.message)); }} />}</>;
 }
 
@@ -287,8 +303,8 @@ function AlbumsPage({ albums, reload }: { albums: Album[] | undefined; reload():
   return <><Albums albums={albums} onOpen={id => go(`/albums/${id}`)} onNew={() => name(true)} />{naming && <NameAlbum title={t.newAlbum} yes={t.create} onNo={() => name(false)} onYes={title => { name(false); void api.createAlbum(title).then(a => { reload(); go(`/albums/${a.id}`); }); }} />}</>;
 }
 
-interface LibraryProps extends Shared { filters: Filters; byMonth: boolean; sort?: string; title: React.ReactNode; belowTitle?: React.ReactNode; empty: [string, string]; emptyAction?: React.ReactNode; album?: Album; person?: number; leaveOnUnstar?: boolean }
-function PhotoLibrary({ filters, byMonth, sort, title, belowTitle, empty, emptyAction, album, person, photo, albums, reloadAlbums, scan, smart, leaveOnUnstar }: LibraryProps) {
+interface LibraryProps extends Shared { filters: Filters; byMonth: boolean; flat?: boolean; compact?: boolean; hideYears?: boolean; sort?: string; title: React.ReactNode; belowTitle?: React.ReactNode; empty: [string, string]; emptyAction?: React.ReactNode; album?: Album; person?: number; leaveOnUnstar?: boolean }
+function PhotoLibrary({ filters, byMonth, flat, compact, hideYears, sort, title, belowTitle, empty, emptyAction, album, person, photo, albums, reloadAlbums, scan, smart, leaveOnUnstar, onYearChange, onRailChange }: LibraryProps) {
   const source = useSource(useMemo(() => ({ ...filters, ...(sort && { sort }) }), [JSON.stringify(filters), sort]), byMonth);
   const [picked, setPicked] = useState<Set<number>>(() => new Set()), last = useRef(0);
   const [doing, act] = useState<"choose" | "new" | null>(null);
@@ -332,14 +348,17 @@ function PhotoLibrary({ filters, byMonth, sort, title, belowTitle, empty, emptyA
   const ids = [...picked], allStarred = ids.length > 0 && ids.every(id => source.find(id)?.starred);
   const put = async (a: Album) => { act(null); try { const r = await api.addToAlbum(a.id, ids); say(t.addedTo(r.added, a.title)); setPicked(new Set()); reloadAlbums(); } catch (e) { say((e as Error).message); } };
   const none = source.state === "ready" && !source.total;
+  const hasYears = byMonth && !flat && !hideYears && new Set(source.sections.map(s => s.key.slice(0, 4))).size >= 2;
+  useEffect(() => { onRailChange?.(hasYears); }, [hasYears, onRailChange]);
+  useEffect(() => () => onRailChange?.(false), [onRailChange]);
   const failText = source.error instanceof ApiError && source.error.code === "photo_not_ready" ? t.similarNotReady
     : source.error instanceof ApiError && source.error.code === "semantic_unavailable" ? t.semanticPreparing : t.loadFailed;
-  return <div className="library">
-    {title && <header className="title">{title}{source.state === "ready" && !none && <span className="soft">{t.count(source.total)}</span>}</header>}
+  return <div className={`library${hasYears ? " has-years" : ""}${title ? " has-title" : ""}`}>
+    {title && <header className="title">{title}{source.state === "ready" && !none && <span className="soft num">{t.count(source.total)}</span>}</header>}
     {belowTitle}
     {source.state === "failed" && <div className="empty"><h2>{failText}</h2><Button variant="secondary" onClick={() => void source.start()}>{t.retry}</Button></div>}
     {none && <div className="empty"><h2>{empty[0]}</h2><p>{empty[1]}</p>{emptyAction}</div>}
-    {source.state === "ready" && !none && <Wall source={source} picked={picked} label={t.photos} onOpen={openPhoto} onPick={pick} onStar={starOne} />}
+    {source.state === "ready" && !none && <Wall source={source} picked={picked} label={t.photos} flat={flat} compact={compact} hideYears={hideYears} onYearChange={onYearChange} onOpen={openPhoto} onPick={pick} onStar={starOne} />}
     {source.state === "ready" && source.lessSimilar > 0 && <p className="less"><Button variant="secondary" onClick={() => source.showLessSimilar()}>{t.lessSimilar(source.lessSimilar)}</Button></p>}
     {picked.size > 0 && !photo && <div className="bar" role="toolbar" aria-label={t.selected(picked.size)}><b>{t.selected(picked.size)}</b>
       <Button variant="secondary" onClick={() => void star(ids, !allStarred)}>{allStarred ? <StarOff className="size-4" /> : <Star className="size-4" />}{allStarred ? t.unstar : t.star}</Button>

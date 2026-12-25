@@ -1,5 +1,6 @@
-import { Aperture, CalendarDays, ChevronDown, ChevronLeft, ChevronRight, Copy, File, Images, Info, MapPin, MessageSquareText, ScanSearch, SlidersHorizontal, Star, UsersRound, X, ZoomIn, ZoomOut } from "lucide-react";
+import { Aperture, ChevronDown, ChevronLeft, ChevronRight, Copy, File, Images, Info, MapPin, MessageSquareText, ScanSearch, SlidersHorizontal, Star, UsersRound, X, ZoomIn, ZoomOut } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { ErrorMsg } from "@/components/ErrorMsg";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -15,6 +16,7 @@ import { size } from "./lib/size";
 import type { PhotoSource } from "./lib/source";
 import { readStorage, writeStorage } from "./lib/theme";
 import { clamp, FIT, MIN_SCALE, pan, pinch, toggleZoom, zoomAt, type Bounds, type Point, type Zoom } from "./lib/zoom";
+import { useLookSpec } from "./looks";
 import type { AdjustField, ClockScope, Photo, PhotoDetail, PlaceCandidate } from "./types";
 
 const place = (p: PhotoDetail["place"]) => { if (!p) return ""; const names = [...new Set([p.country, p.province, p.city].filter(Boolean))]; return lang === "en" ? names.reverse().join(", ") : names.join(" "); };
@@ -274,33 +276,33 @@ function Strip({ burst, start, total, id, onMove }: { burst: Photo[]; start: num
 }
 
 function Details({ p, onChange }: { p: PhotoDetail; onChange(d: PhotoDetail): void }) {
+  const spec = useLookSpec();
   const [editing, edit] = useState(false), [value, set] = useState(""), [error, fail] = useState(""), [adjustError, failAdjust] = useState("");
-  const d = new Date(p.taken.at), c = p.camera, where = place(p.place), noTime = p.taken.source === "folder";
+  const c = p.camera, where = place(p.place);
   const [scopes, offer] = useState<ClockScope[]>([]), [scope, pick] = useState("");
   const begin = () => { set(p.taken.at.slice(0, 19)); pick(""); offer([]); edit(true); void api.clockScopes(p.id).then(offer, () => undefined); };
   const save = async (taken_at: string | null) => { try { onChange(taken_at && scope ? await api.fixClock(p.id, taken_at, scope) : await api.edit(p.id, { taken_at })); edit(false); fail(""); } catch (e) { fail((e as Error).message); } };
   const keep = async (keep_original: boolean) => { try { onChange(await api.edit(p.id, { keep_original })); failAdjust(""); } catch (e) { failAdjust((e as Error).message); } };
   const shot = c && [c.focal_mm && `${+c.focal_mm.toFixed(1)}mm`, c.fnumber && `f/${c.fnumber}`, c.exposure_s && shutter(c.exposure_s), c.iso && `ISO ${c.iso}`].filter(Boolean).join("   ");
   const main = p.files[0];
+  const ViewerDate = spec.ViewerDate;
+  const editForm = <form onSubmit={e => { e.preventDefault(); void save(value); }}>
+    <Input type="datetime-local" step="1" required aria-label={t.fixTime} value={value} onChange={e => set(e.target.value)} autoFocus />
+    {scopes.length > 0 && <fieldset className="mt-3"><legend className="mb-2 text-sm text-muted-foreground">{t.clockScope}</legend>
+      <RadioGroup value={scope} onValueChange={pick} className="gap-2">
+        {[{ scope: "", photos: 1 }, ...scopes].map(s => {
+          const rid = `scope-${s.scope || "one"}`;
+          return <div key={s.scope} className="flex items-center gap-2.5 min-h-[30px]">
+            <RadioGroupItem value={s.scope} id={rid} />
+            <Label htmlFor={rid} className="text-[15px] font-normal cursor-pointer">{s.scope ? t[`scope_${s.scope as ClockScope["scope"]}`](s.photos) : t.scope_one}</Label>
+          </div>;
+        })}
+      </RadioGroup></fieldset>}
+    <div className="acts"><Button type="submit">{t.save}</Button><Button type="button" variant="secondary" onClick={() => edit(false)}>{t.cancel}</Button></div>
+    <ErrorMsg>{error}</ErrorMsg>
+  </form>;
   return <>
-    <header><CalendarDays size={18} /><div>
-      <h2>{t.day(d)}</h2><p className="soft">{t.weekday(d)}{!noTime && ` ${p.taken.at.slice(11, 16)}`}{p.taken.inferred && <Badge variant="outline" className="ml-2 border-dashed border-guess text-guess bg-transparent font-normal">{t.guessedTime}</Badge>}</p>
-      {editing ? <form onSubmit={e => { e.preventDefault(); void save(value); }}>
-        <Input type="datetime-local" step="1" required aria-label={t.fixTime} value={value} onChange={e => set(e.target.value)} autoFocus />
-        {scopes.length > 0 && <fieldset className="mt-3"><legend className="mb-2 text-sm text-muted-foreground">{t.clockScope}</legend>
-          <RadioGroup value={scope} onValueChange={pick} className="gap-2">
-            {[{ scope: "", photos: 1 }, ...scopes].map(s => {
-              const rid = `scope-${s.scope || "one"}`;
-              return <div key={s.scope} className="flex items-center gap-2.5 min-h-[30px]">
-                <RadioGroupItem value={s.scope} id={rid} />
-                <Label htmlFor={rid} className="text-[15px] font-normal cursor-pointer">{s.scope ? t[`scope_${s.scope as ClockScope["scope"]}`](s.photos) : t.scope_one}</Label>
-              </div>;
-            })}
-          </RadioGroup></fieldset>}
-        <div className="acts"><Button type="submit">{t.save}</Button><Button type="button" variant="secondary" onClick={() => edit(false)}>{t.cancel}</Button></div>{error && <p className="err" role="alert">{error}</p>}</form>
-        : <p className="mt-1"><Button variant="link" className="h-auto p-0 mr-3.5 text-sm font-normal" onClick={begin}>{t.fixTime}</Button>{p.taken.source === "manual" && <Button variant="link" className="h-auto p-0 text-sm font-normal" onClick={() => void save(null)}>{t.undoFix}</Button>}</p>}
-      {p.taken.source === "clock" && !editing && <p className="soft small">{t.clockByRule}</p>}
-    </div></header>
+    <ViewerDate photo={p} editing={editing} onBeginEdit={begin} onUndoFix={() => void save(null)} editForm={editForm} />
     <section><MapPin size={18} /><div>
       {where ? <p>{where}{(p.place!.inferred || p.place!.name_inferred) && <Badge variant="outline" className="ml-2 border-dashed border-guess text-guess bg-transparent font-normal">{t.guessedPlace}</Badge>}</p> : p.place?.lat != null ? <p className="num">{p.place.lat.toFixed(4)}, {p.place.lon!.toFixed(4)}</p> : <p className="soft">{t.noPlace}</p>}
       <PlaceEditor p={p} onChange={onChange} />
@@ -318,7 +320,7 @@ function Details({ p, onChange }: { p: PhotoDetail; onChange(d: PhotoDetail): vo
         <ToggleGroupItem value="adjusted">{t.adjustedView}</ToggleGroupItem>
         <ToggleGroupItem value="original">{t.originalView}</ToggleGroupItem>
       </ToggleGroup>
-      {adjustError && <p className="err" role="alert">{adjustError}</p>}</div></section>}
+      <ErrorMsg>{adjustError}</ErrorMsg></div></section>}
     {!p.available && <p className="note">{t.offlinePhoto}</p>}
   </>;
 }
@@ -348,7 +350,7 @@ function NoteSection({ p, onChange }: { p: PhotoDetail; onChange(d: PhotoDetail)
         <Button type="button" variant="secondary" disabled={saving} onClick={close}>{t.cancel}</Button>
         {manual && <Button type="button" variant="ghost" disabled={saving} onClick={() => void save(null)}>{t.clearNote}</Button>}
       </div>
-      {error && <p className="err" role="alert">{error}</p>}
+      <ErrorMsg>{error}</ErrorMsg>
     </form> : <>
       {manual && <p className="whitespace-pre-wrap">{p.description!.text}</p>}
       {!manual && modelText && <><p className="whitespace-pre-wrap">{modelText}</p><p className="soft small mt-1">{t.modelSaid}</p></>}
@@ -368,7 +370,7 @@ function NoteSection({ p, onChange }: { p: PhotoDetail; onChange(d: PhotoDetail)
           <p className="soft small mt-1">{t.modelSaid}</p>
         </CollapsibleContent>
       </Collapsible>}
-      {error && <p className="err" role="alert">{error}</p>}
+      <ErrorMsg>{error}</ErrorMsg>
     </>}
   </div></section>;
 }
@@ -471,7 +473,7 @@ function PlaceEditor({ p, onChange }: { p: PhotoDetail; onChange(d: PhotoDetail)
         <Button ref={trigger} variant="link" className="h-auto p-0 mr-3.5 text-sm font-normal" onClick={() => { setQ(""); setResult(null); setError(""); setEditing(true); }}>{t.fixPlace}</Button>
         {p.place?.source === "manual" && <Button variant="link" className="h-auto p-0 text-sm font-normal" disabled={saving} onClick={() => void save(null)}>{t.undoPlace}</Button>}
       </p>
-      {error && <p className="err" role="alert">{error}</p>}
+      <ErrorMsg>{error}</ErrorMsg>
     </>;
   }
   return <form onSubmit={e => { e.preventDefault(); if (!composing.current) void submit(); }}>
@@ -488,6 +490,6 @@ function PlaceEditor({ p, onChange }: { p: PhotoDetail; onChange(d: PhotoDetail)
       </Button>)}
     </div>}
     <div className="acts"><Button type="button" variant="secondary" onClick={close}>{t.cancel}</Button></div>
-    {error && <p className="err" role="alert">{error}</p>}
+    <ErrorMsg>{error}</ErrorMsg>
   </form>;
 }
