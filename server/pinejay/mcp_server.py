@@ -104,7 +104,7 @@ def build(store, indexer):
         if semantic:
             def ranked(conn):
                 rank, enough = views.ranker(conn, semantic, None)
-                return search.ranked_page(conn, filters, rank, cursor, limit, enough)
+                return search.ranked_page(conn, filters, rank, cursor, limit, enough, pin=semantic)
             return respond(ranked, contact_sheet)
         return respond(lambda conn: search.page(conn, filters, sort, cursor, limit), contact_sheet)
 

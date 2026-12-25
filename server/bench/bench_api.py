@@ -108,6 +108,8 @@ def measure(c: httpx.Client, n: int) -> None:
     get("按美观分排序", "/photos", sort="best")
     get("地图（全世界）", "/photos/map", zoom=2)
     get("筛选项", "/photos/facets")
+    get("搜索词识别（混合词）", "/photos/understand", q="省3 2019 A3 日落")
+    get("搜索词识别（文件名）", "/photos/understand", q="DSC099999 日落")
     get("扫描进度", "/scan")
     detail = get("单张详情", f"/photos/{n // 2}")
     timed("打星", "PATCH", f"/photos/{n // 3}", json={"starred": True})

@@ -3,12 +3,14 @@ import base64
 import io
 import json
 import math
+import re
+import unicodedata
 from pathlib import Path
 from typing import NamedTuple
 
 from PIL import Image, ImageDraw, ImageFont
 
-from . import copies, geo, people, places, settings, similar, vocab
+from . import copies, geo, people, places, scan, settings, similar, vocab
 from .errors import ApiError
 from .store import split_tags
 
@@ -244,6 +246,306 @@ def refresh_texts(store, photo_id: int | None = None) -> None:
         with store.tx() as c:
             c.executemany("INSERT OR REPLACE INTO texts(photo_id, text) SELECT id, ? FROM photos WHERE id=?",
                           [(text, pid) for pid, text in changed])
+    if photo_id is None:
+        refresh_vocab(store)
+
+
+VOCAB_KEY = "search_vocab"
+_FILLERS = "的在去于和跟"
+_YEAR_RE = re.compile(r"(\d{4})年?")
+_FILE_RE = re.compile(r"[A-Za-z0-9_.-]+")
+
+
+class _Vocab(NamedTuple):
+    places: dict[str, tuple[str, str, str]]         # folded -> (filters.place, zh_label, en_label)
+    places_zh: list[tuple[str, tuple[str, str, str]]]
+    cameras: dict[str, str]
+    max_words: int
+
+
+class _Ctx(NamedTuple):
+    conn: object
+    people: dict[str, tuple[int, str]]
+    people_zh: list[tuple[str, tuple[int, str]]]
+    vocab: _Vocab
+    english: bool
+
+
+class _Rule(NamedTuple):
+    kind: str
+    once: bool
+    match: object
+    split: object = None
+
+
+def _is_cjk(text: str) -> bool:
+    return bool(text) and all("\u3400" <= ch <= "\u9fff" for ch in text)
+
+
+def _strip_accents(text: str) -> str:
+    return "".join(c for c in unicodedata.normalize("NFD", text) if not unicodedata.combining(c))
+
+
+def _stored_vocab(conn) -> str | None:
+    row = conn.execute("SELECT value FROM main.state WHERE key=?", (VOCAB_KEY,)).fetchone()
+    return row[0] if row else None
+
+
+def _places_vocab(conn) -> list[dict]:
+    return [{"country": r[0], "province": r[1], "city": r[2], "count": r[3]} for r in conn.execute(
+        f"""SELECT g.country, g.province, g.city, COUNT(*) FROM places g JOIN photos p ON p.id=g.photo_id
+            WHERE (g.country IS NOT NULL OR g.province IS NOT NULL OR g.city IS NOT NULL) AND {copies.SHOWN}
+            GROUP BY 1, 2, 3 ORDER BY 4 DESC, 1, 2, 3""")]
+
+
+def _cameras_vocab(conn) -> tuple[list[str], list[str]]:
+    cameras, lenses = set(), set()
+    for make, model, lens in conn.execute(
+        f"SELECT DISTINCT m.make, m.model, m.lens FROM meta m JOIN photos p ON p.id=m.photo_id WHERE {copies.SHOWN}"):
+        if name := " ".join(x for x in (make, model) if x):
+            cameras.add(name)
+        if lens:
+            lenses.add(lens)
+    return sorted(cameras), sorted(lenses)
+
+
+def refresh_vocab(store, *, places_only: bool = False) -> None:
+    """汇总库里实际有的地点（含国家、省、市与张数）与相机/镜头写进 state，供 understand 和地点候选直接读取。"""
+    conn = store.conn
+    old_text = _stored_vocab(conn)
+    if places_only and old_text is not None:
+        data = json.loads(old_text)
+        data["places"] = _places_vocab(conn)
+    else:
+        cameras, lenses = _cameras_vocab(conn)
+        data = {"places": _places_vocab(conn), "cameras": cameras, "lenses": lenses}
+    text = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+    if text != old_text:
+        with store.tx() as c:
+            c.execute("INSERT OR REPLACE INTO main.state(key, value) VALUES(?, ?)", (VOCAB_KEY, text))
+
+
+def vocab_data(conn) -> dict:
+    """读取 state 里存的词表：{"places": [{"country", "province", "city", "count"}], "cameras": [...], "lenses": [...]}。"""
+    if (raw := _stored_vocab(conn)) is not None:
+        return json.loads(raw)
+    cameras, lenses = _cameras_vocab(conn)
+    return {"places": _places_vocab(conn), "cameras": cameras, "lenses": lenses}
+
+
+def _vocab(conn) -> _Vocab:
+    data = vocab_data(conn)
+    place_map: dict[str, tuple[str, str, str]] = {}
+    place_zh: dict[str, tuple[str, str, str]] = {}
+    en_hits: dict[str, list[tuple[str, str]]] = {}
+
+    for row in data.get("places", ()):
+        zh_parts = (row.get("country"), row.get("province"), row.get("city"))
+        if not any(zh_parts):
+            continue
+        en_parts = places.english(*zh_parts)
+        for level, (zh, en) in enumerate(zip(zh_parts, en_parts)):
+            if not zh:
+                continue
+            base = places.short(zh)
+            en_label = en or base
+            entry = (base, base, en_label)
+            aliases = [zh, base]
+            if _is_cjk(base) and len(base) >= 2 and not zh.endswith(("市", "省", "自治区", "特别行政区", "州", "府")):
+                if level == 2:
+                    aliases.append(base + "市")
+                elif level == 1:
+                    aliases.extend((base + "省", base + "市"))
+            for alias in aliases:
+                key = alias.casefold()
+                # 同名同时是省和市时（如“纽约州”与“纽约”），选更短的 base，这样 filters.place 两边都能命中
+                if key not in place_map or len(base) < len(place_map[key][0]):
+                    place_map[key] = entry
+                if _is_cjk(alias) and len(alias) >= 2 and (alias not in place_zh or len(base) < len(place_zh[alias][0])):
+                    place_zh[alias] = entry
+            if en:
+                for en_alias in {en.casefold(), _strip_accents(en).casefold()}:
+                    en_hits.setdefault(en_alias, []).append((base, en))
+
+    for en_alias, hits in en_hits.items():
+        if en_alias in place_map:
+            continue
+        bases = {b for b, _ in hits}
+        shortest = min(bases, key=len)
+        # 英文写法命中时 filters.place 用去变音的英文名，避免苏州/宿州、格鲁吉亚/佐治亚州等英文同名地漏掉另一处照片
+        zh_label = shortest if all(b.startswith(shortest) for b in bases) else hits[0][1]
+        en_label = hits[0][1]
+        place_map[en_alias] = (_strip_accents(en_label), zh_label, en_label)
+
+    camera_map: dict[str, str] = {}
+    for text in (*data.get("cameras", ()), *data.get("lenses", ())):
+        words = [w for raw in text.split() if (w := raw.strip(".,()[]"))]
+        for start in range(len(words)):
+            for end in range(start + 1, min(len(words), start + 8) + 1):
+                phrase = " ".join(words[start:end])
+                if len(phrase) >= 2 and any(ch.isalpha() for ch in phrase):
+                    camera_map.setdefault(phrase.casefold(), phrase)
+
+    max_words = max([1, *(k.count(" ") + 1 for k in place_map), *(k.count(" ") + 1 for k in camera_map)])
+    return _Vocab(place_map, sorted(place_zh.items(), key=lambda x: -len(x[0])), camera_map, max_words)
+
+
+def _split_cjk(token: str, names: list[tuple[str, object]], plain: set[str]):
+    blocked_start = blocked_end = False
+    for alias, entry in names:
+        if len(token) <= len(alias):
+            continue
+        if not blocked_start and token.startswith(alias):
+            if alias.casefold() in plain:
+                blocked_start = True
+                continue
+            tail = token[len(alias):]
+            trimmed = tail.lstrip(_FILLERS)
+        elif not blocked_end and token.endswith(alias):
+            if alias.casefold() in plain:
+                blocked_end = True
+                continue
+            tail = token[:-len(alias)]
+            trimmed = tail.rstrip(_FILLERS)
+        else:
+            continue
+        # 去掉人名或地名后只剩虚字时一并去掉；否则须靠虚字隔开或还剩至少两个字（免得拆开“大理石”）
+        if not trimmed or trimmed != tail or len(trimmed) >= 2:
+            return alias, trimmed, entry
+    return None
+
+
+def _match_person(span: str, ctx: _Ctx):
+    hit = ctx.people.get(span.casefold())
+    return (hit[1], {"person_id": hit[0]}) if hit else None
+
+
+def _split_person(token: str, ctx: _Ctx, plain: set[str]):
+    hit = _split_cjk(token, ctx.people_zh, plain)
+    if hit is None:
+        return None
+    matched, tail, (pid, name) = hit
+    return matched, tail, name, {"person_id": pid}
+
+
+def _match_place(span: str, ctx: _Ctx):
+    hit = ctx.vocab.places.get(span.casefold())
+    return (hit[2 if ctx.english else 1], {"place": hit[0]}) if hit else None
+
+
+def _split_place(token: str, ctx: _Ctx, plain: set[str]):
+    hit = _split_cjk(token, ctx.vocab.places_zh, plain)
+    if hit is None:
+        return None
+    matched, tail, entry = hit
+    return matched, tail, entry[2 if ctx.english else 1], {"place": entry[0]}
+
+
+def _match_year(span: str, _ctx: _Ctx):
+    m = _YEAR_RE.fullmatch(span)
+    if m and 1900 <= (y := int(m.group(1))) <= 2100:
+        return str(y), {"year": y}
+    return None
+
+
+def _match_camera(span: str, ctx: _Ctx):
+    hit = ctx.vocab.cameras.get(span.casefold())
+    return (hit, {"q": hit}) if hit else None
+
+
+def _match_file(span: str, ctx: _Ctx):
+    if not _FILE_RE.fullmatch(span) or span[0] == "." or span[-1] == ".":
+        return None
+    if not (any(ch.isascii() and ch.isalpha() for ch in span) and any(ch.isascii() and ch.isdigit() for ch in span)):
+        return None
+    base, dot, ext = span.rpartition(".")
+    if dot and ext.lower() in scan.KINDS and base:
+        row = ctx.conn.execute(
+            f"SELECT 1 FROM photos p WHERE p.stem=? AND instr(',' || p.formats || ',', ?) > 0 AND {copies.SHOWN} LIMIT 1",
+            (base.casefold(), f",{ext.lower()},")).fetchone()
+        return (span, {"q": base}) if row else None
+    prefix = span.casefold()
+    upper = prefix[:-1] + chr(ord(prefix[-1]) + 1)
+    row = ctx.conn.execute(
+        f"SELECT 1 FROM photos p WHERE p.stem >= ? AND p.stem < ? AND {copies.SHOWN} LIMIT 1",
+        (prefix, upper)).fetchone()
+    return (span, {"q": span}) if row else None
+
+
+# 顺次决定优先级：人名优先于地点，相机优先于文件名；once 表示现有筛选条件一次只收一个值
+_UNDERSTAND_RULES = (
+    _Rule("person", True, _match_person, _split_person),
+    _Rule("place", True, _match_place, _split_place),
+    _Rule("year", True, _match_year),
+    _Rule("camera", False, _match_camera),
+    _Rule("file", False, _match_file),
+)
+
+
+def understand(conn, q: str, plain: list[str] | None = None) -> dict:
+    """把搜索词里能认出的人名、地点、年份、相机和文件名拆出来，其余留在 rest 里。只读、不查照片列表。"""
+    tokens = q.split()
+    if not tokens:
+        return {"parts": [], "rest": ""}
+    plain_set = {" ".join(p.casefold().split()) for p in (plain or ()) if p and p.strip()}
+    people_map: dict[str, tuple[int, str]] = {}
+    people_zh: list[tuple[str, tuple[int, str]]] = []
+    for pid, name in conn.execute("SELECT id, name FROM u.people WHERE name IS NOT NULL AND hidden=0 ORDER BY id"):
+        key = " ".join(name.casefold().split())
+        if key and key not in people_map:
+            people_map[key] = (pid, name)
+            if _is_cjk(name) and len(name) >= 2:
+                people_zh.append((name, (pid, name)))
+    people_zh.sort(key=lambda x: -len(x[0]))
+    vocab = _vocab(conn)
+    ctx = _Ctx(conn, people_map, people_zh, vocab, places.language.get() == "en")
+    max_words = max([vocab.max_words, *(k.count(" ") + 1 for k in people_map)])
+    parts, rest, used_once, i = [], [], set(), 0
+    while i < len(tokens):
+        matched = False
+        for size in range(min(max_words, len(tokens) - i), 0, -1):
+            span = " ".join(tokens[i:i + size])
+            if span.casefold() in plain_set:
+                rest.extend(tokens[i:i + size])
+                i += size
+                matched = True
+                break
+            for rule in _UNDERSTAND_RULES:
+                if rule.once and rule.kind in used_once:
+                    continue
+                hit = rule.match(span, ctx)
+                if hit is not None:
+                    label, filters = hit
+                    parts.append({"text": span, "kind": rule.kind, "label": label, "filters": filters})
+                    if rule.once:
+                        used_once.add(rule.kind)
+                    i += size
+                    matched = True
+                    break
+            if matched:
+                break
+        if matched:
+            continue
+        token = tokens[i]
+        for rule in _UNDERSTAND_RULES:
+            if rule.split is None or (rule.once and rule.kind in used_once):
+                continue
+            hit = rule.split(token, ctx, plain_set)
+            if hit is not None:
+                text, tail, label, filters = hit
+                parts.append({"text": text, "kind": rule.kind, "label": label, "filters": filters})
+                if rule.once:
+                    used_once.add(rule.kind)
+                if tail:
+                    tokens[i] = tail
+                else:
+                    i += 1
+                matched = True
+                break
+        if not matched:
+            rest.append(token)
+            i += 1
+    return {"parts": parts, "rest": " ".join(rest)}
 
 
 def album_filters(conn, album_id: int) -> dict | None:
@@ -297,31 +599,66 @@ def page(conn, f: dict, sort: str, cursor: str | None, limit: int) -> dict:
     return out
 
 
-def ranked_page(conn, f: dict, rank, cursor: str | None, limit: int, enough=None) -> dict:
-    """按相似程度排序。rank([(photo_id, content_id)]) -> [(photo_id, 分数)]；enough(结果) 返回前多少张算相关，其余不列出、只报张数。"""
+def _user_text_matches(conn, where: str, args: list, text: str) -> list[int]:
+    """用户自己写过的内容（手动描述、文件夹名、文件名）包含全部搜索词的照片，按拍摄时间新到旧排。"""
+    terms = text.casefold().split()
+    if not terms:
+        return []
+    # SQLite 的 lower() 只折叠 ASCII，中文不受影响；含非 ASCII 大小写字母（如 Café）时再在 Python 里核对一遍
+    if any(not t.isascii() and t != t.swapcase() for t in terms):
+        rows = conn.execute(
+            f"SELECT p.id, p.description, p.dir, p.stem FROM {FROM} WHERE {where} ORDER BY p.taken_at DESC, p.id DESC", args)
+        return [r[0] for r in rows if all(t in f"{r[1] or ''} {r[2]} {r[3]}".casefold() for t in terms)]
+    own = "lower(COALESCE(p.description,'') || ' ' || p.dir || ' ' || p.stem)"
+    extra = " AND ".join(f"instr({own}, ?) > 0" for _ in terms)
+    return [r[0] for r in conn.execute(
+        f"SELECT p.id FROM {FROM} WHERE {where} AND {extra} ORDER BY p.taken_at DESC, p.id DESC", [*args, *terms])]
+
+
+def _text_matches(conn, where: str, args: list, text: str) -> list[int]:
+    """texts.text（含模型描述、标签、地点、人名等）包含全部搜索词的照片，作按画面找图时的末尾兜底。"""
+    terms = text.casefold().split()
+    if not terms:
+        return []
+    extra = " AND ".join("instr(x.text, ?) > 0" for _ in terms)
+    return [r[0] for r in conn.execute(
+        f"SELECT p.id FROM {FROM} WHERE {where} AND {extra} ORDER BY p.taken_at DESC, p.id DESC", [*args, *terms])]
+
+
+def ranked_page(conn, f: dict, rank, cursor: str | None, limit: int, enough=None, pin: str | None = None, loose: bool = False) -> dict:
+    """按相似程度排序。rank([(photo_id, content_id)]) -> [(photo_id, 分数)]；enough(结果) 返回前多少张算相关，其余不列出、只报张数。
+    传了 pin 时分三段排：用户自己写过的内容排最前，画面过线的在中间，texts.text 包含全部词但画面未过线的兜底在最后。"""
     if not 1 <= limit <= MAX_LIMIT:
         raise bad("limit", f"应在 1~{MAX_LIMIT} 之间")
     offset = _decode(cursor, "relevance", 1)[0] if cursor else 0
     if not isinstance(offset, int) or offset < 0:
         raise ApiError("invalid_cursor", "翻页位置无效，请从头加载")
     where, args = build_where(_opened(conn, f))
+    pinned = _user_text_matches(conn, where, args, pin) if pin else []
+    fallback = _text_matches(conn, where, args, pin) if pin else []
     candidates = [tuple(r) for r in conn.execute(f"SELECT p.id, p.content_id FROM {FROM} WHERE {where} AND p.content_id IS NOT NULL", args)]
-    ranked = rank(candidates)
-    rest = 0
-    if enough:
-        n = enough(ranked)
-        ranked, rest = ranked[:n], len(ranked) - n
-    scores = dict(ranked[offset:offset + limit])
-    photos = _fetch(conn, list(scores))
+    visual = rank(candidates)
+    visual_scores = dict(visual)
+    n = enough(visual) if enough else len(visual)
+    seen = set(pinned)
+    close = [pid for pid, _ in visual[:n] if pid not in seen]
+    seen.update(close)
+    extra = [pid for pid in fallback if pid not in seen]
+    seen.update(extra)
+    tail = [pid for pid, _ in visual[n:] if pid not in seen]
+    strict = pinned + close + extra
+    ordered = strict + tail if loose or not enough else strict
+    photos = _fetch(conn, ordered[offset:offset + limit])
     for p in photos:
-        p["score"] = round(scores[p["id"]], 4)
+        if p["id"] in visual_scores:
+            p["score"] = round(visual_scores[p["id"]], 4)
     end = offset + limit
-    out = {"photos": photos, "next_cursor": _encode(["relevance", end]) if end < len(ranked) else None}
+    out = {"photos": photos, "next_cursor": _encode(["relevance", end]) if end < len(ordered) else None}
     if not cursor:
-        out["total"] = len(ranked)
-        if enough:
-            out["less_similar"] = rest
-            out["less_similar_cursor"] = _encode(["relevance", len(ranked)]) if rest else None
+        out["total"] = len(ordered)
+        if enough and not loose:
+            out["less_similar"] = len(tail)
+            out["less_similar_cursor"] = _encode(["relevance", len(strict)]) if tail else None
     return out
 
 
