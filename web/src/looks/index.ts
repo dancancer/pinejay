@@ -3,6 +3,7 @@ import type { DayBlock, Metrics } from "../lib/layout";
 import type { PhotoSource, Section } from "../lib/source";
 import type { Look } from "../lib/theme";
 import type { Album, Photo, PhotoDetail, Trip } from "../types";
+import { calendarLook } from "./calendar";
 import { tabsLook } from "./tabs";
 
 export interface DayHeaderProps {
@@ -94,7 +95,7 @@ export function pickDayPlace(list: Photo[]): { text: string; sure: boolean } | n
 
 export const LOOK_SPECS: Record<Look, LookSpec> = {
   tabs: tabsLook,
-  calendar: tabsLook,
+  calendar: calendarLook,
 };
 
 export const LookContext = createContext<Look>("tabs");
