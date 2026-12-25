@@ -1,12 +1,14 @@
 """/api/v1 的全部接口。说明文档见 docs/api.md，改接口时一起改。"""
 import json
+import mimetypes
 import re
 import sys
+from urllib.parse import quote
 
 from starlette.datastructures import QueryParams
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
-from starlette.responses import FileResponse, JSONResponse, Response
+from starlette.responses import FileResponse, JSONResponse, MalformedRangeHeader, RangeNotSatisfiable, Response
 from starlette.routing import Route
 
 from . import __version__, adjust, auth, clock, copies, edits, embed, folders, geo, models, people, places, relief, search, settings, trips, userdata, vision
@@ -347,6 +349,28 @@ class Views:
             c.execute("DELETE FROM adjustments WHERE content_id=?" if found.adjusted else
                       "UPDATE contents SET preview_edge=NULL WHERE id=?", (found.content_id,))
 
+    async def file_original(self, request):
+        found = await run_in_threadpool(lambda: search.original_file(self.store.conn, request.path_params["id"]))
+        headers = {
+            "ETag": found.etag,
+            "Cache-Control": "private, no-cache",
+            "Content-Disposition": _attachment(found.name),
+        }
+        # RFC 9110 §13.2.2：If-None-Match 优先于 Range，命中直接回 304
+        inm = [t.strip().removeprefix("W/") for t in request.headers.get("if-none-match", "").split(",")]
+        if found.etag in inm or "*" in inm:
+            return Response(status_code=304, headers=headers)
+        if raw_range := request.headers.get("range"):
+            try:
+                FileResponse._parse_range_header(raw_range, found.stat.st_size)
+            except MalformedRangeHeader:
+                raise ApiError("invalid_request", "Range 请求头格式不对", 400) from None
+            except RangeNotSatisfiable as exc:
+                raise ApiError("invalid_request", "Range 请求范围超出文件大小", 416,
+                               headers={"Content-Range": f"bytes */{exc.max_size}"}) from None
+        media_type = mimetypes.guess_type(found.name)[0] or "application/octet-stream"
+        return FileResponse(found.path, media_type=media_type, headers=headers, stat_result=found.stat)
+
     # ---------- 相册 ----------
 
     def trips(self, request):
@@ -459,12 +483,23 @@ class Views:
         self.indexer.trigger()
         return self._folder(request.path_params["id"])
 
+    def check_folder(self, request, data):
+        return folders.check_path(self.store, request.path_params["id"], only(data, "path").get("path"))
+
+    def exclude_folder(self, request, data):
+        folders.add_exclude(self.store, request.path_params["id"], only(data, "path").get("path"))
+        self.indexer.trigger()
+        return self._folder(request.path_params["id"])
+
     def remove_folder(self, request):
         folders.remove(self.store, request.path_params["id"])
         search.refresh_vocab(self.store)
 
     def browse(self, request):
-        return folders.browse(self.store, request.query_params.get("path"))
+        return folders.browse(self.store, request.query_params.get("path"), request.query_params.get("parent") == "true")
+
+    def folder_children(self, request):
+        return folders.children(self.store.conn, request.path_params["id"], request.query_params.get("dir") or "")
 
     def scan_status(self, request):
         return self.indexer.status()
@@ -585,6 +620,20 @@ def _description(value) -> str | None:
     return value.strip() or None
 
 
+def _attachment(name: str) -> str:
+    """生成下载响应头：非 ASCII 或特殊字符同时提供 ASCII 兜底和 UTF-8 文件名。"""
+    clean = name.replace("\r", "").replace("\n", "")
+    if re.fullmatch(r"[A-Za-z0-9._-]+", clean):
+        return f'attachment; filename="{clean}"'
+    stem, dot, ext = clean.rpartition(".")
+    if not dot:
+        stem, ext = clean, ""
+    safe_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", stem).strip("_") or "photo"
+    safe_ext = re.sub(r"[^A-Za-z0-9]+", "", ext)
+    fallback = f"{safe_stem}.{safe_ext}" if safe_ext else safe_stem
+    return f'attachment; filename="{fallback}"; filename*=UTF-8\'\'{quote(clean, safe="-_.~")}'
+
+
 def _without(query, names):
     from starlette.datastructures import QueryParams
     return QueryParams([(k, v) for k, v in query.multi_items() if k not in names])
@@ -633,6 +682,7 @@ def routes(store, indexer, checker: auth.Auth) -> list[Route]:
         *table("/photos/{id:int}/clock", GET=read(v.clock_scopes), POST=write(v.fix_clock)),
         *table("/photos/{id:int}/thumb", GET=v.image("thumb")),
         *table("/photos/{id:int}/preview", GET=v.image("preview")),
+        *table("/files/{id:int}/original", GET=v.file_original),
         *table("/files/lookup", POST=write(v.lookup_files)),
         *table("/files/{id:int}/edit", GET=read(v.get_edit), PUT=write(v.put_edit), DELETE=write(v.delete_edit)),
         *table("/files/{id:int}/edit/snapshots", GET=read(v.list_edit_snapshots), POST=write(v.add_edit_snapshot)),
@@ -649,6 +699,9 @@ def routes(store, indexer, checker: auth.Auth) -> list[Route]:
         *table("/folders", GET=read(v.folders), POST=write(v.add_folder)),
         *table("/folders/browse", GET=read(v.browse)),
         *table("/folders/{id:int}", PATCH=write(v.update_folder), DELETE=read(v.remove_folder)),
+        *table("/folders/{id:int}/children", GET=read(v.folder_children)),
+        *table("/folders/{id:int}/check", POST=write(v.check_folder)),
+        *table("/folders/{id:int}/exclude", POST=write(v.exclude_folder)),
         *table("/scan", GET=read(v.scan_status), POST=write(v.start_scan)),
         *table("/scan/stop", POST=write(v.stop_scan)),
         *table("/copies", GET=read(v.copies)),

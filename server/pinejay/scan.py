@@ -162,13 +162,13 @@ def run(store, folder: dict, accept_missing: bool = False) -> dict:
         return dict(unchanged, status="offline")
 
     found, unreadable = walk(root, folder["exclude"])
-    if "" in unreadable or (known and not found and not accept_missing):
+    under = lambda rel, tops: any(rel == t or rel.startswith(t + "/") for t in tops)
+    if "" in unreadable or (not found and not accept_missing and any(not under(rel, folder["exclude"]) for rel in known)):
         with store.tx() as c:
             _set_state(c, fid, "offline", "文件夹打不开或是空的，可能是磁盘没有挂载", None)
         return dict(unchanged, status="offline")
 
     present = {rel for rel, _, _ in found}
-    under = lambda rel, tops: any(rel == t or rel.startswith(t + "/") for t in tops)
     lost = [r for rel, r in known.items() if rel not in present and not under(rel, unreadable)]
     # 用户自己排除掉的目录不算“少了”
     vanished = sum(not under(r["rel_path"], folder["exclude"]) for r in lost)

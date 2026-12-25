@@ -164,7 +164,8 @@
 
     .empty { padding: 18vh 24px 0; }
     .empty h2 { font-size: 21px; }
-    .bar { left: calc(50% + 104px); padding: 8px 8px 8px 20px; }
+    .bar { left: calc(50% + 104px); max-width: calc(100vw - 232px); padding: 8px 8px 8px 20px; }
+    .library.has-years .bar { left: calc(50% + 68px); max-width: calc(100vw - 304px); }
     .bar b { margin-right: 8px; }
 
     /* 看大图挂历式信息栏 */
@@ -237,7 +238,7 @@
     .here .shut { top: 8px; right: 12px; }
     .pin span { font: 600 12px/19px var(--font-digits); }
     .pin.on { outline: 3px solid var(--cal-red-fill); }
-    .zoom { border-radius: 12px; }
+    .zoom, .map-btn { border-radius: 12px; }
   }
 }
 
@@ -259,6 +260,7 @@
       .year-sep { padding: 4px 14px 0; font-size: 14px; }
       .day-bar { padding-left: 14px; padding-right: 14px; }
       .page { padding: 0 16px 40px; }
+      .bar, .library.has-years .bar { left: 8px; right: 8px; max-width: none; }
       .years { right: 2px; top: 74px; bottom: 74px; }
       .years button { flex: 1; min-height: 0; min-width: 0; max-height: 26px; padding: 0 6px; font-size: 12px; }
       .years button:not([aria-current]) { color: transparent; text-shadow: none; }

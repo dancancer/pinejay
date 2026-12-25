@@ -13,7 +13,9 @@ export const signedOut = new EventTarget();
 export function query(params: Filters): string {
   const q = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
-    if (value === undefined || value === "" || value === false && key !== "available" && key !== "has_place") continue;
+    if (value === undefined) continue;
+    if (value === "" && key !== "dir") continue;
+    if (value === false && key !== "available" && key !== "has_place" && key !== "include_subfolders") continue;
     for (const v of Array.isArray(value) ? value : [value]) q.append(key, String(v));
   }
   const text = q.toString();
@@ -78,8 +80,11 @@ export const api = {
 
   folders: () => get<{ folders: Folder[] }>("/folders").then(r => r.folders),
   addFolder: (path: string) => call<Folder>("POST", "/folders", { path }),
+  editFolder: (id: number, change: { path?: string; name?: string; exclude?: string[] }) => call<Folder>("PATCH", `/folders/${id}`, change),
+  checkFolder: (id: number, path: string) => call<{ checked: number; found: number; missing: string[] }>("POST", `/folders/${id}/check`, { path }),
+  addExclude: (id: number, path: string) => call<Folder>("POST", `/folders/${id}/exclude`, { path }),
   removeFolder: (id: number) => call<unknown>("DELETE", `/folders/${id}`),
-  browse: (path?: string) => get<{ path: string; parent: string | null; folders: { name: string; path: string }[] }>(`/folders/browse${query({ path })}`),
+  browse: (path?: string, parent?: boolean) => get<{ path: string; parent: string | null; folders: { name: string; path: string }[] }>(`/folders/browse${query({ path, ...(parent && { parent: true }) })}`),
 
   scan: () => get<Scan>("/scan"),
   startScan: (accept_missing?: number[]) => call<unknown>("POST", "/scan", accept_missing ? { accept_missing } : {}),
