@@ -338,6 +338,7 @@
 | `GET /folders` | 返回 `{"folders": [{"id", "path", "name", "exclude", "added_at", "photos", "status", "message", "scanned_at"}]}` |
 | `POST /folders` | 传 `{"path", "name"?, "exclude"?}` 添加文件夹并自动开始扫描，返回 201。`exclude` 是不收录的相对子路径列表 |
 | `PATCH /folders/{id}` | 修改 `path`、`name` 或 `exclude`，并触发扫描 |
+| `POST /folders/{id}/check` | 传 `{"path"}`，核对新位置里有没有原来登记的文件，不修改任何数据。从已有文件均匀抽最多 50 个比对相对路径和大小，返回 `{"checked", "found", "missing"}`（`missing` 最多列 5 个）。路径不存在、包含数据目录或与其他文件夹重叠时按添加文件夹的规则报错 |
 | `DELETE /folders/{id}` | 从松鸦中移除文件夹，不碰磁盘文件，保留星标和相册记录，返回 204 |
 | `GET /folders/browse` | 传查询参数 `path`，列出服务端该目录下的子目录，用于 NAS 版网页选择文件夹。桌面版用 `window.pinejayDesktop.chooseFolder()` |
 

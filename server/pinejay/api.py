@@ -395,6 +395,9 @@ class Views:
         self.indexer.trigger()
         return self._folder(request.path_params["id"])
 
+    def check_folder(self, request, data):
+        return folders.check_path(self.store, request.path_params["id"], only(data, "path").get("path"))
+
     def remove_folder(self, request):
         folders.remove(self.store, request.path_params["id"])
 
@@ -576,6 +579,7 @@ def routes(store, indexer, checker: auth.Auth) -> list[Route]:
         *table("/folders", GET=read(v.folders), POST=write(v.add_folder)),
         *table("/folders/browse", GET=read(v.browse)),
         *table("/folders/{id:int}", PATCH=write(v.update_folder), DELETE=read(v.remove_folder)),
+        *table("/folders/{id:int}/check", POST=write(v.check_folder)),
         *table("/scan", GET=read(v.scan_status), POST=write(v.start_scan)),
         *table("/scan/stop", POST=write(v.stop_scan)),
         *table("/copies", GET=read(v.copies)),
