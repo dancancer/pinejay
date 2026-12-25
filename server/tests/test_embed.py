@@ -182,16 +182,19 @@ def test_results_are_usable_from_the_first_photo(lib, ort):
 def test_photos_that_fail_do_not_block_the_change(lib):
     look(lib)
     choose(lib, "accurate")
-    thumbs = sorted(lib.store.cfg.data_dir.glob("previews/*/*.thumb.jpg"))
-    kept = {p: p.read_bytes() for p in thumbs}
-    for path in thumbs:
-        path.unlink()
+    fps = [r[0] for r in lib.store.preview_conn.execute("SELECT DISTINCT fingerprint FROM previews ORDER BY fingerprint")]
+    saved = {fp: [tuple(r) for r in lib.store.preview_conn.execute(
+        "SELECT fingerprint, kind, mime, data, sha FROM previews WHERE fingerprint=?", (fp,))] for fp in fps}
+    lib.store.preview_conn.execute("DELETE FROM previews")
+    lib.store.preview_conn.commit()
     for _ in range(MAX_ATTEMPTS):
         look(lib)
     assert rows(lib) == {STANDARD.name: SHOTS} and embed.usable(lib.store.cfg, lib.store.conn) == STANDARD  # 一张都没看成，原来的结果不能丢
     lib.store.conn.execute("DELETE FROM errors")
-    for path in thumbs[1:]:
-        path.write_bytes(kept[path])
+    lib.store.preview_conn.executemany(
+        "INSERT OR REPLACE INTO previews(fingerprint, kind, mime, data, sha) VALUES(?,?,?,?,?)",
+        [row for fp in fps[1:] for row in saved[fp]])
+    lib.store.preview_conn.commit()
     for _ in range(MAX_ATTEMPTS):  # 还会再试的不算看完，原来的结果这时还搜得到它
         assert rows(lib)[STANDARD.name] == SHOTS and embed.usable(lib.store.cfg, lib.store.conn) == STANDARD
         look(lib)

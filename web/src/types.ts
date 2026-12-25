@@ -16,8 +16,10 @@ export interface Photo {
   description: string | null;
   place_name: string | null;
   place_inferred: boolean;
+  small_url: string | null;
   thumb_url: string | null;
   preview_url: string | null;
+  color: string | null;
   score?: number;
   file?: { id: number; name: string; kind: string; size: number; fingerprint: string | null; download_url: string } | null;
 }
@@ -49,8 +51,8 @@ export interface PhotoDetail extends Omit<Photo, "description" | "taken"> {
 
 export interface PhotoPage { photos: Photo[]; next_cursor: string | null; total?: number; less_similar?: number; less_similar_cursor?: string | null }
 export interface MonthCount { month: string; count: number }
-export interface Album { id: number; title: string; photos: number; not_found: number; cover_photo_id: number | null; cover_chosen: boolean; filters: Filters | null }
-export interface Trip { title: string; from: string; to: string; photos: number; cover_photo_id: number }
+export interface Album { id: number; title: string; photos: number; not_found: number; cover_photo_id: number | null; cover_url?: string | null; cover_chosen: boolean; filters: Filters | null }
+export interface Trip { title: string; from: string; to: string; photos: number; cover_photo_id: number; cover_url?: string | null }
 export interface CopyPlace { photo_id: number; path: string; name: string; files: number; bytes: number }
 export interface CopyGroups { groups: { photo: Photo; kept: CopyPlace; copies: CopyPlace[] }[]; total: number; photos: number; bytes: number }
 export interface Person { id: number; name: string | null; hidden: boolean; photos: number; face_url: string | null }
@@ -62,7 +64,7 @@ export interface Scan {
   running: boolean; stage: string | null; next_scan_at: string | null;
   last_finished: { at: string; ok: boolean; stopped: boolean; added: number; changed: number; removed: number } | null;
   progress: { photos: number } & Record<"identify" | "meta" | "preview" | "embed" | "vision" | "adjust" | "people", Progress>;
-  insight: { running: boolean; stage: string | null; paused: boolean; waiting_for_model: string | null; people_problem: string | null; semantic_problem: string | null;
+  insight: { running: boolean; stage: string | null; paused: boolean; waiting_for_model: string | null; people_problem: string | null; semantic_problem: string | null; preview_problem?: string | null;
     semantic_download: { done: number; total: number } | null; semantic_device: { on: "gpu" | "cpu"; reason: string | null } | null };
   relief: { top: number; download: { done: number; total: number } | null; problem: string | null };
 }
@@ -77,7 +79,7 @@ export interface ClockScope { scope: "day" | "folder" | "camera"; photos: number
 export interface Problems { problems: { photo_id: number; stage: Stage; message: string | null; rel_path: string | null }[]; total: number }
 export interface Backups { folder: string; backups: { name: string; size: number }[] }
 export interface Token { id: number; name: string; created_at: string; seen_at: string }
-export interface MapPoint { count: number; lat: number; lon: number; inferred: boolean; photo_id: number; bbox: string }
+export interface MapPoint { count: number; lat: number; lon: number; inferred: boolean; photo_id: number; thumb_url?: string | null; bbox: string }
 export interface Facets { cameras: Facet[]; lenses: Facet[]; years: Facet[] }
 export interface Facet { value: string | number; count: number }
 export interface Library { photos: number; copies: number; todo_album_id: number | null; features: { semantic_search: "ready" | "preparing" | "off" | "not_installed"; vision: "ready" | "off"; people: "ready" | "off" | "not_installed"; auto_adjust: "ready" | "off" | "not_installed"; place_names: boolean | string; metadata_reader: string } }

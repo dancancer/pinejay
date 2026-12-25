@@ -124,10 +124,11 @@ function CalendarViewerDate({ photo: p, editing, onBeginEdit, onUndoFix, editFor
   );
 }
 
-function CalendarCover({ id }: AlbumCoverProps) {
+function CalendarCover({ id, url }: AlbumCoverProps) {
+  const src = url ?? (id ? `/api/v1/photos/${id}/small` : null);
   return (
     <span className="cover">
-      {id ? <img src={`/api/v1/photos/${id}/thumb`} alt="" loading="lazy" onError={e => { e.currentTarget.style.visibility = "hidden"; }} /> : <Images size={30} strokeWidth={1.4} />}
+      {src ? <img src={src} alt="" loading="lazy" onError={e => { e.currentTarget.style.visibility = "hidden"; }} /> : <Images size={30} strokeWidth={1.4} />}
     </span>
   );
 }
@@ -170,7 +171,7 @@ function CalendarTripsList({ trips, all, onToggleAll }: TripsListProps) {
             {g.items.map(x => (
               <li key={x.from}>
                 <button onClick={() => go(`/trip?from=${x.from}&to=${x.to}`)}>
-                  <CalendarCover id={x.cover_photo_id} />
+                  <CalendarCover id={x.cover_photo_id} url={x.cover_url} />
                   <b>{x.title}</b>
                   <span className="meta">
                     <span className="digits">{shortSpan(x)}</span>

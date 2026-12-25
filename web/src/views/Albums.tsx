@@ -34,7 +34,7 @@ export function Albums({ albums, todoAlbumId, onOpen, onNew }: { albums: Album[]
         return (
           <li key={a.id} data-todo={isTodo ? "true" : undefined}>
             <button onClick={() => onOpen(a.id)}>
-              <AlbumCover id={a.cover_photo_id} album={a} />
+              <AlbumCover id={a.cover_photo_id} url={a.cover_url} album={a} />
               <span className="flex items-center gap-1.5 min-w-0">
                 {isTodo && <ListTodo className="size-4 shrink-0 text-primary" aria-hidden="true" />}
                 <b className="min-w-0">{a.title}</b>

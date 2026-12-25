@@ -4,8 +4,8 @@
 判断的松紧用 7 万张真实照片定的：同一台相机 3 秒内拍的，画面差异不超过 SAME_SCENE 时几乎都是同一个场面，隔很久还这么像的
 几乎没有；没有相机信息又和某张原图只差 SAME_PICTURE 以内的 72 张全部是压缩过的同一张。
 """
+import io
 from datetime import datetime
-from pathlib import Path
 
 import numpy as np
 from PIL import Image
@@ -36,7 +36,7 @@ def look(im: Image.Image) -> tuple[bytes, float]:
 def examine(task: dict) -> dict:
     """子进程里执行，不碰数据库。"""
     try:
-        with Image.open(Path(task["thumb"])) as im:
+        with Image.open(io.BytesIO(task["data"])) as im:
             return dict(zip(("look", "sharp"), look(im)))
     except Exception:
         return {"look": b"", "sharp": 0.0}  # 小图坏了：不参与比较，也不反复重试
@@ -44,8 +44,14 @@ def examine(task: dict) -> dict:
 
 def run(ctx, limit: int) -> int:
     todo = ctx.store.conn.execute("SELECT id, fingerprint FROM contents WHERE look IS NULL AND preview_edge IS NOT NULL LIMIT ?", (limit,)).fetchall()
-    tasks = [{"id": r["id"], "thumb": str(ctx.cfg.image_path(r["fingerprint"], "thumb"))} for r in todo]
-    found = [(r["look"], r["sharp"], t["id"]) for t, r in ctx.pool.map(examine, tasks, stop=ctx.stopped) if "look" in r]
+    tasks, found = [], []
+    for r in todo:
+        img = ctx.store.read_preview(r["fingerprint"], "thumb")
+        if img is None:
+            found.append((b"", 0.0, r["id"]))
+        else:
+            tasks.append({"id": r["id"], "data": img[1]})
+    found += [(r["look"], r["sharp"], t["id"]) for t, r in ctx.pool.map(examine, tasks, stop=ctx.stopped) if "look" in r]
     with ctx.store.tx() as c:
         c.executemany("UPDATE contents SET look=?, sharp=? WHERE id=?", found)
     return len(found)

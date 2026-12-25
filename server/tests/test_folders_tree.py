@@ -26,7 +26,7 @@ def test_folder_children_hierarchy_covers_and_windows_paths(library, client):
     assert by_name["2024"]["dir"] == "2024" and by_name["2024"]["photos"] == 3 and by_name["2024"]["direct_photos"] == 0
     assert by_name["2024"]["has_children"] is True
     assert by_name["2024"]["cover_photo_id"] in {library.id("2024/旅行/a.jpg"), library.id("2024/旅行/京都/b.jpg"), library.id("2024/旅行/京都/c.jpg")}
-    assert by_name["2024"]["cover_thumb_url"].startswith(f"/api/v1/photos/{by_name['2024']['cover_photo_id']}/thumb?")
+    assert by_name["2024"]["cover_thumb_url"].startswith(f"/api/v1/photos/{by_name['2024']['cover_photo_id']}/small?")
     assert by_name["2024-01"]["photos"] == 1 and by_name["2024-01"]["has_children"] is False
 
     # 中间层 2024：不会把 2024-01 和 20240 混进来

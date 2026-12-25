@@ -97,7 +97,7 @@ export function MapView({ area, setArea, children, theme, relief, reliefState, o
         b.style.width = b.style.height = `${size}px`;
         b.setAttribute("aria-label", t.count(p.count) + (p.inferred ? `，${t.guessedPlace}` : ""));
         const img = document.createElement("img");
-        img.alt = ""; img.src = `/api/v1/photos/${p.photo_id}/thumb`; img.onerror = () => img.remove();
+        img.alt = ""; img.src = p.thumb_url ?? `/api/v1/photos/${p.photo_id}/small`; img.onerror = () => img.remove();
         b.append(img);
         if (p.count > 1) { const n = document.createElement("span"); n.textContent = p.count > 9999 ? `${Math.round(p.count / 1000)}k` : String(p.count); b.append(n); }
         b.onclick = e => { e.stopPropagation(); choose.current(p.bbox); };

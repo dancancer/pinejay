@@ -439,7 +439,7 @@ function SimilarPage({ to, filters, ...shared }: Shared & { to: number; filters:
   const { data: ref } = useAsync(() => api.photo(to).catch(() => null), [to]);
   const back = () => history.state?.inside ? history.back() : go(`/?photo=${to}`);
   return <PhotoLibrary key={to} {...shared} byMonth={false} filters={{ ...filters, similar_to: to }}
-    title={<><button type="button" className="similar-ref" aria-label={t.backToPhoto} title={t.backToPhoto} onClick={back}>{ref?.thumb_url ? <img src={ref.thumb_url} alt="" /> : <Images size={20} />}</button><h1>{t.similarTitle}</h1></>}
+    title={<><button type="button" className="similar-ref" aria-label={t.backToPhoto} title={t.backToPhoto} onClick={back}>{(ref?.small_url ?? ref?.thumb_url) ? <img src={(ref?.small_url ?? ref?.thumb_url)!} alt="" /> : <Images size={20} />}</button><h1>{t.similarTitle}</h1></>}
     empty={[t.similarEmpty, t.similarEmptyHint]} />;
 }
 

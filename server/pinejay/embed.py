@@ -1,5 +1,6 @@
 """图像向量：支持“用一句话找图”和“找相似照片”。全部在本机完成；没开启时其余功能照常。"""
 import importlib.util
+import io
 import logging
 import math
 import re
@@ -276,7 +277,10 @@ def _look(ctx, rows) -> None:
     model, ok, images = ctx.looker.model, [], []
     for r in rows:
         try:
-            with Image.open(ctx.cfg.image_path(r["fingerprint"], "thumb")) as im:
+            found = ctx.store.read_preview(r["fingerprint"], "thumb")
+            if found is None:
+                raise OSError("找不到这张照片的小图")
+            with Image.open(io.BytesIO(found[1])) as im:
                 images.append(im.convert("RGB"))
             ok.append(r)
         except OSError as exc:

@@ -1518,7 +1518,7 @@ test("相册换顺序、刷新不闪错序、正序年份条跳转与普通相�
     await page.getByRole("link", { name: "相册" }).click();
     const card = page.locator(".albums button", { hasText: "顺序封面测试" });
     await card.waitFor();
-    assert.ok((await card.locator("img").getAttribute("src")).includes(`/photos/${coverCandidate}/thumb`), "相册列表未立刻更新为新封面");
+    assert.ok((await card.locator("img").getAttribute("src")).includes(`/photos/${coverCandidate}/small`), "相册列表未立刻更新为新封面");
 
     // 把封面照片移出相册后，封面回到自动选的第一张
     await card.click();
@@ -1530,7 +1530,7 @@ test("相册换顺序、刷新不闪错序、正序年份条跳转与普通相�
     await removed;
     await page.getByRole("link", { name: "相册" }).click();
     await card.waitFor();
-    assert.ok((await card.locator("img").getAttribute("src")).includes(`/photos/${setup.picked[0]}/thumb`), "移出封面后未回到自动选的第一张");
+    assert.ok((await card.locator("img").getAttribute("src")).includes(`/photos/${setup.picked[0]}/small`), "移出封面后未回到自动选的第一张");
 
     // 2. 普通相册切到从早到晚：右侧年份正序排，年份标签月份框和挂历年份跳转都对，Shift 连选也对
     await card.click();
@@ -1818,9 +1818,12 @@ make_photo(root / "西湖晨雾.jpg", seed=902, taken="2025-06-02T07:00:00")
     const added = await req("/api/v1/folders", { method: "POST", body: JSON.stringify({ path: dlDir, name: "下载测试" }) });
     assert.equal(added.status, 201);
     folderId = added.body.id;
-    await waitIdle();
-
-    const list = (await req(`/api/v1/photos?folder_id=${folderId}`)).body.photos;
+    let list = [];
+    for (let i = 0; i < 80; i++) {
+      list = (await req(`/api/v1/photos?folder_id=${folderId}`)).body.photos;
+      if (list.length === 2) break;
+      await page.waitForTimeout(100);
+    }
     assert.equal(list.length, 2);
     const details = await Promise.all(list.map(async x => (await req(`/api/v1/photos/${x.id}`)).body));
     const single = details.find(d => d.files.length === 1);
@@ -1878,6 +1881,104 @@ make_photo(root / "西湖晨雾.jpg", seed=902, taken="2025-06-02T07:00:00")
     if (folderId !== null) await req(`/api/v1/folders/${folderId}`, { method: "DELETE" });
     rmSync(dlDir, { recursive: true, force: true });
     rmSync(movedDir, { recursive: true, force: true });
+  }
+  assert.deepEqual(errors, []);
+});
+
+test("三档预览：电脑用 480 WebP、手机竖屏用 320 WebP 与每页 100 张、格子带平均色、封面与地图长期缓存、旧浏览器自动回落 JPEG", async () => {
+  await home();
+  await page.locator(".tile img").first().waitFor();
+  const desktopInfo = await page.evaluate(() => {
+    const tile = document.querySelector(".tile");
+    const img = tile.querySelector("img");
+    return { bg: tile.style.backgroundColor, src: img.getAttribute("src") };
+  });
+  assert.ok(desktopInfo.bg && desktopInfo.bg.startsWith("rgb("), `格子未铺平均色：${desktopInfo.bg}`);
+  assert.match(desktopInfo.src, /\/thumb\?.*v=/, `电脑端应加载 /thumb：${desktopInfo.src}`);
+
+  // 电脑端快速滚动（3000 px/s）不触发测速卸载，所有可见格子都保留 <img>
+  const desktopFastMissingImg = await page.evaluate(async () => {
+    const sc = document.querySelector("[data-scroll]"), box = sc.getBoundingClientRect();
+    let withoutImg = 0, total = 0, t0 = performance.now(), last = t0;
+    while (performance.now() - t0 < 800) {
+      await new Promise(r => requestAnimationFrame(r));
+      const n = performance.now();
+      sc.scrollTop += 3000 * (n - last) / 1000;
+      last = n;
+      for (const el of document.querySelectorAll(".tile")) {
+        const q = el.getBoundingClientRect();
+        if (q.bottom > box.top && q.top < box.bottom) {
+          total++;
+          if (!el.querySelector("img")) withoutImg++;
+        }
+      }
+    }
+    return { withoutImg, total };
+  });
+  assert.ok(desktopFastMissingImg.total > 0 && desktopFastMissingImg.withoutImg === 0,
+    `电脑端快滚时不应卸载可见格子的 img：${JSON.stringify(desktopFastMissingImg)}`);
+
+  // 校验 AVIF 与不认 AVIF 的浏览器回落 JPEG（带 Vary: Accept）
+  const firstPhoto = await page.evaluate(async () => (await (await fetch("/api/v1/photos?limit=1")).json()).photos[0]);
+  const avifRes = await page.request.get(`${address.url}${firstPhoto.preview_url}`, { headers: { Accept: "image/avif,image/webp,*/*" } });
+  assert.equal(avifRes.headers()["content-type"], "image/avif");
+  assert.equal(avifRes.headers()["vary"], "Accept");
+  const jpegRes = await page.request.get(`${address.url}${firstPhoto.preview_url}`, { headers: { Accept: "image/webp,*/*" } });
+  assert.equal(jpegRes.headers()["content-type"], "image/jpeg");
+  assert.equal(jpegRes.headers()["vary"], "Accept");
+
+  // 相册与旅行封面带版本号并允许长期缓存
+  await page.goto(`${address.url}/albums`);
+  await page.locator(".cover img").first().waitFor();
+  const coverSrc = await page.locator(".cover img").first().getAttribute("src");
+  assert.match(coverSrc, /\/small\?.*v=/, `封面应带版本号：${coverSrc}`);
+  const coverRes = await page.request.get(`${address.url}${coverSrc}`);
+  assert.match(coverRes.headers()["cache-control"], /immutable/);
+
+  // 地图圆点图带版本号并允许长期缓存
+  await page.goto(`${address.url}/map`);
+  await page.locator(".pin img").first().waitFor();
+  const pinSrc = await page.locator(".pin img").first().getAttribute("src");
+  assert.match(pinSrc, /\/small\?.*v=/, `地图圆点应带版本号：${pinSrc}`);
+  const pinRes = await page.request.get(`${address.url}${pinSrc}`);
+  assert.match(pinRes.headers()["cache-control"], /immutable/);
+
+  // 手机竖屏：每页 100 张 + 320 WebP，缩放窗口后不换档
+  const mobile = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: "zh-CN", storageState: await page.context().storageState() });
+  const mp = await mobile.newPage();
+  const reqs = [];
+  mp.on("request", r => reqs.push(r.url()));
+  try {
+    await mp.goto(address.url);
+    await mp.locator(".tile img").first().waitFor();
+    await mp.waitForTimeout(150);
+    const listReq = reqs.find(u => u.includes("/api/v1/photos?") && u.includes("limit="));
+    assert.ok(listReq && listReq.includes("limit=100"), `手机端应每页取 100 张：${listReq}`);
+    const smallSrcs = await mp.locator(".tile img").evaluateAll(els => els.map(el => el.getAttribute("src")));
+    assert.ok(smallSrcs.length > 0 && smallSrcs.every(s => s.includes("/small?")), `手机竖屏应全部用 /small：${smallSrcs.slice(0, 3)}`);
+    const smallRes = await mp.request.get(`${address.url}${smallSrcs[0]}`);
+    assert.equal(smallRes.headers()["content-type"], "image/webp");
+    // 窗口放大后不切换已定好的清晰度档位
+    await mp.setViewportSize({ width: 1280, height: 800 });
+    await mp.waitForTimeout(150);
+    const afterResize = await mp.locator(".tile img").first().getAttribute("src");
+    assert.ok(afterResize.includes("/small?"), `缩放窗口后不应换档：${afterResize}`);
+  } finally {
+    await mobile.close();
+  }
+
+  // 空间不足暂停旧预览图转换时，设置页应一行写明原因且不影响看图
+  await page.route("**/api/v1/scan", async route => {
+    const res = await route.fetch();
+    const json = await res.json();
+    json.insight.preview_problem = "硬盘空间不够，旧预览图先不转换，照片照常能看";
+    await route.fulfill({ response: res, json });
+  });
+  try {
+    await page.goto(`${address.url}/settings`);
+    await page.getByText("硬盘空间不够，旧预览图先不转换，照片照常能看").waitFor();
+  } finally {
+    await page.unroute("**/api/v1/scan");
   }
   assert.deepEqual(errors, []);
 });
@@ -2370,7 +2471,7 @@ s.close()
           assert.ok(before.rowIds.length > 0, `${look} ${width} r=${ratio} 离开前屏幕首行应有照片`);
           maxHeightDrift = Math.max(maxHeightDrift, Math.abs(before.scrollHeight - initH));
 
-          // 前往相册页再后退，验证后退不会归零且回到离开时的同一行照片
+          // 前往相册页再后退，验证后退不会归零且回到离开时的同一行照片，且手机恢复位置时正常加载图片（不误判为飞快掠过）
           await p.evaluate(() => [...document.querySelectorAll("a")].find(a => a.getAttribute("href") === "/albums").click());
           await p.waitForURL(u => u.pathname === "/albums");
           await p.waitForTimeout(250);
@@ -2383,6 +2484,15 @@ s.close()
           const dy = before.firstTop != null && after.firstTop != null ? Math.abs(after.firstTop - before.firstTop) : 9999;
           assert.ok(after.scrollTop > 0, `${look} ${width} r=${ratio} 后退归零：${JSON.stringify({ before, after })}`);
           assert.ok(sameRow && dy <= 50, `${look} ${width} r=${ratio} 后退首行错位或超 50px：${JSON.stringify({ before, after, dy })}`);
+          const visibleLoaded = await p.evaluate(() => {
+            const box = document.querySelector("[data-scroll]").getBoundingClientRect();
+            const imgs = [...document.querySelectorAll(".tile")].filter(el => {
+              const r = el.getBoundingClientRect();
+              return r.bottom > box.top && r.top < box.bottom;
+            }).map(el => el.querySelector("img"));
+            return imgs.length > 0 && imgs.every(img => img && img.complete && img.naturalWidth > 0);
+          });
+          assert.ok(visibleLoaded, `${look} ${width} r=${ratio} 后退恢复位置后可视区图片未正常加载`);
         }
         assert.deepEqual(pageErrors, []);
       } finally {

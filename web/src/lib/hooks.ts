@@ -22,6 +22,21 @@ const scroller = () => document.querySelector<HTMLElement>("[data-scroll]");
 let lastKind: Place["kind"] = "init";
 let activePageKey = pageKey();
 let restoringScroll = false;
+let unlockScrollRaf = 0;
+function setRestoringScroll(on: boolean, defer = false) {
+  cancelAnimationFrame(unlockScrollRaf);
+  unlockScrollRaf = 0;
+  if (on || !defer) {
+    restoringScroll = on;
+  } else {
+    unlockScrollRaf = requestAnimationFrame(() => {
+      unlockScrollRaf = 0;
+      restoringScroll = false;
+    });
+  }
+}
+/** 是否正处于历史后退/刷新的位置恢复期，供照片墙屏蔽手机端“飞快掠过”测速。 */
+export function isRestoringScroll(): boolean { return restoringScroll; }
 const viewProviders = new Set<ViewSnapshot>();
 let pendingWallRestore: { key: string; anchor: WallAnchor } | null = null;
 let wallRestoreCancel: (() => void) | null = null;
@@ -34,7 +49,7 @@ const moved = new EventTarget();
   const initWall = currentState().view?.wall as WallAnchor | null | undefined;
   if (initWall) {
     pendingWallRestore = { key: activePageKey, anchor: initWall };
-    restoringScroll = true;
+    setRestoringScroll(true);
   }
 }
 
@@ -65,7 +80,7 @@ export function claimWallRestore(onCancel: () => void): { anchor: WallAnchor; do
     const cb = wallRestoreDone;
     wallRestoreDone = null;
     cb?.();
-    requestAnimationFrame(() => { restoringScroll = false; });
+    setRestoringScroll(false, true);
   };
   return { anchor, done };
 }
@@ -109,7 +124,7 @@ export function go(url: string, replace = false) {
     const cb = wallRestoreDone;
     wallRestoreDone = null;
     cb?.();
-    restoringScroll = false;
+    setRestoringScroll(false);
   }
   moved.dispatchEvent(new Event("move"));
 }
@@ -123,7 +138,7 @@ export function useLocation(): Place {
         const wall = readHistoryView<WallAnchor>("wall") ?? null;
         const scroll = Number(currentState().scroll ?? 0);
         pendingWallRestore = wall ? { key: nextKey, anchor: wall } : null;
-        restoringScroll = !!wall || scroll > 0;
+        setRestoringScroll(!!wall || scroll > 0);
       }
       activePageKey = nextKey;
       lastKind = "pop";
@@ -185,14 +200,14 @@ export function useScrollRestore(loc: Place) {
     const want = Number(currentState().scroll ?? 0);
     if (loc.kind === "push" || (!hasWall && want <= 0)) {
       if (changed) sc.scrollTop = 0;
-      restoringScroll = false;
+      setRestoringScroll(false);
       return;
     }
 
     const scrollKeys = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
     if (hasWall) {
       let done = false;
-      restoringScroll = true;
+      setRestoringScroll(true);
       const cleanup = () => {
         if (done) return;
         done = true;
@@ -207,7 +222,7 @@ export function useScrollRestore(loc: Place) {
         wallRestoreDone = null;
         cancel?.();
         cleanup();
-        restoringScroll = false;
+        setRestoringScroll(false);
       };
       const onInput = (e: Event) => {
         if ((e.target as Element | null)?.closest?.(".viewer")) return;
@@ -224,16 +239,16 @@ export function useScrollRestore(loc: Place) {
     }
 
     let done = false, raf = 0;
-    restoringScroll = true;
+    setRestoringScroll(true);
     const onInput = (e: Event) => {
       if ((e.target as Element | null)?.closest?.(".viewer")) return;
       if (e.type === "keydown" && !scrollKeys.has((e as KeyboardEvent).key)) return;
       finish();
     };
-    const finish = () => {
+    const finish = (deferUnlock = false) => {
       if (done) return;
       done = true;
-      restoringScroll = false;
+      setRestoringScroll(false, deferUnlock);
       cancelAnimationFrame(raf);
       clearTimeout(deadline);
       ro.disconnect();
@@ -246,7 +261,7 @@ export function useScrollRestore(loc: Place) {
       if (!el) return;
       if (el.scrollHeight - el.clientHeight >= want - 2) {
         el.scrollTop = want;
-        finish();
+        finish(true);
       }
     };
     const schedule = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(tryRestore); };
@@ -262,12 +277,13 @@ export function useScrollRestore(loc: Place) {
     for (const ev of ["wheel", "touchstart", "pointerdown", "keydown"] as const) window.addEventListener(ev, onInput, { capture: true, passive: true });
     const deadline = window.setTimeout(() => {
       const el = scroller();
-      if (!done && el && el.scrollHeight - el.clientHeight > 0) el.scrollTop = Math.min(want, el.scrollHeight - el.clientHeight);
-      finish();
+      const jumped = !done && !!el && el.scrollHeight - el.clientHeight > 0;
+      if (jumped) el.scrollTop = Math.min(want, el.scrollHeight - el.clientHeight);
+      finish(jumped);
     }, 3000);
 
     tryRestore();
-    return finish;
+    return () => finish();
   }, [key, loc.kind]);
 }
 

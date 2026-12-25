@@ -5,6 +5,7 @@ user.db：用户自己的东西（照片文件夹、星标、相册、手动修�
 
 每个连接都以 library.db 为主库，把 user.db 挂成 u，这样一条语句就能按星标或相册筛选。
 """
+import io
 import logging
 import os
 import sqlite3
@@ -13,18 +14,41 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime
 
+from PIL import Image
+
 from . import places
 
 log = logging.getLogger(__name__)
 
-LIBRARY_VERSION = 6
+LIBRARY_VERSION = 7
 USER_VERSION = 5
+PREVIEWS_VERSION = 1
 
-ADJUSTMENTS = """
+PREVIEWS_SCHEMA = """
+CREATE TABLE previews(          -- 三档预览图（原图与自动修图），可以整个重建，不进每日备份
+  fingerprint TEXT NOT NULL,
+  kind TEXT NOT NULL,           -- small / thumb / preview / adjusted-small / adjusted-thumb / adjusted
+  mime TEXT NOT NULL,
+  data BLOB NOT NULL,
+  sha TEXT,                     -- 仅 preview 大图行记录旧规 1600 JPEG 校验值，供重建 library.db 沿用
+  PRIMARY KEY(fingerprint, kind)
+);
+CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+"""
+
+ADJUSTMENTS_V2 = """
 CREATE TABLE adjustments(       -- 自动修图的结果，挂在 RAW 的内容上；changed=0 表示看过了、不需要调
   content_id INTEGER PRIMARY KEY,
   engine TEXT NOT NULL, created_at TEXT NOT NULL, changed INTEGER NOT NULL,
   width INTEGER, height INTEGER, recipe TEXT NOT NULL, notes TEXT NOT NULL
+);
+"""
+ADJUSTMENTS = """
+CREATE TABLE adjustments(       -- 自动修图的结果，挂在 RAW 的内容上；changed=0 表示看过了、不需要调
+  content_id INTEGER PRIMARY KEY,
+  engine TEXT NOT NULL, created_at TEXT NOT NULL, changed INTEGER NOT NULL,
+  width INTEGER, height INTEGER, recipe TEXT NOT NULL, notes TEXT NOT NULL,
+  color TEXT                    -- 调后画面的平均色，列表加载图片前先垫底
 );
 """
 FACES = """
@@ -80,11 +104,12 @@ CREATE INDEX edit_snapshots_fp ON edit_snapshots(fingerprint, id DESC);
 # 从旧版本升上来要补的语句：键是升到的版本
 COPIES = "CREATE INDEX photos_copies ON photos(copy_of) WHERE copy_of IS NOT NULL;\n"
 SIMILAR = "CREATE INDEX photos_like ON photos(like_of) WHERE like_of IS NOT NULL;\n"
-LIBRARY_UPGRADES = {2: ADJUSTMENTS, 3: FACES, 4: "ALTER TABLE photos ADD COLUMN copy_of INTEGER;\n" + COPIES,
+LIBRARY_UPGRADES = {2: ADJUSTMENTS_V2, 3: FACES, 4: "ALTER TABLE photos ADD COLUMN copy_of INTEGER;\n" + COPIES,
                     5: "".join(f"ALTER TABLE {x};\n" for x in ("contents ADD COLUMN look BLOB", "contents ADD COLUMN sharp REAL",
                                                                  "photos ADD COLUMN like_of INTEGER", "photos ADD COLUMN like_kind TEXT")) + SIMILAR,
                     6: "ALTER TABLE embeddings RENAME TO embeddings_5;" + EMBEDDINGS + "INSERT INTO embeddings SELECT content_id, model, vec FROM embeddings_5;\n"
-                       "INSERT INTO state(key, value) SELECT 'embed_model', model FROM embeddings_5 LIMIT 1;\nDROP TABLE embeddings_5;\n"}
+                       "INSERT INTO state(key, value) SELECT 'embed_model', model FROM embeddings_5 LIMIT 1;\nDROP TABLE embeddings_5;\n",
+                    7: "ALTER TABLE contents ADD COLUMN color TEXT;\nALTER TABLE adjustments ADD COLUMN color TEXT;\n"}
 USER_UPGRADES = {2: "ALTER TABLE marks ADD COLUMN keep_original INTEGER;", 3: PEOPLE, 4: "ALTER TABLE albums ADD COLUMN filters TEXT;", 5: EDITS}
 
 LIBRARY_SCHEMA = """
@@ -94,6 +119,7 @@ CREATE TABLE contents(          -- 一份文件内容；预览、标注和向量
   added_at TEXT NOT NULL,
   gone_at TEXT,                 -- 最近一次从某个位置消失，或又出现在别处的时间，见 userdata.relink
   width INTEGER, height INTEGER, preview_edge INTEGER, preview_source TEXT, preview_sha TEXT,
+  color TEXT,                   -- 画面平均色（#rrggbb），图片没到前先显示它
   look BLOB, sharp REAL         -- 画面的样子和清晰度，见 similar；空的是还没算，长度为 0 是算不了
 );
 CREATE INDEX contents_sha ON contents(preview_sha);
@@ -290,10 +316,12 @@ class Store:
         cfg.data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         _prepare(cfg.library_db, LIBRARY_SCHEMA, LIBRARY_VERSION, LIBRARY_UPGRADES)
         _prepare(cfg.user_db, USER_SCHEMA, USER_VERSION, USER_UPGRADES)
+        _prepare(cfg.previews_db, PREVIEWS_SCHEMA, PREVIEWS_VERSION, {})
         self._local = threading.local()
         # 时间和地点的推算要通读全库再写回；与手动修正同时进行时会用旧结果盖掉新的，用这把锁排队
         self.derive_lock = threading.RLock()
         self._bind()
+        self._bind_previews()
 
     def _bind(self) -> None:
         """links 里存的是 library.db 的照片编号；library.db 换了新的一份时，旧编号全部作废。"""
@@ -316,6 +344,65 @@ class Store:
     def edits_epoch(self) -> str:
         return self.conn.execute("SELECT value FROM u.kv WHERE key='edits_epoch'").fetchone()[0]
 
+    def _bind_previews(self) -> None:
+        """previews.db 换新时两边编号对不上：核对缺失的 1600 预览，并在同一事务里重置 migrate_done。"""
+        pconn = self.preview_conn
+        pconn.execute("CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        row = self._p_one("SELECT value FROM meta WHERE key='id'")
+        pid = row[0] if row else uuid.uuid4().hex
+        if not row:
+            pconn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('id', ?)", (pid,))
+        bound = self.conn.execute("SELECT value FROM main.state WHERE key='previews_id'").fetchone()
+        if bound and bound[0] == pid:
+            return
+        with self.tx() as c:
+            self._reconcile_missing_previews(c)
+            c.execute("INSERT OR REPLACE INTO main.state(key, value) VALUES('previews_id', ?)", (pid,))
+            c.execute("DELETE FROM main.state WHERE key='migrate_done'")
+
+    def _can_redo_adjust(self) -> bool:
+        if not self.cfg.rawlab:
+            return False
+        from . import adjust
+        return adjust.engine(self.cfg.rawlab) is not None
+
+    def has_full_preview(self, fingerprint: str, *, adjusted: bool = False) -> bool:
+        """一条照片算“有预览图”的唯一条件：1600 那档在 previews.db 里，或旧 1600 文件还在磁盘上。"""
+        kind = "adjusted" if adjusted else "preview"
+        return self._get_mime(fingerprint, kind) is not None or self.cfg.image_path(fingerprint, kind).is_file()
+
+    def _has_small_preview(self, fingerprint: str, *, adjusted: bool = False) -> bool:
+        kinds = ("adjusted-small", "adjusted-thumb") if adjusted else ("small", "thumb")
+        return any(self._get_mime(fingerprint, k) is not None for k in kinds) or self.cfg.image_path(fingerprint, kinds[1]).is_file()
+
+    def sync_preview_state(self, fingerprint: str, *, adjusted: bool = False, conn=None) -> bool:
+        """按唯一条件核对这条照片的预览标记；清掉了标记返回 True。"""
+        if self.has_full_preview(fingerprint, adjusted=adjusted):
+            return False
+        has_small = self._has_small_preview(fingerprint, adjusted=adjusted)
+        if adjusted and not self._can_redo_adjust() and has_small:
+            return False
+        def apply(c):
+            if adjusted:
+                c.execute("UPDATE adjustments SET width=NULL, height=NULL, color=NULL WHERE content_id=(SELECT id FROM contents WHERE fingerprint=?)", (fingerprint,))
+            elif has_small:
+                c.execute("UPDATE contents SET preview_edge=NULL WHERE fingerprint=?", (fingerprint,))
+            else:
+                c.execute("UPDATE contents SET preview_edge=NULL, color=NULL WHERE fingerprint=?", (fingerprint,))
+        if conn is not None:
+            apply(conn)
+        else:
+            with self.tx() as c:
+                apply(c)
+        return True
+
+    def _reconcile_missing_previews(self, c) -> None:
+        """只在 previews.db 换新时跑一次：用同一条 1600 判断核对全库，离线盘留待重连补齐。"""
+        for r in c.execute("SELECT fingerprint FROM contents WHERE preview_edge IS NOT NULL").fetchall():
+            self.sync_preview_state(r["fingerprint"], adjusted=False, conn=c)
+        for r in c.execute("SELECT c.fingerprint FROM adjustments a JOIN contents c ON c.id=a.content_id WHERE a.changed=1 AND a.width IS NOT NULL").fetchall():
+            self.sync_preview_state(r["fingerprint"], adjusted=True, conn=c)
+
     @property
     def conn(self) -> sqlite3.Connection:
         """每个线程各用一个连接，读不互相等待。"""
@@ -327,6 +414,7 @@ class Store:
             conn.execute("PRAGMA main.synchronous=NORMAL")
             conn.execute("PRAGMA u.synchronous=FULL")
             conn.execute("PRAGMA cache_size=-32000")
+            conn.execute("PRAGMA journal_size_limit=16777216")
             conn.create_function("english_place", 3, places.english_text, deterministic=True)
             conn.row_factory = sqlite3.Row
             self._local.conn = conn
@@ -347,11 +435,125 @@ class Store:
             raise
         conn.execute("COMMIT")
 
+    @property
+    def preview_conn(self) -> sqlite3.Connection:
+        """单独连 previews.db，避免写大图时挡住 library.db 的查询；自动提交，读完一张立刻结束事务。"""
+        conn = getattr(self._local, "preview_conn", None)
+        if conn is None:
+            conn = sqlite3.connect(self.cfg.previews_db, timeout=30, isolation_level=None)
+            conn.execute("PRAGMA synchronous=NORMAL")
+            conn.execute("PRAGMA cache_size=-16000")
+            conn.execute("PRAGMA journal_size_limit=16777216")
+            self._local.preview_conn = conn
+        return conn
+
+    def _p_one(self, sql: str, args=()):
+        cur = self.preview_conn.execute(sql, args)
+        try:
+            return cur.fetchone()
+        finally:
+            cur.close()
+
+    def get_preview(self, fingerprint: str, kind: str) -> tuple[str, bytes] | None:
+        row = self._p_one("SELECT mime, data FROM previews WHERE fingerprint=? AND kind=?", (fingerprint, kind))
+        return (row[0], bytes(row[1])) if row else None
+
+    def get_preview_meta(self, fingerprint: str, kind: str) -> tuple[str, bytes, str | None] | None:
+        row = self._p_one("SELECT mime, data, sha FROM previews WHERE fingerprint=? AND kind=?", (fingerprint, kind))
+        return (row[0], bytes(row[1]), row[2]) if row else None
+
+    def _get_mime(self, fingerprint: str, kind: str) -> str | None:
+        row = self._p_one("SELECT mime FROM previews WHERE fingerprint=? AND kind=?", (fingerprint, kind))
+        return row[0] if row else None
+
+    def preview_mime(self, fingerprint: str, kind: str) -> str | None:
+        """只查预览是否存在及类型，不读图片字节、不解码，供 304 快速校验。"""
+        if mime := self._get_mime(fingerprint, kind):
+            return mime
+        adj = kind.startswith("adjusted")
+        if kind in ("small", "adjusted-small"):
+            bigger = "adjusted-thumb" if adj else "thumb"
+            if mime := self._get_mime(fingerprint, bigger):
+                return mime
+            if self.cfg.image_path(fingerprint, bigger).is_file():
+                return "image/jpeg"
+        elif self.cfg.image_path(fingerprint, kind).is_file():
+            return "image/jpeg"
+        return "image/webp" if kind not in ("preview", "adjusted") and self.has_full_preview(fingerprint, adjusted=adj) else None
+
+    @staticmethod
+    def _resize_webp(data: bytes, edge: int) -> tuple[str, bytes] | None:
+        try:
+            with Image.open(io.BytesIO(data)) as im:
+                im = im.convert("RGB")
+                im.thumbnail((edge, edge), Image.Resampling.LANCZOS)
+                buf = io.BytesIO()
+                im.save(buf, "WEBP", quality=80, method=4)
+                return ("image/webp", buf.getvalue())
+        except Exception:
+            return None
+
+    def _read_legacy_jpeg(self, fingerprint: str, kind: str) -> tuple[str, bytes] | None:
+        """回退读磁盘旧 JPEG：读不到字节（IO 错误）留着文件；读得到但解不出画面则直接删坏图并同步状态。"""
+        path = self.cfg.image_path(fingerprint, kind)
+        try:
+            data = path.read_bytes()
+        except OSError:
+            return None
+        try:
+            with Image.open(io.BytesIO(data)) as im:
+                im.load()
+            return ("image/jpeg", data)
+        except Exception:
+            path.unlink(missing_ok=True)
+            self.sync_preview_state(fingerprint, adjusted=kind.startswith("adjusted"))
+            return None
+
+    def read_preview(self, fingerprint: str, kind: str) -> tuple[str, bytes] | None:
+        """优先从 previews.db 读；旧图转换期间回退磁盘旧文件（绝不返回坏字节）；缺小图但有大图时现缩 WebP。"""
+        if found := self.get_preview(fingerprint, kind):
+            return found
+        adj = kind.startswith("adjusted")
+        large = "adjusted" if adj else "preview"
+        if kind in ("small", "adjusted-small"):
+            bigger = "adjusted-thumb" if adj else "thumb"
+            if found := self.get_preview(fingerprint, bigger) or self._read_legacy_jpeg(fingerprint, bigger):
+                return found
+            if fallback := self.read_preview(fingerprint, large):
+                return self._resize_webp(fallback[1], self.cfg.small_edge)
+            return None
+        if found := self._read_legacy_jpeg(fingerprint, kind):
+            return found
+        if kind in ("thumb", "adjusted-thumb") and (fallback := self.read_preview(fingerprint, large)):
+            return self._resize_webp(fallback[1], self.cfg.thumb_edge)
+        return None
+
+    def has_previews(self, fingerprint: str, *kinds: str) -> bool:
+        if not kinds:
+            return True
+        marks = ",".join("?" * len(kinds))
+        row = self._p_one(f"SELECT COUNT(*) FROM previews WHERE fingerprint=? AND kind IN ({marks})", (fingerprint, *kinds))
+        return bool(row and row[0] == len(kinds))
+
+    def put_previews(self, items: list[tuple]) -> None:
+        if not items:
+            return
+        rows = [item if len(item) == 5 else (*item, None) for item in items]
+        conn = self.preview_conn
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            conn.executemany("INSERT OR REPLACE INTO previews(fingerprint, kind, mime, data, sha) VALUES(?,?,?,?,?)", rows)
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
+        conn.execute("COMMIT")
+
     def close(self) -> None:
-        conn = getattr(self._local, "conn", None)
-        if conn is not None:
-            conn.close()
-            self._local.conn = None
+        for attr in ("conn", "preview_conn"):
+            conn = getattr(self._local, attr, None)
+            if conn is not None:
+                conn.close()
+                setattr(self._local, attr, None)
 
 
 def record_error(conn, photo_id: int, stage: str, message: str) -> None:
