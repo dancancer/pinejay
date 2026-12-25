@@ -1,4 +1,5 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState } from "react";
+import { ErrorMsg } from "@/components/ErrorMsg";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -17,7 +18,6 @@ const useRun = () => {
   const [error, fail] = useState("");
   return { error, fail, run: (job: Promise<unknown>, then: () => void = () => undefined) => void job.then(() => { fail(""); then(); }, (e: Error) => fail(e.message)) };
 };
-const Problem = ({ children }: { children: ReactNode }) => children ? <p className="err" role="alert">{children}</p> : null;
 
 const NO_THINKING = { chat_template_kwargs: { enable_thinking: false } };
 const noThinking = (s: SettingsData) => (s.vision_extra_body.chat_template_kwargs as { enable_thinking?: boolean } | undefined)?.enable_thinking === false;
@@ -95,7 +95,7 @@ export function Vision({ settings, reread, changed, library, scan }: Common & { 
             <span className="soft text-sm">{t.visionDirectHint}</span>
           </SwitchRow>
           <div className="acts"><Button type="submit" disabled={busy}>{busy ? models ? t.visionTrying : t.connecting : models ? t.visionStart : t.connect}</Button><Button type="button" variant="secondary" onClick={() => { show(false); found(undefined); fail(""); }}>{t.cancel}</Button></div></form>}</>}
-    <Problem>{error}</Problem>
+    <ErrorMsg>{error}</ErrorMsg>
     {host && <Ask title={t.visionOutside} text={t.visionOutsideAsk(host)} yes={t.visionAgree} onNo={() => ask("")} onYes={() => void begin(true)} />}</div>;
 }
 
@@ -116,39 +116,39 @@ export function Clock({ settings, reread, changed }: Common) {
   const { data: rules, reload } = useAsync(api.clockRules, []), { error, run } = useRun();
   if (!settings) return null;
   const here = Intl.DateTimeFormat().resolvedOptions().timeZone, done = () => { reread(); reload(); changed(); };
-  return <section className="set"><h2>{t.clock}</h2><p className="soft">{t.clockHint}</p>
+  return <section id="set-clock" className="set"><h2>{t.clock}</h2><div className="set-body"><p className="soft">{t.clockHint}</p>
     <div className="form"><div className="grid gap-1.5"><Label htmlFor="home-zone">{t.homeZone}</Label>
       <NativeSelect id="home-zone" className="w-full" value={settings.home_timezone} onChange={e => run(api.saveSettings({ home_timezone: e.target.value }), done)}>
         <NativeSelectOption value="">{t.zoneAuto(here)}</NativeSelectOption>
         {zones().map(z => <NativeSelectOption key={z} value={z}>{z}</NativeSelectOption>)}
       </NativeSelect></div></div>
     <SwitchRow id="sw-clock-home" checked={settings.camera_clock === "home"} onChange={v => run(api.saveSettings({ camera_clock: v ? "home" : "local" }), done)} title={t.clockHome}>
-      <span className="soft text-sm">{t.clockHomeHint}</span>
+      <span className="soft small">{t.clockHomeHint}</span>
     </SwitchRow>
     {!!rules?.length && <ul className="lines">{rules.map((r, i) => <li key={i}><div className="grow"><b>{r.model}</b><span className="soft">{[r.dir, r.from && r.to ? r.from.slice(0, 10) === r.to.slice(0, 10) ? r.from.slice(0, 10) : `${r.from.slice(0, 10)} – ${r.to.slice(0, 10)}` : !r.dir && t.clockAll].filter(Boolean).join("，")}</span><span className="soft">{t.clockMoved(gap(r.offset_s), r.offset_s > 0)}</span></div>
       <Button variant="secondary" onClick={() => run(api.saveClockRules(rules.filter(x => x !== r)), done)}>{t.clockUndo}</Button></li>)}</ul>}
-    <Problem>{error}</Problem></section>;
+    <ErrorMsg>{error}</ErrorMsg></div></section>;
 }
 
 export function Care({ scan, changed }: { scan: Scan | null; changed(): void }) {
   const failed = Object.values(scan?.progress ?? {}).reduce<number>((n, p) => n + (typeof p === "object" ? p.failed ?? 0 : 0), 0);
   const { data: problems, reload } = useAsync(() => failed ? api.problems() : Promise.resolve(undefined), [failed]), { data: backups, reload: again } = useAsync(api.backups, []), { error, run } = useRun();
   const last = backups?.backups[0]?.name.match(/(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)/);
-  return <>{!!problems?.total && <><Separator /><section className="set"><h2>{t.problems}</h2><p className="soft">{t.problemsHint(problems.total)}</p>
+  return <>{!!problems?.total && <><Separator /><section className="set"><h2>{t.problems}</h2><div className="set-body"><p className="soft">{t.problemsHint(problems.total)}</p>
     <ul className="lines short">{problems.problems.map(p => <li key={`${p.photo_id} ${p.stage}`}><div className="grow"><span className="path">{p.rel_path ?? p.photo_id}</span><span className="soft" title={p.message ?? ""}>{t[`failed_${p.stage}`]}</span></div></li>)}</ul>
-    <div className="acts"><Button variant="secondary" onClick={() => run(api.retryProblems(), () => { reload(); changed(); })}>{t.retryAll}</Button></div></section></>}
+    <div className="acts"><Button variant="secondary" onClick={() => run(api.retryProblems(), () => { reload(); changed(); })}>{t.retryAll}</Button></div></div></section></>}
     <Separator />
-    <section className="set"><h2>{t.backup}</h2><p className="soft">{t.backupHint}</p>
-      {backups && <p className="mt-2">{last ? t.backupLast(t.day(new Date(+last[1]!, +last[2]! - 1, +last[3]!)), `${last[4]}:${last[5]}`, backups.backups.length) : t.backupNone}</p>}{backups && <p className="soft path small">{backups.folder}</p>}
-      <div className="acts"><Button variant="secondary" onClick={() => run(api.makeBackup(), again)}>{t.backupNow}</Button></div><Problem>{error}</Problem></section></>;
+    <section id="set-backup" className="set"><h2>{t.backup}</h2><div className="set-body"><p className="soft">{t.backupHint}</p>
+      {backups && <p className="mt-2 num">{last ? t.backupLast(t.day(new Date(+last[1]!, +last[2]! - 1, +last[3]!)), `${last[4]}:${last[5]}`, backups.backups.length) : t.backupNone}</p>}{backups && <p className="soft path small">{backups.folder}</p>}
+      <div className="acts"><Button variant="secondary" onClick={() => run(api.makeBackup(), again)}>{t.backupNow}</Button></div><ErrorMsg>{error}</ErrorMsg></div></section></>;
 }
 
 export function Connections() {
   const { data: tokens, reload } = useAsync(api.tokens, []), [name, set] = useState(""), [fresh, made] = useState<{ name: string; token: string }>(), [copied, copy] = useState(false), { error, fail, run } = useRun();
   const create = () => void api.createToken(name.trim()).then(x => { made(x); copy(false); set(""); fail(""); reload(); }, (e: Error) => fail(e.message));
-  return <section className="set"><h2>{t.connections}</h2><p className="soft">{t.connectionsHint}</p><p className="soft path small">{t.connectionsAddress(`${location.origin}/mcp`)}</p>
+  return <section id="set-connections" className="set"><h2>{t.connections}</h2><div className="set-body"><p className="soft">{t.connectionsHint}</p><p className="soft path small">{t.connectionsAddress(`${location.origin}/mcp`)}</p>
     {!!tokens?.length && <ul className="lines">{tokens.map(x => <li key={x.id}><div className="grow"><b>{x.name}</b><span className="soft">{t.tokenSeen(t.day(new Date(x.seen_at)))}</span></div><Button variant="secondary" onClick={() => run(api.deleteToken(x.id), reload)}>{t.tokenRevoke}</Button></li>)}</ul>}
     {fresh && <div className="fresh"><p><b>{fresh.name}</b> {t.tokenOnce}</p><code className="path">{fresh.token}</code><div className="acts"><Button variant="outline" className="bg-popover" onClick={() => void navigator.clipboard.writeText(fresh.token).then(() => copy(true), () => fail(t.tokenCopyFailed))}>{copied ? t.copied : t.copy}</Button><Button variant="outline" className="bg-popover" onClick={() => made(undefined)}>{t.done}</Button></div></div>}
     <form className="row" onSubmit={e => { e.preventDefault(); create(); }}><Input required maxLength={100} aria-label={t.tokenName} placeholder={t.tokenName} value={name} onChange={e => set(e.target.value)} /><Button type="submit" variant="secondary" disabled={!name.trim()}>{t.tokenCreate}</Button></form>
-    <Problem>{error}</Problem></section>;
+    <ErrorMsg>{error}</ErrorMsg></div></section>;
 }

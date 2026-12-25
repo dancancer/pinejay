@@ -1,7 +1,11 @@
+var r = document.documentElement.dataset;
+r.look = "tabs";
+r.theme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 try {
-  var r = document.documentElement.dataset;
+  var l = localStorage.getItem("look");
+  if (l === "calendar" || l === "tabs") r.look = l;
   var t = localStorage.getItem("theme");
-  r.theme = t === "dark" || (t !== "light" && matchMedia("(prefers-color-scheme: dark)").matches) ? "dark" : "light";
+  if (t === "dark" || t === "light") r.theme = t;
   var p = localStorage.getItem("palette");
   if (p) r.palette = p;
 } catch {}
