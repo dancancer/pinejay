@@ -44,7 +44,7 @@ def build(store, indexer):
         for p in result["photos"]:
             del p["small_url"], p["thumb_url"], p["preview_url"]
             if p.get("video"):
-                p["video"] = {k: v for k, v in p["video"].items() if k != "parts"}
+                p["video"] = {k: v for k, v in p["video"].items() if k not in ("parts", "original")}
         out = [dump(result)]
         if sheet and ids:
             out.append(Image(data=search.contact_sheet(store, ids), format="jpeg"))

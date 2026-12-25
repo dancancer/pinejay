@@ -233,7 +233,7 @@ def test_v6_upgrade_preserves_ai_results_faces_stars_and_preview_sha(library, cf
         if p.exists():
             p.unlink()
     with sqlite3.connect(cfg.library_db) as conn:
-        conn.executescript("ALTER TABLE contents DROP COLUMN color; ALTER TABLE adjustments DROP COLUMN color; DROP INDEX photos_video; DROP TABLE videos; ALTER TABLE photos DROP COLUMN is_video; PRAGMA user_version=6;")
+        conn.executescript("ALTER TABLE contents DROP COLUMN color; ALTER TABLE adjustments DROP COLUMN color; DROP INDEX photos_video; DROP TABLE videos; ALTER TABLE photos DROP COLUMN is_video; ALTER TABLE meta DROP COLUMN apple_id; PRAGMA user_version=6;")
     conn.close()
 
     # 重新打开：自动升到最新版并建 previews.db，再跑完整转换
@@ -402,7 +402,7 @@ def test_preview_sha_reuses_analysis_after_upgrade_exif_edit_and_rebuild(library
         if p.exists():
             p.unlink()
     with sqlite3.connect(cfg.library_db) as conn:
-        conn.executescript("ALTER TABLE contents DROP COLUMN color; ALTER TABLE adjustments DROP COLUMN color; DROP INDEX photos_video; DROP TABLE videos; ALTER TABLE photos DROP COLUMN is_video; PRAGMA user_version=6;")
+        conn.executescript("ALTER TABLE contents DROP COLUMN color; ALTER TABLE adjustments DROP COLUMN color; DROP INDEX photos_video; DROP TABLE videos; ALTER TABLE photos DROP COLUMN is_video; ALTER TABLE meta DROP COLUMN apple_id; PRAGMA user_version=6;")
     conn.close()
 
     library.store = Store(cfg)

@@ -376,7 +376,8 @@ class Views:
 
     async def photo_video(self, request):
         part = query_int(request.query_params, "part", 0)
-        found, media_type = await run_in_threadpool(lambda: search.video_file(self.store.conn, request.path_params["id"], part))
+        source = request.query_params.get("source") or None
+        found, media_type = await run_in_threadpool(lambda: search.video_file(self.store.conn, request.path_params["id"], part, source))
         headers = {"ETag": found.etag, "Cache-Control": "private, no-cache"}
         return self._serve_file(request, found, media_type, headers)
 

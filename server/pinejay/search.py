@@ -274,12 +274,12 @@ def _pick_playable(seg, proxies: list, seg_count: int):
 
 
 def _video_infos(conn, video_ids: list[int]) -> dict[int, dict]:
-    """批量组装视频列表项所需的 {duration, width, height, fps, codec, hdr, playable, parts}。"""
+    """批量组装视频列表项所需的 {duration, width, height, fps, codec, hdr, playable, parts, original}。"""
     if not video_ids:
         return {}
     marks = ",".join("?" * len(video_ids))
     rows = conn.execute(
-        f"""SELECT f.photo_id, f.id AS file_id, f.rel_path, f.kind, f.role,
+        f"""SELECT f.photo_id, f.id AS file_id, f.rel_path, f.kind, f.role, f.size,
                    v.duration_s, v.width, v.height, v.fps, v.codec, v.audio, v.hdr, v.log, v.bitrate, v.playable
             FROM files f LEFT JOIN videos v ON v.content_id=f.content_id
             WHERE f.photo_id IN ({marks}) AND f.kind IN ('video', 'proxy')
@@ -298,10 +298,15 @@ def _video_infos(conn, video_ids: list[int]) -> dict[int, dict]:
         for idx, seg in enumerate(segments):
             chosen = _pick_playable(seg, proxies, len(segments))
             dur = seg["duration_s"] if seg["duration_s"] is not None else (chosen["duration_s"] if chosen else None)
-            seg_items.append((idx, dur, chosen))
-        playable = bool(seg_items) and all(c is not None for _, _, c in seg_items)
-        parts = [{"url": f"/api/v1/photos/{pid}/video?part={idx}", "duration": dur} for idx, dur, _ in seg_items] if playable else []
-        durs = [d for _, d, _ in seg_items if d is not None]
+            seg_items.append((idx, dur, chosen, seg))
+        playable = bool(seg_items) and all(c is not None for _, _, c, _ in seg_items)
+        parts = [{"url": f"/api/v1/photos/{pid}/video?part={idx}", "duration": dur} for idx, dur, _, _ in seg_items] if playable else []
+        can_try_original = bool(segments) and all(scan.split_name(s["rel_path"])[3] in ("mp4", "mov") for s in segments)
+        original = {
+            "size": sum(s["size"] for s in segments),
+            "parts": [{"url": f"/api/v1/photos/{pid}/video?part={idx}&source=original", "duration": dur} for idx, dur, _, _ in seg_items],
+        } if can_try_original else None
+        durs = [d for _, d, _, _ in seg_items if d is not None]
         out[pid] = {
             "duration": round(sum(durs), 3) if durs else None,
             "width": main["width"] if main else None,
@@ -311,6 +316,7 @@ def _video_infos(conn, video_ids: list[int]) -> dict[int, dict]:
             "hdr": main["hdr"] if main else None,
             "playable": playable,
             "parts": parts,
+            "original": original,
         }
     return out
 
@@ -1054,10 +1060,12 @@ def original_file(conn, file_id: int) -> OriginalFile:
     return OriginalFile(resolved, r["name"], st, etag)
 
 
-def video_file(conn, photo_id: int, part: int = 0) -> tuple[OriginalFile, str]:
-    """为 GET /photos/{id}/video?part=N 选出可播文件（优先小副本，其次能直接播的原片），复用原文件校验。"""
+def video_file(conn, photo_id: int, part: int = 0, source: str | None = None) -> tuple[OriginalFile, str]:
+    """为 GET /photos/{id}/video?part=N 选出播放文件；source=original 直接返回 MP4/MOV 原片，默认优先小副本其次可直播原片。"""
     if part < 0:
         raise bad("part", "应为不小于 0 的整数")
+    if source not in (None, "", "original"):
+        raise bad("source", "只能为 original")
     row = conn.execute("SELECT is_video FROM photos WHERE id=?", (photo_id,)).fetchone()
     if row is None:
         raise ApiError("not_found", f"没有编号 {photo_id} 的照片", 404, {"photo_id": photo_id})
@@ -1073,9 +1081,15 @@ def video_file(conn, photo_id: int, part: int = 0) -> tuple[OriginalFile, str]:
     proxies = [r for r in rows if r["kind"] == "proxy"]
     if part >= len(segments):
         raise ApiError("not_playable", "没有这一段视频", 404, {"photo_id": photo_id, "part": part})
-    chosen = _pick_playable(segments[part], proxies, len(segments))
-    if chosen is None:
-        raise ApiError("not_playable", "这个视频太大或格式特殊，浏览器放不了，可以下载原文件", 404, {"photo_id": photo_id, "part": part})
+    if source == "original":
+        seg = segments[part]
+        if scan.split_name(seg["rel_path"])[3] not in ("mp4", "mov"):
+            raise ApiError("not_playable", "这个视频太大或格式特殊，浏览器放不了，可以下载原文件", 404, {"photo_id": photo_id, "part": part})
+        chosen = seg
+    else:
+        chosen = _pick_playable(segments[part], proxies, len(segments))
+        if chosen is None:
+            raise ApiError("not_playable", "这个视频太大或格式特殊，浏览器放不了，可以下载原文件", 404, {"photo_id": photo_id, "part": part})
     found = original_file(conn, chosen["file_id"])
     ext = scan.split_name(found.name)[3]
     if chosen["kind"] == "proxy" or ext in ("mp4", "m4v", "lrf", "lrv"):

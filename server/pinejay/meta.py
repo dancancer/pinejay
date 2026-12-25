@@ -29,6 +29,8 @@ TAGS = [
     "WhiteBalance", "Flash",
     # 画面风格：富士胶片模拟 / 索尼创意风格 / 宾得色调 / 适马色彩模式（宾得 PictureMode 是曝光模式，不能用）
     "FilmMode", "CreativeStyle", "ImageTone", "ColorMode", "Rating#",
+    # 苹果实况照片配对编号
+    "ContentIdentifier",
 ]
 
 BAD_LENS = re.compile(r"^(unknown|----|-+|0|n/a|none|\(?unknown.*)$", re.IGNORECASE)
@@ -127,6 +129,8 @@ def read_basic(path) -> dict:
                 out["ImageWidth"], out["ImageHeight"] = im.size
         except Exception as exc:  # 打不开的图在生成预览时会报错，这里不重复记
             log.debug("读不出尺寸 %s: %s", path, exc)
+    ext = path.suffix[1:].lower()
+    out["ContentIdentifier"] = (video.read_apple_content_id(path) or "") if ext in video.LIVE_PHOTO_EXT else ""
     return out
 
 
@@ -191,6 +195,7 @@ def extract(rec: dict, ext: str, rel_dir: str, mtime: float) -> dict:
         "sensor": sensor_type(ext, model),
         "picture_style": next((v for k in ("FilmMode", "CreativeStyle", "ImageTone", "ColorMode") if (v := _text(rec.get(k)))), None),
         "flash": _text(rec.get("Flash")), "white_balance": _text(rec.get("WhiteBalance")), "rating": integer("Rating"),
+        "apple_id": _text(rec.get("ContentIdentifier")) or "",
     }
 
 
@@ -243,12 +248,16 @@ class Reader:
 
 
 # 后来装上了 exiftool 时，之前用简单读法读的重读一遍，补全镜头和冷门格式。
+# 旧库已读过的照片，只给同目录存在同名 MOV 的补读一次苹果实况编号（apple_id 从 NULL 变为具体值或空串）。
 # 内容没变但修改时间变了时重读一次很便宜；反过来，只看内容可能漏掉采样范围之外的小改动
 SIG = "(f.content_id || ':' || CAST(f.mtime AS INTEGER))"
+NEED_APPLE_ID = """(p.is_video=0 AND m.apple_id IS NULL AND EXISTS (
+    SELECT 1 FROM photos v WHERE v.folder_id=p.folder_id AND v.dir=p.dir
+      AND v.is_video=1 AND v.stem=p.stem || '.mov'))"""
 PENDING = f"""SELECT p.id, d.path AS root, f.rel_path, f.ext, f.dir, f.mtime, f.content_id,
                      m.sig AS old_sig, m.auto_at AS old_auto_at, m.auto_src AS old_auto_src, {SIG} AS sig
               FROM photos p JOIN files f ON f.id=p.meta_file_id LEFT JOIN meta m ON m.photo_id=p.id {ONLINE}
-              WHERE f.content_id IS NOT NULL AND (m.sig IS NULL OR m.sig <> {SIG} OR (m.reader='basic' AND :exiftool))
+              WHERE f.content_id IS NOT NULL AND (m.sig IS NULL OR m.sig <> {SIG} OR (m.reader='basic' AND :exiftool) OR {NEED_APPLE_ID})
                 AND {retryable('meta')}"""
 
 
@@ -278,11 +287,12 @@ def _meta_from_video(info: dict, rel_dir: str, mtime: float) -> tuple[dict, str]
         make=_text(info.get("make")), model=_text(info.get("model")),
         width=info.get("width"), height=info.get("height"), orientation=1,
         gps_lat=place.get("lat"), gps_lon=place.get("lon"), gps_alt=place.get("alt"),
+        apple_id=info.get("content_identifier") or "",
     )
     return row, reader
 
 
-def _run_videos(ctx, limit: int) -> int:
+def _run_videos(ctx, limit: int, *, deadline: float | None = None, yield_check=None) -> int:
     if not scan.has_ffmpeg(ctx.cfg):
         return 0
     conn = ctx.store.conn
@@ -314,7 +324,8 @@ def _run_videos(ctx, limit: int) -> int:
         cm = ",".join("?" * len(all_cids))
         known_cids = {r[0] for r in conn.execute(f"SELECT content_id FROM videos WHERE content_id IN ({cm})", list(all_cids))}
 
-    deadline = time.monotonic() + VIDEO_BATCH_SECONDS
+    batch_deadline = deadline if deadline is not None else time.monotonic() + VIDEO_BATCH_SECONDS
+    paused = lambda: ctx.stopped() or bool(yield_check and yield_check())
     done = 0
 
     def probe_one(it):
@@ -344,7 +355,7 @@ def _run_videos(ctx, limit: int) -> int:
         inflight = set()
         for _ in range(VIDEO_WORKERS):
             nxt = next(it_iter, None)
-            if nxt is None or ctx.stopped():
+            if nxt is None or paused() or time.monotonic() >= batch_deadline:
                 break
             inflight.add(ex.submit(probe_one, nxt))
         while inflight:
@@ -375,7 +386,7 @@ def _run_videos(ctx, limit: int) -> int:
                                   (row["auto_at"], row["auto_src"], it["id"]))
                         clear_error(c, it["id"], "meta")
                     done += 1
-                if not ctx.stopped() and time.monotonic() < deadline:
+                if not paused() and time.monotonic() < batch_deadline:
                     nxt = next(it_iter, None)
                     if nxt is not None:
                         inflight.add(ex.submit(probe_one, nxt))
@@ -383,13 +394,13 @@ def _run_videos(ctx, limit: int) -> int:
     return done
 
 
-def run(ctx, limit: int, media: str | None = None) -> int:
+def run(ctx, limit: int, media: str | None = None, *, deadline: float | None = None, yield_check=None) -> int:
     if media == "video":
-        return _run_videos(ctx, limit)
+        return _run_videos(ctx, limit, deadline=deadline, yield_check=yield_check)
     todo = ctx.store.conn.execute(PENDING + " AND p.is_video=0 ORDER BY p.taken_at DESC, p.id DESC LIMIT :limit",
                                   {"since": ctx.since, "limit": limit, "exiftool": bool(ctx.reader.exe)}).fetchall()
     if not todo:
-        return 0 if media == "photo" else _run_videos(ctx, limit)
+        return 0 if media == "photo" else _run_videos(ctx, limit, deadline=deadline, yield_check=yield_check)
     records = ctx.reader.read([Path(r["root"], r["rel_path"]) for r in todo])
     with ctx.store.derive_lock, ctx.store.tx() as c:
         for it, rec in zip(todo, records):

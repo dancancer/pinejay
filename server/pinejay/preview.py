@@ -293,7 +293,7 @@ def _existing(store, fp: str) -> tuple[tuple[int, int], str, str] | None:
     return None
 
 
-def _run_videos(ctx, limit: int) -> int:
+def _run_videos(ctx, limit: int, *, deadline: float | None = None, yield_check=None) -> int:
     cfg, store = ctx.cfg, ctx.store
     if not scan.has_ffmpeg(cfg):
         return 0
@@ -332,7 +332,8 @@ def _run_videos(ctx, limit: int) -> int:
     if not tasks:
         return done
 
-    deadline = time.monotonic() + VIDEO_BATCH_SECONDS
+    batch_deadline = deadline if deadline is not None else time.monotonic() + VIDEO_BATCH_SECONDS
+    paused = lambda: ctx.stopped() or bool(yield_check and yield_check())
 
     def make_video(task: dict) -> dict:
         try:
@@ -355,7 +356,7 @@ def _run_videos(ctx, limit: int) -> int:
         inflight: dict = {}
         for _ in range(VIDEO_WORKERS):
             nxt = next(t_iter, None)
-            if nxt is None or ctx.stopped():
+            if nxt is None or paused() or time.monotonic() >= batch_deadline:
                 break
             inflight[ex.submit(make_video, nxt)] = nxt
         while inflight:
@@ -376,7 +377,7 @@ def _run_videos(ctx, limit: int) -> int:
                         _reuse_analysis(c, task["content_id"], r["sha"])
                         clear_error(c, task["photo_id"], "preview")
                     done += 1
-                if not ctx.stopped() and time.monotonic() < deadline:
+                if not paused() and time.monotonic() < batch_deadline:
                     nxt = next(t_iter, None)
                     if nxt is not None:
                         inflight[ex.submit(make_video, nxt)] = nxt
@@ -384,14 +385,14 @@ def _run_videos(ctx, limit: int) -> int:
     return done
 
 
-def run(ctx, limit: int, media: str | None = None) -> int:
+def run(ctx, limit: int, media: str | None = None, *, deadline: float | None = None, yield_check=None) -> int:
     if media == "video":
-        return _run_videos(ctx, limit)
+        return _run_videos(ctx, limit, deadline=deadline, yield_check=yield_check)
     cfg, store = ctx.cfg, ctx.store
     todo = store.conn.execute(PENDING + " AND p.is_video=0 GROUP BY c.id ORDER BY p.taken_at DESC, p.id DESC LIMIT :limit",
                               {"since": ctx.since, "limit": limit, "edge": cfg.preview_edge}).fetchall()
     if not todo:
-        return 0 if media == "photo" else _run_videos(ctx, limit)
+        return 0 if media == "photo" else _run_videos(ctx, limit, deadline=deadline, yield_check=yield_check)
     tasks, done = [], 0
     for r in todo:
         if r["preview_edge"] is None and (reused := _existing(store, r["fingerprint"])):

@@ -1,7 +1,7 @@
 import { Layers, Check, Play, Star } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { Button } from "@/components/ui/button";
-import { t } from "./i18n";
+import { lang, t } from "./i18n";
 import { estimateMonth, layoutDays, layoutFlat, ratio, visible, type Block, type Metrics } from "./lib/layout";
 import { duration } from "./lib/size";
 import type { PhotoSource, Section } from "./lib/source";
@@ -271,7 +271,7 @@ interface TileProps { p: Photo; x: number; y: number; w: number; h: number; rank
 const Tile = memo(function Tile({ p, x, y, w, h, rank, fast, idle, flat, TileMeta, picked, picking, onOpen, onPick, onStar }: TileProps) {
   const click = (e: MouseEvent) => picking || e.metaKey || e.ctrlKey || e.shiftKey ? onPick(p.id, e.shiftKey) : onOpen(p.id);
   const dur = p.video ? duration(p.video.duration) : "";
-  const name = [t.day(day(p.taken.at)), p.place_name, p.description, p.video && (dur ? `${t.video} ${dur}` : t.video), p.burst > 0 && t.burst(p.burst)].filter(Boolean).join("，");
+  const name = [t.day(day(p.taken.at)), p.place_name, p.description, p.video && (dur ? `${t.video} ${dur}` : t.video), p.burst > 0 && t.burst(p.burst)].filter(Boolean).join(lang === "en" ? ", " : "，");
   const src = USE_SMALL
     ? (p.small_url ?? p.thumb_url)
     : (h > 260 && p.preview_url ? p.preview_url : p.thumb_url);

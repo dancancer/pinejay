@@ -152,7 +152,7 @@
 
 - `width` 和 `height` 已按照片方向转正，用于在加载图片前计算排版比例。生成预览后给出预览图宽高，之前给出原片宽高，未知时为 `null`。请不要把它们当作原片分辨率，原片分辨率在详情接口的 `camera` 对象里。
 - `small_url`、`thumb_url` 和 `preview_url` 包含内容指纹 `v` 和视图标记 `view`，应当原样请求而不要自行拼接。预览尚未生成时三者为 `null`。`color` 是照片的平均色（`#rrggbb`），图片未加载完前可用作格子底色，未算好时为 `null`。
-- `video` 对照片为 `null`；对视频为 `{"duration", "width", "height", "fps", "codec", "hdr", "playable", "parts"}`，其中 `parts` 按播放顺序给出 `[{"url", "duration"}]`，不可直接播放时 `playable` 为 `false` 且 `parts` 为空数组。
+- `video` 对照片为 `null`；对视频为 `{"duration", "width", "height", "fps", "codec", "hdr", "playable", "parts", "original"}`，其中 `parts` 按播放顺序给出可直接自动播放的 `[{"url", "duration"}]`，不可自动播放时 `playable` 为 `false` 且 `parts` 为空数组；原片全部为 `.mp4`/`.mov` 时 `original` 为 `{"size", "parts": [{"url", "duration"}]}`（`url` 带 `source=original`），否则为 `null`。
 - `burst` 在一叠连拍的封面照片上等于整叠张数，其余照片为 `0`。
 - `place_name` 是最具体的一级地名，可能是市、省或国家，未知时为 `null`。`place_inferred` 为 `true` 表示地点或地名是推测的。
 - `available: false` 表示照片所在文件夹目前未连接，缩略图和预览图仍可访问。
@@ -318,7 +318,7 @@
 | `GET /photos/{id}/small` | 返回长边 320 像素的 WebP（旧图转换完成前可能临时返回旧版 JPEG）。可传 `view=original` 或 `view=adjusted`，不传时按当前设置返回。传入正确的 `v` 参数时允许长期缓存，支持 `ETag` 和 304 |
 | `GET /photos/{id}/thumb` | 返回长边 480 像素的 WebP，参数和缓存行为同上 |
 | `GET /photos/{id}/preview` | 返回长边 1600 像素的 AVIF；当请求头 `Accept` 不含 `image/avif` 时临时转为 JPEG，响应始终带 `Vary: Accept`，参数和缓存行为同上 |
-| `GET /photos/{id}/video` | 播放视频流（可选查询参数 `part`，从 0 开始，默认 0，对应分段视频的各段）。优先返回小副本（`Content-Type: video/mp4`），其次返回浏览器可直接播放的原片，都没有返回 404 `not_playable`。复用原文件校验与分段读取（`Range`、`ETag`、304、离线 503、越权 403） |
+| `GET /photos/{id}/video` | 播放视频流（可选查询参数 `part`，从 0 开始，默认 0，对应分段视频的各段；可选 `source=original` 按原片分段读取 `.mp4`/`.mov` 原文件）。不传 `source` 时优先返回小副本（`Content-Type: video/mp4`），其次返回浏览器可直接播放的原片，都没有返回 404 `not_playable`；`source=original` 在原片不是 `.mp4`/`.mov` 时返回 404 `not_playable`，非法 `source` 返回 400。复用原文件校验与分段读取（`Range`、`ETag`、304、离线 503、越权 403） |
 | `GET /files/{id}/original` | 流式下载已登记的原文件（支持 `GET` 和 `HEAD`），以 `Content-Disposition: attachment` 返回正确的中英文文件名。支持 `Range`、`If-Range`、`ETag` 与 `If-None-Match`（304）。文件夹断开返回 503 `folder_offline`，文件不存在返回 404 `file_missing`，文件在磁盘上被改动返回 409 `file_changed`，符号链接或越界路径返回 403 `path_not_allowed` |
 
 照片编号在重建 `library.db` 或文件搬动后可能会发生变化，客户端不要长期保存数字编号。

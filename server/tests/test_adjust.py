@@ -172,7 +172,7 @@ def test_databases_from_the_first_version_are_upgraded(library, cfg):
     library.store.close()
     for path, added in ((cfg.library_db, "DROP TABLE adjustments; DROP TABLE faces; DROP TABLE face_scans; DROP INDEX photos_copies; ALTER TABLE photos DROP COLUMN copy_of; "
                          "DROP INDEX photos_like; ALTER TABLE photos DROP COLUMN like_of; ALTER TABLE photos DROP COLUMN like_kind; "
-                         "DROP INDEX photos_video; DROP TABLE videos; ALTER TABLE photos DROP COLUMN is_video; "
+                         "DROP INDEX photos_video; DROP TABLE videos; ALTER TABLE photos DROP COLUMN is_video; ALTER TABLE meta DROP COLUMN apple_id; "
                          "ALTER TABLE contents DROP COLUMN look; ALTER TABLE contents DROP COLUMN sharp; ALTER TABLE contents DROP COLUMN color; "
                          "DROP TABLE embeddings; CREATE TABLE embeddings(content_id INTEGER PRIMARY KEY, model TEXT NOT NULL, vec BLOB NOT NULL); "
                          "INSERT INTO embeddings SELECT id, 'chinese-clip-vit-b16-q8', x'0000803f' FROM contents"),

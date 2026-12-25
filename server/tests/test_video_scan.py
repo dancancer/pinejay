@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from pinejay import folders, mcp_server, preview, scan, similar, store as store_mod, video
+from pinejay import folders, indexer, mcp_server, meta, preview, scan, similar, store as store_mod, video
 from pinejay.indexer import Indexer, index_once
 from pinejay.store import Store, now
 
@@ -136,8 +136,10 @@ def test_mixed_folder_companions_filters_streaming_and_mcp(library):
         metadata={"creation_time": "2024-06-02T04:00:00Z", "make": "ACME", "model": "Cam-V"},
         extra_args=["-movflags", "use_metadata_tags"],
     )
-    # 无小副本且不可直接播的原片（10bit HEVC HDR，无时间 -> 应走文件夹日期）
+    # 无小副本且不可自动播的原片（10bit HEVC HDR MP4，无时间 -> 应走文件夹日期，但支持原片点播）
     _synth_video(library.root / "2023-07-04/raw_hdr.mp4", duration=1.5, size="160x90", hdr="pq", audio=None)
+    # 非 MP4/MOV 容器的不可播视频（AVI）：original 必须为 null
+    _synth_video(library.root / "2023-07-05/old_clip.avi", duration=1.5, size="160x90", codec="mpeg4", audio=None)
     # 无主配套文件：不收、不报错
     (library.root / "trip/ORPHAN.SRT").write_text("orphan", encoding="utf-8")
     (library.root / "trip/ORPHAN.LRF").write_bytes(b"orphan")
@@ -147,33 +149,39 @@ def test_mixed_folder_companions_filters_streaming_and_mcp(library):
     # 孤立配套文件未入库；原片和 LRF 小副本都记进了 videos 表
     assert {r[0] for r in library.store.conn.execute("SELECT rel_path FROM files")} == {
         "trip/IMG_0001.jpg", "trip/DJI_0001.MP4", "trip/DJI_0001.LRF", "trip/DJI_0001.SRT", "trip/DJI_0001.THM",
-        "clip/direct.mp4", "2023-07-04/raw_hdr.mp4",
+        "clip/direct.mp4", "2023-07-04/raw_hdr.mp4", "2023-07-05/old_clip.avi",
     }
-    assert library.store.conn.execute("SELECT COUNT(*) FROM videos").fetchone()[0] == 4  # 3 原片 + 1 LRF
+    assert library.store.conn.execute("SELECT COUNT(*) FROM videos").fetchone()[0] == 5  # 4 原片 + 1 LRF
 
     with client_for(library.store) as c:
         # 概况统计
         lib_info = c.get("/api/v1/library").json()
-        assert lib_info["photos"] == 4 and lib_info["videos"] == 3
+        assert lib_info["photos"] == 5 and lib_info["videos"] == 4
 
-        # 列表返回 video 字段；照片为 null，视频含 duration/width/height/fps/codec/hdr/playable/parts
+        # 列表返回 video 字段；照片为 null，视频含 duration/width/height/fps/codec/hdr/playable/parts/original
         all_items = c.get("/api/v1/photos").json()
-        assert all_items["total"] == 4 and all_items["has_videos"] is True
+        assert all_items["total"] == 5 and all_items["has_videos"] is True
         by_id = {p["id"]: p for p in all_items["photos"]}
         photo_id = library.id("trip/IMG_0001.jpg")
         dji_id = library.id("trip/DJI_0001.MP4")
         direct_id = library.id("clip/direct.mp4")
         hdr_id = library.id("2023-07-04/raw_hdr.mp4")
+        avi_id = library.id("2023-07-05/old_clip.avi")
 
         assert by_id[photo_id]["video"] is None
         assert by_id[dji_id]["video"]["playable"] is True
         assert by_id[dji_id]["video"]["hdr"] == "pq"
         assert by_id[dji_id]["video"]["parts"][0]["url"] == f"/api/v1/photos/{dji_id}/video?part=0"
+        assert by_id[dji_id]["video"]["original"]["size"] == (library.root / "trip/DJI_0001.MP4").stat().st_size
         assert by_id[dji_id]["taken"] == {"at": "2024-06-01T12:30:00", "source": "camera", "inferred": False}
         assert by_id[direct_id]["video"]["playable"] is True
         assert by_id[direct_id]["taken"]["source"] == "zone" and by_id[direct_id]["taken"]["inferred"] is True
         assert by_id[hdr_id]["video"]["playable"] is False and by_id[hdr_id]["video"]["parts"] == []
+        assert by_id[hdr_id]["video"]["original"]["size"] == (library.root / "2023-07-04/raw_hdr.mp4").stat().st_size
+        assert by_id[hdr_id]["video"]["original"]["parts"][0]["url"] == f"/api/v1/photos/{hdr_id}/video?part=0&source=original"
         assert by_id[hdr_id]["taken"] == {"at": "2023-07-04T00:00:00", "source": "folder", "inferred": True}
+        assert by_id[avi_id]["video"]["playable"] is False and by_id[avi_id]["video"]["parts"] == []
+        assert by_id[avi_id]["video"]["original"] is None
 
         # 三档预览图（320 WebP / 480 WebP / 1600 AVIF）与平均色全部生成
         assert by_id[dji_id]["small_url"] and by_id[dji_id]["thumb_url"] and by_id[dji_id]["preview_url"] and by_id[dji_id]["color"]
@@ -183,14 +191,14 @@ def test_mixed_folder_companions_filters_streaming_and_mcp(library):
         only_photos = c.get("/api/v1/photos?media=photo").json()
         only_videos = c.get("/api/v1/photos?media=video").json()
         assert only_photos["total"] == 1 and only_photos["has_videos"] is False and only_photos["photos"][0]["id"] == photo_id
-        assert only_videos["total"] == 3 and only_videos["has_videos"] is True
+        assert only_videos["total"] == 4 and only_videos["has_videos"] is True
         assert c.get("/api/v1/photos/timeline?media=photo").json()["total"] == 1
-        assert c.get("/api/v1/photos/timeline?media=video").json()["total"] == 3
+        assert c.get("/api/v1/photos/timeline?media=video").json()["total"] == 4
         assert c.get("/api/v1/photos/timeline?media=photo").json()["has_videos"] is False
         assert c.get("/api/v1/photos/timeline?media=video").json()["has_videos"] is True
-        assert c.get("/api/v1/photos/map?media=video").json()["total"] == 3
+        assert c.get("/api/v1/photos/map?media=video").json()["total"] == 4
         assert c.get(f"/api/v1/folders/{library.folder_id}/children?media=photo").json()["photos"] == 1
-        assert c.get(f"/api/v1/folders/{library.folder_id}/children?media=video").json()["photos"] == 3
+        assert c.get(f"/api/v1/folders/{library.folder_id}/children?media=video").json()["photos"] == 4
         assert c.get("/api/v1/photos?media=audio").status_code == 400
 
         # 播放流：优先小副本（Content-Type: video/mp4），支持 Range / 416 / ETag 304
@@ -227,9 +235,17 @@ def test_mixed_folder_companions_filters_streaming_and_mcp(library):
         finally:
             library.store.conn.execute("UPDATE folder_state SET status='online' WHERE folder_id=?", (library.folder_id,))
 
-        # 放不了的视频与照片返回 404 not_playable
+        # 放不了自动播的视频：默认 404 not_playable；MP4/MOV 传 source=original 可分段播原片；AVI 传 source=original 仍 404；非法 source 400
         assert c.get(f"/api/v1/photos/{hdr_id}/video").status_code == 404
         assert c.get(f"/api/v1/photos/{hdr_id}/video").json()["error"]["code"] == "not_playable"
+        hdr_bytes = (library.root / "2023-07-04/raw_hdr.mp4").read_bytes()
+        r_orig = c.get(f"/api/v1/photos/{hdr_id}/video?part=0&source=original")
+        assert r_orig.status_code == 200 and r_orig.headers["content-type"] == "video/mp4" and r_orig.content == hdr_bytes
+        r_orig_206 = c.get(f"/api/v1/photos/{hdr_id}/video?part=0&source=original", headers={"Range": "bytes=0-63"})
+        assert r_orig_206.status_code == 206 and r_orig_206.content == hdr_bytes[:64]
+        assert c.get(f"/api/v1/photos/{avi_id}/video").json()["error"]["code"] == "not_playable"
+        assert c.get(f"/api/v1/photos/{avi_id}/video?source=original").json()["error"]["code"] == "not_playable"
+        assert c.get(f"/api/v1/photos/{hdr_id}/video?source=bad").status_code == 400
         assert c.get(f"/api/v1/photos/{photo_id}/video").json()["error"]["code"] == "not_playable"
 
         # 相机时间校正对视频同样管用
@@ -255,8 +271,8 @@ def test_mixed_folder_companions_filters_streaming_and_mcp(library):
                     return resp.json()["result"]["content"]
         mcp_res = asyncio.run(call_mcp("search_photos", {"media": "video", "contact_sheet": False}))
         mcp_data = json.loads(mcp_res[0]["text"])
-        assert mcp_data["total"] == 3
-        assert all(p["video"] is not None and p["video"]["duration"] > 0 for p in mcp_data["photos"])
+        assert mcp_data["total"] == 4
+        assert all(p["video"] is not None and p["video"]["duration"] > 0 and "original" not in p["video"] for p in mcp_data["photos"])
 
 
 @NEED_FFMPEG
@@ -408,3 +424,128 @@ def test_broken_video_move_rename_and_fast_stop(library, tmp_path, monkeypatch):
     assert res["stopped"] is True and elapsed < 4.0
     slow_id = library.id("b/slow.mp4")
     assert library.store.conn.execute("SELECT COUNT(*) FROM errors WHERE photo_id=?", (slow_id,)).fetchone()[0] == 0
+
+
+@NEED_FFMPEG
+def test_live_photo_second_pass_opens_zero_files_and_backfills_only_mov_siblings(library, monkeypatch):
+    _enable_ffmpeg(library.store)
+    _make_live_jpg(library.root / "IMG_0001.JPG", "LIVE-PAIR-1")
+    _synth_video(
+        library.root / "IMG_0001.MOV", duration=1.5, size="160x90", audio=None,
+        metadata={"com.apple.quicktime.content.identifier": "LIVE-PAIR-1", "com.apple.quicktime.creationdate": "2025-08-08T08:08:08+0800"},
+        extra_args=["-movflags", "use_metadata_tags"],
+    )
+    make_photo(library.root / "IMG_0009.JPG", seed=5, taken="2025-08-08T09:00:00")
+    library.index()
+
+    photo1, mov1 = library.id("IMG_0001.JPG"), library.id("IMG_0001.MOV")
+    photo9 = library.id("IMG_0009.JPG")
+    assert library.store.conn.execute("SELECT apple_id FROM meta WHERE photo_id=?", (photo1,)).fetchone()[0] == "LIVE-PAIR-1"
+    assert library.store.conn.execute("SELECT apple_id FROM meta WHERE photo_id=?", (photo9,)).fetchone()[0] == ""
+    assert tuple(library.store.conn.execute("SELECT like_of, like_kind FROM photos WHERE id=?", (mov1,)).fetchone()) == (photo1, "live")
+
+    # 第二次整理与实况刷新：绝不打开任何照片原文件读取苹果编号
+    opened = []
+    orig_read_id = video.read_apple_content_id
+    orig_read_basic = meta.read_basic
+    monkeypatch.setattr(video, "read_apple_content_id", lambda p: opened.append(("cid", Path(p).name)) or orig_read_id(p))
+    monkeypatch.setattr(meta, "read_basic", lambda p: opened.append(("basic", Path(p).name)) or orig_read_basic(p))
+    library.index()
+    similar.refresh(library.store)
+    assert opened == []
+    assert tuple(library.store.conn.execute("SELECT like_of, like_kind FROM photos WHERE id=?", (mov1,)).fetchone()) == (photo1, "live")
+
+    # 模拟旧库升级后 apple_id 为 NULL：只给旁边有同名 MOV 的照片补读一次，其他照片完全不碰
+    with library.store.tx() as c:
+        c.execute("UPDATE meta SET apple_id=NULL WHERE photo_id IN (?, ?)", (photo1, photo9))
+    library.index()
+    assert [name for kind, name in opened if kind == "basic"] == ["IMG_0001.JPG"]
+    assert library.store.conn.execute("SELECT apple_id FROM meta WHERE photo_id=?", (photo1,)).fetchone()[0] == "LIVE-PAIR-1"
+    assert library.store.conn.execute("SELECT apple_id FROM meta WHERE photo_id=?", (photo9,)).fetchone()[0] is None
+    assert tuple(library.store.conn.execute("SELECT like_of, like_kind FROM photos WHERE id=?", (mov1,)).fetchone()) == (photo1, "live")
+
+    # 补读完成后再次整理：同样 0 次打开文件
+    opened.clear()
+    library.index()
+    assert opened == []
+
+
+@NEED_FFMPEG
+def test_new_photo_discovered_quickly_while_slow_videos_index(library, tmp_path, monkeypatch):
+    # 模拟慢速视频信息读取（每条 0.65 秒）和短批时长，验证：
+    # 1) 两个视频文件夹先一起扫出并写上完成时间，不等视频做完；
+    # 2) 视频做到一半时放进新照片，30 秒内（这里几秒内）就能看到；
+    # 3) 自动扫描到点时也会在当前视频批结束后立刻去扫新照片。
+    slow_probe = make_program(
+        tmp_path / "slow_probe",
+        f"import subprocess, sys, time\ntime.sleep(0.65)\nsys.exit(subprocess.call([{TOOLS.ffprobe!r}, *sys.argv[1:]]))",
+    )
+    with_config(library.store, ffmpeg=TOOLS.ffmpeg, ffprobe=slow_probe)
+    monkeypatch.setattr(indexer, "VIDEO_BATCH_SECONDS", 1.2)
+    monkeypatch.setattr(meta, "VIDEO_WORKERS", 1)
+    monkeypatch.setattr(preview, "VIDEO_WORKERS", 1)
+
+    folder2 = tmp_path / "more_videos"
+    folder2.mkdir()
+    fid2 = folders.add(library.store, str(folder2), "第二批视频")
+    colors = ("red", "green", "blue", "yellow", "orange", "purple")
+    for i, color in enumerate(colors):
+        _synth_video(library.root / f"v_{i:02d}.mp4", duration=1.0, size="160x90", color=color, audio=None)
+    _synth_video(folder2 / "extra.mp4", duration=1.0, size="160x90", color="teal", audio=None)
+
+    idx = Indexer(library.store)
+    idx.start()
+    try:
+        # 1) 两个文件夹很快都变成 online，且第一轮完成时间已写上（此时视频还在排队）
+        deadline = time.monotonic() + 8.0
+        while time.monotonic() < deadline:
+            st = idx.status()
+            f_states = {r[0]: r[1] for r in library.store.conn.execute("SELECT folder_id, status FROM folder_state")}
+            if st["last_finished"] and f_states.get(library.folder_id) == "online" and f_states.get(fid2) == "online":
+                break
+            time.sleep(0.1)
+        assert idx.status()["last_finished"] is not None
+        assert {r[0]: r[1] for r in library.store.conn.execute("SELECT folder_id, status FROM folder_state")} == {
+            library.folder_id: "online", fid2: "online",
+        }
+        # 确认此时视频确实还没全部做完
+        done_videos = library.store.conn.execute("SELECT COUNT(*) FROM videos").fetchone()[0]
+        assert done_videos < 7
+
+        # 2) 视频做到一半时放进新照片并触发扫描：几秒内就能看到并出图
+        make_photo(library.root / "late_photo.jpg", seed=42, taken="2025-10-01T12:00:00")
+        t0 = time.monotonic()
+        idx.trigger()
+        found_at = None
+        while time.monotonic() - t0 < 20.0:
+            row = library.store.conn.execute(
+                "SELECT p.id, c.preview_edge FROM photos p LEFT JOIN contents c ON c.id=p.content_id WHERE p.stem='late_photo'").fetchone()
+            if row and row["preview_edge"] is not None:
+                found_at = time.monotonic() - t0
+                break
+            time.sleep(0.1)
+        assert found_at is not None and found_at < 20.0
+
+        # 3) 再放一张新照片，不手动 trigger，改为让自动扫描到点：当前视频批结束后也会立刻发现它
+        make_photo(library.root / "due_photo.jpg", seed=43, taken="2025-10-02T12:00:00")
+        t1 = time.monotonic()
+        idx._last_at = idx._last_at.replace(year=2020)
+        due_found = None
+        while time.monotonic() - t1 < 20.0:
+            row = library.store.conn.execute(
+                "SELECT p.id, c.preview_edge FROM photos p LEFT JOIN contents c ON c.id=p.content_id WHERE p.stem='due_photo'").fetchone()
+            if row and row["preview_edge"] is not None:
+                due_found = time.monotonic() - t1
+                break
+            time.sleep(0.1)
+        assert due_found is not None and due_found < 20.0
+
+        # 4) 最终全部 7 条视频都会整理完成
+        end_wait = time.monotonic() + 25.0
+        while time.monotonic() < end_wait:
+            if library.store.conn.execute("SELECT COUNT(*) FROM videos").fetchone()[0] == 7 and not idx.status()["running"]:
+                break
+            time.sleep(0.15)
+        assert library.store.conn.execute("SELECT COUNT(*) FROM videos").fetchone()[0] == 7
+    finally:
+        assert idx.close(timeout=5)

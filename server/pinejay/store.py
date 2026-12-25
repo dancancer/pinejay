@@ -94,7 +94,7 @@ LIBRARY_UPGRADES = {2: ADJUSTMENTS_V2, 3: FACES, 4: "ALTER TABLE photos ADD COLU
                     6: "ALTER TABLE embeddings RENAME TO embeddings_5;" + EMBEDDINGS + "INSERT INTO embeddings SELECT content_id, model, vec FROM embeddings_5;\n"
                        "INSERT INTO state(key, value) SELECT 'embed_model', model FROM embeddings_5 LIMIT 1;\nDROP TABLE embeddings_5;\n",
                     7: "ALTER TABLE contents ADD COLUMN color TEXT;\nALTER TABLE adjustments ADD COLUMN color TEXT;\n",
-                    8: "ALTER TABLE photos ADD COLUMN is_video INTEGER NOT NULL DEFAULT 0;\n" + VIDEOS}
+                    8: "ALTER TABLE photos ADD COLUMN is_video INTEGER NOT NULL DEFAULT 0;\nALTER TABLE meta ADD COLUMN apple_id TEXT;\n" + VIDEOS}
 USER_UPGRADES = {2: "ALTER TABLE marks ADD COLUMN keep_original INTEGER;", 3: PEOPLE, 4: "ALTER TABLE albums ADD COLUMN filters TEXT;"}
 
 LIBRARY_SCHEMA = """
@@ -148,7 +148,8 @@ CREATE TABLE meta(
   focal_mm REAL, focal35_mm REAL, fnumber REAL, exposure_s REAL, iso INTEGER, ev_comp REAL,
   width INTEGER, height INTEGER, orientation INTEGER,
   gps_lat REAL, gps_lon REAL, gps_alt REAL,
-  sensor TEXT, picture_style TEXT, flash TEXT, white_balance TEXT, rating INTEGER
+  sensor TEXT, picture_style TEXT, flash TEXT, white_balance TEXT, rating INTEGER,
+  apple_id TEXT                 -- 实况照片的苹果编号：NULL 未读，空串表示没有
 );
 
 CREATE TABLE vision(
@@ -280,6 +281,10 @@ def _prepare(path, schema: str, version: int, upgrades: dict[int, str]) -> None:
             conn.execute(f"PRAGMA user_version={version}")
         elif found > version:
             raise IncompatibleDatabase(f"{path.name} 是另一个版本的 Pinejay 建立的（版本 {found}，当前支持 {version}）")
+        if path.name == "library.db":
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(meta)")}
+            if "apple_id" not in cols:
+                conn.execute("ALTER TABLE meta ADD COLUMN apple_id TEXT")
         conn.execute("COMMIT")
     finally:
         conn.close()

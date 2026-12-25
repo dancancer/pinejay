@@ -6,7 +6,6 @@
 """
 import io
 from datetime import datetime
-from pathlib import Path
 
 import numpy as np
 from PIL import Image
@@ -117,37 +116,29 @@ def _epoch(text: str | None) -> float | None:
 
 
 def _live_photos(conn, before: dict[int, tuple[int, str]]) -> dict[int, int]:
-    """确认同目录同名 HEIC/JPG 与 MOV 是不是实况照片：优先比苹果 content.identifier，读不到时按时长 ≤4s 且时间差 <2s。"""
+    """确认同目录同名 HEIC/JPG 与 MOV 是不是实况照片：只查数据库，绝不打开原文件。"""
     pairs = conn.execute(
-        """SELECT p.id AS photo_id, v.id AS mov_id, d.path AS root, fs.status AS folder_status,
-                  (SELECT f.rel_path FROM files f WHERE f.photo_id=p.id AND f.ext IN ('heic','heif','hif','jpg','jpeg')
-                   ORDER BY f.ext IN ('heic','heif','hif') DESC, f.rel_path LIMIT 1) AS photo_rel,
+        """SELECT p.id AS photo_id, v.id AS mov_id, pm.apple_id AS photo_cid,
                   COALESCE(pm.camera_at, p.taken_at) AS p_time, COALESCE(vm.camera_at, v.taken_at) AS v_time,
                   vd.duration_s, vd.apple_id AS video_cid
            FROM photos v
            JOIN photos p ON p.folder_id=v.folder_id AND p.dir=v.dir AND p.is_video=0 AND p.copy_of IS NULL
                         AND v.stem = p.stem || '.mov'
-           JOIN u.folders d ON d.id=p.folder_id
-           LEFT JOIN folder_state fs ON fs.folder_id=p.folder_id
            LEFT JOIN meta pm ON pm.photo_id=p.id
            LEFT JOIN meta vm ON vm.photo_id=v.id
            LEFT JOIN videos vd ON vd.content_id=v.content_id
-           WHERE v.is_video=1 AND v.copy_of IS NULL""").fetchall()
+           WHERE v.is_video=1 AND v.copy_of IS NULL
+             AND EXISTS (SELECT 1 FROM files f WHERE f.photo_id=p.id AND f.ext IN ('heic','heif','hif','jpg','jpeg'))""").fetchall()
     out: dict[int, int] = {}
     for r in pairs:
-        if not r["photo_rel"]:
-            continue
         mov_id, photo_id = r["mov_id"], r["photo_id"]
-        if r["folder_status"] == "offline" and before.get(mov_id) == (photo_id, "live"):
-            out[mov_id] = photo_id
+        # 旧库照片还没补读苹果编号前，不乱猜，已有记录保持不变
+        if r["photo_cid"] is None and r["video_cid"]:
+            if before.get(mov_id) == (photo_id, "live"):
+                out[mov_id] = photo_id
             continue
-        photo_cid = None
-        if r["video_cid"] and r["folder_status"] != "offline":
-            photo_path = Path(r["root"], r["photo_rel"])
-            if photo_path.is_file():
-                photo_cid = video.read_apple_content_id(photo_path)
         if video.is_live_photo_pair(
-            photo_cid=photo_cid, video_cid=r["video_cid"], video_duration=r["duration_s"],
+            photo_cid=r["photo_cid"] or None, video_cid=r["video_cid"] or None, video_duration=r["duration_s"],
             photo_time=_epoch(r["p_time"]), video_time=_epoch(r["v_time"]),
         ):
             out[mov_id] = photo_id

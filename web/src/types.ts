@@ -13,6 +13,7 @@ export interface VideoInfo {
   hdr: string | null;
   playable: boolean;
   parts: VideoPart[];
+  original?: { size: number; parts: VideoPart[] } | null;
 }
 
 export interface Photo {

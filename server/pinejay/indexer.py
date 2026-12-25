@@ -22,6 +22,9 @@ EMBED_BATCH = 2000     # 一次取这么多张来排队，实际看多少由 emb
 PEOPLE_BATCH = 64
 ADJUST_BATCH = 16      # 一张要一两秒，批小一点，别的步骤不用久等
 MIGRATE_BATCH = 64     # 后台把旧 JPEG 转进 previews.db，每批转这么多张
+VIDEO_BATCH_SECONDS = 20.0  # 两轮扫描之间每次最多做这么多秒的视频，做完立刻检查是否要扫新照片
+VIDEO_IDENTIFY_BATCH = 64
+VIDEO_STEP_BATCH = 20
 DERIVE_EVERY = 60      # 整理期间每隔这么多秒统一校正一次时间和地点
 MODEL_RETRY = 120      # 模型连不上时，过这么多秒再试
 RELIEF_EVERY = 600     # 每隔这么多秒看一次缺不缺地形：上次没下成的再试，被删掉的重新下
@@ -30,10 +33,10 @@ RELIEF_EVERY = 600     # 每隔这么多秒看一次缺不缺地形：上次没�
 class Context:
     """各步骤共用的东西。since 是本轮开始时间，本轮失败过的照片不在同一轮里反复重试。"""
 
-    def __init__(self, store, stop: threading.Event, device: dict | None = None):
+    def __init__(self, store, stop: threading.Event, device: dict | None = None, *, since: str | None = None):
         self.store, self.cfg, self._stop = store, store.cfg, stop
         self.looker, self.device = None, {} if device is None else device  # 看图用的模型，和它现在跑在哪上面
-        self.since = datetime.now().astimezone().isoformat()
+        self.since = since or datetime.now().astimezone().isoformat()
         self.known = store.conn.execute("SELECT COALESCE(MAX(id), 0) FROM contents").fetchone()[0]  # 编号不超过它的内容，这一轮之前就见过
         self.reader = meta.Reader(store.cfg.exiftool)
         self.pool = preview.Pool(store.cfg.workers)
@@ -66,8 +69,9 @@ def derive(store) -> None:
 FILE_STEPS = (("identify", content.run), ("meta", meta.run), ("preview", preview.run), ("similar", similar.run))
 
 
-def index_once(store, accept_missing=(), stop: threading.Event | None = None, report=lambda **kw: None) -> dict:
-    """完整跑一轮 files 线。命令行和测试直接用它。"""
+def index_once(store, accept_missing=(), stop: threading.Event | None = None, report=lambda **kw: None, *,
+               include_videos: bool = True) -> dict:
+    """跑一轮 files 线。命令行和测试默认把照片和视频都做完；后台循环传 include_videos=False，扫描加照片做完即结束一轮，视频留到两轮之间分批做。"""
     ctx = Context(store, stop or threading.Event())
     result = {"folders": {}, "stopped": False}
     try:
@@ -86,7 +90,7 @@ def index_once(store, accept_missing=(), stop: threading.Event | None = None, re
             userdata.relink(store)
         derived_at, worked = time.monotonic(), changed
         # 每一轮先把照片全部做完，再做视频，不让耗时的视频拖慢照片出现
-        for media in ("photo", "video"):
+        for media in (("photo", "video") if include_videos else ("photo",)):
             phase_worked = False
             while not ctx.stopped():
                 n = 0
@@ -115,6 +119,36 @@ def index_once(store, accept_missing=(), stop: threading.Event | None = None, re
     finally:
         ctx.close()
     return result
+
+
+def index_video_batch(store, stop: threading.Event, report=lambda **kw: None, *,
+                      budget: float | None = None, yield_check=None, since: str | None = None) -> int:
+    """两轮扫描之间处理一小批视频（总限时约 budget 秒），做完就交还控制权给扫描。"""
+    if not scan.has_ffmpeg(store.cfg):
+        return 0
+    ctx = Context(store, stop, since=since)
+    paused = lambda: ctx.stopped() or bool(yield_check and yield_check())
+    limit_s = VIDEO_BATCH_SECONDS if budget is None else budget
+    deadline = time.monotonic() + limit_s
+    done = 0
+    try:
+        if not paused():
+            report(stage="identify")
+            done += content.run(ctx, VIDEO_IDENTIFY_BATCH, media="video")
+        if not paused() and time.monotonic() < deadline:
+            report(stage="meta")
+            # 给元数据和封面共分 20 秒，避免单批先跑完 20 秒元数据又跑 20 秒封面
+            meta_deadline = min(deadline, time.monotonic() + min(limit_s, max(0.5, limit_s * 0.5)))
+            done += meta.run(ctx, VIDEO_STEP_BATCH, media="video", deadline=meta_deadline, yield_check=yield_check)
+        if not paused() and time.monotonic() < deadline:
+            report(stage="preview")
+            done += preview.run(ctx, VIDEO_STEP_BATCH, media="video", deadline=deadline, yield_check=yield_check)
+        if done:
+            userdata.relink(store)
+            derive(store)
+        return done
+    finally:
+        ctx.close()
 
 
 class Lane:
@@ -260,12 +294,31 @@ class Indexer:
                 return
             with self._lock:
                 accept, self._accept = self._accept, set()
-            result = self._guard(lambda: index_once(self.store, accept, self.files.stop, lambda **kw: self._report("files", **kw)))
+            result = self._guard(lambda: index_once(self.store, accept, self.files.stop, lambda **kw: self._report("files", **kw), include_videos=False))
             self._last_at = datetime.now().astimezone()
             self._last = {"at": now(), "ok": result is not None, "stopped": bool(result and result["stopped"]),
                           **{k: sum(f[k] for f in result["folders"].values()) if result else 0 for k in ("added", "changed", "removed")}}
-            self._report("files", stage=None)
             self.insight.wake.set()
+            # 扫描加照片做完就算一轮；剩下的视频在两轮之间每批 20 秒慢慢做，每批前后看有没有新扫描请求或到点
+            video_since = datetime.now().astimezone().isoformat()
+            while not self.closing.is_set() and not self.files.stop.is_set() and not self.files.wake.is_set():
+                minutes = self._guard(lambda: settings.load(self.store.conn).scan_interval_minutes, 30)
+                due = self._due(minutes)
+                if due is not None and datetime.now().astimezone() >= due:
+                    break
+                did = self._guard(
+                    lambda: index_video_batch(
+                        self.store, self.files.stop,
+                        lambda **kw: self._report("files", **kw),
+                        yield_check=self.files.wake.is_set,
+                        since=video_since,
+                    ),
+                    0,
+                )
+                if not did:
+                    break
+                self.insight.wake.set()
+            self._report("files", stage=None)
 
     def _insight_loop(self) -> None:
         ctx = None
