@@ -55,6 +55,7 @@ const zh = {
   viewMode: "查看方式", viewTimeline: "时间线", viewFolders: "文件夹", folderPath: "文件夹路径", allFolders: "全部文件夹", openFolder: "在文件夹里查看", emptyFolder: "这个文件夹里没有照片", emptyFolderHint: "这里还没有收录到的照片或子文件夹。", folderMissing: "找不到这个文件夹", folderOfflineNotice: "这个文件夹现在没有连上，已有的缩略图照常可以看，接回磁盘后再下载原图。",
   todoAlbum: "待修", addToTodo: "加入待修", removeFromTodo: "移出待修", alreadyInTodo: "已在待修里", removedFromTodo: "已移出待修",
   onlyEdited: "修过的", editedBadge: "已修", editedInRawLab: "在 RawLab 修过", downloadEdited: "下载修好的图", editedPreparing: "修好的图正在准备", downloadEditedNotReady: "修好的图还没有准备好，请稍后再试",
+  play: "播放", ssLabel: "全屏轮播", ssPause: "暂停", ssResume: "继续播放", ssSettings: "播放设置", ssExit: "退出播放", ssOrder: "播放顺序", ssOrderList: "按列表顺序", ssOrderRandom: "随机", ssInterval: "每张停留", ssSeconds: (n: number) => `${n} 秒`, ssShowCaption: "显示日期和地点", ssPlayVideo: "也放视频", ssPlayVideoHint: "静音播放，放完接着下一张", ssOffline: "网络已断开，恢复后继续", ssEmpty: "没有可以播放的照片",
 };
 type Words = { [K in keyof typeof zh]: (typeof zh)[K] extends (...a: infer A) => string ? (...a: A) => string : (typeof zh)[K] extends string ? string : (typeof zh)[K] };
 const en: Words = {
@@ -114,6 +115,7 @@ const en: Words = {
   viewMode: "View mode", viewTimeline: "Timeline", viewFolders: "Folders", folderPath: "Folder path", allFolders: "All folders", openFolder: "View in folders", emptyFolder: "No photos in this folder", emptyFolderHint: "There are no indexed photos or subfolders here yet.", folderMissing: "Folder not found", folderOfflineNotice: "This folder is not connected right now. Existing thumbnails still work; reconnect the drive to download originals.",
   todoAlbum: "To edit", addToTodo: "Add to to-edit", removeFromTodo: "Remove from to-edit", alreadyInTodo: "Already in to-edit", removedFromTodo: "Removed from to-edit",
   onlyEdited: "Edited", editedBadge: "Edited", editedInRawLab: "Edited in RawLab", downloadEdited: "Download edited", editedPreparing: "Edited photo is getting ready", downloadEditedNotReady: "The edited photo is not ready yet. Try again shortly",
+  play: "Play", ssLabel: "Slideshow", ssPause: "Pause", ssResume: "Resume", ssSettings: "Playback settings", ssExit: "Exit slideshow", ssOrder: "Order", ssOrderList: "In order", ssOrderRandom: "Shuffle", ssInterval: "Interval", ssSeconds: n => `${n}s`, ssShowCaption: "Show date and place", ssPlayVideo: "Play videos too", ssPlayVideoHint: "Muted, continues when finished", ssOffline: "Offline, waiting to reconnect", ssEmpty: "No photos to play",
 };
 export const lang = navigator.language.toLowerCase().startsWith("zh") ? "zh" : "en";
 export const t: Words = lang === "zh" ? zh : en;
