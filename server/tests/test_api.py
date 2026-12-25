@@ -165,7 +165,7 @@ def test_correcting_time_place_and_description(lib, client):
     assert r["taken"]["at"] == "1999-12-31T23:59:00" and r["taken"]["source"] == "manual" and not r["taken"]["inferred"]
     assert r["taken"]["camera_at"] == r["taken"]["automatic_at"] == "2024-05-01T10:00:00"
     assert (r["place"]["source"], r["place"]["city"], r["place"]["lat"]) == ("manual", "甲市", None)
-    assert r["description"] == {"text": "第一次看海", "source": "manual", "inferred": False}
+    assert r["description"] == {"text": "第一次看海", "source": "manual", "inferred": False, "model_text": None}
     assert names(lib, client.get("/api/v1/photos?q=看海 甲市&year=1999")) == ["beach"]
     lib.index()
     assert client.get(url).json()["taken"]["source"] == "manual"
@@ -180,6 +180,38 @@ def test_undoing_a_date_on_a_photo_without_camera_time(lib, client):
     url = f"/api/v1/photos/{lib.id('2023-12-31/scan.png')}"
     client.patch(url, json={"taken_at": "1985-06-01"})
     assert client.patch(url, json={"taken_at": None}).json()["taken"]["source"] == "folder"
+
+
+def test_manual_description_keeps_model_text_searchable_and_in_detail(lib, client):
+    from pinejay import vision, vocab
+    pid = lib.id("2024/beach.jpg")
+    cid = lib.store.conn.execute("SELECT content_id FROM photos WHERE id=?", (pid,)).fetchone()[0]
+    vision.save(lib.store.conn, cid, vocab.normalize({"description": "海边日落下的栈桥", "keywords": "栈桥"}), "{}", "m")
+    lib.index()
+
+    url = f"/api/v1/photos/{pid}"
+    before = client.get(url).json()["description"]
+    assert before == {"text": "海边日落下的栈桥", "source": "model", "inferred": True, "model_text": "海边日落下的栈桥"}
+
+    # 手写后详情同时返回手写和模型原话，两边都能搜到
+    edited = client.patch(url, json={"description": "那年夏天和朋友散步"}).json()["description"]
+    assert edited == {"text": "那年夏天和朋友散步", "source": "manual", "inferred": False, "model_text": "海边日落下的栈桥"}
+    assert names(lib, client.get("/api/v1/photos", params={"q": "散步"})) == ["beach"]
+    assert names(lib, client.get("/api/v1/photos", params={"q": "栈桥"})) == ["beach"]
+    assert names(lib, client.get("/api/v1/photos", params={"q": "日落"})) == ["beach"]
+
+    # 模拟旧库里曾把模型原话从 texts 去掉：下次整理自动补回
+    with lib.store.tx() as c:
+        c.execute("UPDATE texts SET text='那年夏天和朋友散步' WHERE photo_id=?", (pid,))
+    assert names(lib, client.get("/api/v1/photos", params={"q": "日落"})) == []
+    lib.index()
+    assert names(lib, client.get("/api/v1/photos", params={"q": "日落"})) == ["beach"]
+
+    # 清空后回到模型原来的描述，手写词不再搜到
+    restored = client.patch(url, json={"description": ""}).json()["description"]
+    assert restored == {"text": "海边日落下的栈桥", "source": "model", "inferred": True, "model_text": "海边日落下的栈桥"}
+    assert names(lib, client.get("/api/v1/photos", params={"q": "日落"})) == ["beach"]
+    assert names(lib, client.get("/api/v1/photos", params={"q": "散步"})) == []
 
 
 def test_albums(lib, client):

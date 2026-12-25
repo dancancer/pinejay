@@ -249,7 +249,7 @@
 - `added_at` 为入库时间，带时区。
 - `adjustment` 为 `{"keep_original": bool, "changes": [{"field", "value"}]}`。没有修图、无需调整或开关关闭时为 `null`。
 - `place` 为包含 `source`、`inferred`、`name_inferred`、`lat`、`lon`、`country`、`province`、`city`、`from_photo_id` 和 `minutes_apart` 的对象，无地点时为 `null`。后两项只在 `source` 为 `nearby` 时有值。
-- `description` 为 `{"text", "source", "inferred"}` 或 `null`。
+- `description` 为 `{"text", "source", "inferred", "model_text"}` 或 `null`。`model_text` 是视觉模型给出的原始描述（未看过时为 `null`）；用户手写描述后 `text` 为手写内容，模型原话仍可通过 `q` 搜到。
 - `camera` 包含 `name`、`lens`、`focal_mm`、`focal35_mm`、`fnumber`、`exposure_s`、`iso`、`ev_comp`、`flash`、`white_balance`、`picture_style`、`sensor`、`width`、`height` 和 `altitude_m`。
 - `tags` 在视觉模型看过后返回 `{"inferred": true, "model", "people", "time_of_day", "weather", "aesthetic", "keywords", "subjects", "scene", "lighting", "color_mood", "colors", "traits", "defects"}`，未看过时为 `null`。
 - `folder` 为 `{"id", "path", "dir"}`。
