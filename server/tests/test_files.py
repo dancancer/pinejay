@@ -63,9 +63,26 @@ def test_original_download_detail_headers_range_and_if_range(library, client):
     stale = client.get(raw_info["download_url"], headers={"Range": "bytes=0-99", "If-Range": '"old-etag"'})
     assert stale.status_code == 200 and stale.content == raw_bytes
 
-    # 越界 Range 返回 416
+    # 越界 Range 返回统一 JSON 416，格式不对返回统一 JSON 400
     oob = client.get(raw_info["download_url"], headers={"Range": f"bytes={len(raw_bytes)}-999999"})
     assert oob.status_code == 416 and oob.headers["content-range"] == f"bytes */{len(raw_bytes)}"
+    assert oob.json()["error"]["code"] == "invalid_request"
+    for bad_range in ("bytes=100-50", "bytes=abc-def", "items=0-10"):
+        bad = client.get(raw_info["download_url"], headers={"Range": bad_range})
+        assert bad.status_code == 400 and bad.json()["error"]["code"] == "invalid_request"
+
+    # If-None-Match 与 Range 同时存在时优先返回 304（RFC 9110 §13.2.2）
+    both = client.get(raw_info["download_url"], headers={"If-None-Match": etag, "Range": "bytes=0-15"})
+    assert both.status_code == 304 and both.content == b""
+
+    # 刚入库尚未算指纹时开始下载，identify 完成后 ETag 不变，If-Range 续传仍返回 206
+    with library.store.tx() as c:
+        c.execute("UPDATE files SET content_id=NULL WHERE id=?", (raw_info["id"],))
+    before_id = client.get(raw_info["download_url"], headers={"Range": "bytes=0-1023"})
+    assert before_id.status_code == 206 and before_id.headers["etag"] == etag
+    library.index()
+    resumed = client.get(raw_info["download_url"], headers={"Range": "bytes=1024-2047", "If-Range": before_id.headers["etag"]})
+    assert resumed.status_code == 206 and resumed.content == raw_bytes[1024:2048]
 
 
 def test_original_download_auth_cookie_and_bearer(library):
@@ -116,6 +133,17 @@ def test_original_download_errors_offline_missing_changed_and_unregistered(libra
     # 文件不见了（文件夹仍在线）
     p2.unlink()
     r = client.get(f"/api/v1/files/{f2}/original")
+    assert r.status_code == 404 and r.json()["error"]["code"] == "file_missing"
+
+    # 父目录被删且同位置出现同名普通文件时，仍报 404 file_missing 而非 503 folder_offline
+    sub_file = library.root / "nested/c.jpg"
+    make_photo(sub_file, seed=12)
+    library.index()
+    f3 = library.store.conn.execute("SELECT id FROM files WHERE rel_path='nested/c.jpg'").fetchone()[0]
+    sub_file.unlink()
+    (library.root / "nested").rmdir()
+    (library.root / "nested").write_bytes(b"not-a-dir")
+    r = client.get(f"/api/v1/files/{f3}/original")
     assert r.status_code == 404 and r.json()["error"]["code"] == "file_missing"
 
     # 文件夹断开（未重扫前与重扫后均报 folder_offline）

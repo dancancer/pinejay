@@ -8,7 +8,7 @@ from urllib.parse import quote
 from starlette.datastructures import QueryParams
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
-from starlette.responses import FileResponse, JSONResponse, Response
+from starlette.responses import FileResponse, JSONResponse, MalformedRangeHeader, RangeNotSatisfiable, Response
 from starlette.routing import Route
 
 from . import __version__, adjust, auth, clock, copies, embed, folders, geo, models, people, places, relief, search, settings, trips, userdata, vision
@@ -304,10 +304,18 @@ class Views:
             "Cache-Control": "private, no-cache",
             "Content-Disposition": _attachment(found.name),
         }
-        if not request.headers.get("range"):
-            inm = [t.strip().removeprefix("W/") for t in request.headers.get("if-none-match", "").split(",")]
-            if found.etag in inm or "*" in inm:
-                return Response(status_code=304, headers=headers)
+        # RFC 9110 §13.2.2：If-None-Match 优先于 Range，命中直接回 304
+        inm = [t.strip().removeprefix("W/") for t in request.headers.get("if-none-match", "").split(",")]
+        if found.etag in inm or "*" in inm:
+            return Response(status_code=304, headers=headers)
+        if raw_range := request.headers.get("range"):
+            try:
+                FileResponse._parse_range_header(raw_range, found.stat.st_size)
+            except MalformedRangeHeader:
+                raise ApiError("invalid_request", "Range 请求头格式不对", 400) from None
+            except RangeNotSatisfiable as exc:
+                raise ApiError("invalid_request", "Range 请求范围超出文件大小", 416,
+                               headers={"Content-Range": f"bytes */{exc.max_size}"}) from None
         media_type = mimetypes.guess_type(found.name)[0] or "application/octet-stream"
         return FileResponse(found.path, media_type=media_type, headers=headers, stat_result=found.stat)
 

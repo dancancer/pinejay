@@ -13,7 +13,9 @@ export const signedOut = new EventTarget();
 export function query(params: Filters): string {
   const q = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
-    if (value === undefined || value === "" || value === false && key !== "available" && key !== "has_place") continue;
+    if (value === undefined) continue;
+    if (value === "" && key !== "dir") continue;
+    if (value === false && key !== "available" && key !== "has_place" && key !== "include_subfolders") continue;
     for (const v of Array.isArray(value) ? value : [value]) q.append(key, String(v));
   }
   const text = q.toString();

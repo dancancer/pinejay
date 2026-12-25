@@ -30,7 +30,8 @@ def fill(store: Store, n: int) -> None:
             make, model, lens = rng.choice(CAMERAS)
             words = rng.sample(WORDS, 5)
             text = "，".join(words) + "，光线柔和，画面里还有一些远处的细节和人物。"
-            rel_dir = f"{taken[:4]}/{taken[:7]}/{taken[:10]}"
+            # 偶数年按日期平铺（数千个顶层子目录），奇数年按年/月/日分三层，同时覆盖两种真实目录结构
+            rel_dir = taken[:10] if int(taken[:4]) % 2 == 0 else f"{taken[:4]}/{taken[:7]}/{taken[:10]}"
             c.execute("INSERT INTO contents(id, fingerprint, added_at, width, height, preview_edge) VALUES(?,?,?,1600,1067,1600)", (i, f"{i:032x}", t))
             c.execute("""INSERT INTO photos(id, folder_id, dir, stem, content_id, formats, has_raw, added_at, taken_at, taken_src)
                          VALUES(?,1,?,?,?,'arw,jpg',1,?,?,'camera')""", (i, rel_dir, f"dsc{i:06d}", i, t, taken))

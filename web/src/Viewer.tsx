@@ -11,7 +11,7 @@ import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Separator } from "@/components/ui/separator";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { api } from "./api";
+import { api, signedOut } from "./api";
 import { lang, t } from "./i18n";
 import { go } from "./lib/hooks";
 import { size } from "./lib/size";
@@ -35,14 +35,28 @@ const fileFormat = (f: PhotoFile) => {
   return f.role === "derivative" ? `${base} · ${t.enhancedFile}` : base;
 };
 
-/** 先用 HEAD 确认原文件可读再交给浏览器流式下载，既不把大文件读进内存，也能在文件变动或断连时弹出人话提示。 */
+/** 按错误码给出当前语言的提示，避免英文界面弹出服务端中文兜底文案。 */
+const downloadErrorText = (code?: string) => {
+  if (code === "folder_offline") return t.downloadOffline;
+  if (code === "file_missing" || code === "not_found") return t.downloadMissing;
+  if (code === "file_changed") return t.downloadChanged;
+  if (code === "path_not_allowed") return t.downloadForbidden;
+  return t.downloadFailed;
+};
+
+/** 先用 HEAD 确认原文件可读再交给浏览器流式下载，既不把大文件读进内存，也能在文件变动或断连时弹出对应语言提示。 */
 async function downloadFile(f: PhotoFile) {
   try {
-    const r = await fetch(f.download_url, { method: "HEAD" });
+    const r = await fetch(f.download_url, { method: "HEAD", credentials: "same-origin" });
     if (!r.ok) {
-      const res = await fetch(f.download_url);
+      const res = await fetch(f.download_url, { credentials: "same-origin" });
       const body = await res.json().catch(() => null);
-      toast.error(body?.error?.message || t.downloadFailed);
+      const code = body?.error?.code as string | undefined;
+      if (res.status === 401 && code === "not_authenticated") {
+        signedOut.dispatchEvent(new Event("change"));
+        return;
+      }
+      toast.error(downloadErrorText(code));
       return;
     }
     const a = document.createElement("a");

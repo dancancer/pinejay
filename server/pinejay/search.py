@@ -72,13 +72,13 @@ def parse_filters(query) -> dict:
     for key in dict.fromkeys(query.keys()):
         if key not in FILTERS:
             raise bad(key, "没有这个参数")
-        raw_values = [v.strip() for v in query.getlist(key)]
         if key == "dir":
-            if not raw_values:
-                continue
-            out[key] = norm_dir(raw_values[-1])
+            # 子目录名本身可能带首尾空格，不能先 strip 掉，须与 GET /folders/{id}/children 返回的 dir 一致
+            raw_dirs = query.getlist(key)
+            if raw_dirs:
+                out[key] = norm_dir(raw_dirs[-1])
             continue
-        values = [v for v in raw_values if v]
+        values = [v.strip() for v in query.getlist(key) if v.strip()]
         if not values:
             continue
         if key in LISTS:
@@ -266,24 +266,36 @@ def _fetch(conn, ids: list[int]) -> list[dict]:
 
 
 def thumb_urls(conn, photo_ids: list[int]) -> dict[int, str | None]:
-    """批量取多张照片的缩略图地址；未开启自动修图或库里没有修图结果时跳过相关表，避免大列表拖慢。"""
+    """批量取多张照片的缩略图地址；避免逐行重复查 u.kv/u.links，未开自动修图时跳过修图表。"""
     if not photo_ids:
         return {}
     use_adjusted = settings.load(conn).auto_adjust and conn.execute(
         "SELECT 1 FROM adjustments WHERE changed=1 LIMIT 1").fetchone() is not None
+    kept_original = ({r[0] for r in conn.execute(
+        "SELECT l.photo_id FROM u.links l JOIN u.marks k ON k.id=l.mark_id WHERE k.keep_original=1")}
+        if use_adjusted else set())
     out: dict[int, str | None] = {}
-    for i in range(0, len(photo_ids), 500):
-        chunk = photo_ids[i:i + 500]
+    for i in range(0, len(photo_ids), 900):
+        chunk = photo_ids[i:i + 900]
         marks = ",".join("?" * len(chunk))
         if use_adjusted:
-            sql = (f"SELECT p.id, c.fingerprint, c.preview_edge, rc.fingerprint AS raw_fp, a.engine, {SHOW_ADJUSTED} AS adjusted "
-                   f"FROM photos p LEFT JOIN contents c ON c.id=p.content_id{ADJUSTED} WHERE p.id IN ({marks})")
-            for r in conn.execute(sql, chunk):
-                out[r["id"]] = image_url(r, "thumb", bool(r["adjusted"])) if r["preview_edge"] is not None else None
+            sql = (f"SELECT p.id, c.fingerprint, c.preview_edge, rc.fingerprint, a.engine "
+                   f"FROM photos p LEFT JOIN contents c ON c.id=p.content_id "
+                   f"LEFT JOIN files rf ON rf.id=p.meta_file_id "
+                   f"LEFT JOIN adjustments a ON a.content_id=rf.content_id AND a.changed=1 "
+                   f"LEFT JOIN contents rc ON rc.id=a.content_id "
+                   f"WHERE p.id IN ({marks})")
+            for pid, fp, edge, raw_fp, engine in conn.execute(sql, chunk):
+                if edge is None:
+                    out[pid] = None
+                elif engine and pid not in kept_original:
+                    out[pid] = f"/api/v1/photos/{pid}/thumb?view=adjusted&v={version(raw_fp, engine)}"
+                else:
+                    out[pid] = f"/api/v1/photos/{pid}/thumb?view=original&v={version(fp)}"
         else:
             sql = f"SELECT p.id, c.fingerprint, c.preview_edge FROM photos p LEFT JOIN contents c ON c.id=p.content_id WHERE p.id IN ({marks})"
-            for r in conn.execute(sql, chunk):
-                out[r["id"]] = f"/api/v1/photos/{r['id']}/thumb?view=original&v={version(r['fingerprint'])}" if r["preview_edge"] is not None else None
+            for pid, fp, edge in conn.execute(sql, chunk):
+                out[pid] = f"/api/v1/photos/{pid}/thumb?view=original&v={version(fp)}" if edge is not None else None
     return out
 
 
@@ -871,11 +883,10 @@ def original_file(conn, file_id: int) -> OriginalFile:
     """校验已登记文件的归属、连通性、路径安全与一致性，返回可安全流式读取的原文件信息。"""
     r = conn.execute(
         """SELECT f.id, f.rel_path, f.name, f.size, f.mtime, d.path AS folder_path,
-                  fs.status AS folder_status, c.fingerprint
+                  fs.status AS folder_status
            FROM files f
            JOIN u.folders d ON d.id=f.folder_id AND d.removed_at IS NULL
            LEFT JOIN folder_state fs ON fs.folder_id=f.folder_id
-           LEFT JOIN contents c ON c.id=f.content_id
            WHERE f.id=?""", (file_id,)).fetchone()
     if r is None:
         raise ApiError("not_found", f"没有编号 {file_id} 的文件", 404, {"file_id": file_id})
@@ -898,7 +909,7 @@ def original_file(conn, file_id: int) -> OriginalFile:
         cur = cur / part
         try:
             st = os.lstat(cur)
-        except FileNotFoundError as exc:
+        except (FileNotFoundError, NotADirectoryError) as exc:
             raise ApiError("file_missing", "找不到这个原文件，它可能已被移动或删除，请先重新扫描文件夹", 404) from exc
         except OSError as exc:
             raise ApiError("folder_offline", "照片所在的文件夹暂时读不到，请检查磁盘连接", 503) from exc
@@ -914,7 +925,8 @@ def original_file(conn, file_id: int) -> OriginalFile:
         raise ApiError("file_missing", "找不到这个原文件，它可能已被移动或删除，请先重新扫描文件夹", 404)
     if st.st_size != r["size"] or abs(st.st_mtime - r["mtime"]) > 0.001:
         raise ApiError("file_changed", "这个原文件已被改动，请先重新扫描文件夹再下载", 409)
-    etag = f'"{r["fingerprint"]}"' if r["fingerprint"] else f'"{st.st_size}-{st.st_mtime_ns}"'
+    # 固定按文件编号、大小和纳秒修改时间生成强 ETag，避免 identify 算完指纹后 ETag 突变打断续传
+    etag = f'"{r["id"]}-{st.st_size}-{st.st_mtime_ns}"'
     return OriginalFile(resolved, r["name"], st, etag)
 
 

@@ -176,17 +176,21 @@ def children(conn, folder_id: int, raw_dir: str = "") -> dict:
             if max_id > entry[3]:
                 entry[3] = max_id
 
-    names = sorted(subs, key=lambda s: (s.casefold(), s))
+    # GROUP BY dir 已按二进制有序输出，Python 稳定排序按不区分大小写排即可保留确定顺序且更快
+    names = sorted(subs, key=str.casefold)
     thumbs = search.thumb_urls(conn, [subs[n][3] for n in names])
-    items = [{
-        "name": name,
-        "dir": prefix + name,
-        "photos": subs[name][0],
-        "direct_photos": subs[name][1],
-        "has_children": subs[name][2],
-        "cover_photo_id": subs[name][3],
-        "cover_thumb_url": thumbs.get(subs[name][3]),
-    } for name in names]
+    items = []
+    for name in names:
+        total, direct, has_children, cover_id = subs[name]
+        items.append({
+            "name": name,
+            "dir": prefix + name,
+            "photos": total,
+            "direct_photos": direct,
+            "has_children": has_children,
+            "cover_photo_id": cover_id,
+            "cover_thumb_url": thumbs.get(cover_id),
+        })
     return {
         "folder_id": folder_id,
         "dir": parent,
