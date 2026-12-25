@@ -2665,21 +2665,54 @@ test("修图成片：角标、筛选“修过的”、大图原片切换、RawLa
     assert.equal(await prepItem.getAttribute("aria-disabled"), "true");
     await page.keyboard.press("Escape");
 
-    // 2）上传全尺寸修图成片：看大图默认显示 view=edited，支持切到“原片”再切回，菜单里“下载修好的图”可下载原名-已修.jpg
+    // 2）上传全尺寸裁切修图成片（400x400）：看大图默认显示 view=edited，放大后切“原片”回到适合窗口大小，再切回“修过的”也还原缩放
+    const cropB64 = execFileSync("uv", ["run", "python", "-c",
+      "import base64, io; from PIL import Image; b = io.BytesIO(); Image.new('RGB', (400, 400), (35, 190, 90)).save(b, 'JPEG', quality=92); print(base64.b64encode(b.getvalue()).decode())"
+    ], { cwd: SERVER, encoding: "utf8" }).trim();
     const upStatus = await page.evaluate(async ([url, b64]) => {
       const bin = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
       const r = await fetch(url, { method: "PUT", headers: { "Content-Type": "image/jpeg" }, body: bin });
       return r.status;
-    }, [`/api/v1/edits/${fp}/render?version=${editVer}&full=true`, jpegB64]);
+    }, [`/api/v1/edits/${fp}/render?version=${editVer}&full=true`, cropB64]);
     assert.equal(upStatus, 200);
 
-    await page.goto(`${address.url}/?photo=${target.id}`);
-    await page.locator('.stage > img[src*="view=edited"]').waitFor();
-    const toggle = page.locator('.details [aria-label="在 RawLab 修过"]');
-    await toggle.getByRole("radio", { name: "原片" }).click();
-    await page.locator('.stage > img[src*="view=original"]').waitFor();
-    await toggle.getByRole("radio", { name: "修过的" }).click();
-    await page.locator('.stage > img[src*="view=edited"]').waitFor();
+    // 拦截一次详情返回 UTC 跨日时间，确认信息栏日期与时分都按浏览器本地时间算（不会拼出“本地日期 + UTC 时分”）
+    const utcIso = "2026-12-25T19:40:26+00:00";
+    const expectedLocal = await page.evaluate(iso => {
+      const d = new Date(iso);
+      return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日 ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+    }, utcIso);
+    let spoofOnce = true;
+    await page.route(`**/api/v1/photos/${target.id}`, async route => {
+      const resp = await route.fetch();
+      const body = await resp.json();
+      if (spoofOnce && body.edits?.[0]) {
+        spoofOnce = false;
+        body.edits[0].updated_at = utcIso;
+      }
+      await route.fulfill({ response: resp, json: body });
+    });
+    try {
+      await page.goto(`${address.url}/?photo=${target.id}`);
+      await page.locator('.stage > img[src*="view=edited"]').waitFor();
+      await page.locator(".details", { hasText: expectedLocal }).waitFor();
+      // 放大后再切“原片”，应回到 1.00 适合窗口，且原图不套裁切后的宽高属性
+      await page.getByRole("button", { name: "放大" }).click();
+      await page.waitForFunction(() => Number(document.querySelector(".stage > img")?.getAttribute("data-scale")) > 1.2);
+      const toggle = page.locator('.details [aria-label="在 RawLab 修过"]');
+      await toggle.getByRole("radio", { name: "原片" }).click();
+      await page.locator('.stage > img[src*="view=original"]').waitFor();
+      assert.equal(await page.locator(".stage > img").getAttribute("data-scale"), "1.00");
+      assert.equal(await page.locator(".stage > img").getAttribute("width"), null);
+      // 放大后再切回“修过的”，同样回到 1.00 适合窗口
+      await page.getByRole("button", { name: "放大" }).click();
+      await page.waitForFunction(() => Number(document.querySelector(".stage > img")?.getAttribute("data-scale")) > 1.2);
+      await toggle.getByRole("radio", { name: "修过的" }).click();
+      await page.locator('.stage > img[src*="view=edited"]').waitFor();
+      assert.equal(await page.locator(".stage > img").getAttribute("data-scale"), "1.00");
+    } finally {
+      await page.unroute(`**/api/v1/photos/${target.id}`);
+    }
 
     await page.getByRole("button", { name: "下载原图" }).click();
     const dlItem = page.getByRole("menuitem", { name: /下载修好的图/ });

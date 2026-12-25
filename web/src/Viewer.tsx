@@ -73,9 +73,10 @@ async function downloadUrl(url: string) {
   }
 }
 
-const formatEditTime = (iso: string) => {
+export const formatEditTime = (iso: string) => {
   const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? iso.slice(0, 16).replace("T", " ") : `${t.day(d)} ${iso.slice(11, 16)}`;
+  if (Number.isNaN(d.getTime())) return iso.slice(0, 16).replace("T", " ");
+  return `${t.day(d)} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 };
 
 interface Props { id: number; source: PhotoSource; canFindSimilar?: boolean; singleFolder?: boolean; todoAlbumId?: number | null; onMove(id: number): void; onClose(): void; onStar(p: { id: number; starred: boolean }): void; onTodo(id: number, on: boolean): Promise<number | null> }
@@ -314,6 +315,7 @@ export function Viewer({ id, source, canFindSimilar, singleFolder, todoAlbumId, 
 
   const zoomed = zoom.scale > MIN_SCALE;
   const showingOriginal = Boolean(p?.render && viewOriginal);
+  const switchOriginal = (next: boolean) => { setViewOriginal(next); setZoom(FIT); };
   const previewSrc = showingOriginal ? `/api/v1/photos/${id}/preview?view=original` : (shown?.preview_url ?? null);
   const thumbBg = showingOriginal
     ? `/api/v1/photos/${id}/${USE_SMALL ? "small" : "thumb"}?view=original`
@@ -331,13 +333,13 @@ export function Viewer({ id, source, canFindSimilar, singleFolder, todoAlbumId, 
         <Button variant="ghost" size="icon" className="size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15 aria-pressed:bg-white/20" aria-label={t.info} title={`${t.info}  I`} aria-pressed={showInfo} onClick={() => setInfo(v => !v)}><Info className="size-6" /></Button>
       </div>
       {previewSrc
-        ? <img ref={pic} key={previewSrc} src={previewSrc} alt={listed?.description ?? p?.description?.text ?? ""} data-scale={zoom.scale.toFixed(2)} style={{ ...(thumbBg && { backgroundImage: `url("${thumbBg}")` }), ...(zoomed && { transform: `translate3d(${zoom.x}px, ${zoom.y}px, 0) scale(${zoom.scale})`, cursor: dragging ? "grabbing" : "grab" }) }} width={shown?.width ?? undefined} height={shown?.height ?? undefined} draggable={false} />
+        ? <img ref={pic} key={previewSrc} src={previewSrc} alt={listed?.description ?? p?.description?.text ?? ""} data-scale={zoom.scale.toFixed(2)} style={{ ...(thumbBg && { backgroundImage: `url("${thumbBg}")` }), ...(zoomed && { transform: `translate3d(${zoom.x}px, ${zoom.y}px, 0) scale(${zoom.scale})`, cursor: dragging ? "grabbing" : "grab" }) }} width={showingOriginal ? undefined : (shown?.width ?? undefined)} height={showingOriginal ? undefined : (shown?.height ?? undefined)} draggable={false} />
         : <p className="soft">{failed ? t.loadFailed : t.noPreview}</p>}
       <Button variant="ghost" size="icon" className="turn left size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15 disabled:opacity-0 max-[760px]:hidden" aria-label={t.previous} disabled={!ends.prev} onClick={() => void move(-1)}><ChevronLeft className="size-[30px]" /></Button>
       <Button variant="ghost" size="icon" className="turn right size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15 disabled:opacity-0 max-[760px]:hidden" aria-label={t.next} disabled={!ends.next} onClick={() => void move(1)}><ChevronRight className="size-[30px]" /></Button>
       {burst.length > 0 && <Strip burst={burst} start={detail!.similar.burst_start} total={detail!.similar.burst_total} id={id} onMove={onMove} />}
     </div>
-    {showInfo && <aside className="details" aria-label={t.info}>{p && <Details key={p.id} p={p} singleFolder={singleFolder} viewOriginal={viewOriginal} onViewOriginal={setViewOriginal} onChange={d => { setDetail(d); source.patch([d.id], { taken: d.taken, adjusted: d.adjusted, edited: d.edited, small_url: d.small_url, thumb_url: d.thumb_url, preview_url: d.preview_url, color: d.color, width: d.width, height: d.height, place_name: d.place_name, place_inferred: d.place_inferred, description: d.description?.text ?? null }); }} />}</aside>}
+    {showInfo && <aside className="details" aria-label={t.info}>{p && <Details key={p.id} p={p} singleFolder={singleFolder} viewOriginal={viewOriginal} onViewOriginal={switchOriginal} onChange={d => { if (d.preview_url !== detail?.preview_url) setZoom(FIT); setDetail(d); source.patch([d.id], { taken: d.taken, adjusted: d.adjusted, edited: d.edited, small_url: d.small_url, thumb_url: d.thumb_url, preview_url: d.preview_url, color: d.color, width: d.width, height: d.height, place_name: d.place_name, place_inferred: d.place_inferred, description: d.description?.text ?? null }); }} />}</aside>}
   </div>;
 }
 
