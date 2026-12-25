@@ -3,7 +3,7 @@ import type { Filters, MonthCount, Photo, PhotoPage } from "../types";
 export type Order = "oldest" | "newest" | "album";
 export interface Section { key: string; count: number; photos: Photo[]; cursor: string | null; done: boolean; loading: boolean; failed: boolean }
 export interface Backend {
-  timeline(f: Filters, signal?: AbortSignal): Promise<{ total: number; months: MonthCount[] }>;
+  timeline(f: Filters, signal?: AbortSignal): Promise<{ total: number; has_videos?: boolean; months: MonthCount[] }>;
   photos(f: Filters, signal?: AbortSignal): Promise<PhotoPage>;
 }
 export const DESKTOP_PAGE = 300;
@@ -22,6 +22,7 @@ export function parseOrder<T extends Order>(value: string | null | undefined, al
 export class PhotoSource {
   sections: Section[] = [];
   total = 0;
+  hasVideos = false;
   /** 用一句话找图时，没列出来的不太像的照片有多少张。 */
   lessSimilar = 0;
   private lessCursor: string | null = null;
@@ -56,12 +57,14 @@ export class PhotoSource {
     if (this.byMonth) {
       // 时间线接口只认筛选参数，不认 sort，且月份总是新的在前；正序时把月份倒过来
       const { sort, ...rest } = this.filters;
-      const { total, months } = await this.backend.timeline(rest, this.stop.signal);
+      const { total, has_videos, months } = await this.backend.timeline(rest, this.stop.signal);
       this.total = total;
+      this.hasVideos = Boolean(has_videos);
       return (sort === "oldest" ? [...months].reverse() : months).map(m => section(m.month, m.count));
     }
     const page = await this.backend.photos({ ...this.filters, ...(this.loose && { loose: true }), limit: this.pageSize }, this.stop.signal);
     this.total = page.total ?? page.photos.length;
+    this.hasVideos = Boolean(page.has_videos ?? page.photos.some(p => !!p.video));
     this.lessSimilar = page.less_similar ?? 0;
     this.lessCursor = page.less_similar_cursor ?? null;
     return [{ ...section("", this.total), photos: page.photos, cursor: page.next_cursor, done: !page.next_cursor }];
@@ -78,6 +81,7 @@ export class PhotoSource {
       .then(page => {
         const seen = new Set(s.photos.map(p => p.id));
         s.photos = s.photos.concat(page.photos.filter(p => !seen.has(p.id)));
+        if (!this.hasVideos && page.photos.some(p => !!p.video)) this.hasVideos = true;
         // 取的途中点了“看看不太像的”：相近的取完了，就接着取其余的
         s.cursor = page.next_cursor ?? (loose === this.loose ? null : this.lessCursor);
         s.done = !s.cursor;

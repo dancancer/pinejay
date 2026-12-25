@@ -9,13 +9,13 @@ import subprocess
 import threading
 import time
 from collections import deque
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
 
 from PIL import Image, ImageOps
 
-from . import models
+from . import models, scan, video
 from .store import ONLINE, clear_error, record_error, retryable
 
 log = logging.getLogger(__name__)
@@ -27,6 +27,9 @@ AVIF_QUALITY = 65
 AVIF_SPEED = 6
 LEGACY_JPEG_QUALITY = 85
 MIGRATE_ROUND = 8.0
+VIDEO_BATCH_SECONDS = 20.0
+VIDEO_ITEM_TIMEOUT = 20.0
+VIDEO_WORKERS = 2
 LOW_SPACE_MSG = "硬盘空间不够，旧预览图先不转换，照片照常能看"
 
 _ORIENT_OPS = {
@@ -69,7 +72,12 @@ def _develop(path: Path) -> Image.Image:
         return Image.fromarray(raw.postprocess(half_size=True, use_camera_wb=True, output_bps=8))
 
 
-def render(path: Path, kind: str, orientation: int | None, edge: int, exiftool: str | None) -> tuple[Image.Image, str]:
+def render(path: Path, kind: str, orientation: int | None, edge: int, exiftool: str | None, *,
+           ffmpeg: str | None = None, ffprobe: str | None = None, thumb: Path | None = None,
+           proxy: Path | None = None, timeout: float = 20.0, stop=None) -> tuple[Image.Image, str]:
+    if kind == "video":
+        tools = video.Tools(ffmpeg, ffprobe, "config", "ready", ()) if ffmpeg and ffprobe else None
+        return video.extract_cover(path, tools=tools, thumb=thumb, proxy=proxy, timeout=timeout, stop=stop), "video"
     if kind == "jpeg":
         return _from_jpeg_bytes(path.read_bytes(), None, edge), "jpeg"
     if kind in ("heif", "image"):
@@ -231,8 +239,7 @@ PENDING = f"""SELECT p.id, d.path AS root, f.rel_path, f.kind, m.orientation, c.
               LEFT JOIN meta m ON m.photo_id=p.id {ONLINE}
               WHERE c.preview_edge IS NOT :edge AND (m.photo_id IS NOT NULL OR EXISTS (
                       SELECT 1 FROM errors e WHERE e.photo_id=p.id AND e.stage='meta'))
-                AND {retryable('preview')}
-              GROUP BY c.id"""
+                AND {retryable('preview')}"""
 
 
 def _existing(store, fp: str) -> tuple[tuple[int, int], str, str] | None:
@@ -267,10 +274,116 @@ def _existing(store, fp: str) -> tuple[tuple[int, int], str, str] | None:
     return None
 
 
-def run(ctx, limit: int) -> int:
+def _run_videos(ctx, limit: int, *, deadline: float | None = None, yield_check=None) -> int:
     cfg, store = ctx.cfg, ctx.store
-    todo = store.conn.execute(PENDING + " ORDER BY p.taken_at DESC, p.id DESC LIMIT :limit",
+    if not scan.has_ffmpeg(cfg):
+        return 0
+    todo = store.conn.execute(PENDING + " AND p.is_video=1 GROUP BY c.id ORDER BY p.taken_at DESC, p.id DESC LIMIT :limit",
                               {"since": ctx.since, "limit": limit, "edge": cfg.preview_edge}).fetchall()
+    if not todo:
+        return 0
+    pids = [r["id"] for r in todo]
+    marks = ",".join("?" * len(pids))
+    companions: dict[int, dict[str, str]] = {}
+    for cf in store.conn.execute(
+        f"SELECT photo_id, kind, rel_path FROM files WHERE photo_id IN ({marks}) AND kind IN ('thumb','proxy') ORDER BY rel_path",
+        pids,
+    ):
+        companions.setdefault(cf["photo_id"], {}).setdefault(cf["kind"], cf["rel_path"])
+
+    tasks, done = [], 0
+    for r in todo:
+        if r["preview_edge"] is None and (reused := _existing(store, r["fingerprint"])):
+            size, color, sha = reused
+            with store.tx() as c:
+                c.execute("UPDATE contents SET width=?, height=?, preview_edge=?, preview_source='existing', preview_sha=?, color=? WHERE id=?",
+                          (*size, cfg.preview_edge, sha, color, r["content_id"]))
+                _reuse_analysis(c, r["content_id"], sha)
+                clear_error(c, r["id"], "preview")
+            done += 1
+            continue
+        comp = companions.get(r["id"], {})
+        tasks.append({
+            "photo_id": r["id"], "content_id": r["content_id"], "fp": r["fingerprint"],
+            "path": os.path.join(r["root"], r["rel_path"]), "kind": "video", "orientation": r["orientation"],
+            "edge": cfg.preview_edge, "thumb_edge": cfg.thumb_edge, "small_edge": cfg.small_edge,
+            "thumb": os.path.join(r["root"], comp["thumb"]) if "thumb" in comp else None,
+            "proxy": os.path.join(r["root"], comp["proxy"]) if "proxy" in comp else None,
+        })
+    if not tasks:
+        return done
+
+    batch_deadline = deadline if deadline is not None else time.monotonic() + VIDEO_BATCH_SECONDS
+    paused = lambda: ctx.stopped() or bool(yield_check and yield_check())
+
+    def make_video(task: dict) -> dict:
+        try:
+            im, source = render(
+                Path(task["path"]), "video", task["orientation"], task["edge"], cfg.exiftool,
+                ffmpeg=cfg.ffmpeg, ffprobe=cfg.ffprobe,
+                thumb=Path(task["thumb"]) if task["thumb"] else None,
+                proxy=Path(task["proxy"]) if task["proxy"] else None,
+                timeout=VIDEO_ITEM_TIMEOUT,
+                stop=paused,
+            )
+            size, color, sha, blobs = encode_tiers(im, task["small_edge"], task["thumb_edge"], task["edge"], want_sha=True)
+            return {"ok": True, "source": source, "size": size, "color": color, "sha": sha, "blobs": blobs}
+        except video.VideoError as exc:
+            return {"ok": False, "stopped": exc.code == "stopped", "error": exc.message}
+        except Exception as exc:
+            return {"ok": False, "stopped": False, "error": f"{type(exc).__name__}: {exc}"}
+
+    t_iter = iter(tasks)
+    with ThreadPoolExecutor(max_workers=VIDEO_WORKERS) as ex:
+        inflight: dict = {}
+        for _ in range(VIDEO_WORKERS):
+            nxt = next(t_iter, None)
+            if nxt is None or paused() or time.monotonic() >= batch_deadline:
+                break
+            inflight[ex.submit(make_video, nxt)] = nxt
+        while inflight:
+            for fut in as_completed(list(inflight)):
+                task = inflight.pop(fut)
+                try:
+                    r = fut.result()
+                except Exception as exc:
+                    r = {"ok": False, "stopped": False, "error": f"{type(exc).__name__}: {exc}"}
+                try:
+                    if not r["ok"]:
+                        if not r.get("stopped"):
+                            with store.tx() as c:
+                                record_error(c, task["photo_id"], "preview", r["error"])
+                            done += 1
+                    else:
+                        store.put_previews([(task["fp"], kind, mime, data, sha) for kind, mime, data, sha in r["blobs"]])
+                        cleanup_legacy_for(store, task["fp"], adjusted=False)
+                        with store.tx() as c:
+                            c.execute("UPDATE contents SET width=?, height=?, preview_edge=?, preview_source=?, preview_sha=?, color=? WHERE id=?",
+                                      (*r["size"], task["edge"], r["source"], r["sha"], r["color"], task["content_id"]))
+                            _reuse_analysis(c, task["content_id"], r["sha"])
+                            clear_error(c, task["photo_id"], "preview")
+                        done += 1
+                except Exception as exc:
+                    log.warning("保存视频封面失败 photo=%s: %s", task["photo_id"], exc)
+                    with store.tx() as c:
+                        record_error(c, task["photo_id"], "preview", f"{type(exc).__name__}: {exc}")
+                    done += 1
+                if not paused() and time.monotonic() < batch_deadline:
+                    nxt = next(t_iter, None)
+                    if nxt is not None:
+                        inflight[ex.submit(make_video, nxt)] = nxt
+                break
+    return done
+
+
+def run(ctx, limit: int, media: str | None = None, *, deadline: float | None = None, yield_check=None) -> int:
+    if media == "video":
+        return _run_videos(ctx, limit, deadline=deadline, yield_check=yield_check)
+    cfg, store = ctx.cfg, ctx.store
+    todo = store.conn.execute(PENDING + " AND p.is_video=0 GROUP BY c.id ORDER BY p.taken_at DESC, p.id DESC LIMIT :limit",
+                              {"since": ctx.since, "limit": limit, "edge": cfg.preview_edge}).fetchall()
+    if not todo:
+        return 0 if media == "photo" else _run_videos(ctx, limit, deadline=deadline, yield_check=yield_check)
     tasks, done = [], 0
     for r in todo:
         if r["preview_edge"] is None and (reused := _existing(store, r["fingerprint"])):

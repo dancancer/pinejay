@@ -2608,3 +2608,326 @@ test("待修清单：大图与多选自动建待修相册、相册页置顶标�
   }
   assert.deepEqual(errors, []);
 });
+
+test("视频收进图库：格子有时长、点开按需播放、翻走即停、不可播提示、照片/视频筛选与双主题深浅桌面手机截图", async () => {
+  const vDir = mkdtempSync(join(tmpdir(), "pinejay-video-e2e-"));
+  const req = (path, init) => page.evaluate(async ([p, opt]) => {
+    const r = await fetch(p, { credentials: "same-origin", headers: opt?.body ? { "Content-Type": "application/json" } : {}, ...opt });
+    return { status: r.status, body: r.status === 204 ? null : await r.json().catch(() => null) };
+  }, [path, init]);
+  const waitIdle = async () => {
+    for (let i = 0; i < 120; i++) {
+      const s = (await req("/api/v1/scan")).body;
+      if (!s.running && !s.video?.running && s.last_finished) return;
+      await page.waitForTimeout(100);
+    }
+    throw new Error("扫描超时");
+  };
+  let folderId = null;
+  try {
+    // 合成：1 张照片 + 2 个自动可播 MP4 + 1 个超大尺寸 H.264 MP4（不可自动播但可直接播原片）+ 1 个 AVI（不可播）
+    execFileSync("uv", ["run", "python", "-c", `
+import subprocess, sys
+from pathlib import Path
+from pinejay import video
+from tests.conftest import make_photo
+
+t = video.find_tools()
+assert t.status == "ready", "需要本机 ffmpeg"
+root = Path(sys.argv[1])
+make_photo(root / "2025-05-01_pic.jpg", seed=7, taken="2025-05-01T10:00:00", size=(320, 240))
+def synth(name, color, ts=None, size="320x180", avi=False):
+    cmd = [t.ffmpeg, "-y", "-v", "error", "-f", "lavfi", "-i", f"color=c={color}:s={size}:r=24:d=2.0"]
+    if avi:
+        cmd += ["-c:v", "mpeg4", str(root / name)]
+    else:
+        cmd += ["-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono:d=2.0", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest"]
+        cmd += ["-metadata", f"creation_time={ts}", "-metadata", "make=ACME", "-metadata", "model=V1", "-movflags", "use_metadata_tags", str(root / name)]
+    subprocess.run(cmd, check=True)
+synth("20250501_110000.mp4", "orange", "2025-05-01T03:00:00Z")
+synth("20250501_120000.mp4", "white", "2025-05-01T04:00:00Z")
+synth("20250501_130000.mp4", "teal", "2025-05-01T05:00:00Z", size="2048x1152")
+synth("20250501_140000.avi", "purple", avi=True)
+`, vDir], { cwd: SERVER });
+
+    const added = await req("/api/v1/folders", { method: "POST", body: JSON.stringify({ path: vDir, name: "视频测试" }) });
+    assert.equal(added.status, 201, JSON.stringify(added));
+    folderId = added.body.id;
+    await waitIdle();
+
+    // 1. 筛选“视频”：标题显示“4 项”，只列出 4 条视频，格子右下角有时长角标
+    await home();
+    await page.getByRole("button", { name: /^筛选/ }).click();
+    await page.getByRole("radio", { name: "视频" }).click();
+    await page.locator(".title", { hasText: "4 项" }).waitFor();
+    await page.locator(".tile .many.dur").nth(3).waitFor();
+    assert.equal(await page.locator(".tile").count(), 4);
+    assert.equal(await page.locator(".tile .many.dur").first().innerText(), "0:02");
+
+    // 2. 筛选“照片”：标题显示“张”，无视频时长角标
+    await page.getByRole("radio", { name: "照片" }).click();
+    await page.locator(".title", { hasText: "张" }).waitFor();
+    assert.equal(await page.locator(".tile .many.dur").count(), 0);
+
+    // 3. 切回“视频”，测 AVI 直接不可播、MP4 原片点播及解码失败降级、自动可播视频按需加载/空格暂停/翻走即停
+    await page.getByRole("radio", { name: "视频" }).click();
+    await page.locator(".title", { hasText: "4 项" }).waitFor();
+    await page.keyboard.press("Escape"); // 关筛选浮层
+
+    const videoReqs = [];
+    const onReq = r => { if (r.url().includes("/video")) videoReqs.push(r.url()); };
+    page.on("request", onReq);
+    try {
+      // 最新的 14:00 是 AVI：直接显示不可播提示，没有播放按钮，不请求 /video
+      await page.locator(".tile .open").first().click();
+      await page.locator(".vnotice", { hasText: "这个视频太大或格式特殊，浏览器放不了，可以下载原文件" }).waitFor();
+      assert.equal(await page.locator(".vplay").count(), 0);
+      assert.equal(await page.locator("video.vplayer").count(), 0);
+      assert.equal(videoReqs.length, 0);
+
+      // 翻到下一条（13:00 超大分辨率 MP4 原片）：显示封面、播放按钮和“播放原片，XX KB”，不请求 /video
+      await page.keyboard.press("ArrowRight");
+      await page.locator(".vplay").waitFor();
+      const hintText = await page.locator(".vplay-hint").innerText();
+      assert.match(hintText, /^播放原片，\d/);
+      const origTitle = await page.locator(".vplay").getAttribute("title");
+      assert.ok(origTitle?.includes("空格"), `中文播放按钮提示应含“空格”：${origTitle}`);
+      assert.equal(await page.locator("video.vplayer").count(), 0);
+      assert.equal(videoReqs.length, 0);
+
+      // 点播放后通过 source=original 直接播放原片
+      await page.locator(".vplay").click();
+      await page.locator("video.vplayer").waitFor();
+      await page.waitForFunction(() => {
+        const v = document.querySelector("video.vplayer");
+        return !!v && v.readyState >= 2;
+      });
+      assert.ok(videoReqs.some(u => u.includes("source=original")), `点原片播放应请求 source=original：${videoReqs}`);
+
+      // 翻走再回来，模拟原片放不出来（浏览器触发 error）：应换成不可播提示且不再显示播放按钮
+      await page.keyboard.press("ArrowRight");
+      await page.locator(".vplay").waitFor();
+      const failOnce = route => route.fulfill({ status: 415, contentType: "text/plain", body: "unsupported" });
+      await page.route("**/video?*source=original*", failOnce);
+      try {
+        await page.keyboard.press("ArrowLeft");
+        await page.locator(".vplay-hint").waitFor();
+        await page.locator(".vplay").click();
+        await page.locator(".vnotice", { hasText: "这个视频太大或格式特殊，浏览器放不了，可以下载原文件" }).waitFor();
+        assert.equal(await page.locator(".vplay").count(), 0);
+      } finally {
+        await page.unroute("**/video?*source=original*", failOnce);
+      }
+
+      // 翻到下一条（12:00 浅色自动可播视频）：先显示封面和播放按钮，无“播放原片”小字，仍不请求新的 /video
+      const beforeAutoReqs = videoReqs.length;
+      await page.keyboard.press("ArrowRight");
+      await page.locator(".vplay").waitFor();
+      assert.equal(await page.locator(".vplay-hint").count(), 0);
+      assert.equal(await page.locator("video.vplayer").count(), 0);
+      assert.equal(videoReqs.length, beforeAutoReqs);
+
+      // 打开信息栏确认显示时长、尺寸、帧率、编码
+      if (await page.locator(".details").count() === 0) await page.keyboard.press("i");
+      await page.locator(".details", { hasText: "320 × 180" }).waitFor();
+      await page.locator(".details", { hasText: "24 fps" }).waitFor();
+      await page.locator(".details", { hasText: "H.264" }).waitFor();
+
+      // 点播放按钮才开始请求并播放
+      await page.locator(".vplay").click();
+      await page.locator("video.vplayer").waitFor();
+      await page.waitForFunction(() => {
+        const v = document.querySelector("video.vplayer");
+        return !!v && v.readyState >= 2;
+      });
+      assert.ok(videoReqs.some(u => u.endsWith("/video?part=0")), `点播放后应请求 /video?part=0：${videoReqs}`);
+
+      // 空格暂停、再按空格继续
+      const beforePaused = await page.locator("video.vplayer").evaluate(v => v.paused);
+      await page.keyboard.press(" ");
+      await page.waitForFunction(was => document.querySelector("video.vplayer")?.paused === !was, beforePaused);
+
+      // 右键翻到下一条（11:00 彩色可播视频）：立刻停播并卸载 <video>
+      await page.keyboard.press("ArrowRight");
+      await page.locator(".vplay").waitFor();
+      assert.equal(await page.locator("video.vplayer").count(), 0);
+
+      // 关闭大图
+      await page.keyboard.press("Escape");
+      await page.locator(".viewer").waitFor({ state: "detached" });
+    } finally {
+      page.off("request", onReq);
+    }
+
+    // 3.5 英文界面核对筛选、原片小字与按钮提示文案
+    const enCtx = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: "en-US", storageState: await page.context().storageState() });
+    const enPage = await enCtx.newPage();
+    try {
+      await enPage.goto(`${address.url}/?from=2025-05-01&to=2025-05-01`);
+      await enPage.getByRole("button", { name: /^Filter/ }).click();
+      await enPage.getByRole("radio", { name: "Videos" }).click();
+      await enPage.locator(".title", { hasText: "4 items" }).waitFor();
+      await enPage.keyboard.press("Escape");
+      await enPage.locator(".tile .open").nth(1).click(); // 13:00 原片 MP4
+      await enPage.locator(".vplay-hint", { hasText: /^Play original, / }).waitFor();
+      assert.match((await enPage.locator(".vplay").getAttribute("title")) ?? "", /^Play original, .*Space$/);
+      await enPage.keyboard.press("ArrowRight"); // 12:00 自动可播 MP4
+      assert.equal(await enPage.locator(".vplay").getAttribute("title"), "Play video  Space");
+    } finally {
+      await enCtx.close();
+    }
+
+    // 3.6 按文件夹看：有视频的文件夹显示“项”、封面可以是视频、视频时长角标可见、点开能播且不出现 RawLab 编辑元素
+    await home();
+    await page.getByRole("radio", { name: "文件夹" }).click();
+    const vCard = page.locator(".folder-grid button", { hasText: "视频测试" });
+    await vCard.waitFor();
+    await vCard.locator(".meta", { hasText: "5 项" }).waitFor();
+    await vCard.click();
+    await page.locator(".title", { hasText: "5 项" }).waitFor();
+    await page.locator(".tile .many.dur").nth(3).waitFor();
+    assert.equal(await page.locator(".tile").count(), 5);
+    await page.locator(".tile .open").nth(1).click(); // 20250501_110000.mp4（按文件名排在 2025-05-01_pic.jpg 之后）
+    await page.locator(".vplay").waitFor();
+    assert.equal(await page.locator(".details", { hasText: /RawLab/i }).count(), 0);
+    await page.keyboard.press("Escape");
+    await page.locator(".viewer").waitFor({ state: "detached" });
+
+    // 3.7 验证：后台处理视频期间 running=false / video.running=true 时侧栏显示进度、设置页“现在检查新照片”可点且 last_finished.at 变化刷新文件夹；
+    //          以及未读信息（pending）与读失败（failed）视频在中英文下的提示与无时长角标（vmark）
+    await home();
+    let scanTick = 0;
+    let folderFetches = 0;
+    const onFoldersReq = r => { if (r.url().endsWith("/api/v1/folders") && r.method() === "GET") folderFetches++; };
+    page.on("request", onFoldersReq);
+    const mockVideoScan = async route => {
+      try {
+        const resp = await route.fetch();
+        const body = await resp.json();
+        scanTick++;
+        body.running = false;
+        body.stage = null;
+        body.video = { running: true, stage: "meta", started_at: "2025-05-01T12:00:00+08:00" };
+        body.progress.meta = { done: 2, total: 5, failed: 0, enabled: true };
+        body.last_finished = { at: `2025-05-01T12:00:0${Math.min(9, scanTick)}+08:00`, ok: true, stopped: false, added: 0, changed: 0, removed: 0 };
+        await route.fulfill({ response: resp, json: body });
+      } catch { /* 页面或上下文已关闭 */ }
+    };
+    await page.route("**/api/v1/scan", mockVideoScan);
+    try {
+      await page.goto(`${address.url}/settings`);
+      await page.locator(".status", { hasText: "正在读拍摄信息" }).waitFor();
+      await page.getByText("视频测试").waitFor();
+      const scanBtn = page.getByRole("button", { name: "现在检查新照片" });
+      await scanBtn.waitFor();
+      assert.equal(await scanBtn.isDisabled(), false, "后台处理视频时“现在检查新照片”应可点击");
+      const beforeReloads = folderFetches;
+      await page.waitForTimeout(2300); // 下一次 2s 轮询 last_finished.at 推进，触发设置页自动刷新文件夹列表
+      assert.ok(folderFetches > beforeReloads, `last_finished.at 变化后设置页应重拉文件夹列表（before=${beforeReloads}, after=${folderFetches}）`);
+    } finally {
+      await page.unroute("**/api/v1/scan", mockVideoScan);
+      page.off("request", onFoldersReq);
+    }
+
+    // 验证 pending / failed 视频提示和无时长角标（中英文）
+    for (const [locale, pendingText, failedText] of [
+      ["zh-CN", "还在整理，稍后再试", "这个视频读不出来，可能已经损坏，可以下载原文件"],
+      ["en-US", "Still organising, try again shortly", "This video cannot be read. The file may be damaged; you can download the original file."],
+    ]) {
+      const stCtx = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale, storageState: await page.context().storageState() });
+      const stPage = await stCtx.newPage();
+      try {
+        await stPage.route("**/api/v1/photos?*", async route => {
+          try {
+            const resp = await route.fetch();
+            const body = await resp.json();
+            const vids = (body.photos ?? []).filter(x => x.video);
+            if (vids.length >= 2) {
+              vids[0].video = { status: "pending", duration: null, width: null, height: null, fps: null, codec: null, hdr: null, playable: false, parts: [], original: null };
+              vids[0].preview_url = null;
+              vids[1].video = { status: "failed", duration: null, width: null, height: null, fps: null, codec: null, hdr: null, playable: false, parts: [], original: null };
+              vids[1].preview_url = null;
+            }
+            await route.fulfill({ response: resp, json: body });
+          } catch { /* 页面已关闭 */ }
+        });
+        await stPage.route("**/api/v1/photos/*", async route => {
+          if (!/\/api\/v1\/photos\/\d+$/.test(route.request().url())) return route.continue();
+          try {
+            const resp = await route.fetch();
+            const body = await resp.json();
+            if (body.video) {
+              const isFirst = body.taken?.at?.includes("14:00:00");
+              body.video = { status: isFirst ? "pending" : "failed", duration: null, width: null, height: null, fps: null, codec: null, hdr: null, playable: false, parts: [], original: null };
+              body.preview_url = null;
+            }
+            await route.fulfill({ response: resp, json: body });
+          } catch { /* 页面已关闭 */ }
+        });
+        await stPage.goto(`${address.url}/?from=2025-05-01&to=2025-05-01&media=video`);
+        await stPage.locator(".tile .many.vmark").nth(1).waitFor();
+        assert.equal(await stPage.locator(".tile .many.vmark").count(), 2);
+        await stPage.locator(".tile .open").first().click();
+        await stPage.locator(".vnotice", { hasText: pendingText }).waitFor();
+        assert.equal(await stPage.locator(".vplay").count(), 0);
+        await stPage.keyboard.press("ArrowRight");
+        await stPage.locator(".vnotice", { hasText: failedText }).waitFor();
+        assert.equal(await stPage.locator(".vplay").count(), 0);
+      } finally {
+        await stPage.unrouteAll({ behavior: "ignoreErrors" });
+        await stCtx.close();
+      }
+    }
+
+    // 4. 按需拍双主题 × 深浅 × 电脑和手机宽度截图，并校验手机宽度无横向溢出
+    if (process.env.VIDEO_SHOT) {
+      const shotDir = process.env.VIDEO_SHOT;
+      mkdirSync(shotDir, { recursive: true });
+      const state = await page.context().storageState();
+      for (const look of ["tabs", "calendar"]) {
+        for (const theme of ["light", "dark"]) {
+          for (const [kind, vp] of [["desktop", { width: 1280, height: 800 }], ["mobile", { width: 390, height: 844 }]]) {
+            const ctx = await browser.newContext({ viewport: vp, locale: "zh-CN", storageState: state });
+            const p = await ctx.newPage();
+            try {
+              await p.addInitScript(([l, th]) => { localStorage.setItem("look", l); localStorage.setItem("theme", th); }, [look, theme]);
+              // 混放日（2025-05-01：1 张照片 + 4 条视频）
+              await p.goto(`${address.url}/?from=2025-05-01&to=2025-05-01`);
+              await p.locator(".tile .many.dur").first().waitFor();
+              await p.waitForTimeout(250);
+              const overflow = await p.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+              assert.ok(overflow <= 0, `${look}-${theme}-${kind} 横向溢出 ${overflow}px`);
+              await p.screenshot({ path: join(shotDir, `wall-${look}-${theme}-${kind}.png`) });
+              // 打开视频大图：自动可播封面、原片点播封面、不可播提示
+              await p.locator(".tile .open").nth(2).click(); // 12:00 白色封面自动可播
+              await p.locator(".vplay").waitFor();
+              await p.waitForTimeout(200);
+              await p.screenshot({ path: join(shotDir, `viewer-play-${look}-${theme}-${kind}.png`) });
+              await p.keyboard.press("ArrowLeft"); // 13:00 原片 MP4
+              await p.locator(".vplay-hint").waitFor();
+              await p.waitForTimeout(200);
+              await p.screenshot({ path: join(shotDir, `viewer-original-${look}-${theme}-${kind}.png`) });
+              await p.keyboard.press("ArrowLeft"); // 14:00 AVI 不可播
+              await p.locator(".vnotice").waitFor();
+              await p.waitForTimeout(200);
+              await p.screenshot({ path: join(shotDir, `viewer-unplayable-${look}-${theme}-${kind}.png`) });
+            } finally {
+              await ctx.close();
+            }
+          }
+        }
+      }
+      // 再拍一张筛选面板展开图
+      await home();
+      await page.getByRole("button", { name: /^筛选/ }).click();
+      await page.getByRole("radio", { name: "视频" }).waitFor();
+      await page.waitForTimeout(150);
+      await page.screenshot({ path: join(shotDir, "filter-panel-tabs-light-desktop.png") });
+      await page.keyboard.press("Escape");
+    }
+  } finally {
+    if (folderId !== null) await req(`/api/v1/folders/${folderId}`, { method: "DELETE" });
+    rmSync(vDir, { recursive: true, force: true });
+  }
+  assert.deepEqual(errors, []);
+});

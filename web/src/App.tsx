@@ -155,7 +155,7 @@ function useScopeName(scope: SearchScope | null, albums: Album[] | undefined, fo
 function Status({ scan, lost }: { scan: Scan | null; lost: boolean | null }) {
   if (lost) return <p className="status" role="status">{t.offline}</p>;
   if (!scan) return null;
-  const stage = scan.running ? scan.stage : scan.insight.running ? scan.insight.stage : scan.relief.download ? "relief" : null;
+  const stage = scan.running ? scan.stage : scan.video?.running ? scan.video.stage : scan.insight.running ? scan.insight.stage : scan.relief.download ? "relief" : null;
   if (!stage) return null;
   const got = stage === "embed" ? scan.insight.semantic_download : stage === "relief" ? scan.relief.download : null;
   const label = t[`working_${got && stage === "embed" ? "download" : stage}` as "working"] ?? t.working, p = got ?? scan.progress[stage as "meta"] as { done?: number; total?: number } | undefined, say = (n: number) => got ? size(n) : n.toLocaleString();
@@ -166,7 +166,7 @@ function Status({ scan, lost }: { scan: Scan | null; lost: boolean | null }) {
 function TopBar({ text, filterable, scopeName }: { text: string; filterable: boolean; scopeName: string | null }) {
   const [value, set] = useState(text), input = useRef<HTMLInputElement>(null);
   const { path, query: q } = useLocation();
-  const n = ["camera", "lens", "raw", "from", "to"].filter(k => q.get(k)).length;
+  const n = ["media", "camera", "lens", "raw", "from", "to"].filter(k => q.get(k)).length;
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (e.key === "/" && !(e.target as HTMLElement).closest('input,textarea,select,dialog,[role="dialog"],[role="alertdialog"],[role="combobox"],[role="listbox"],[role="menu"],[contenteditable]')) {
@@ -204,7 +204,16 @@ function FilterPanel({ q, n }: { q: URLSearchParams; n: number }) {
       {list?.map(o => <NativeSelectOption key={o.value} value={String(o.value)}>{o.value}（{o.count.toLocaleString()}）</NativeSelectOption>)}
     </NativeSelect>
   );
+  const media = q.get("media") ?? "";
   return <div className="grid gap-3.5" role="group" aria-label={t.filter}>
+    <div className="grid gap-1.5">
+      <Label className="text-muted-foreground font-normal">{t.mediaType}</Label>
+      <ToggleGroup type="single" variant="segmented" value={media || "all"} onValueChange={v => { if (v) setParams({ media: v === "all" ? null : v }, true); }} aria-label={t.mediaType} className="w-full">
+        <ToggleGroupItem value="all" className="flex-1">{t.mediaAll}</ToggleGroupItem>
+        <ToggleGroupItem value="photo" className="flex-1">{t.mediaPhoto}</ToggleGroupItem>
+        <ToggleGroupItem value="video" className="flex-1">{t.mediaVideo}</ToggleGroupItem>
+      </ToggleGroup>
+    </div>
     <div className="grid gap-1.5"><Label htmlFor="filter-camera" className="text-muted-foreground font-normal">{t.camera}</Label>{pick("camera", "filter-camera", t.anyCamera, data?.cameras)}</div>
     <div className="grid gap-1.5"><Label htmlFor="filter-lens" className="text-muted-foreground font-normal">{t.lens}</Label>{pick("lens", "filter-lens", t.anyLens, data?.lenses)}</div>
     <div className="grid grid-cols-2 gap-2.5">
@@ -215,13 +224,13 @@ function FilterPanel({ q, n }: { q: URLSearchParams; n: number }) {
       <Checkbox id="filter-raw" checked={q.get("raw") === "1"} onCheckedChange={v => setParams({ raw: v === true ? "1" : null }, true)} />
       <span>{t.onlyRaw}</span>
     </label>
-    {n > 0 && <Button variant="secondary" className="w-full" onClick={() => setParams({ camera: null, lens: null, raw: null, from: null, to: null }, true)}>{t.reset}</Button>}
+    {n > 0 && <Button variant="secondary" className="w-full" onClick={() => setParams({ media: null, camera: null, lens: null, raw: null, from: null, to: null }, true)}>{t.reset}</Button>}
   </div>;
 }
 
 interface Shared { photo: number; albums: Album[] | undefined; albumsError?: unknown; reloadAlbums(): void; putAlbum(a: Album): void; todoAlbumId: number | null; onTodoAlbumChange(id: number | null): void; scan: Scan | null; smart: boolean; singleFolder?: boolean; onYearChange?(year: string | null): void; onRailChange?(hasRail: boolean): void }
 function PhotoPage({ path, q, albumId, personId, similarId, text, scope, scopeName, folders, ...shared }: Shared & { path: string; q: URLSearchParams; albumId: number; personId: number; similarId: number; text: string; scope: SearchScope | null; scopeName: string | null; folders: Folder[] | undefined }) {
-  const narrowed: Filters = { camera: q.get("camera") ?? undefined, lens: q.get("lens") ?? undefined, has_raw: q.get("raw") === "1" || undefined, date_from: q.get("from") ?? undefined, date_to: q.get("to") ?? undefined };
+  const narrowed: Filters = { media: q.get("media") ?? undefined, camera: q.get("camera") ?? undefined, lens: q.get("lens") ?? undefined, has_raw: q.get("raw") === "1" || undefined, date_from: q.get("from") ?? undefined, date_to: q.get("to") ?? undefined };
   const any = Object.values(narrowed).some(Boolean), album = shared.albums?.find(a => a.id === albumId);
   const [merged, again] = useState(0); // 合并后照片变多了，重新取一遍
   if (path === "/starred") return <PhotoLibrary {...shared} byMonth filters={{ ...narrowed, starred: true }} title={<h1>{t.starred}</h1>} empty={any ? [t.emptySearch, t.emptyFilterHint] : [t.emptyStar, t.emptyStarHint]} leaveOnUnstar />;
@@ -286,8 +295,9 @@ function FolderPage({ q, folders, narrowed, any, viewSwitch, keep, ...shared }: 
         empty={[t.emptySearch, t.emptyFilterHint]} />;
     }
     const total = folders.reduce((sum, f) => sum + f.photos, 0);
+    const hasVideos = folders.some(f => !!f.has_videos);
     return <div className="library">
-      <header className="title"><h1>{t.photos}</h1>{total > 0 && <span className="soft num">{t.count(total)}</span>}<span className="title-end">{viewSwitch}</span></header>
+      <header className="title"><h1>{t.photos}</h1>{total > 0 && <span className="soft num">{hasVideos ? t.items(total) : t.count(total)}</span>}<span className="title-end">{viewSwitch}</span></header>
       <FolderBreadcrumbs folders={folders} active={null} dir="" onOpen={open} />
       <FolderRoots folders={folders} onOpen={id => open(id, "")} />
     </div>;
@@ -364,6 +374,7 @@ function FolderLevel({ q, folders, active, dir, narrowed, any, viewSwitch, keep,
     title={<h1>{t.photos}</h1>}
     titleEnd={viewSwitch}
     totalOverride={data.photos}
+    hasVideosOverride={data.has_videos}
     belowTitle={below}
     hideEmpty={data.children.length > 0}
     empty={[t.emptyFolder, offline ? t.folderOfflineNotice : t.emptyFolderHint]} />;
@@ -466,8 +477,8 @@ function AlbumsPage({ albums, todoAlbumId, error, reload, put }: { albums: Album
   return <><Albums albums={albums} todoAlbumId={todoAlbumId} onOpen={id => go(`/albums/${id}`)} onNew={() => name(true)} />{naming && <NameAlbum title={t.newAlbum} yes={t.create} onNo={() => name(false)} onYes={title => { name(false); void api.createAlbum(title).then(a => { put(a); reload(); go(`/albums/${a.id}`); }); }} />}</>;
 }
 
-interface LibraryProps extends Shared { filters: Filters; byMonth: boolean; flat?: boolean; compact?: boolean; hideYears?: boolean; sort?: string; title: React.ReactNode; titleEnd?: React.ReactNode; hideTitleEndWhenEmpty?: boolean; totalOverride?: number; belowTitle?: React.ReactNode; hideEmpty?: boolean; empty: [string, string]; emptyAction?: React.ReactNode; album?: Album; person?: number; leaveOnUnstar?: boolean }
-function PhotoLibrary({ filters, byMonth, flat, compact, hideYears, sort, title, titleEnd, hideTitleEndWhenEmpty, totalOverride, belowTitle, hideEmpty, empty, emptyAction, album, person, photo, albums, reloadAlbums, putAlbum, todoAlbumId, onTodoAlbumChange, scan, smart, singleFolder, leaveOnUnstar, onYearChange, onRailChange }: LibraryProps) {
+interface LibraryProps extends Shared { filters: Filters; byMonth: boolean; flat?: boolean; compact?: boolean; hideYears?: boolean; sort?: string; title: React.ReactNode; titleEnd?: React.ReactNode; hideTitleEndWhenEmpty?: boolean; totalOverride?: number; hasVideosOverride?: boolean; belowTitle?: React.ReactNode; hideEmpty?: boolean; empty: [string, string]; emptyAction?: React.ReactNode; album?: Album; person?: number; leaveOnUnstar?: boolean }
+function PhotoLibrary({ filters, byMonth, flat, compact, hideYears, sort, title, titleEnd, hideTitleEndWhenEmpty, totalOverride, hasVideosOverride, belowTitle, hideEmpty, empty, emptyAction, album, person, photo, albums, reloadAlbums, putAlbum, todoAlbumId, onTodoAlbumChange, scan, smart, singleFolder, leaveOnUnstar, onYearChange, onRailChange }: LibraryProps) {
   const source = useSource(useMemo(() => ({ ...filters, ...(sort && { sort }) }), [JSON.stringify(filters), sort]), byMonth);
   const [picked, setPicked] = useState<Set<number>>(() => new Set()), last = useRef(0);
   const [doing, act] = useState<"choose" | "new" | null>(null);
@@ -476,7 +487,7 @@ function PhotoLibrary({ filters, byMonth, flat, compact, hideYears, sort, title,
   const say = useCallback((msg: string) => { if (msg) toast(msg); }, []);
 
   // 整理期间每多出一批就原地刷新一次；看大图或正在选择时不打扰
-  const mark = scan ? `${scan.progress.photos}:${Math.floor((scan.progress.preview?.done ?? 0) / 200)}:${Math.floor((scan.progress.adjust?.done ?? 0) / 50)}:${scan.insight.stage === "adjust"}:${scan.running}` : "", seen = useRef("");
+  const mark = scan ? `${scan.progress.photos}:${Math.floor((scan.progress.preview?.done ?? 0) / 200)}:${Math.floor((scan.progress.adjust?.done ?? 0) / 50)}:${scan.insight.stage === "adjust"}:${scan.running}:${!!scan.video?.running}` : "", seen = useRef("");
   useEffect(() => {
     if (!mark || photo || picked.size) return;
     if (seen.current && seen.current !== mark) void source.refresh(new Set(source.sections.filter(s => s.photos.length).map(s => s.key)));
@@ -563,8 +574,9 @@ function PhotoLibrary({ filters, byMonth, flat, compact, hideYears, sort, title,
   const failText = source.error instanceof ApiError && source.error.code === "photo_not_ready" ? t.similarNotReady
     : source.error instanceof ApiError && source.error.code === "semantic_unavailable" ? t.semanticPreparing : t.loadFailed;
   const shownTotal = totalOverride ?? (source.state === "ready" ? source.total : undefined);
+  const shownHasVideos = hasVideosOverride ?? source.hasVideos;
   return <div className={hasYears ? "library has-years" : "library"}>
-    {title && <header className="title">{title}{shownTotal !== undefined && shownTotal > 0 && <span className="soft num">{t.count(shownTotal)}</span>}{titleEnd && !(hideTitleEndWhenEmpty && none) && <span className="title-end">{titleEnd}</span>}</header>}
+    {title && <header className="title">{title}{shownTotal !== undefined && shownTotal > 0 && <span className="soft num">{shownHasVideos ? t.items(shownTotal) : t.count(shownTotal)}</span>}{titleEnd && !(hideTitleEndWhenEmpty && none) && <span className="title-end">{titleEnd}</span>}</header>}
     {belowTitle}
     {source.state === "failed" && <div className="empty"><h2>{failText}</h2><Button variant="secondary" onClick={() => void source.start()}>{t.retry}</Button></div>}
     {none && !hideEmpty && <div className="empty"><h2>{empty[0]}</h2><p>{empty[1]}</p>{emptyAction}</div>}

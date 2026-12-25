@@ -3,6 +3,7 @@ import base64
 import io
 import json
 import math
+import mimetypes
 import os
 import re
 import stat
@@ -12,7 +13,7 @@ from typing import NamedTuple
 
 from PIL import Image, ImageDraw, ImageFont
 
-from . import copies, edits, geo, people, places, scan, settings, similar, vocab
+from . import copies, edits, geo, people, places, scan, settings, similar, video, vocab
 from .errors import ApiError
 from .store import split_tags
 
@@ -47,7 +48,7 @@ SORTS = {
     "album": (("a.position", "p.id"), "ASC"),
 }
 
-TEXT = ("q", "exclude", "camera", "lens", "dir", "date_from", "date_to", "month", "added_since", "place", "bbox")
+TEXT = ("q", "exclude", "camera", "lens", "dir", "date_from", "date_to", "month", "added_since", "place", "bbox", "media")
 LISTS = ("scene", "lighting", "traits", "color_mood", "people", "time_of_day", "weather", "formats", "place_source")
 INTS = ("person_id", "album_id", "folder_id", "iso_min", "iso_max", "min_aesthetic", "year")
 FLOATS = ("focal_min", "focal_max", "aperture_max", "shutter_min", "shutter_max")
@@ -181,6 +182,13 @@ def build_where(f: dict) -> tuple[str, list]:
         add("(" + " OR ".join("(',' || p.formats || ',') LIKE ? ESCAPE '\\'" for _ in formats) + ")", *(_like(f",{x},") for x in formats))
     if "has_raw" in f:
         add("p.has_raw = ?", int(f["has_raw"]))
+    if "media" in f:
+        if f["media"] == "photo":
+            add("p.is_video = 0")
+        elif f["media"] == "video":
+            add("p.is_video = 1")
+        else:
+            raise bad("media", "应为 photo 或 video")
     if "starred" in f:
         add(STARRED if f["starred"] else f"NOT {STARRED}")
     if "edited" in f:
@@ -227,7 +235,7 @@ def _decode(cursor: str, sort: str, size: int) -> list:
     raise ApiError("invalid_cursor", "翻页位置无效，请从头加载")
 
 
-ITEM = f"""SELECT p.id, rc.fingerprint AS raw_fp, a.engine, a.width AS aw, a.height AS ah, a.color AS acolor, {SHOW_ADJUSTED} AS adjusted, g.source AS place_source, g.country, g.province, g.city, g.name_inferred, p.taken_at, p.taken_src, p.added_at, p.formats, p.has_raw, c.fingerprint, c.preview_edge, c.color,
+ITEM = f"""SELECT p.id, p.is_video, rc.fingerprint AS raw_fp, a.engine, a.width AS aw, a.height AS ah, a.color AS acolor, {SHOW_ADJUSTED} AS adjusted, g.source AS place_source, g.country, g.province, g.city, g.name_inferred, p.taken_at, p.taken_src, p.added_at, p.formats, p.has_raw, c.fingerprint, c.preview_edge, c.color,
   COALESCE(c.width, CASE WHEN m.orientation>=5 THEN m.height ELSE m.width END) AS w,
   COALESCE(c.height, CASE WHEN m.orientation>=5 THEN m.width ELSE m.height END) AS h,
   {STARRED} AS starred, {EDITED_ONE} AS edited, {AVAILABLE} AS available, {DESCRIPTION} AS description, p.description IS NOT NULL AS described,
@@ -250,8 +258,85 @@ def image_url(r, size: str, adjusted: bool) -> str:
     return f"/api/v1/photos/{r['id']}/{size}?view={'adjusted' if adjusted else 'original'}&v={v}"
 
 
-def item(r) -> dict:
-    """列表里的一张照片，只带排版和显示要用的。"""
+def _pick_playable(seg, proxies: list, seg_count: int):
+    """优先选匹配这一段的小副本，其次选能直接播的原片，都没有返回 None。"""
+    seg_stem = scan.split_name(seg["rel_path"])[2].casefold()
+    gopro_key = None
+    if m := video.GOPRO_MAIN_RE.match(seg_stem):
+        gopro_key = f"gl{m.group(2)}{m.group(3)}"
+    matched = None
+    for pr in proxies:
+        pr_stem = scan.split_name(pr["rel_path"])[2].casefold()
+        if pr_stem == seg_stem or (gopro_key and pr_stem == gopro_key):
+            matched = pr
+            break
+    if matched is None and seg_count == 1 and len(proxies) == 1:
+        matched = proxies[0]
+    if matched is not None and matched["playable"] == 1:
+        return matched
+    if seg["playable"] == 1:
+        return seg
+    return None
+
+
+def _video_infos(conn, video_ids: list[int]) -> dict[int, dict]:
+    """批量组装视频列表项所需的 {duration, width, height, fps, codec, hdr, playable, parts, original}。"""
+    if not video_ids:
+        return {}
+    marks = ",".join("?" * len(video_ids))
+    rows = conn.execute(
+        f"""SELECT f.photo_id, f.id AS file_id, f.rel_path, f.kind, f.role, f.size,
+                   v.duration_s, v.width, v.height, v.fps, v.codec, v.audio, v.hdr, v.log, v.bitrate, v.playable
+            FROM files f LEFT JOIN videos v ON v.content_id=f.content_id
+            WHERE f.photo_id IN ({marks}) AND f.kind IN ('video', 'proxy')
+            ORDER BY f.photo_id, f.role<>'primary', f.rel_path""", video_ids,
+    ).fetchall()
+    by_photo: dict[int, list] = {}
+    for r in rows:
+        by_photo.setdefault(r["photo_id"], []).append(r)
+    failed_ids = {
+        r[0] for r in conn.execute(
+            f"SELECT DISTINCT photo_id FROM errors WHERE photo_id IN ({marks}) AND stage IN ('identify','meta')", video_ids
+        )
+    }
+    out: dict[int, dict] = {}
+    for pid in video_ids:
+        group = by_photo.get(pid, [])
+        segments = [r for r in group if r["kind"] == "video"]
+        proxies = [r for r in group if r["kind"] == "proxy"]
+        main = segments[0] if segments else None
+        codec = main["codec"] if main else None
+        status = "ready" if codec else ("failed" if pid in failed_ids else "pending")
+        seg_items = []
+        for idx, seg in enumerate(segments):
+            chosen = _pick_playable(seg, proxies, len(segments))
+            dur = seg["duration_s"] if seg["duration_s"] is not None else (chosen["duration_s"] if chosen else None)
+            seg_items.append((idx, dur, chosen, seg))
+        playable = status == "ready" and bool(seg_items) and all(c is not None for _, _, c, _ in seg_items)
+        parts = [{"url": f"/api/v1/photos/{pid}/video?part={idx}", "duration": dur} for idx, dur, _, _ in seg_items] if playable else []
+        can_try_original = status == "ready" and bool(segments) and all(scan.split_name(s["rel_path"])[3] in ("mp4", "mov") for s in segments)
+        original = {
+            "size": sum(s["size"] for s in segments),
+            "parts": [{"url": f"/api/v1/photos/{pid}/video?part={idx}&source=original", "duration": dur} for idx, dur, _, _ in seg_items],
+        } if can_try_original else None
+        durs = [d for _, d, _, _ in seg_items if d is not None]
+        out[pid] = {
+            "status": status,
+            "duration": round(sum(durs), 3) if durs else None,
+            "width": main["width"] if main else None,
+            "height": main["height"] if main else None,
+            "fps": main["fps"] if main else None,
+            "codec": codec,
+            "hdr": main["hdr"] if main else None,
+            "playable": playable,
+            "parts": parts,
+            "original": original,
+        }
+    return out
+
+
+def item(r, video_info: dict | None = None) -> dict:
+    """列表里的一张照片或一条视频，只带排版和显示要用的。"""
     full = r["preview_edge"] is not None
     # 离线照片丢了 1600 大图但小档和平均色还在时，列表照样能显示小图，重连后再补大图
     has_small = full or r["color"] is not None
@@ -264,6 +349,7 @@ def item(r) -> dict:
             "burst": r["burst"] + 1 if r["burst"] else 0,  # 这一叠连拍共几张
             "description": r["description"], "small_url": url("small"), "thumb_url": url("thumb"), "preview_url": url("preview"),
             "color": r["acolor"] if adjusted else r["color"],
+            "video": video_info if r["is_video"] else None,
             # 日期标题要显示去了哪里：给最具体的一级，界面不必为此逐张查详情
             "place_name": next(filter(None, reversed(places.shown(r["country"], r["province"], r["city"]))), None),
             "place_inferred": r["place_source"] in ("nearby", "model") or bool(r["name_inferred"])}
@@ -308,9 +394,12 @@ def cover_urls(conn, photo_ids: list[int], size: str = "small") -> dict[int, str
 
 
 def _fetch(conn, ids: list[int], include_file: bool = False) -> list[dict]:
+    if not ids:
+        return []
     rows = {r["id"]: r for r in conn.execute(f"{ITEM} FROM {FROM}{ADJUSTED} WHERE p.id IN ({','.join('?' * len(ids))})", ids)}
+    vids = _video_infos(conn, [i for i in ids if i in rows and rows[i]["is_video"]])
     files = _primary_files(conn, ids) if include_file else None
-    return [item(rows[i]) | ({"file": files.get(i)} if files is not None else {}) for i in ids if i in rows]
+    return [item(rows[i], vids.get(i)) | ({"file": files.get(i)} if files is not None else {}) for i in ids if i in rows]
 
 
 def thumb_urls(conn, photo_ids: list[int], size: str = "small") -> dict[int, str | None]:
@@ -572,9 +661,9 @@ def _match_file(span: str, ctx: _Ctx):
     base, dot, ext = span.rpartition(".")
     if dot and ext.lower() in scan.KINDS and base:
         row = ctx.conn.execute(
-            f"SELECT 1 FROM photos p WHERE p.stem=? AND instr(',' || p.formats || ',', ?) > 0 AND {copies.SHOWN} LIMIT 1",
-            (base.casefold(), f",{ext.lower()},")).fetchone()
-        return (span, {"q": base}) if row else None
+            f"SELECT 1 FROM photos p WHERE p.stem IN (?, ?) AND instr(',' || p.formats || ',', ?) > 0 AND {copies.SHOWN} LIMIT 1",
+            (base.casefold(), span.casefold(), f",{ext.lower()},")).fetchone()
+        return (span, {"q": span if ext.lower() in scan.VIDEO_EXT else base}) if row else None
     prefix = span.casefold()
     upper = prefix[:-1] + chr(ord(prefix[-1]) + 1)
     row = ctx.conn.execute(
@@ -685,6 +774,14 @@ def count(conn, f: dict) -> int:
     return conn.execute(f"SELECT COUNT(*) FROM {_source(where)} WHERE {where}", args).fetchone()[0]
 
 
+def _has_videos(conn, where: str, args: list, f: dict, total: int) -> bool:
+    if total <= 0 or f.get("media") == "photo":
+        return False
+    if f.get("media") == "video":
+        return True
+    return conn.execute(f"SELECT 1 FROM {_source(where)} WHERE {where} AND p.is_video=1 LIMIT 1", args).fetchone() is not None
+
+
 def page(conn, f: dict, sort: str, cursor: str | None, limit: int, include_file: bool = False) -> dict:
     """按排序键翻页（不用 OFFSET）：翻到第十万张和第一张一样快，中途有新照片入库也不会错位。"""
     if sort not in SORTS:
@@ -712,9 +809,11 @@ def page(conn, f: dict, sort: str, cursor: str | None, limit: int, include_file:
     rows = conn.execute(f"SELECT {', '.join(keys)} FROM {source} WHERE {where} ORDER BY {order} LIMIT ?",
                         [*first, *args, *after, limit + 1]).fetchall()
     more, rows = len(rows) > limit, rows[:limit]
-    out = {"photos": _fetch(conn, [r[-1] for r in rows], include_file=include_file), "next_cursor": _encode([sort, *rows[-1]]) if more else None}
+    photos = _fetch(conn, [r[-1] for r in rows], include_file=include_file)
+    out = {"photos": photos, "next_cursor": _encode([sort, *rows[-1]]) if more else None}
     if not cursor:
         out["total"] = count(conn, f) if more else len(rows)
+        out["has_videos"] = any(p["video"] is not None for p in photos) or (more and _has_videos(conn, where, args, f, out["total"]))
     return out
 
 
@@ -775,6 +874,9 @@ def ranked_page(conn, f: dict, rank, cursor: str | None, limit: int, enough=None
     out = {"photos": photos, "next_cursor": _encode(["relevance", end]) if end < len(ordered) else None}
     if not cursor:
         out["total"] = len(ordered)
+        out["has_videos"] = any(p["video"] is not None for p in photos) or (
+            len(ordered) > len(photos) and _has_videos(conn, where, args, _opened(conn, f), len(ordered))
+        )
         if enough and not loose:
             out["less_similar"] = len(tail)
             out["less_similar_cursor"] = _encode(["relevance", len(strict)]) if tail else None
@@ -783,10 +885,12 @@ def ranked_page(conn, f: dict, rank, cursor: str | None, limit: int, enough=None
 
 def timeline(conn, f: dict) -> dict:
     """每个月有多少张，新的在前。界面据此画时间轴、预留滚动高度，再按月取照片。"""
-    where, args = build_where(_opened(conn, f))
+    opened = _opened(conn, f)
+    where, args = build_where(opened)
     months = [{"month": r[0], "count": r[1]} for r in conn.execute(
         f"SELECT substr(p.taken_at,1,7), COUNT(*) FROM {_source(where)} WHERE {where} GROUP BY 1 ORDER BY 1 DESC", args)]
-    return {"total": sum(m["count"] for m in months), "months": months}
+    total = sum(m["count"] for m in months)
+    return {"total": total, "has_videos": _has_videos(conn, where, args, opened, total), "months": months}
 
 
 CLUSTER_PX = 56  # 地图上相距不到这么多像素的照片合成一个点
@@ -868,7 +972,7 @@ def detail(conn, photo_id: int) -> dict:
         FROM {FROM}{ADJUSTED} JOIN u.folders f ON f.id=p.folder_id WHERE p.id=?""", (photo_id,)).fetchone()
     if r is None:
         raise ApiError("not_found", f"没有编号 {photo_id} 的照片", 404, {"photo_id": photo_id})
-    out = item(r)
+    out = item(r, _video_infos(conn, [photo_id]).get(photo_id) if r["is_video"] else None)
     out["taken"].update(camera_at=r["camera_at"], automatic_at=r["auto_at"] or r["taken_at"])
     out["added_at"] = r["added_at"]
     out["adjustment"] = None if r["recipe"] is None or not r["auto_adjust"] or r["preview_edge"] is None else {
@@ -893,7 +997,9 @@ def detail(conn, photo_id: int) -> dict:
     out["files"] = [dict(x, download_url=f"/api/v1/files/{x['id']}/original") for x in conn.execute(
         """SELECT f.id, f.rel_path, f.name, f.kind, f.role, f.size, c.fingerprint FROM files f
            LEFT JOIN contents c ON c.id=f.content_id WHERE f.photo_id=?
-           ORDER BY f.role='derivative', f.kind<>'raw', f.rel_path""", (photo_id,))]
+           ORDER BY f.role='derivative',
+                    CASE f.kind WHEN 'video' THEN 0 WHEN 'raw' THEN 1 WHEN 'proxy' THEN 3 WHEN 'thumb' THEN 4 WHEN 'sidecar' THEN 5 ELSE 2 END,
+                    f.role<>'primary', f.rel_path""", (photo_id,))]
     out["edits"] = edits.for_photo(conn, photo_id)
     edited_ids = {e["file_id"] for e in out["edits"]}
     out["file"] = _file_summary(min(out["files"], key=lambda x: _file_rank(x, x["id"] in edited_ids))) if out["files"] else None
@@ -997,6 +1103,47 @@ def original_file(conn, file_id: int) -> OriginalFile:
     # 固定按文件编号、大小和纳秒修改时间生成强 ETag，避免 identify 算完指纹后 ETag 突变打断续传
     etag = f'"{r["id"]}-{st.st_size}-{st.st_mtime_ns}"'
     return OriginalFile(resolved, r["name"], st, etag)
+
+
+def video_file(conn, photo_id: int, part: int = 0, source: str | None = None) -> tuple[OriginalFile, str]:
+    """为 GET /photos/{id}/video?part=N 选出播放文件；source=original 直接返回 MP4/MOV 原片，默认优先小副本其次可直播原片。"""
+    if part < 0:
+        raise bad("part", "应为不小于 0 的整数")
+    if source not in (None, "", "original"):
+        raise bad("source", "只能为 original")
+    row = conn.execute("SELECT is_video FROM photos WHERE id=?", (photo_id,)).fetchone()
+    if row is None:
+        raise ApiError("not_found", f"没有编号 {photo_id} 的照片", 404, {"photo_id": photo_id})
+    if not row["is_video"]:
+        raise ApiError("not_playable", "这不是视频，无法播放", 404, {"photo_id": photo_id})
+    rows = conn.execute(
+        """SELECT f.id AS file_id, f.rel_path, f.kind, f.role, v.duration_s, v.playable
+           FROM files f LEFT JOIN videos v ON v.content_id=f.content_id
+           WHERE f.photo_id=? AND f.kind IN ('video', 'proxy')
+           ORDER BY f.role<>'primary', f.rel_path""", (photo_id,),
+    ).fetchall()
+    segments = [r for r in rows if r["kind"] == "video"]
+    proxies = [r for r in rows if r["kind"] == "proxy"]
+    if part >= len(segments):
+        raise ApiError("not_playable", "没有这一段视频", 404, {"photo_id": photo_id, "part": part})
+    if source == "original":
+        seg = segments[part]
+        if scan.split_name(seg["rel_path"])[3] not in ("mp4", "mov"):
+            raise ApiError("not_playable", "这个视频太大或格式特殊，浏览器放不了，可以下载原文件", 404, {"photo_id": photo_id, "part": part})
+        chosen = seg
+    else:
+        chosen = _pick_playable(segments[part], proxies, len(segments))
+        if chosen is None:
+            raise ApiError("not_playable", "这个视频太大或格式特殊，浏览器放不了，可以下载原文件", 404, {"photo_id": photo_id, "part": part})
+    found = original_file(conn, chosen["file_id"])
+    ext = scan.split_name(found.name)[3]
+    if chosen["kind"] == "proxy" or ext in ("mp4", "m4v", "lrf", "lrv"):
+        media_type = "video/mp4"
+    elif ext == "mov":
+        media_type = "video/quicktime"
+    else:
+        media_type = mimetypes.guess_type(found.name)[0] or "video/mp4"
+    return found, media_type
 
 
 def contact_sheet(store, photo_ids: list[int], cell: int = 256) -> bytes:

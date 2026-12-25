@@ -21,6 +21,7 @@ function TabsYearSep() {
 function TabsDayHeader({ block: b, photos, offsetY }: DayHeaderProps) {
   const d = day(b.date), yr = b.date.slice(0, 4), dhue = yearHue(yr);
   const placeInfo = pickDayPlace(photos);
+  const hasVideo = photos.some(p => !!p.video);
   const showCount = b.width >= 220;
   const showPlace = !!placeInfo && b.width >= 300;
   return (
@@ -37,7 +38,7 @@ function TabsDayHeader({ block: b, photos, offsetY }: DayHeaderProps) {
             </span>
           )}
           {showPlace && showCount && <span className="sep" aria-hidden="true">·</span>}
-          {showCount && <span className="day-cnt num">{t.count(b.count)}</span>}
+          {showCount && <span className="day-cnt num">{hasVideo ? t.items(b.count) : t.count(b.count)}</span>}
         </span>
       )}
     </h2>

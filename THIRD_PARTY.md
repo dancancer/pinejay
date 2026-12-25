@@ -13,6 +13,7 @@
 | 中文 CLIP 找图模型（大） `model.onnx` | [Xenova/chinese-clip-vit-large-patch14](https://huggingface.co/Xenova/chinese-clip-vit-large-patch14)，转换自 [OFA-Sys/Chinese-CLIP](https://github.com/OFA-Sys/Chinese-CLIP) | Apache-2.0，见官方 [ModelScope 页面](https://www.modelscope.cn/models/iic/multi-modal_clip-vit-large-patch14_zh)，2026 年 12 月 24 日查看，代码部分为 MIT | 把找图用的模型改成“更准确”时下载，不在仓库里 |
 | `onnxruntime-gpu`、CUDA 运行库和 cuDNN | [PyPI](https://pypi.org/project/onnxruntime-gpu/) | `onnxruntime-gpu` 为 MIT，CUDA 和 cuDNN 为 NVIDIA 的软件许可 | 自己构建显卡版镜像时下载，不随项目分发 |
 | exiftool | [exiftool.org](https://exiftool.org)，经 npm 包 `exiftool-vendored` | Artistic 或 GPL，与 Perl 相同 | 随桌面版打包 |
+| FFmpeg（含 `ffmpeg`、`ffprobe`） | [FFmpeg](https://ffmpeg.org/)（源码见 [ffmpeg.org/download.html](https://ffmpeg.org/download.html)） | GPL-3.0（完整 GPL 构建，与松鸦许可一致） | Docker 镜像通过 Debian 软件源安装；桌面版计划随安装包附带静态构建 |
 | Python 运行环境 | [python-build-standalone](https://github.com/astral-sh/python-build-standalone) | PSF 等，具体见各组件 | 随桌面版打包 |
 | 地名数据，含省界和主要城市，经简化并调整归属 | [Natural Earth](https://www.naturalearthdata.com) v5.1.2 | 公有领域 | 随服务端附带 |
 | 地图底图 `painted-atlas`，含海岸线和插画 | [dancancer/painted-atlas](https://github.com/dancancer/painted-atlas)，海岸线来自 [topojson/world-atlas](https://github.com/topojson/world-atlas) | MIT，海岸线数据为 ISC | 随界面打包 |

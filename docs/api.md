@@ -46,7 +46,7 @@
 | 400 | `invalid_request`、`invalid_parameter`、`invalid_cursor`、`invalid_setting`、`weak_password`、`folder_not_found`、`folder_contains_data` |
 | 401 | `not_authenticated`、`wrong_password` |
 | 403 | `cross_site_request`、`path_not_allowed` |
-| 404 | `not_found`、`photo_not_ready`、`file_missing` |
+| 404 | `not_found`、`photo_not_ready`、`file_missing`、`not_playable` |
 | 405 | `method_not_allowed` |
 | 413 | `request_too_large` |
 | 415 | `unsupported_media_type` |
@@ -90,6 +90,7 @@
   "platform": "darwin",
   "library_id": "3f9a…",
   "photos": 1234,
+  "videos": 120,
   "first_taken_at": "2020-01-01T10:00:00",
   "last_taken_at": "2026-11-28T16:20:00",
   "copies": 12,
@@ -111,7 +112,7 @@
 
 - `library_id` 是保存在 `user.db` 里的长期图库编号，重建 `library.db` 或从备份恢复后都保持不变，供 RawLab 识别图库。
 - `todo_album_id` 是待修清单对应的普通相册编号，未指定或相册被删除后为 `null`。
-- `photos` 不计入被折叠的重复照片和连拍副张，`copies` 是内容完全相同的多余照片张数。
+- `photos` 不计入被折叠的重复照片、连拍副张和实况照片的附属视频，`videos` 是其中的视频数量，`copies` 是内容完全相同的多余副本数。
 - `features.semantic_search` 可取 `ready`、`preparing`、`off` 或 `not_installed`。
 - `features.vision` 可取 `ready` 或 `off`。
 - `features.people` 与 `features.auto_adjust` 可取 `ready`、`off` 或 `not_installed`。
@@ -142,11 +143,13 @@
     "thumb_url": "/api/v1/photos/42/thumb?view=original&v=…",
     "preview_url": "/api/v1/photos/42/preview?view=original&v=…",
     "color": "#5d6e7b",
+    "video": null,
     "place_name": "丽江",
     "place_inferred": false
   }],
   "next_cursor": "…",
-  "total": 1234
+  "total": 1234,
+  "has_videos": true
 }
 ```
 
@@ -154,10 +157,11 @@
 
 - `width` 和 `height` 已按照片方向转正，用于在加载图片前计算排版比例。生成预览后给出预览图宽高，之前给出原片宽高，未知时为 `null`。请不要把它们当作原片分辨率，原片分辨率在详情接口的 `camera` 对象里。
 - `small_url`、`thumb_url` 和 `preview_url` 包含内容指纹 `v` 和视图标记 `view`，应当原样请求而不要自行拼接。预览尚未生成时三者为 `null`；离线硬盘仅保留小图档位时 `small_url`/`thumb_url` 仍有效而 `preview_url` 为 `null`。`color` 是照片的平均色（`#rrggbb`），图片未加载完前可用作格子底色，未算好时为 `null`。
+- `video` 对照片为 `null`；对视频为 `{"status", "duration", "width", "height", "fps", "codec", "hdr", "playable", "parts", "original"}`，其中 `status` 为 `"ready"` / `"pending"`（尚未读出信息） / `"failed"`（读信息失败）；`parts` 按播放顺序给出可直接自动播放的 `[{"url", "duration"}]`，不可自动播放时 `playable` 为 `false` 且 `parts` 为空数组；已读出信息且原片全部为 `.mp4`/`.mov` 时 `original` 为 `{"size", "parts": [{"url", "duration"}]}`（`url` 带 `source=original`），否则为 `null`。
 - `burst` 在一叠连拍的封面照片上等于整叠张数，其余照片为 `0`。
 - `place_name` 是最具体的一级地名，可能是市、省或国家，未知时为 `null`。`place_inferred` 为 `true` 表示地点或地名是推测的。
 - `available: false` 表示照片所在文件夹目前未连接，缩略图和预览图仍可访问。
-- `total` 只在未传 `cursor` 的第一页返回。
+- `total` 和 `has_videos` 只在未传 `cursor` 的第一页返回。
 - `next_cursor` 原样传给下一页的 `cursor` 参数，其余查询条件保持不变。为 `null` 表示已经到达末尾。
 
 分页与排序参数如下：
@@ -186,6 +190,7 @@
 | `starred` | 布尔值，是否只看星标或未加星标的照片 |
 | `edited` | 布尔值，是否只看用 RawLab 手动修过或未修过的照片 |
 | `has_raw` | 布尔值，是否包含 RAW 文件 |
+| `media` | 媒体类型，可取 `photo` 或 `video`，只看照片或只看视频 |
 | `has_place` | 布尔值，是否有地点记录 |
 | `available` | 布尔值，所在文件夹是否在线 |
 | `hide_defects` | 布尔值，为 `true` 时排除带有缺陷标签的照片 |
@@ -222,7 +227,7 @@
 返回按月统计的照片数量，最新的月份在前：
 
 ```json
-{"total": 1234, "months": [{"month": "2024-05", "count": 320}]}
+{"total": 1234, "has_videos": true, "months": [{"month": "2024-05", "count": 320}]}
 ```
 
 大照片库建议先请求时间轴接口，按每月张数预留高度，滚到对应月份时再用 `month` 参数分页拉取该月照片。
@@ -322,6 +327,7 @@
 | `GET /photos/{id}/small` | 返回长边 320 像素的 WebP（旧图转换完成前可能临时返回旧版 JPEG）。可传 `view=original` 或 `view=adjusted`，不传时按当前设置返回。传入正确的 `v` 参数时允许长期缓存，支持 `ETag` 和 304 |
 | `GET /photos/{id}/thumb` | 返回长边 480 像素的 WebP，参数和缓存行为同上 |
 | `GET /photos/{id}/preview` | 返回长边 1600 像素的 AVIF；当请求头 `Accept` 不含 `image/avif` 时临时转为 JPEG，响应始终带 `Vary: Accept`，参数和缓存行为同上 |
+| `GET /photos/{id}/video` | 播放视频流（可选查询参数 `part`，从 0 开始，默认 0，对应分段视频的各段；可选 `source=original` 按原片分段读取 `.mp4`/`.mov` 原文件）。不传 `source` 时优先返回小副本（`Content-Type: video/mp4`），其次返回浏览器可直接播放的原片，都没有返回 404 `not_playable`；`source=original` 在原片不是 `.mp4`/`.mov` 时返回 404 `not_playable`，非法 `source` 返回 400。复用原文件校验与分段读取（`Range`、`ETag`、304、离线 503、越权 403） |
 | `GET /files/{id}/original` | 流式下载已登记的原文件（支持 `GET` 和 `HEAD`），以 `Content-Disposition: attachment` 返回正确的中英文文件名。支持 `Range`、`If-Range`、`ETag` 与 `If-None-Match`（304）。文件夹断开返回 503 `folder_offline`，文件不存在返回 404 `file_missing`，文件在磁盘上被改动返回 409 `file_changed`，符号链接或越界路径返回 403 `path_not_allowed` |
 
 照片编号在重建 `library.db` 或文件搬动后可能会发生变化，客户端不要长期保存数字编号。
@@ -406,7 +412,7 @@
 | `POST /folders/{id}/exclude` | 传 `{"path"}`（完整路径），服务端解析真实路径并校验在该文件夹之下后加入 `exclude`，触发扫描并返回更新后的文件夹 |
 | `DELETE /folders/{id}` | 从松鸦中移除文件夹，不碰磁盘文件，保留星标和相册记录，返回 204 |
 | `GET /folders/browse` | 传查询参数 `path`，列出服务端该目录下的子目录，用于 NAS 版网页选择文件夹；传 `parent=true` 时从 `path` 最近一个还存在的上级目录开始。桌面版用 `window.pinejayDesktop.chooseFolder()` |
-| `GET /folders/{id}/children` | 按层级列出已添加的照片文件夹某一层下的直接子文件夹，不查磁盘（离线文件夹照常返回）。可选查询参数 `dir`（相对子目录，兼容 Windows `\`，默认空字符串表示根目录）。返回 `{"folder_id", "dir", "status", "photos", "direct_photos", "children": [{"name", "dir", "photos", "direct_photos", "has_children", "cover_photo_id", "cover_thumb_url"}]}`，张数含该层及更深层的全部照片（按文件夹规则包含重复和连拍副张），不含 `exclude` 排除的子目录 |
+| `GET /folders/{id}/children` | 按层级列出已添加的照片文件夹某一层下的直接子文件夹，不查磁盘（离线文件夹照常返回）。可选查询参数 `dir`（相对子目录，兼容 Windows `\`，默认空字符串表示根目录）和 `media`（`photo` 或 `video`）。返回 `{"folder_id", "dir", "status", "photos", "direct_photos", "has_videos", "children": [{"name", "dir", "photos", "direct_photos", "has_children", "has_videos", "cover_photo_id", "cover_thumb_url"}]}`，张数含该层及更深层的全部条目（按文件夹规则包含重复和连拍副张），不含 `exclude` 排除的子目录 |
 
 ## 扫描进度与失败重试
 
@@ -420,6 +426,7 @@
   "started_at": "…",
   "last_finished": null,
   "next_scan_at": null,
+  "video": {"running": false, "stage": null, "started_at": null},
   "progress": {
     "photos": 5000,
     "identify": {"done": 5000, "total": 5000, "failed": 0, "enabled": true},

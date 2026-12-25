@@ -240,7 +240,8 @@ export function Settings({ look, setLook, theme, setTheme, palette, setPalette, 
   }, [look]);
   const { start, error: addError, dialog } = useAddFolder(again);
   const run = async (job: Promise<unknown>) => { try { await job; fail(""); again(); } catch (e) { fail((e as Error).message); } };
-  useEffect(() => { reload(); }, [scanning, reload]);
+  const lastFinishedAt = scan?.last_finished?.at ?? "";
+  useEffect(() => { reload(); }, [scanning, lastFinishedAt, reload]);
 
   useEffect(() => {
     const sc = pageRef.current?.closest<HTMLElement>("[data-scroll]");
