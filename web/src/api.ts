@@ -80,8 +80,9 @@ export const api = {
   addFolder: (path: string) => call<Folder>("POST", "/folders", { path }),
   editFolder: (id: number, change: { path?: string; name?: string; exclude?: string[] }) => call<Folder>("PATCH", `/folders/${id}`, change),
   checkFolder: (id: number, path: string) => call<{ checked: number; found: number; missing: string[] }>("POST", `/folders/${id}/check`, { path }),
+  addExclude: (id: number, path: string) => call<Folder>("POST", `/folders/${id}/exclude`, { path }),
   removeFolder: (id: number) => call<unknown>("DELETE", `/folders/${id}`),
-  browse: (path?: string) => get<{ path: string; parent: string | null; folders: { name: string; path: string }[] }>(`/folders/browse${query({ path })}`),
+  browse: (path?: string, parent?: boolean) => get<{ path: string; parent: string | null; folders: { name: string; path: string }[] }>(`/folders/browse${query({ path, ...(parent && { parent: true }) })}`),
 
   scan: () => get<Scan>("/scan"),
   startScan: (accept_missing?: number[]) => call<unknown>("POST", "/scan", accept_missing ? { accept_missing } : {}),

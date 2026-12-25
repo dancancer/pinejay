@@ -2,7 +2,7 @@
 import http from "node:http";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -287,7 +287,7 @@ test("打开地形：在地图上说明大小并显示进度与出错，下好�
     assert.equal(await page.locator("#set-map").count(), 0);
     await page.goto(`${address.url}/map`);
     await page.locator(".pin").first().waitFor();
-    const btn = page.locator(".map-btn");
+    const btn = page.locator(".map-btn button");
     assert.equal(await btn.getAttribute("aria-pressed"), "false");
     await btn.click();
     const dlg = page.getByRole("dialog");
@@ -308,7 +308,7 @@ test("打开地形：在地图上说明大小并显示进度与出错，下好�
     saving = saved();
     await btn.click();
     assert.equal((await saving).map_relief, "off");
-    await page.waitForFunction(() => document.querySelector(".map-btn")?.getAttribute("aria-pressed") === "false");
+    await page.waitForFunction(() => document.querySelector(".map-btn button")?.getAttribute("aria-pressed") === "false");
     assert.deepEqual(errors, []);
   } finally {
     await page.unrouteAll({ behavior: "wait" });
@@ -1230,23 +1230,37 @@ make_photo(root / "skip/c.jpg", seed=503, taken="2024-06-03T10:00:00", size=(120
 
   try {
     await page.goto(`${address.url}/settings`);
-    // 目录里有“高级”，点了自动展开；没有“地图”节
+    // 目录里有“高级”，点了自动展开；直接点 <summary> 展开也会高亮目录里的“高级”；没有“地图”节
     assert.equal(await page.locator("#set-map").count(), 0);
     assert.equal(await page.locator("#set-advanced details").evaluate(el => el.open), false);
+    await page.locator("#set-advanced summary").click();
+    assert.equal(await page.locator("#set-advanced details").evaluate(el => el.open), true);
+    await page.waitForFunction(() => document.querySelector('.settings-toc button[aria-current="true"]')?.textContent === "高级");
+    await page.locator("#set-advanced summary").click();
+    await page.locator(".settings-toc button", { hasText: "照片文件夹" }).click();
     await page.locator(".settings-toc button", { hasText: "高级" }).click();
     assert.equal(await page.locator("#set-advanced details").evaluate(el => el.open), true);
 
-    // 1. 文件夹改名
+    // 1. 文件夹改名，以及弹窗关闭后焦点回到该文件夹的“更多操作”按钮
     const row = () => page.locator(".folders li", { hasText: /临时硬盘|旅游硬盘/ });
-    await row().getByRole("button", { name: /更多操作/ }).click();
+    const menuBtn = () => row().getByRole("button", { name: /更多操作/ });
+    for (const item of ["改名", "不收录的子文件夹", "换了位置", "移除"]) {
+      await menuBtn().click();
+      await page.getByRole("menuitem", { name: item }).click();
+      await page.locator('[role="dialog"], [role="alertdialog"]').waitFor();
+      await page.keyboard.press("Escape");
+      await page.locator('[role="dialog"], [role="alertdialog"]').waitFor({ state: "detached" });
+      await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label")?.includes("临时硬盘 的更多操作"));
+    }
+    await menuBtn().click();
     await page.getByRole("menuitem", { name: "改名" }).click();
     const dlg = page.getByRole("dialog");
     await dlg.getByLabel("文件夹名称").fill("旅游硬盘");
     await dlg.getByRole("button", { name: "保存" }).click();
     await page.locator(".folders li b", { hasText: "旅游硬盘" }).waitFor();
 
-    // 2. 不收录子文件夹：只能选里面的子目录，排除后可从文件夹下方直接恢复
-    await row().getByRole("button", { name: /更多操作/ }).click();
+    // 2. 不收录子文件夹：只能选里面的子目录，排除后标签删除按钮热区 >= 28px 且可直接恢复
+    await menuBtn().click();
     await page.getByRole("menuitem", { name: "不收录的子文件夹" }).click();
     await page.getByRole("dialog").getByText(/原文件不动/).waitFor();
     await page.getByRole("dialog").getByRole("button", { name: "添加子文件夹" }).click();
@@ -1256,15 +1270,71 @@ make_photo(root / "skip/c.jpg", seed=503, taken="2024-06-03T10:00:00", size=(120
     await page.getByRole("dialog").getByRole("button", { name: "不收录这个子文件夹" }).click();
     await page.getByRole("dialog").getByText("skip", { exact: true }).waitFor();
     await page.getByRole("dialog").getByRole("button", { name: "完成" }).click();
-    await row().locator(".excluded-chip", { hasText: "skip" }).waitFor();
-    await row().getByRole("button", { name: "恢复收录 skip" }).click();
+    const chipBtn = row().getByRole("button", { name: "恢复收录 skip" });
+    await chipBtn.waitFor();
+    const chipBox = await chipBtn.boundingBox();
+    assert.ok(chipBox && chipBox.width >= 28 && chipBox.height >= 28, `排除标签删除热区偏小：${JSON.stringify(chipBox)}`);
+    await chipBtn.click();
     await row().locator(".excluded-chip", { hasText: "skip" }).waitFor({ state: "detached" });
 
-    // 3. 换位置：零匹配默认不继续 -> 部分匹配列出缺失 -> 全部匹配确认换位置
-    await row().getByRole("button", { name: /更多操作/ }).click();
-    await page.getByRole("menuitem", { name: "换了位置" }).click();
+    // 3. 桌面版（window.pinejayDesktop）：软链接路径也能排除；换位置“重新选择”后取消选框不会卡死
+    const extraLink = join(dir, "extra-link");
+    symlinkSync(extra, extraLink);
+    try {
+      await page.evaluate(queue => {
+        window.__picks = queue;
+        window.pinejayDesktop = { chooseFolder: async () => window.__picks.shift() ?? null };
+      }, [join(extraLink, "skip")]);
+      await menuBtn().click();
+      await page.getByRole("menuitem", { name: "不收录的子文件夹" }).click();
+      await page.getByRole("dialog").getByRole("button", { name: "添加子文件夹" }).click();
+      await page.getByRole("dialog").getByText("skip", { exact: true }).waitFor();
+      await page.getByRole("dialog").getByRole("button", { name: "恢复收录" }).click();
+      await page.getByRole("dialog").getByRole("button", { name: "完成" }).click();
+
+      // 3a. 核对结果窗点“重新选择”后取消系统选框，再点“换了位置”仍能正常打开
+      await page.evaluate(queue => { window.__picks = queue; }, [wrong, null, moved]);
+      await menuBtn().click();
+      await page.getByRole("menuitem", { name: "换了位置" }).click();
+      await page.getByRole("dialog").getByText(/看起来不是同一个文件夹/).waitFor();
+      await page.getByRole("dialog").getByRole("button", { name: "重新选择" }).click();
+      await page.getByRole("dialog").waitFor({ state: "detached" });
+      await menuBtn().click();
+      await page.getByRole("menuitem", { name: "换了位置" }).click();
+      await page.getByRole("dialog").getByText(/全部对得上/).waitFor();
+      await page.keyboard.press("Escape");
+      await page.getByRole("dialog").waitFor({ state: "detached" });
+
+      // 3b. 报错窗（重叠目录）点“重新选择”后取消系统选框，再点“换了位置”仍能正常打开
+      await page.evaluate(queue => { window.__picks = queue; }, [join(dir, "photos"), null, moved]);
+      await menuBtn().click();
+      await page.getByRole("menuitem", { name: "换了位置" }).click();
+      await page.getByRole("dialog").getByText(/重叠/).waitFor();
+      await page.getByRole("dialog").getByRole("button", { name: "重新选择" }).click();
+      await page.getByRole("dialog").waitFor({ state: "detached" });
+      await menuBtn().click();
+      await page.getByRole("menuitem", { name: "换了位置" }).click();
+      await page.getByRole("dialog").getByText(/全部对得上/).waitFor();
+      await page.keyboard.press("Escape");
+      await page.getByRole("dialog").waitFor({ state: "detached" });
+    } finally {
+      await page.evaluate(() => { delete window.pinejayDesktop; delete window.__picks; });
+      rmSync(extraLink, { force: true });
+    }
+
+    // 4. 文件夹离线时直接显示“换了位置”按钮，且浏览默认从最近一个还存在的上级目录开始
+    rmSync(extra, { recursive: true, force: true });
+    await page.evaluate(() => fetch("/api/v1/scan", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }));
+    for (let i = 0; i < 60; i++) {
+      const list = await page.evaluate(() => fetch("/api/v1/folders").then(r => r.json()).then(d => d.folders));
+      if (list.find(f => f.id === added.id)?.status === "offline") break;
+      await page.waitForTimeout(100);
+    }
+    await page.reload();
+    await row().getByText(/没有连上/).waitFor();
+    await row().getByRole("button", { name: "换了位置" }).click();
     const pick = async name => {
-      await page.getByRole("dialog").getByRole("button", { name: "上一级" }).click();
+      // 直接从最近存在的上级目录（dir）开始，无需先点“上一级”
       await page.getByRole("dialog").getByRole("button", { name, exact: true }).click();
       await page.getByRole("dialog").getByRole("button", { name: "就用这个文件夹" }).click();
     };
@@ -1303,11 +1373,11 @@ test("两套主题下地图地形按钮与放大缩小对齐，手机抽屉打�
       await page.goto(`${address.url}/map`);
       await page.locator(".map-btn").waitFor();
       const desk = await page.evaluate(() => {
-        const b = document.querySelector(".map-btn").getBoundingClientRect();
-        const z = document.querySelector(".zoom").getBoundingClientRect();
-        return { dx: Math.abs(b.right - z.right), dw: Math.abs(b.width - z.width), gap: z.top - b.bottom };
+        const bEl = document.querySelector(".map-btn"), zEl = document.querySelector(".zoom");
+        const b = bEl.getBoundingClientRect(), z = zEl.getBoundingClientRect();
+        return { dx: Math.abs(b.right - z.right), dw: Math.abs(b.width - z.width), gap: z.top - b.bottom, br: getComputedStyle(bEl).borderRadius, zr: getComputedStyle(zEl).borderRadius };
       });
-      assert.ok(desk.dx <= 1 && desk.dw <= 2 && desk.gap >= 6, `${look} 桌面地形按钮未对齐：${JSON.stringify(desk)}`);
+      assert.ok(desk.dx <= 1 && desk.dw <= 1 && desk.gap >= 6 && desk.br === desk.zr, `${look} 桌面地形按钮未对齐或圆角不一致：${JSON.stringify(desk)}`);
 
       await mp.goto(`${address.url}/settings`);
       await mp.getByRole("button", { name: look === "tabs" ? "年份标签" : "挂历" }).click();

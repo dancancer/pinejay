@@ -133,7 +133,7 @@ export function MapView({ area, setArea, children, theme, relief, reliefState, o
         {error && <ErrorMsg>{error}</ErrorMsg>}
       </div>}
       <div className="map-controls">
-        <Button variant="ghost" size="icon" className="map-btn size-10" disabled={!settings || busy} aria-label={reliefOn ? t.reliefOn : t.reliefOff} aria-pressed={reliefOn} title={t.relief} onClick={toggleRelief}><Mountain className="size-[18px]" /></Button>
+        <div className={reliefOn ? "map-btn on" : "map-btn"}><Button variant={reliefOn ? "default" : "ghost"} size="icon" className="size-10 rounded-none" disabled={!settings || busy} aria-label={reliefOn ? t.reliefOn : t.reliefOff} aria-pressed={reliefOn} title={t.relief} onClick={toggleRelief}><Mountain className="size-[18px]" /></Button></div>
         <div className="zoom"><Button variant="ghost" size="icon" className="size-10 rounded-none" aria-label={t.zoomIn} onClick={() => map.current?.zoomIn()}><Plus className="size-[18px]" /></Button><Button variant="ghost" size="icon" className="size-10 rounded-none" aria-label={t.zoomOut} onClick={() => map.current?.zoomOut()}><Minus className="size-[18px]" /></Button></div>
       </div>
       {none ? <div className="empty over"><h2>{t.mapEmpty}</h2><p>{t.mapHint}</p></div>
