@@ -1,4 +1,12 @@
 export type TakenSource = "camera" | "manual" | "clock" | "zone" | "folder" | "file";
+export type SessionRole = "owner" | "family";
+export interface SessionInfo { authenticated: boolean; mode: "token" | "password"; role?: SessionRole | null }
+export interface Share { id: number; token: string; url: string; album_id: number; album_title: string; allow_download: boolean; created_at: string; expires_at: string | null }
+export interface SharedVideo { status?: "ready" | "pending" | "failed"; duration: number | null; playable: boolean; parts: VideoPart[]; original?: { size: number; parts: VideoPart[] } | null }
+export interface SharedDownload { id: number; kind: string; ext: string; size: number; url: string }
+export interface SharedPhoto { id: number; width: number | null; height: number | null; date: string; is_video: boolean; color: string | null; small_url: string | null; thumb_url: string | null; preview_url: string | null; video?: SharedVideo | null; available?: boolean; downloads?: SharedDownload[] }
+export interface SharedAlbumInfo { title: string; photos: number; allow_download: boolean }
+export interface SharedPhotoPage { photos: SharedPhoto[]; next_cursor: string | null; total?: number }
 export type PlaceSource = "gps" | "manual" | "nearby" | "model";
 
 export type AdjustField = "exposure" | "temperature" | "tint" | "highlights" | "shadows" | "black_point" | "white_point" | "vibrance";
@@ -56,7 +64,7 @@ export interface PhotoDetail extends Omit<Photo, "description" | "taken"> {
   place: Place | null;
   camera: { name: string | null; lens: string | null; focal_mm: number | null; focal35_mm: number | null; fnumber: number | null; exposure_s: number | null; iso: number | null; width: number | null; height: number | null };
   tags: Record<string, unknown> | null;
-  folder: { id: number; path: string; dir: string };
+  folder: { id: number; name?: string; path?: string; dir: string };
   files: PhotoFile[];
   album_ids: number[];
   people: { id: number; name: string | null }[];
@@ -71,7 +79,7 @@ export interface Trip { title: string; from: string; to: string; photos: number;
 export interface CopyPlace { photo_id: number; path: string; name: string; files: number; bytes: number }
 export interface CopyGroups { groups: { photo: Photo; kept: CopyPlace; copies: CopyPlace[] }[]; total: number; photos: number; bytes: number }
 export interface Person { id: number; name: string | null; hidden: boolean; photos: number; face_url: string | null }
-export interface Folder { id: number; path: string; name: string; exclude: string[]; photos: number; has_videos?: boolean; cover_photo_id?: number | null; cover_thumb_url?: string | null; status: "pending" | "online" | "offline" | "suspicious"; message: string | null }
+export interface Folder { id: number; path?: string; name: string; exclude?: string[]; family_hidden?: boolean; photos: number; has_videos?: boolean; cover_photo_id?: number | null; cover_thumb_url?: string | null; status: "pending" | "online" | "offline" | "suspicious"; message?: string | null }
 export interface FolderChild { name: string; dir: string; photos: number; direct_photos: number; has_children: boolean; has_videos?: boolean; cover_photo_id: number | null; cover_thumb_url: string | null }
 export interface FolderChildren { folder_id: number; dir: string; status: Folder["status"]; photos: number; direct_photos: number; has_videos?: boolean; children: FolderChild[] }
 export interface Progress { done?: number; total?: number; failed?: number; enabled?: boolean }

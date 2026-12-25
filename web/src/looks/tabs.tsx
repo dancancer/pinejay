@@ -297,7 +297,7 @@ function TabsYears({ sections, current, jump }: YearsProps) {
   </>;
 }
 
-function TabsViewerDate({ photo: p, editing, onBeginEdit, onUndoFix, editForm }: ViewerDateProps) {
+function TabsViewerDate({ photo: p, editing, readonly, onBeginEdit, onUndoFix, editForm }: ViewerDateProps) {
   const d = new Date(p.taken.at), noTime = p.taken.source === "folder";
   const yr = d.getFullYear(), hue = yearHue(yr);
   return (
@@ -314,8 +314,8 @@ function TabsViewerDate({ photo: p, editing, onBeginEdit, onUndoFix, editForm }:
           <div className="detail-time">
             {!noTime && <span className="num">{p.taken.at.slice(11, 16)}</span>}
             {p.taken.inferred && <Badge variant="outline" className="border-dashed border-guess text-guess bg-transparent font-normal">{t.guessedTime}</Badge>}
-            <Button variant="link" className="h-auto p-0 text-[13px] font-normal" onClick={onBeginEdit}>{t.fixTime}</Button>
-            {p.taken.source === "manual" && <Button variant="link" className="h-auto p-0 text-[13px] font-normal" onClick={onUndoFix}>{t.undoFix}</Button>}
+            {!readonly && <Button variant="link" className="h-auto p-0 text-[13px] font-normal" onClick={onBeginEdit}>{t.fixTime}</Button>}
+            {!readonly && p.taken.source === "manual" && <Button variant="link" className="h-auto p-0 text-[13px] font-normal" onClick={onUndoFix}>{t.undoFix}</Button>}
           </div>
         )}
         {editing && editForm}

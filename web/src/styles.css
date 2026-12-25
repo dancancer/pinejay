@@ -85,7 +85,7 @@
   /* 骨架共用 */
   .app { display: grid; grid-template: minmax(0, 1fr) / 208px minmax(0, 1fr); height: 100%; }
   .side { display: flex; flex-direction: column; background: var(--sidebar); color: var(--sidebar-foreground); }
-  .side > a:not(.brand) { display: flex; align-items: center; padding: 0 12px; border-radius: 8px; color: var(--sidebar-foreground); transition: background-color .16s ease-out, color .16s ease-out; }
+  .side > :is(a, button):not(.brand) { display: flex; align-items: center; padding: 0 12px; border-radius: 8px; color: var(--sidebar-foreground); transition: background-color .16s ease-out, color .16s ease-out; }
   .brand { display: flex; align-items: center; border-radius: 8px; }
   .brand img { display: block; flex: none; }
   main { display: flex; flex-direction: column; min-width: 0; height: 100%; position: relative; }
@@ -328,6 +328,15 @@
   .library > .title { flex-wrap: wrap; row-gap: 8px; }
   .library > .title > .soft + .soft { margin-left: -6px; }
   .library > .title > .soft:not(:last-child) { margin-right: 0; }
+
+  /* 公开分享相册页 */
+  .shared-shell { height: 100%; overflow-y: auto; overflow-x: hidden; background: var(--background); color: var(--foreground); }
+  .shared-page { max-width: 1280px; margin: 0 auto; padding: 24px 28px 64px; }
+  .shared-head { display: grid; gap: 10px; margin-bottom: 22px; }
+  .shared-brand { display: inline-flex; align-items: center; gap: 8px; }
+  .shared-title-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 14px; }
+  .shared-title-row h1 { font-size: 28px; line-height: 1.25; }
+  .shared-wall .tile { border-radius: 6px; }
 }
 
 /* 手机宽度共用规则放在 phone 层，自动盖过两套主题的桌面规则（looks 层） */
@@ -341,7 +350,7 @@
     .app { grid-template: minmax(0, 1fr) auto / minmax(0, 1fr); }
     .side { grid-row: 2; flex-direction: row; justify-content: space-around; gap: 0; padding: 5px 4px calc(5px + env(safe-area-inset-bottom)); }
     .side .brand, .side .grow, .side .status { display: none; }
-    .side > a:not(.brand) { flex-direction: column; justify-content: center; gap: 2px; height: 50px; min-width: 52px; padding: 0 2px; font-size: 12px; }
+    .side > :is(a, button):not(.brand) { flex-direction: column; justify-content: center; gap: 2px; height: 50px; min-width: 52px; padding: 0 2px; font-size: 12px; }
     .top { grid-template-columns: minmax(0, 1fr) auto; }
     .top .search { grid-column: 1; }
     .tile { border-radius: 0; }
@@ -357,6 +366,9 @@
     .here { border-left: 0; border-top: 1px solid var(--border); }
     .here .library { padding: 0 0 40px; }
     .here .title { padding-right: 48px; }
+    .shared-page { padding: 16px 12px 48px; }
+    .shared-title-row h1 { font-size: 22px; }
+    .shared-wall .tile { border-radius: 0; }
     [data-sonner-toaster] { --offset-bottom: calc(132px + env(safe-area-inset-bottom)) !important; }
   }
 }

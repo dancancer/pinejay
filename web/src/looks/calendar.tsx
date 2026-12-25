@@ -97,7 +97,7 @@ function CalendarYears({ sections, current, jump }: YearsProps) {
   );
 }
 
-function CalendarViewerDate({ photo: p, editing, onBeginEdit, onUndoFix, editForm }: ViewerDateProps) {
+function CalendarViewerDate({ photo: p, editing, readonly, onBeginEdit, onUndoFix, editForm }: ViewerDateProps) {
   const d = new Date(p.taken.at), info = calendarDay(p.taken.at), noTime = p.taken.source === "folder";
   return (
     <header className={`details-cal tone-${info.tone}`}>
@@ -116,8 +116,8 @@ function CalendarViewerDate({ photo: p, editing, onBeginEdit, onUndoFix, editFor
       <div className="details-time-row">
         {!noTime && <span className="digits">{p.taken.at.slice(11, 16)}</span>}
         {p.taken.inferred && <Badge variant="outline" className="border-dashed border-guess text-guess bg-transparent font-normal">{t.guessedTime}</Badge>}
-        {!editing && <Button variant="link" className="h-auto p-0 text-[13px] font-normal" onClick={onBeginEdit}>{t.fixTime}</Button>}
-        {!editing && p.taken.source === "manual" && <Button variant="link" className="h-auto p-0 text-[13px] font-normal" onClick={onUndoFix}>{t.undoFix}</Button>}
+        {!readonly && !editing && <Button variant="link" className="h-auto p-0 text-[13px] font-normal" onClick={onBeginEdit}>{t.fixTime}</Button>}
+        {!readonly && !editing && p.taken.source === "manual" && <Button variant="link" className="h-auto p-0 text-[13px] font-normal" onClick={onUndoFix}>{t.undoFix}</Button>}
       </div>
       {editing && editForm}
       {p.taken.source === "clock" && !editing && <p className="soft small mt-1.5">{t.clockByRule}</p>}

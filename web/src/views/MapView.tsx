@@ -20,12 +20,12 @@ maplibregl.setWorkerUrl(workerUrl);
 const pinSize = (count: number) => Math.round(40 + Math.min(26, Math.log10(count) * 9));
 
 /** relief 是地形画到了第几级，0 是没有，还没问到时不给。 */
-export function MapView({ area, setArea, children, theme, relief, reliefState, onReliefChange }: {
-  area: string | null; setArea(a: string | null): void; children: ReactNode; theme: Theme; relief?: number; reliefState?: Scan["relief"] | null; onReliefChange?(): void;
+export function MapView({ area, setArea, children, theme, relief, reliefState, readonly, onReliefChange }: {
+  area: string | null; setArea(a: string | null): void; children: ReactNode; theme: Theme; relief?: number; reliefState?: Scan["relief"] | null; readonly?: boolean; onReliefChange?(): void;
 }) {
   const box = useRef<HTMLDivElement>(null), map = useRef<maplibregl.Map | null>(null), marks = useRef(new Map<string, maplibregl.Marker>());
-  const [points, setPoints] = useState<{ points: MapPoint[]; total: number; without_place: number } | null>(null);
-  const { data: loaded } = useAsync(api.settings, []);
+  const [points, setPoints] = useState<{ points: MapPoint[]; total: number; without_place: number; relief?: number } | null>(null);
+  const { data: loaded } = useAsync(() => readonly ? Promise.resolve(undefined) : api.settings(), [readonly]);
   const [savedSettings, setSavedSettings] = useState<SettingsData | null>(null);
   const settings = savedSettings ?? loaded;
   const [asking, setAsking] = useState(false), [busy, setBusy] = useState(false), [error, fail] = useState("");
@@ -65,19 +65,20 @@ export function MapView({ area, setArea, children, theme, relief, reliefState, o
   }, []);
 
   // 底图。地形下载好了或者关掉了就擦掉重画；一张画完才画下一张，图层不会重名
+  const effectiveRelief = relief ?? points?.relief;
   useEffect(() => {
-    if (relief === undefined) return;
+    if (effectiveRelief === undefined) return;
     let wanted = true;
     const next = (job: () => Promise<void> | void) => { painting.current = painting.current.then(job).catch((e: unknown) => console.error(e)); }; // 底图没下载成功，照片圆圈照样能点
     next(async () => {
       const m = map.current;
       if (!m || !wanted) return; // 已经离开地图，不用再下载底图
-      const a = await paintedAtlas(m, { lang, theme: look.current, ...(relief && { relief: "/relief/{theme}/{z}/{x}/{y}.webp", reliefTop: relief }) });
+      const a = await paintedAtlas(m, { lang, theme: look.current, ...(effectiveRelief && { relief: "/relief/{theme}/{z}/{x}/{y}.webp", reliefTop: effectiveRelief }) });
       if (map.current !== m) return;
       atlas.current = a; a.setTheme(look.current); makeRoom();
     });
     return () => { wanted = false; next(() => { atlas.current?.remove(); atlas.current = null; }); };
-  }, [relief]);
+  }, [effectiveRelief]);
 
   useEffect(() => atlas.current?.setTheme(theme), [theme]);
 
@@ -133,7 +134,7 @@ export function MapView({ area, setArea, children, theme, relief, reliefState, o
         {error && <ErrorMsg>{error}</ErrorMsg>}
       </div>}
       <div className="map-controls">
-        <div className={reliefOn ? "map-btn on" : "map-btn"}><Button variant={reliefOn ? "default" : "ghost"} size="icon" className="size-10 rounded-none" disabled={!settings || busy} aria-label={reliefOn ? t.reliefOn : t.reliefOff} aria-pressed={reliefOn} title={t.relief} onClick={toggleRelief}><Mountain className="size-[18px]" /></Button></div>
+        {!readonly && <div className={reliefOn ? "map-btn on" : "map-btn"}><Button variant={reliefOn ? "default" : "ghost"} size="icon" className="size-10 rounded-none" disabled={!settings || busy} aria-label={reliefOn ? t.reliefOn : t.reliefOff} aria-pressed={reliefOn} title={t.relief} onClick={toggleRelief}><Mountain className="size-[18px]" /></Button></div>}
         <div className="zoom"><Button variant="ghost" size="icon" className="size-10 rounded-none" aria-label={t.zoomIn} onClick={() => map.current?.zoomIn()}><Plus className="size-[18px]" /></Button><Button variant="ghost" size="icon" className="size-10 rounded-none" aria-label={t.zoomOut} onClick={() => map.current?.zoomOut()}><Minus className="size-[18px]" /></Button></div>
       </div>
       {none ? <div className="empty over"><h2>{t.mapEmpty}</h2><p>{t.mapHint}</p></div>

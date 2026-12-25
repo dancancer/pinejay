@@ -1,5 +1,5 @@
 import { lang } from "./i18n";
-import type { Trip, Album, Backups, ClockRule, ClockScope, Problems, SettingsData, Token, Facets, Filters, Folder, FolderChildren, Library, MapPoint, MonthCount, CopyGroups, Person, PhotoDetail, PhotoPage, PlaceCandidate, Scan, UnderstandResult } from "./types";
+import type { Trip, Album, Backups, ClockRule, ClockScope, Problems, SessionInfo, SettingsData, Share, Token, Facets, Filters, Folder, FolderChildren, Library, MapPoint, MonthCount, CopyGroups, Person, PhotoDetail, PhotoPage, PlaceCandidate, Scan, UnderstandResult } from "./types";
 
 export class ApiError extends Error {
   constructor(readonly code: string, message: string, readonly status: number, readonly details: Record<string, unknown> = {}) {
@@ -47,9 +47,12 @@ async function call<T>(method: string, path: string, body?: unknown, signal?: Ab
 const get = <T,>(path: string, signal?: AbortSignal) => call<T>("GET", path, undefined, signal);
 
 export const api = {
-  session: () => get<{ authenticated: boolean; mode: "token" | "password" }>("/session"),
+  session: () => get<SessionInfo>("/session"),
   signIn: (password: string) => call<unknown>("POST", "/session", { password }),
   signOut: () => call<unknown>("DELETE", "/session"),
+  familyPassword: () => get<{ enabled: boolean }>("/family-password"),
+  setFamilyPassword: (password: string) => call<{ enabled: boolean }>("PUT", "/family-password", { password }),
+  disableFamilyPassword: () => call<void>("DELETE", "/family-password"),
   library: () => get<Library>("/library"),
 
   timeline: (f: Filters, signal?: AbortSignal) => get<{ total: number; has_videos?: boolean; months: MonthCount[] }>(`/photos/timeline${query(f)}`, signal),
@@ -57,7 +60,7 @@ export const api = {
   photo: (id: number, signal?: AbortSignal) => get<PhotoDetail>(`/photos/${id}`, signal),
   edit: (id: number, change: Record<string, unknown>) => call<PhotoDetail>("PATCH", `/photos/${id}`, change),
   star: (photo_ids: number[], starred: boolean) => call<unknown>("POST", "/photos/star", { photo_ids, starred }),
-  map: (f: Filters, signal?: AbortSignal) => get<{ points: MapPoint[]; total: number; without_place: number }>(`/photos/map${query(f)}`, signal),
+  map: (f: Filters, signal?: AbortSignal) => get<{ points: MapPoint[]; total: number; without_place: number; relief?: number }>(`/photos/map${query(f)}`, signal),
   places: (q: string, signal?: AbortSignal) => get<{ places: PlaceCandidate[] }>(`/places${query({ q })}`, signal).then(r => r.places),
   facets: () => get<Facets>("/photos/facets"),
   understand: (q: string, plain: string[] = [], signal?: AbortSignal) => get<UnderstandResult>(`/photos/understand${query({ q, ...(plain.length && { plain }) })}`, signal),
@@ -70,6 +73,9 @@ export const api = {
   deleteAlbum: (id: number) => call<unknown>("DELETE", `/albums/${id}`),
   addToAlbum: (id: number, photo_ids: number[]) => call<Album & { added: number }>("POST", `/albums/${id}/photos`, { photo_ids }),
   removeFromAlbum: (id: number, photo_ids: number[]) => call<unknown>("POST", `/albums/${id}/photos/remove`, { photo_ids }),
+  shares: (albumId?: number) => get<{ shares: Share[] }>(`/shares${albumId ? query({ album_id: albumId }) : ""}`).then(r => r.shares),
+  createShare: (albumId: number, expires_days: number | null, allow_download: boolean) => call<Share>("POST", `/albums/${albumId}/shares`, { expires_days, allow_download }),
+  deleteShare: (id: number) => call<void>("DELETE", `/shares/${id}`),
 
   copies: (offset: number) => get<CopyGroups>(`/copies${query({ offset })}`),
   people: (hidden: boolean) => get<{ people: Person[] }>(`/people${query({ hidden })}`).then(r => r.people),
@@ -81,7 +87,7 @@ export const api = {
   folders: () => get<{ folders: Folder[] }>("/folders").then(r => r.folders),
   folderChildren: (id: number, dir = "", signal?: AbortSignal) => get<FolderChildren>(`/folders/${id}/children${dir ? query({ dir }) : ""}`, signal),
   addFolder: (path: string) => call<Folder>("POST", "/folders", { path }),
-  editFolder: (id: number, change: { path?: string; name?: string; exclude?: string[] }) => call<Folder>("PATCH", `/folders/${id}`, change),
+  editFolder: (id: number, change: { path?: string; name?: string; exclude?: string[]; family_hidden?: boolean }) => call<Folder>("PATCH", `/folders/${id}`, change),
   checkFolder: (id: number, path: string) => call<{ checked: number; found: number; missing: string[] }>("POST", `/folders/${id}/check`, { path }),
   addExclude: (id: number, path: string) => call<Folder>("POST", `/folders/${id}/exclude`, { path }),
   removeFolder: (id: number) => call<unknown>("DELETE", `/folders/${id}`),

@@ -4,8 +4,10 @@ r.theme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 try {
   var l = localStorage.getItem("look");
   if (l === "calendar" || l === "tabs") r.look = l;
-  var t = localStorage.getItem("theme");
-  if (t === "dark" || t === "light") r.theme = t;
-  var p = localStorage.getItem("palette");
-  if (p) r.palette = p;
+  if (!location.pathname.startsWith("/s/")) {
+    var t = localStorage.getItem("theme");
+    if (t === "dark" || t === "light") r.theme = t;
+    var p = localStorage.getItem("palette");
+    if (p) r.palette = p;
+  }
 } catch {}
