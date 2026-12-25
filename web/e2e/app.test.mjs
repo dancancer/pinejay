@@ -484,3 +484,196 @@ test("提示条避开多选工具条与手机底栏；超长相册名一行截�
   }
   assert.deepEqual(errors, []);
 });
+
+test("看大图缩放：双击、按钮、键盘，放大后滑动不翻页，切图还原", async () => {
+  await home();
+  await page.locator(".tile .open").first().click();
+  const img = page.locator(".stage > img");
+  await img.waitFor();
+  const firstSrc = await img.getAttribute("src");
+  assert.equal(await img.getAttribute("data-scale"), "1.00");
+
+  // 双击放大到 2.5 倍，再双击还原
+  await img.dblclick();
+  assert.equal(await img.getAttribute("data-scale"), "2.50");
+  await img.dblclick();
+  assert.equal(await img.getAttribute("data-scale"), "1.00");
+
+  // 按钮与键盘 + / - / 0
+  await page.getByRole("button", { name: "放大" }).click();
+  assert.equal(await img.getAttribute("data-scale"), "2.50");
+  await page.getByRole("button", { name: "还原大小" }).click();
+  assert.equal(await img.getAttribute("data-scale"), "1.00");
+  await page.keyboard.press("+");
+  assert.ok(Number(await img.getAttribute("data-scale")) > 1.3);
+  await page.keyboard.press("0");
+  assert.equal(await img.getAttribute("data-scale"), "1.00");
+
+  // 放大后左右滑动不翻页、下滑不关闭
+  await page.getByRole("button", { name: "放大" }).click();
+  const swipe = (x0, y0, x1, y1) => page.evaluate(([a, b, c, d]) => {
+    const el = document.querySelector(".stage");
+    const mk = (x, y) => new Touch({ identifier: 1, target: el, clientX: x, clientY: y });
+    el.dispatchEvent(new TouchEvent("touchstart", { touches: [mk(a, b)], changedTouches: [mk(a, b)], bubbles: true }));
+    el.dispatchEvent(new TouchEvent("touchmove", { touches: [mk(c, d)], changedTouches: [mk(c, d)], bubbles: true, cancelable: true }));
+    el.dispatchEvent(new TouchEvent("touchend", { touches: [], changedTouches: [mk(c, d)], bubbles: true }));
+  }, [x0, y0, x1, y1]);
+  await swipe(500, 350, 260, 350);
+  assert.equal(await img.getAttribute("src"), firstSrc);
+  await swipe(500, 200, 500, 420);
+  assert.equal(await page.locator(".viewer").count(), 1);
+
+  // 方向键任何时候都能翻页，换照片后回到 1 倍
+  await page.keyboard.press("ArrowRight");
+  await page.waitForFunction(old => document.querySelector(".stage > img")?.getAttribute("src") !== old, firstSrc);
+  assert.equal(await img.getAttribute("data-scale"), "1.00");
+  const secondSrc = await img.getAttribute("src");
+  // 缩回 1 倍后左右滑动恢复翻页
+  await swipe(500, 350, 260, 350);
+  await page.waitForFunction(old => document.querySelector(".stage > img")?.getAttribute("src") !== old, secondSrc);
+  await page.keyboard.press("Escape");
+  await page.locator(".viewer").waitFor({ state: "detached" });
+  assert.deepEqual(errors, []);
+});
+
+test("信息页写一句话：手写后模型原话可展开且两边都能搜到，清空后恢复", async () => {
+  await home();
+  await page.locator(".tile .open").first().click();
+  await page.locator(".details h2").waitFor();
+  const pid = Number(new URL(page.url()).searchParams.get("photo"));
+  // 给这张照片补一条模型描述，再重新打开验证真实联动
+  execFileSync("uv", ["run", "python", "-c", `
+import sys
+from pathlib import Path
+from pinejay import config, search, store, vision, vocab
+s = store.Store(config.Config(Path(sys.argv[1])))
+pid = int(sys.argv[2])
+cid = s.conn.execute("SELECT content_id FROM photos WHERE id=?", (pid,)).fetchone()[0]
+vision.save(s.conn, cid, vocab.normalize({"description": "窗台上的橘猫打盹", "keywords": "橘猫"}), "{}", "m")
+search.refresh_texts(s, pid)
+s.close()
+`, join(dir, "data"), String(pid)], { cwd: SERVER });
+
+  await page.reload();
+  await page.locator(".details", { hasText: "窗台上的橘猫打盹" }).waitFor();
+  await page.getByRole("button", { name: "写一句话" }).click();
+  await page.getByLabel("写一句话").fill("阳光下的小家伙");
+  await page.getByRole("button", { name: "保存" }).click();
+  await page.locator(".details", { hasText: "阳光下的小家伙" }).waitFor();
+  // 模型原话默认收起，可展开查看
+  await page.getByRole("button", { name: "查看模型原来的描述" }).click();
+  await page.locator(".details", { hasText: "窗台上的橘猫打盹" }).waitFor();
+
+  // 手写词与模型原话词都能通过搜索找到
+  for (const kw of ["小家伙", "橘猫"]) {
+    await page.goto(`${address.url}/search?q=${encodeURIComponent(kw)}`);
+    await page.locator(".tile img").first().waitFor();
+    assert.equal(await page.locator(".tile").count(), 1);
+  }
+
+  // 清空恢复后回到模型原话，手写词不再搜到
+  await page.locator(".tile .open").first().click();
+  await page.getByRole("button", { name: "清空恢复" }).click();
+  await page.locator(".details", { hasText: "窗台上的橘猫打盹" }).waitFor();
+  await page.goto(`${address.url}/search?q=${encodeURIComponent("小家伙")}`);
+  await page.getByRole("heading", { name: "没有找到" }).waitFor();
+  assert.deepEqual(errors, []);
+});
+
+test("信息页改地点：中英文候选保存、支持自定义城市名和恢复原地点", async () => {
+  await home();
+  await page.locator(".tile .open").first().click();
+  await page.locator(".details", { hasText: "不知道在哪里拍的" }).waitFor();
+  await page.getByRole("button", { name: "改地点" }).click();
+  await page.getByLabel("改地点").fill("杭州市");
+  await page.getByRole("option", { name: "中国 浙江省 杭州" }).click();
+  await page.locator(".details", { hasText: "中国 浙江省 杭州" }).waitFor();
+
+  // 按新地名搜得到
+  await page.goto(`${address.url}/search?q=${encodeURIComponent("杭州")}`);
+  await page.locator(".tile img").first().waitFor();
+  assert.ok(await page.locator(".tile").count() >= 1);
+
+  // 自定义输入并恢复原地点
+  await page.locator(".tile .open").first().click();
+  await page.getByRole("button", { name: "改地点" }).click();
+  await page.getByLabel("改地点").fill("外婆家院子");
+  await page.getByRole("option", { name: "就用“外婆家院子”" }).click();
+  await page.locator(".details", { hasText: "外婆家院子" }).waitFor();
+  await page.getByRole("button", { name: "恢复原来的地点" }).click();
+  await page.locator(".details", { hasText: "不知道在哪里拍的" }).waitFor();
+  await page.keyboard.press("Escape");
+  assert.deepEqual(errors, []);
+});
+
+test("找相似：未开启不显示，开启后可打开并返回原图，未分析完时给出提示", async () => {
+  await home();
+  await page.locator(".tile .open").first().click();
+  await page.locator(".details h2").waitFor();
+  assert.equal(await page.getByRole("button", { name: "找相似" }).count(), 0);
+  await page.keyboard.press("Escape");
+
+  let ready = false;
+  await page.route("**/api/v1/library", async route => {
+    const data = await (await route.fetch()).json();
+    data.features.semantic_search = "ready";
+    await route.fulfill({ json: data });
+  });
+  await page.route("**/api/v1/photos?*similar_to=*", async route => {
+    if (!ready) {
+      return route.fulfill({ status: 409, json: { error: { code: "photo_not_ready", message: "这张照片还没有处理完" } } });
+    }
+    const sample = await (await page.request.get(`${address.url}/api/v1/photos?limit=2`)).json();
+    return route.fulfill({ json: { photos: sample.photos, total: sample.photos.length, next_cursor: null } });
+  });
+  try {
+    await home();
+    await page.locator(".tile .open").first().click();
+    await page.locator(".details h2").waitFor();
+    const originUrl = page.url();
+    await page.getByRole("button", { name: "找相似" }).click();
+    await page.locator(".title h1", { hasText: "和这张相似的" }).waitFor();
+    await page.locator(".similar-ref img").waitFor();
+    await page.getByRole("heading", { name: "这张照片还没看完画面，过一会儿再来找相似的。" }).waitFor();
+
+    ready = true;
+    await page.getByRole("button", { name: "重试" }).click();
+    await page.locator(".tile img").first().waitFor();
+    assert.equal(await page.locator(".tile").count(), 2);
+
+    // 点标题旁小图回到原来那张
+    await page.getByRole("button", { name: "回到原来那张" }).click();
+    await page.waitForURL(originUrl);
+    await page.locator(".viewer").waitFor();
+  } finally {
+    await page.unrouteAll({ behavior: "wait" });
+  }
+  assert.deepEqual(errors, []);
+});
+
+test("手机宽度下信息页的写一句话和改地点输入框不被遮挡，Esc 不误关大图", async () => {
+  const mobile = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: "zh-CN", storageState: await page.context().storageState() });
+  const mp = await mobile.newPage();
+  try {
+    await mp.goto(address.url);
+    await mp.locator(".tile .open").first().click();
+    await mp.getByRole("button", { name: "照片信息" }).click();
+    await mp.getByRole("button", { name: "写一句话" }).click();
+    const box = await mp.getByLabel("写一句话").boundingBox();
+    assert.ok(box && box.y >= 0 && box.y + box.height <= 844, `写一句话输入框超出视口：${JSON.stringify(box)}`);
+    await mp.keyboard.press("Escape");
+    assert.equal(await mp.locator(".viewer").count(), 1);
+
+    await mp.getByRole("button", { name: "改地点" }).click();
+    await mp.getByLabel("改地点").fill("京都");
+    const opt = mp.getByRole("option", { name: "日本 京都府 京都" });
+    await opt.waitFor();
+    const inputBox = await mp.getByLabel("改地点").boundingBox();
+    const optBox = await opt.boundingBox();
+    assert.ok(inputBox && inputBox.y >= 0 && inputBox.y + inputBox.height <= 844);
+    assert.ok(optBox && optBox.y >= inputBox.y + inputBox.height - 2 && optBox.y + optBox.height <= 844);
+  } finally {
+    await mobile.close();
+  }
+  assert.deepEqual(errors, []);
+});
