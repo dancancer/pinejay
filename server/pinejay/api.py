@@ -277,23 +277,23 @@ class Views:
         return edits.get(self.store.conn, request.path_params["id"])
 
     def put_edit(self, request, data):
-        only(data, "expected_version", "expected_epoch", "fingerprint", "state", "unknown_slices", "summary", "save_snapshot")
-        result, photo_id = edits.put(
-            self.store, request.path_params["id"], data.get("expected_version"), data.get("fingerprint"), data.get("state"),
+        only(data, "expected_version", "expected_epoch", "state", "unknown_slices", "summary", "save_snapshot")
+        result, touched = edits.put(
+            self.store, request.path_params["fingerprint"], data.get("expected_version"), data.get("state"),
             data.get("unknown_slices"), data.get("summary"), data.get("save_snapshot", False), data.get("expected_epoch"))
-        search.refresh_texts(self.store, photo_id)
+        for pid in touched:
+            search.refresh_texts(self.store, pid)
         return result
 
     def delete_edit(self, request, data):
-        only(data, "expected_version", "expected_epoch", "fingerprint", "save_snapshot")
+        only(data, "expected_version", "expected_epoch", "save_snapshot")
         q = request.query_params
-        allowed_q = {"expected_version", "expected_epoch", "fingerprint", "save_snapshot"}
+        allowed_q = {"expected_version", "expected_epoch", "save_snapshot"}
         if unknown := set(q.keys()) - allowed_q:
             raise search.bad(sorted(unknown)[0], "没有这个参数")
         expected = data["expected_version"] if "expected_version" in data else (
             query_int(q, "expected_version", 0) if "expected_version" in q else None)
         expected_epoch = data["expected_epoch"] if "expected_epoch" in data else q.get("expected_epoch")
-        fp = data["fingerprint"] if "fingerprint" in data else q.get("fingerprint")
         if "save_snapshot" in data:
             save_snap = data["save_snapshot"]
         elif "save_snapshot" in q:
@@ -303,21 +303,22 @@ class Views:
             save_snap = raw_snap in ("true", "1")
         else:
             save_snap = False
-        result, photo_id = edits.clear(self.store, request.path_params["id"], expected, fp, save_snap, expected_epoch)
-        search.refresh_texts(self.store, photo_id)
+        result, touched = edits.clear(self.store, request.path_params["fingerprint"], expected, save_snap, expected_epoch)
+        for pid in touched:
+            search.refresh_texts(self.store, pid)
         return result
 
     def list_edit_snapshots(self, request):
-        return {"snapshots": edits.list_snapshots(self.store.conn, request.path_params["id"])}
+        return {"snapshots": edits.list_snapshots(self.store.conn, request.path_params["fingerprint"])}
 
     def add_edit_snapshot(self, request, data):
-        only(data, "version", "fingerprint", "state", "unknown_slices", "summary")
+        only(data, "version", "state", "unknown_slices", "summary")
         return edits.add_snapshot(
-            self.store, request.path_params["id"], data.get("version"), data.get("fingerprint"), data.get("state"),
+            self.store, request.path_params["fingerprint"], data.get("version"), data.get("state"),
             data.get("unknown_slices"), data.get("summary")), 201
 
     def get_edit_snapshot(self, request):
-        return edits.get_snapshot(self.store.conn, request.path_params["id"], request.path_params["snapshot_id"])
+        return edits.get_snapshot(self.store.conn, request.path_params["fingerprint"], request.path_params["snapshot_id"])
 
     def edit_changes(self, request):
         q = request.query_params
@@ -696,11 +697,12 @@ def routes(store, indexer, checker: auth.Auth) -> list[Route]:
         *table("/photos/{id:int}/preview", GET=v.image("preview")),
         *table("/files/{id:int}/original", GET=v.file_original),
         *table("/files/lookup", POST=write(v.lookup_files)),
-        *table("/files/{id:int}/edit", GET=read(v.get_edit), PUT=write(v.put_edit), DELETE=write(v.delete_edit)),
-        *table("/files/{id:int}/edit/snapshots", GET=read(v.list_edit_snapshots), POST=write(v.add_edit_snapshot)),
-        *table("/files/{id:int}/edit/snapshots/{snapshot_id:int}", GET=read(v.get_edit_snapshot)),
+        *table("/files/{id:int}/edit", GET=read(v.get_edit)),
         *table("/edits/changes", GET=read(v.edit_changes)),
         *table("/edits/import", POST=write(v.import_edits)),
+        *table("/edits/{fingerprint:str}", PUT=write(v.put_edit), DELETE=write(v.delete_edit)),
+        *table("/edits/{fingerprint:str}/snapshots", GET=read(v.list_edit_snapshots), POST=write(v.add_edit_snapshot)),
+        *table("/edits/{fingerprint:str}/snapshots/{snapshot_id:int}", GET=read(v.get_edit_snapshot)),
         *table("/trips", GET=read(v.trips)),
         *table("/albums", GET=read(v.albums), POST=write(v.create_album)),
         *table("/albums/order", PUT=write(v.order_albums)),

@@ -22,8 +22,9 @@ CAMERA = "TRIM(COALESCE(m.make,'') || ' ' || COALESCE(m.model,''))"
 PLACE = "COALESCE(g.country,'') || ' ' || COALESCE(g.province,'') || ' ' || COALESCE(g.city,'')"
 DESCRIPTION = "COALESCE(p.description, v.description)"
 STARRED = "EXISTS (SELECT 1 FROM u.links l JOIN u.marks k ON k.id=l.mark_id WHERE l.photo_id=p.id AND k.starred_at IS NOT NULL)"
-# 手动修过：由 edits.sync_live 统一计算并存成 live=1，避免多处各自判断出现口径不一
-EDITED = "EXISTS (SELECT 1 FROM u.links l JOIN u.edits e ON e.mark_id=l.mark_id WHERE l.photo_id=p.id AND e.live=1)"
+# 手动修过：筛选、详情、搜索共用 edits.ACTIVE_FILES_SQL；筛选从 u.edits 出发，单页/详情按 photo_id 下推
+EDITED = f"p.id IN (SELECT photo_id FROM ({edits.ACTIVE_FILES_SQL}))"
+EDITED_ONE = f"EXISTS (SELECT 1 FROM ({edits.ACTIVE_FILES_SQL}) _e WHERE _e.photo_id=p.id)"
 # 自动修图的结果挂在 RAW 的内容上；开关关掉或用户选了“用原片”时都显示原来的预览
 ADJUSTED = " LEFT JOIN files rf ON rf.id=p.meta_file_id LEFT JOIN contents rc ON rc.id=rf.content_id LEFT JOIN adjustments a ON a.content_id=rc.id AND a.changed=1"
 KEEP_ORIGINAL = "EXISTS (SELECT 1 FROM u.links l JOIN u.marks k ON k.id=l.mark_id WHERE l.photo_id=p.id AND k.keep_original=1)"
@@ -228,7 +229,7 @@ def _decode(cursor: str, sort: str, size: int) -> list:
 ITEM = f"""SELECT p.id, rc.fingerprint AS raw_fp, a.engine, a.width AS aw, a.height AS ah, {SHOW_ADJUSTED} AS adjusted, g.source AS place_source, g.country, g.province, g.city, g.name_inferred, p.taken_at, p.taken_src, p.added_at, p.formats, p.has_raw, c.fingerprint, c.preview_edge,
   COALESCE(c.width, CASE WHEN m.orientation>=5 THEN m.height ELSE m.width END) AS w,
   COALESCE(c.height, CASE WHEN m.orientation>=5 THEN m.width ELSE m.height END) AS h,
-  {STARRED} AS starred, {EDITED} AS edited, {AVAILABLE} AS available, {DESCRIPTION} AS description, p.description IS NOT NULL AS described,
+  {STARRED} AS starred, {EDITED_ONE} AS edited, {AVAILABLE} AS available, {DESCRIPTION} AS description, p.description IS NOT NULL AS described,
   (SELECT COUNT(*) FROM photos b WHERE b.like_of=p.id AND b.like_kind='burst') AS burst"""
 
 INFERRED_TIME = ("clock", "zone", "folder", "file")
