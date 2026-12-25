@@ -1,0 +1,123 @@
+"""往年今天（GET /photos/memories）测试。"""
+from pinejay import edits, folders, userdata
+from pinejay.store import now
+
+from .conftest import client_for, make_photo
+
+
+def _set_vision(store, photo_id: int, *, aesthetic=None, scene=None, defects=None, sensitive_text=0):
+    cid = store.conn.execute("SELECT content_id FROM photos WHERE id=?", (photo_id,)).fetchone()[0]
+    with store.tx() as c:
+        c.execute(
+            """INSERT OR REPLACE INTO vision(content_id, model, prompt_ver, created_at, description, scene, defects, aesthetic, sensitive_text)
+               VALUES(?, 'test', 'p1', ?, 'desc', ?, ?, ?, ?)""",
+            (cid, now(), scene, defects, aesthetic, sensitive_text),
+        )
+
+
+def test_memories_ranking_filters_burst_offline_and_determinism(library, tmp_path):
+    # 2023-06-15：放多张候选，测试排序（星标 > 修过 > 好看分）、过滤（截图/证件/失焦/离线/不可靠时间）和连拍只取 1 张
+    make_photo(library.root / "y23/normal.jpg", seed=1, taken="2023-06-15T10:00:00", gps=(30.25, 120.17))
+    make_photo(library.root / "y23/starred.jpg", seed=2, taken="2023-06-15T11:00:00", gps=(30.25, 120.17))
+    make_photo(library.root / "y23/edited.jpg", seed=3, taken="2023-06-15T12:00:00")
+    make_photo(library.root / "y23/high_aes.jpg", seed=4, taken="2023-06-15T13:00:00")
+    make_photo(library.root / "y23/screenshot.jpg", seed=5, taken="2023-06-15T14:00:00")
+    make_photo(library.root / "y23/idcard.jpg", seed=6, taken="2023-06-15T15:00:00")
+    make_photo(library.root / "y23/blurry.jpg", seed=7, taken="2023-06-15T16:00:00")
+    # 2022-06-15：一叠连拍，其中封面和一张副张都加星（copies.SHOWN 都会放出来），往年今天仍只取 1 张
+    make_photo(library.root / "y22/b1.jpg", seed=10, taken="2022-06-15T09:00:01")
+    make_photo(library.root / "y22/b2.jpg", seed=11, taken="2022-06-15T09:00:02")
+    # 2021-06-15：仅来自文件夹名/文件时间的照片，绝不能算
+    make_photo(library.root / "2021-06-15/by_folder.jpg", seed=20, taken=None)
+    # 今年（2026-06-15）不进入往年今天
+    make_photo(library.root / "y26/today.jpg", seed=30, taken="2026-06-15T08:00:00")
+
+    # 离线文件夹里的 2020-06-15 照片：离线时不能出现
+    off_root = tmp_path / "offline_dir"
+    off_root.mkdir()
+    off_fid = folders.add(library.store, str(off_root), "离线盘")
+    make_photo(off_root / "off.jpg", seed=40, taken="2020-06-15T10:00:00")
+
+    library.index()
+
+    p_star = library.id("y23/starred.jpg")
+    p_edit = library.id("y23/edited.jpg")
+    p_aes = library.id("y23/high_aes.jpg")
+    p_scr = library.id("y23/screenshot.jpg")
+    p_doc = library.id("y23/idcard.jpg")
+    p_blur = library.id("y23/blurry.jpg")
+    b1, b2 = library.id("y22/b1.jpg"), library.id("y22/b2.jpg")
+    p_off = library.id("off.jpg")
+
+    userdata.set_star(library.store, [p_star, b1, b2, p_scr, p_doc, p_blur], True)
+    fp_edit = library.store.conn.execute(
+        "SELECT c.fingerprint FROM photos p JOIN contents c ON c.id=p.content_id WHERE p.id=?", (p_edit,)
+    ).fetchone()[0]
+    edits.put(library.store, fp_edit, 0, {"exposure": 0.4})
+
+    _set_vision(library.store, p_aes, aesthetic=5)
+    _set_vision(library.store, p_scr, aesthetic=5, scene="|文档截图|")
+    _set_vision(library.store, p_doc, aesthetic=5, sensitive_text=1)
+    _set_vision(library.store, p_blur, aesthetic=5, defects="|失焦模糊|")
+    with library.store.tx() as c:
+        # 把 b2 设为 b1 的连拍副张，同时 b1/b2 都加了星，验证往年今天仍按连拍去重只取 1 张
+        c.execute("UPDATE photos SET like_of=?, like_kind='burst' WHERE id=?", (b1, b2))
+        c.execute("UPDATE folder_state SET status='offline' WHERE folder_id=?", (off_fid,))
+
+    with client_for(library.store) as c:
+        assert c.get("/api/v1/photos/memories").status_code == 400
+        assert c.get("/api/v1/photos/memories?date=bad").status_code == 400
+
+        res = c.get("/api/v1/photos/memories?date=2026-06-15").json()
+        assert res["mode"] == "exact"
+        assert res["date"] == "2026-06-15"
+        # 2023 取星标 + 修过（共 2 张）；2022 连拍只取 1 张；2021 文件夹推测、2020 离线、2026 当年与截图/证件/失焦全被排除
+        y23 = [it for it in res["items"] if it["year"] == 2023]
+        y22 = [it for it in res["items"] if it["year"] == 2022]
+        assert [it["photo"]["id"] for it in y23] == [p_star, p_edit]
+        assert y23[0]["years_ago"] == 3 and y23[0]["photo"]["place_name"]
+        assert len(y22) == 1 and y22[0]["years_ago"] == 4 and y22[0]["photo"]["id"] in (b1, b2)
+        all_ids = {it["photo"]["id"] for it in res["items"]}
+        assert not (all_ids & {p_scr, p_doc, p_blur, p_off, library.id("2021-06-15/by_folder.jpg"), library.id("y26/today.jpg")})
+
+        # 同一天多次打开结果完全一致
+        res2 = c.get("/api/v1/photos/memories?date=2026-06-15").json()
+        assert [it["photo"]["id"] for it in res2["items"]] == [it["photo"]["id"] for it in res["items"]]
+
+        # 若把 2023 的星标和修过都取消，模型高分（aesthetic=5）应排第一
+        userdata.set_star(library.store, [p_star], False)
+        edits.clear(library.store, fp_edit, 1)
+        res3 = c.get("/api/v1/photos/memories?date=2026-06-15").json()
+        y23_after = [it["photo"]["id"] for it in res3["items"] if it["year"] == 2023]
+        assert y23_after[0] == p_aes
+
+
+def test_memories_feb29_nearby_fallback_and_year_boundary(library):
+    make_photo(library.root / "leap.jpg", seed=1, taken="2024-02-29T10:00:00")
+    make_photo(library.root / "near.jpg", seed=2, taken="2023-08-18T10:00:00")
+    make_photo(library.root / "ny_eve.jpg", seed=3, taken="2024-12-30T22:00:00")
+    library.index()
+
+    leap_id = library.id("leap.jpg")
+    near_id = library.id("near.jpg")
+    eve_id = library.id("ny_eve.jpg")
+
+    with client_for(library.store) as c:
+        # 1. 平年 2 月 28 日并入往年闰年的 2 月 29 日
+        feb = c.get("/api/v1/photos/memories?date=2025-02-28").json()
+        assert feb["mode"] == "exact" and [it["photo"]["id"] for it in feb["items"]] == [leap_id]
+        assert feb["items"][0]["years_ago"] == 1
+
+        # 2. 当天（08-15）没有，找前后 3 天（08-18）-> mode='nearby'
+        nb = c.get("/api/v1/photos/memories?date=2026-08-15").json()
+        assert nb["mode"] == "nearby" and [it["photo"]["id"] for it in nb["items"]] == [near_id]
+        assert nb["items"][0]["years_ago"] == 3
+
+        # 3. 跨年边界：2026-01-01 前后 3 天命中 2024-12-30（1 年前）
+        ny = c.get("/api/v1/photos/memories?date=2026-01-01").json()
+        assert ny["mode"] == "nearby" and [it["photo"]["id"] for it in ny["items"]] == [eve_id]
+        assert ny["items"][0]["years_ago"] == 1
+
+        # 4. 远日期全无命中 -> mode='empty'
+        emp = c.get("/api/v1/photos/memories?date=2026-10-10").json()
+        assert emp == {"date": "2026-10-10", "mode": "empty", "items": []}
