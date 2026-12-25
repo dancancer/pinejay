@@ -1,0 +1,98 @@
+import { describe, expect, it } from "vitest";
+import { buildSearch, exitSearchUrl, readScope, searchUrl, withoutScopeUrl, withPlainUrl } from "./search";
+
+describe("readScope", () => {
+  it("reads scope from person, album, starred, trip, and /search urls", () => {
+    expect(readScope("/people/3", new URLSearchParams())).toEqual({ kind: "person", id: 3 });
+    expect(readScope("/albums/7", new URLSearchParams())).toEqual({ kind: "album", id: 7 });
+    expect(readScope("/starred", new URLSearchParams())).toEqual({ kind: "starred" });
+    expect(readScope("/trip", new URLSearchParams("from=2022-07-10&to=2022-07-12"))).toEqual({ kind: "trip", from: "2022-07-10", to: "2022-07-12" });
+    expect(readScope("/search", new URLSearchParams("q=海边&person=3"))).toEqual({ kind: "person", id: 3 });
+    expect(readScope("/search", new URLSearchParams("q=海边&album=5"))).toEqual({ kind: "album", id: 5 });
+    expect(readScope("/search", new URLSearchParams("q=海边&starred=1"))).toEqual({ kind: "starred" });
+    expect(readScope("/search", new URLSearchParams("q=海边&trip=2022-07-10..2022-07-12"))).toEqual({ kind: "trip", from: "2022-07-10", to: "2022-07-12" });
+    expect(readScope("/", new URLSearchParams())).toBeNull();
+    expect(readScope("/search", new URLSearchParams("q=海边"))).toBeNull();
+  });
+});
+
+describe("searchUrl / exitSearchUrl / withoutScopeUrl / withPlainUrl", () => {
+  it("keeps scope and active filters when searching from scoped pages and returns on clear", () => {
+    const u1 = searchUrl("海边", "/people/3", new URLSearchParams("camera=X-T3&raw=1"));
+    expect(u1).toBe(`/search?q=${encodeURIComponent("海边")}&person=3&camera=X-T3&raw=1`);
+    expect(exitSearchUrl("/search", new URLSearchParams(u1.split("?")[1]))).toBe("/people/3?camera=X-T3&raw=1");
+
+    const u2 = searchUrl("日落", "/trip", new URLSearchParams("from=2022-07-10&to=2022-07-12&camera=X-T3"));
+    expect(u2).toBe(`/search?q=${encodeURIComponent("日落")}&trip=2022-07-10..2022-07-12&camera=X-T3`);
+    expect(withoutScopeUrl(new URLSearchParams(u2.split("?")[1]))).toBe(`/search?q=${encodeURIComponent("日落")}&camera=X-T3`);
+    expect(exitSearchUrl("/search", new URLSearchParams(u2.split("?")[1]))).toBe("/trip?camera=X-T3&from=2022-07-10&to=2022-07-12");
+
+    const u3 = searchUrl("猫", "/albums/9", new URLSearchParams());
+    expect(exitSearchUrl("/search", new URLSearchParams(u3.split("?")[1]))).toBe("/albums/9");
+    expect(exitSearchUrl("/search", new URLSearchParams("q=猫"))).toBe("/");
+  });
+
+  it("resets plain on new search and appends plain without duplicates", () => {
+    const q = new URLSearchParams("q=大海 日落&person=3&plain=大海&photo=42");
+    const fresh = searchUrl("海边", "/search", q);
+    expect(fresh).toBe(`/search?q=${encodeURIComponent("海边")}&person=3`);
+
+    const with1 = withPlainUrl(new URLSearchParams("q=大海 日落&photo=9"), "大海");
+    expect(new URLSearchParams(with1.split("?")[1]).getAll("plain")).toEqual(["大海"]);
+    expect(new URLSearchParams(with1.split("?")[1]).get("photo")).toBeNull();
+    const with2 = withPlainUrl(new URLSearchParams(with1.split("?")[1]), "大海");
+    expect(new URLSearchParams(with2.split("?")[1]).getAll("plain")).toEqual(["大海"]);
+  });
+});
+
+describe("buildSearch", () => {
+  it("merges parts, scope, narrowed filters, and rest for smart search", () => {
+    const plan = buildSearch(
+      {
+        parts: [
+          { text: "朵朵", kind: "person", label: "朵朵", filters: { person_id: 3 } },
+          { text: "2019", kind: "year", label: "2019", filters: { year: 2019 } },
+          { text: "X-T3", kind: "camera", label: "X-T3", filters: { q: "X-T3" } },
+          { text: "35mm", kind: "camera", label: "35mm", filters: { q: "35mm" } },
+        ],
+        rest: "海边",
+      },
+      null,
+      { has_raw: true },
+      true,
+    );
+    expect(plan.filters).toEqual({ has_raw: true, person_id: 3, year: 2019, q: "X-T3 35mm", semantic: "海边" });
+    expect(plan.byMonth).toBe(false);
+    expect(plan.canKeepAlbum).toBe(false);
+  });
+
+  it("allows auto-album only when representable without semantic or album_id", () => {
+    const allStructured = buildSearch(
+      { parts: [{ text: "朵朵", kind: "person", label: "朵朵", filters: { person_id: 3 } }], rest: "" },
+      null,
+      {},
+      true,
+    );
+    expect(allStructured.byMonth).toBe(true);
+    expect(allStructured.canKeepAlbum).toBe(true);
+
+    const textOnly = buildSearch({ parts: [], rest: "海边" }, { kind: "starred" }, {}, false);
+    expect(textOnly.filters).toEqual({ starred: true, q: "海边" });
+    expect(textOnly.byMonth).toBe(true);
+    expect(textOnly.canKeepAlbum).toBe(true);
+
+    const inAlbum = buildSearch({ parts: [], rest: "海边" }, { kind: "album", id: 2 }, {}, false);
+    expect(inAlbum.filters).toEqual({ album_id: 2, q: "海边" });
+    expect(inAlbum.canKeepAlbum).toBe(false);
+  });
+
+  it("keeps person scope when searching another person name", () => {
+    const plan = buildSearch(
+      { parts: [{ text: "小明", kind: "person", label: "小明", filters: { person_id: 4 } }], rest: "" },
+      { kind: "person", id: 3 },
+      {},
+      true,
+    );
+    expect(plan.filters).toEqual({ person_id: 3, q: "小明" });
+  });
+});
