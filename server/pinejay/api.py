@@ -1,7 +1,9 @@
 """/api/v1 的全部接口。说明文档见 docs/api.md，改接口时一起改。"""
 import json
+import mimetypes
 import re
 import sys
+from urllib.parse import quote
 
 from starlette.datastructures import QueryParams
 from starlette.concurrency import run_in_threadpool
@@ -295,6 +297,20 @@ class Views:
             c.execute("DELETE FROM adjustments WHERE content_id=?" if found.adjusted else
                       "UPDATE contents SET preview_edge=NULL WHERE id=?", (found.content_id,))
 
+    async def file_original(self, request):
+        found = await run_in_threadpool(lambda: search.original_file(self.store.conn, request.path_params["id"]))
+        headers = {
+            "ETag": found.etag,
+            "Cache-Control": "private, no-cache",
+            "Content-Disposition": _attachment(found.name),
+        }
+        if not request.headers.get("range"):
+            inm = [t.strip().removeprefix("W/") for t in request.headers.get("if-none-match", "").split(",")]
+            if found.etag in inm or "*" in inm:
+                return Response(status_code=304, headers=headers)
+        media_type = mimetypes.guess_type(found.name)[0] or "application/octet-stream"
+        return FileResponse(found.path, media_type=media_type, headers=headers, stat_result=found.stat)
+
     # ---------- 相册 ----------
 
     def trips(self, request):
@@ -533,6 +549,20 @@ def _description(value) -> str | None:
     return value.strip() or None
 
 
+def _attachment(name: str) -> str:
+    """生成下载响应头：非 ASCII 或特殊字符同时提供 ASCII 兜底和 UTF-8 文件名。"""
+    clean = name.replace("\r", "").replace("\n", "")
+    if re.fullmatch(r"[A-Za-z0-9._-]+", clean):
+        return f'attachment; filename="{clean}"'
+    stem, dot, ext = clean.rpartition(".")
+    if not dot:
+        stem, ext = clean, ""
+    safe_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", stem).strip("_") or "photo"
+    safe_ext = re.sub(r"[^A-Za-z0-9]+", "", ext)
+    fallback = f"{safe_stem}.{safe_ext}" if safe_ext else safe_stem
+    return f'attachment; filename="{fallback}"; filename*=UTF-8\'\'{quote(clean, safe="-_.~")}'
+
+
 def _without(query, names):
     from starlette.datastructures import QueryParams
     return QueryParams([(k, v) for k, v in query.multi_items() if k not in names])
@@ -581,6 +611,7 @@ def routes(store, indexer, checker: auth.Auth) -> list[Route]:
         *table("/photos/{id:int}/clock", GET=read(v.clock_scopes), POST=write(v.fix_clock)),
         *table("/photos/{id:int}/thumb", GET=v.image("thumb")),
         *table("/photos/{id:int}/preview", GET=v.image("preview")),
+        *table("/files/{id:int}/original", GET=v.file_original),
         *table("/trips", GET=read(v.trips)),
         *table("/albums", GET=read(v.albums), POST=write(v.create_album)),
         *table("/albums/order", PUT=write(v.order_albums)),

@@ -3,9 +3,11 @@ import base64
 import io
 import json
 import math
+import os
 import re
+import stat
 import unicodedata
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import NamedTuple
 
 from PIL import Image, ImageDraw, ImageFont
@@ -770,8 +772,8 @@ def detail(conn, photo_id: int) -> dict:
         "aesthetic": r["aesthetic"], **{k: split_tags(r[k]) for k in ("keywords", "subjects", "scene", "lighting", "color_mood",
                                                                      "colors", "traits", "defects")}}
     out["folder"] = {"id": r["folder_id"], "path": r["folder_path"], "dir": r["dir"]}
-    out["files"] = [dict(x) for x in conn.execute(
-        """SELECT rel_path, kind, role, size FROM files WHERE photo_id=?
+    out["files"] = [dict(x, download_url=f"/api/v1/files/{x['id']}/original") for x in conn.execute(
+        """SELECT id, rel_path, kind, role, size FROM files WHERE photo_id=?
            ORDER BY role='derivative', kind<>'raw', rel_path""", (photo_id,))]
     out["copies"] = copies.of(conn, photo_id)
     out["similar"] = similar.of(conn, photo_id, _fetch)
@@ -801,6 +803,64 @@ def image_file(conn, cfg, photo_id: int, size: str, view: str | None = None) -> 
         name = {"preview": "adjusted", "thumb": "adjusted-thumb"}[size]
         return ImageFile(r["raw_id"], version(r["raw_fp"], r["engine"]), cfg.image_path(r["raw_fp"], name), True)
     return ImageFile(r["id"], version(r["fingerprint"]), cfg.image_path(r["fingerprint"], size), False)
+
+
+class OriginalFile(NamedTuple):
+    path: Path
+    name: str
+    stat: os.stat_result
+    etag: str
+
+
+def original_file(conn, file_id: int) -> OriginalFile:
+    """校验已登记文件的归属、连通性、路径安全与一致性，返回可安全流式读取的原文件信息。"""
+    r = conn.execute(
+        """SELECT f.id, f.rel_path, f.name, f.size, f.mtime, d.path AS folder_path,
+                  fs.status AS folder_status, c.fingerprint
+           FROM files f
+           JOIN u.folders d ON d.id=f.folder_id AND d.removed_at IS NULL
+           LEFT JOIN folder_state fs ON fs.folder_id=f.folder_id
+           LEFT JOIN contents c ON c.id=f.content_id
+           WHERE f.id=?""", (file_id,)).fetchone()
+    if r is None:
+        raise ApiError("not_found", f"没有编号 {file_id} 的文件", 404, {"file_id": file_id})
+    rel = r["rel_path"]
+    if not rel or "\x00" in rel or "\\" in rel or rel.startswith("/"):
+        raise ApiError("path_not_allowed", "不能读取照片文件夹以外的文件", 403)
+    parts = rel.split("/")
+    if any(p in ("", ".", "..") or PureWindowsPath(p).drive for p in parts):
+        raise ApiError("path_not_allowed", "不能读取照片文件夹以外的文件", 403)
+    root = Path(r["folder_path"])
+    if r["folder_status"] == "offline" or not root.is_dir():
+        raise ApiError("folder_offline", "照片所在的文件夹没有连上，请先连接磁盘或重新挂载", 503)
+    try:
+        root_real = root.resolve(strict=True)
+    except OSError as exc:
+        raise ApiError("folder_offline", "照片所在的文件夹没有连上，请先连接磁盘或重新挂载", 503) from exc
+    # 扫描从不跟随符号链接，这里逐段拦截任何符号链接和跳出目录的路径
+    cur = root_real
+    for part in parts:
+        cur = cur / part
+        try:
+            st = os.lstat(cur)
+        except FileNotFoundError as exc:
+            raise ApiError("file_missing", "找不到这个原文件，它可能已被移动或删除，请先重新扫描文件夹", 404) from exc
+        except OSError as exc:
+            raise ApiError("folder_offline", "照片所在的文件夹暂时读不到，请检查磁盘连接", 503) from exc
+        if stat.S_ISLNK(st.st_mode):
+            raise ApiError("path_not_allowed", "不能读取照片文件夹以外的文件", 403)
+    try:
+        resolved = cur.resolve(strict=True)
+    except OSError as exc:
+        raise ApiError("file_missing", "找不到这个原文件，它可能已被移动或删除，请先重新扫描文件夹", 404) from exc
+    if not resolved.is_relative_to(root_real):
+        raise ApiError("path_not_allowed", "不能读取照片文件夹以外的文件", 403)
+    if not stat.S_ISREG(st.st_mode):
+        raise ApiError("file_missing", "找不到这个原文件，它可能已被移动或删除，请先重新扫描文件夹", 404)
+    if st.st_size != r["size"] or abs(st.st_mtime - r["mtime"]) > 0.001:
+        raise ApiError("file_changed", "这个原文件已被改动，请先重新扫描文件夹再下载", 409)
+    etag = f'"{r["fingerprint"]}"' if r["fingerprint"] else f'"{st.st_size}-{st.st_mtime_ns}"'
+    return OriginalFile(resolved, r["name"], st, etag)
 
 
 def contact_sheet(conn, cfg, photo_ids: list[int], cell: int = 256) -> bytes:
