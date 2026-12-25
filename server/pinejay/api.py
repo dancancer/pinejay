@@ -160,7 +160,7 @@ class Views:
                 raise search.bad("similar_to", "不能与 semantic 同时使用")
             similar = query_int(q, "similar_to", 0) if q.get("similar_to") else None
             rank, enough = self.ranker(conn, q.get("semantic"), similar)
-            return search.ranked_page(conn, f, rank, cursor, limit, None if q.get("loose") == "true" else enough)
+            return search.ranked_page(conn, f, rank, cursor, limit, enough, pin=q.get("semantic"), loose=q.get("loose") == "true")
         return search.page(conn, f, q.get("sort") or "newest", cursor, limit)
 
     def copies(self, request):
@@ -194,6 +194,10 @@ class Views:
 
     def facets(self, request):
         return search.facets(self.store.conn)
+
+    def understand(self, request):
+        q = request.query_params
+        return search.understand(self.store.conn, q.get("q") or "", q.getlist("plain"))
 
     def map(self, request):
         q = request.query_params
@@ -237,6 +241,7 @@ class Views:
                                  FROM meta WHERE photo_id=photos.id) WHERE id=?""", (pid,))
             if {"taken_at", "place"} & set(fields):
                 geo.refresh(store, only=pid)
+                search.refresh_vocab(store, places_only=True)
             search.refresh_texts(store, pid)
         return search.detail(store.conn, pid)
 
@@ -397,6 +402,7 @@ class Views:
 
     def remove_folder(self, request):
         folders.remove(self.store, request.path_params["id"])
+        search.refresh_vocab(self.store)
 
     def browse(self, request):
         return folders.browse(self.store, request.query_params.get("path"))
@@ -560,6 +566,7 @@ def routes(store, indexer, checker: auth.Auth) -> list[Route]:
         *table("/photos", GET=read(v.photos)),
         *table("/photos/timeline", GET=read(v.timeline)),
         *table("/photos/facets", GET=read(v.facets)),
+        *table("/photos/understand", GET=read(v.understand)),
         *table("/photos/map", GET=read(v.map)),
         *table("/photos/star", POST=write(v.star)),
         *table("/photos/{id:int}", GET=read(v.photo), PATCH=write(v.update_photo)),

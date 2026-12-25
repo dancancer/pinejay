@@ -157,7 +157,7 @@
 | `limit` | 每页张数，范围 1 到 500，默认 100 |
 | `cursor` | 上一页返回的 `next_cursor` |
 | `sort` | 排序方式，可取默认 `newest`，以及 `oldest`、`added`、`best` 或 `album`。选 `album` 时必须同时传 `album_id` |
-| `semantic` | 一句话描述画面，按相似程度排序并忽略 `sort`。每条结果附加 `score`。只列出足够像的照片，第一页附加 `less_similar` 表示其余张数，`less_similar_cursor` 是其余照片的开头位置，配合 `loose` 使用。不能与 `similar_to` 同时使用 |
+| `semantic` | 一句话描述画面，按相似程度排序并忽略 `sort`。结果分三段：用户自己写过的内容（手动描述、文件夹名、文件名）包含全部搜索词的照片排在最前面；其次是画面足够像的照片；最后是模型描述、标签等文字包含全部搜索词但画面未过线的照片。有向量的结果附加 `score`。其余不够像的照片不直接列出，第一页附加 `less_similar` 表示其余张数，`less_similar_cursor` 是其余照片的开头位置，配合 `loose` 使用。不能与 `similar_to` 同时使用 |
 | `loose` | 设为 `true` 时与 `semantic` 配合使用，把不太像的照片也一起列出。同时传入 `less_similar_cursor` 的值作为 `cursor`，就只取其余的照片 |
 | `similar_to` | 照片编号，返回画面相似的照片。不能与 `semantic` 同时使用 |
 
@@ -217,6 +217,31 @@
 ### `GET /photos/facets`
 
 返回全库的筛选维度和对应张数，包含 `cameras`、`lenses`、`years`、`formats`、`places` 和 `tags`。
+
+### `GET /photos/understand`
+
+只读，不查照片列表。把搜索框里的输入按空格拆开，识别出其中能直接变成 `GET /photos` 筛选条件的部分，其余词留在 `rest` 里供按画面或按文字查找。
+
+| 参数 | 说明 |
+| --- | --- |
+| `q` | 搜索框里的原文 |
+| `plain` | 可重复，用户要求改回普通词处理的片段，不再按条件识别 |
+
+返回格式如下：
+
+```json
+{
+  "parts": [
+    {"text": "朵朵", "kind": "person", "label": "朵朵", "filters": {"person_id": 3}},
+    {"text": "2019", "kind": "year", "label": "2019", "filters": {"year": 2019}}
+  ],
+  "rest": "海边"
+}
+```
+
+- `kind` 取值为 `person`、`place`、`year`、`camera` 或 `file`。`person`、`place`、`year` 每种最多识别一个，同类的其余词留在 `rest` 里；人名与地名重名时人名优先。
+- `filters` 可直接与现有筛选参数合并后传给 `GET /photos`、`GET /photos/timeline` 或 `GET /photos/map`。其中 `camera` 和 `file` 使用 `q` 参数。
+- 地名按 `Accept-Language` 返回中文或英文 `label`，匹配时中英文及带不带“省、市”都识别。中文两个字以上的人名和地名出现在词的开头或结尾、去掉后只剩虚字或仍剩至少两个字时也会拆出。
 
 ### `GET /photos/map`
 
