@@ -58,7 +58,8 @@ export interface FolderChild { name: string; dir: string; photos: number; direct
 export interface FolderChildren { folder_id: number; dir: string; status: Folder["status"]; photos: number; direct_photos: number; children: FolderChild[] }
 export interface Progress { done?: number; total?: number; failed?: number; enabled?: boolean }
 export interface Scan {
-  running: boolean; stage: string | null; next_scan_at: string | null; last_finished: string | null;
+  running: boolean; stage: string | null; next_scan_at: string | null;
+  last_finished: { at: string; ok: boolean; stopped: boolean; added: number; changed: number; removed: number } | null;
   progress: { photos: number } & Record<"identify" | "meta" | "preview" | "embed" | "vision" | "adjust" | "people", Progress>;
   insight: { running: boolean; stage: string | null; paused: boolean; waiting_for_model: string | null; people_problem: string | null; semantic_problem: string | null;
     semantic_download: { done: number; total: number } | null; semantic_device: { on: "gpu" | "cpu"; reason: string | null } | null };

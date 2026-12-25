@@ -46,6 +46,11 @@ describe("searchUrl / exitSearchUrl / withoutScopeUrl / withPlainUrl", () => {
     expect(back4.get("folder")).toBe("2");
     expect(back4.get("dir")).toBe("2024/100% 旅行 ");
     expect(back4.get("raw")).toBe("1");
+
+    // 从文件夹顶层（无 folder 范围）搜索后清空，回到 /?view=folders 而非时间线
+    const u5 = searchUrl("猫", "/", new URLSearchParams("view=folders&raw=1"));
+    expect(u5).toBe(`/search?q=${encodeURIComponent("猫")}&view=folders&raw=1`);
+    expect(exitSearchUrl("/search", new URLSearchParams(u5.split("?")[1]))).toBe("/?raw=1&view=folders");
   });
 
   it("resets plain on new search and appends plain without duplicates", () => {

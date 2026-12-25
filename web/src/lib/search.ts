@@ -83,6 +83,8 @@ export function exitSearchUrl(path: string, q: URLSearchParams): string {
     next.set("view", "folders");
     next.set("folder", String(scope.id));
     if (scope.dir) next.set("dir", scope.dir);
+  } else if (q.get("view") === "folders") {
+    next.set("view", "folders");
   }
   return next.size ? `${base}?${next}` : base;
 }
@@ -95,6 +97,8 @@ export function searchUrl(text: string, path: string, q: URLSearchParams): strin
   const next = new URLSearchParams();
   next.set("q", trimmed);
   appendScope(next, scope);
+  // 从文件夹视图顶层进入搜索时记下 view=folders，清空搜索后回到文件夹视图而非时间线
+  if (!scope && q.get("view") === "folders") next.set("view", "folders");
   // 旅行页的 from/to 写进 trip 范围，这样点掉旅行范围后不会残留旅行日期
   appendFilters(next, q, path === "/trip");
   return `/search?${next}`;

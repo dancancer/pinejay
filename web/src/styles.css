@@ -115,7 +115,6 @@
   .folder-path svg { flex: none; opacity: .65; }
   .folder-note { margin: -6px 0 16px; color: var(--guess); font-size: 13px; }
   .folder-grid { margin-bottom: 28px; }
-  .folder-grid > li { content-visibility: auto; contain-intrinsic-size: auto 220px; }
   .folder-more { height: 1px; }
   .similar-ref { display: grid; place-items: center; flex: none; width: 44px; height: 44px; overflow: hidden; border-radius: 6px; background: var(--well); color: var(--muted-foreground); }
   .similar-ref img { display: block; width: 100%; height: 100%; object-fit: cover; }
@@ -194,6 +193,7 @@
   .chips { display: flex; flex-wrap: wrap; gap: 4px 14px; }
 
   .albums { display: grid; }
+  .albums > li { min-width: 0; }
   .albums button { display: grid; width: 100%; text-align: left; }
   .cover { display: grid; place-items: center; overflow: hidden; background: var(--well); color: var(--muted-foreground); }
   .cover img { width: 100%; height: 100%; object-fit: cover; }
@@ -325,7 +325,6 @@
 @layer phone {
   @media (max-width: 720px) {
     .library > .title { flex-wrap: wrap; gap: 6px 12px; padding-bottom: 8px; }
-    .title-end { margin-left: 0; }
   }
 
   @media (max-width: 760px) {

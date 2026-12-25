@@ -2,6 +2,7 @@ import { ChevronRight } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { t } from "../i18n";
+import { readHistoryView, saveHistoryView } from "../lib/hooks";
 import { useLookSpec } from "../looks";
 import type { Folder, FolderChild } from "../types";
 
@@ -78,20 +79,32 @@ export function FolderRoots({ folders, onOpen }: { folders: Folder[]; onOpen(fol
   );
 }
 
-/** 子文件夹卡片网格：超过 80 个时随滚动分批展开，几百上千个子目录也流畅。 */
+/** 子文件夹卡片网格：超过 80 个时随滚动分批展开，支持绑定内部滚动容器并在后退时恢复已展开数量。 */
 export function SubfolderGrid({ items, onOpen }: { items: FolderChild[]; onOpen(dir: string): void }) {
   const FolderCover = useLookSpec().FolderCover;
-  const [shown, setShown] = useState(BATCH);
+  const [shown, setShown] = useState(() => Math.max(BATCH, Number(readHistoryView<number>("folderShown") ?? 0)));
   const sentinel = useRef<HTMLDivElement>(null);
-  useEffect(() => { setShown(BATCH); }, [items]);
+
   useEffect(() => {
     const el = sentinel.current;
     if (!el || shown >= items.length) return;
+    const root = el.closest<HTMLElement>("[data-scroll]");
+    const grow = () => setShown(n => {
+      const next = Math.min(items.length, n + BATCH);
+      if (next !== n) saveHistoryView({ folderShown: next });
+      return next;
+    });
     const io = new IntersectionObserver(entries => {
-      if (entries.some(e => e.isIntersecting)) setShown(n => Math.min(items.length, n + BATCH));
-    }, { rootMargin: "600px" });
+      if (entries.some(e => e.isIntersecting)) grow();
+    }, { root, rootMargin: "800px 0px" });
     io.observe(el);
-    return () => io.disconnect();
+    // 拖滚动条直达底部时，哨兵仍留在视口附近则继续补批，不必反复拖拽
+    const frame = requestAnimationFrame(() => {
+      const top = el.getBoundingClientRect().top;
+      const bottom = root ? root.getBoundingClientRect().bottom : innerHeight;
+      if (top <= bottom + 800) grow();
+    });
+    return () => { io.disconnect(); cancelAnimationFrame(frame); };
   }, [shown, items.length]);
 
   if (!items.length) return null;

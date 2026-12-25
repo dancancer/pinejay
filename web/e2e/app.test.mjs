@@ -2032,7 +2032,7 @@ s.close()
     await page.locator(".details .path", { hasText: "img_0319" }).waitFor();
     await page.keyboard.press("Escape");
 
-    // 6）断开的文件夹：入口带“没有连上”标记，进入后有离线提示且已有缩略图照常可见
+    // 6）断开的文件夹：入口带“没有连上”标记，进入后有离线提示且已有缩略图照常可见；空离线子目录不重复印两遍离线提示
     renameSync(extraDir, movedDir);
     await req("/api/v1/scan", { method: "POST", body: "{}" });
     await waitIdle();
@@ -2041,10 +2041,233 @@ s.close()
     await page.locator(".folder-grid button", { hasText: "老相册" }).click();
     await page.locator(".folder-note", { hasText: "这个文件夹现在没有连上" }).waitFor();
     await page.locator(".folder-grid img").first().waitFor();
+    await page.goto(`${address.url}/?view=folders&folder=${extraFolderId}&dir=nonexistent-empty`);
+    await page.locator(".empty", { hasText: "这个文件夹里没有照片" }).waitFor();
+    assert.equal(await page.locator("text=这个文件夹现在没有连上").count(), 1);
   } finally {
     if (extraFolderId !== null) await req(`/api/v1/folders/${extraFolderId}`, { method: "DELETE" });
     rmSync(extraDir, { recursive: true, force: true });
     rmSync(movedDir, { recursive: true, force: true });
+  }
+  assert.deepEqual(errors, []);
+});
+
+test("文件夹视图修复：手机各宽度不裁切、几百子目录不因轮询弹回、全站后退恢复位置与展开数、筛选展开深层且清除回归卡片", async () => {
+  const bulkDir = join(dir, "bulk-folders");
+  execFileSync("uv", ["run", "python", "-c", `
+import sys
+from pathlib import Path
+from tests.conftest import make_photo
+root = Path(sys.argv[1])
+make_photo(root / "parent/deep/raw_shot.jpg", seed=920, taken="2024-08-01T10:00:00")
+(root / "parent/deep/raw_shot.ARW").write_bytes(b"rawdata" * 100)
+make_photo(root / "many-dirs/direct_a.jpg", seed=921, taken="2024-08-02T10:00:00")
+make_photo(root / "many-dirs/d_000/p.jpg", seed=922, taken="2024-08-03T10:00:00")
+`, bulkDir], { cwd: SERVER });
+
+  const req = (path, init) => page.evaluate(async ([p, opt]) => {
+    const r = await fetch(p, { headers: { "Content-Type": "application/json" }, ...opt });
+    return { status: r.status, body: r.status === 204 ? null : await r.json().catch(() => null) };
+  }, [path, init]);
+
+  const waitIdle = async () => {
+    for (let i = 0; i < 80; i++) {
+      const s = (await req("/api/v1/scan")).body;
+      if (!s.running && s.last_finished) return;
+      await page.waitForTimeout(100);
+    }
+    throw new Error("扫描超时");
+  };
+
+  // 先在单文件夹状态下验证：1）顶层搜索清除回到 /?view=folders；2）大图点根目录文件夹不带冗余 folder=1
+  await home();
+  await page.goto(`${address.url}/?view=folders`);
+  await page.locator(".folder-grid button", { hasText: "trip" }).waitFor();
+  const box = page.getByLabel("搜索照片");
+  await box.fill("2022");
+  await box.press("Enter");
+  await page.waitForURL(u => u.pathname === "/search" && u.searchParams.get("view") === "folders");
+  await page.getByRole("button", { name: "清除" }).click();
+  await page.waitForURL(u => u.pathname === "/" && u.searchParams.get("view") === "folders" && !u.searchParams.has("folder"));
+
+  const rootPhoto = (await req("/api/v1/photos?dir=&include_subfolders=false&limit=1")).body.photos[0];
+  await page.goto(`${address.url}/?photo=${rootPhoto.id}`);
+  await page.locator('.details button[title="在文件夹里查看"]').click();
+  await page.waitForURL(u => u.pathname === "/" && u.searchParams.get("view") === "folders" && !u.searchParams.has("folder"));
+  assert.equal(await page.getByLabel("搜索照片").getAttribute("placeholder"), "说说你要找的画面");
+
+  let bulkId = null;
+  try {
+    const added = await req("/api/v1/folders", { method: "POST", body: JSON.stringify({ path: bulkDir, name: "大目录测试" }) });
+    assert.equal(added.status, 201);
+    bulkId = added.body.id;
+    await waitIdle();
+
+    // 在 many-dirs 下补齐 130 个子目录（复用缩略图），测试滚动展开、/scan 轮询、后退恢复与手机多宽度不裁切
+    execFileSync("uv", ["run", "python", "-c", `
+import sys
+from pathlib import Path
+from pinejay import config, store
+s = store.Store(config.Config(Path(sys.argv[1])))
+fid = int(sys.argv[2])
+cid = s.conn.execute("SELECT content_id FROM photos WHERE folder_id=? AND dir='many-dirs/d_000' LIMIT 1", (fid,)).fetchone()[0]
+with s.tx() as c:
+    for i in range(1, 130):
+        d = f"many-dirs/d_{i:03d}"
+        pid = c.execute(
+            "INSERT INTO photos(folder_id, dir, stem, content_id, formats, has_raw, added_at, taken_at, taken_src) "
+            "VALUES(?, ?, 'p', ?, 'jpg', 0, '2024-08-03T10:00:00', '2024-08-03T10:00:00', 'camera')",
+            (fid, d, cid)).lastrowid
+        c.execute(
+            "INSERT INTO files(folder_id, rel_path, dir, name, ext, kind, size, mtime, content_id, photo_id, role) "
+            "VALUES(?, ?, ?, 'p.jpg', 'jpg', 'jpeg', 100, 1, ?, ?, 'primary')",
+            (fid, f"{d}/p.jpg", d, cid, pid))
+s.close()
+`, join(dir, "data"), String(bulkId)], { cwd: SERVER });
+
+    // 1）有筛选条件时：父目录和多文件夹顶层都隐藏子文件夹，直接显示含更深层的匹配照片，路径条保留；清除筛选回归卡片
+    await page.goto(`${address.url}/?view=folders&folder=${bulkId}&dir=parent`);
+    await page.locator(".folder-grid button", { hasText: "deep" }).waitFor();
+    await page.getByRole("button", { name: "筛选" }).click();
+    await page.getByLabel("只看 RAW").click();
+    await page.keyboard.press("Escape");
+    await page.locator(".tile img").first().waitFor();
+    assert.equal(await page.locator(".folder-grid").count(), 0);
+    assert.equal(await page.locator(".folder-path", { hasText: "parent" }).count(), 1);
+    assert.equal(await page.locator(".empty").count(), 0);
+    assert.equal(await page.locator(".tile").count(), 1);
+    // 多文件夹最上层开筛选也直接显示全部照片文件夹里的 RAW
+    await page.locator(".folder-path button", { hasText: "全部文件夹" }).click();
+    await page.locator(".tile img").first().waitFor();
+    assert.equal(await page.locator(".folder-grid").count(), 0);
+    assert.equal(await page.locator(".folder-path", { hasText: "全部文件夹" }).count(), 1);
+    // 清除筛选后回到文件夹卡片
+    await page.getByRole("button", { name: /筛选/ }).click();
+    await page.getByRole("button", { name: "全部清除" }).click();
+    await page.keyboard.press("Escape");
+    await page.locator(".folder-grid button", { hasText: "大目录测试" }).waitFor();
+
+    // 2）130 个子目录滚动展开 + /scan 轮询不弹回 + 点进子目录再后退恢复展开数量和滚动位置 + 看大图期间轮询不跳偏
+    let childrenFetches = 0;
+    const onReq = r => { if (new URL(r.url()).pathname === `/api/v1/folders/${bulkId}/children`) childrenFetches++; };
+    page.on("request", onReq);
+    try {
+      await page.goto(`${address.url}/?view=folders&folder=${bulkId}&dir=many-dirs`);
+      await page.locator(".folder-grid li").nth(79).waitFor();
+      assert.equal(await page.locator(".folder-grid li").count(), 80);
+      await page.evaluate(() => { const sc = document.querySelector("[data-scroll]"); sc.scrollTop = sc.scrollHeight; });
+      await page.locator(".folder-grid li").nth(129).waitFor();
+      assert.equal(await page.locator(".folder-grid li").count(), 130);
+      await page.waitForTimeout(200);
+      const beforePollFetches = childrenFetches;
+      const savedTop = await page.evaluate(() => { const sc = document.querySelector("[data-scroll]"); sc.scrollTop = 2200; return sc.scrollTop; });
+      await page.waitForTimeout(180);
+      // 触发一次 visibilitychange 立即轮询 /api/v1/scan，不应重拉 children 或收起卡片
+      const scanResp = page.waitForResponse(r => new URL(r.url()).pathname === "/api/v1/scan");
+      await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+      assert.equal((await scanResp).status(), 200);
+      await page.waitForTimeout(250);
+      assert.equal(childrenFetches, beforePollFetches, "空闲 /scan 轮询不应重复请求 children");
+      assert.equal(await page.locator(".folder-grid li").count(), 130, "轮询后已展开的 130 个子目录被重置了");
+      const afterPollTop = await page.evaluate(() => document.querySelector("[data-scroll]").scrollTop);
+      assert.ok(Math.abs(afterPollTop - savedTop) <= 4, `轮询后滚动位置跳偏：${savedTop} -> ${afterPollTop}`);
+
+      // 点进深处子目录（前进回顶部），再后退恢复 130 个子目录和滚动位置
+      const d100 = page.locator(".folder-grid button", { hasText: "d_100" });
+      await d100.scrollIntoViewIfNeeded();
+      const beforeClickTop = await page.evaluate(() => document.querySelector("[data-scroll]").scrollTop);
+      assert.ok(beforeClickTop > 2000, `d_100 应在深处（实际 scrollTop=${beforeClickTop}）`);
+      await d100.click();
+      await page.waitForURL(u => u.searchParams.get("dir") === "many-dirs/d_100");
+      await page.locator(".tile img").first().waitFor();
+      assert.equal(await page.evaluate(() => document.querySelector("[data-scroll]").scrollTop), 0);
+      await page.goBack();
+      await page.waitForURL(u => u.searchParams.get("dir") === "many-dirs");
+      await page.locator(".folder-grid li").nth(129).waitFor();
+      await page.waitForFunction(want => Math.abs(document.querySelector("[data-scroll]").scrollTop - want) <= 24, beforeClickTop);
+      assert.equal(await page.locator(".folder-grid li").count(), 130);
+
+      // 滚到底部点开直属照片大图，看大图期间触发 /scan 轮询，按 Esc 关掉大图后 130 个子目录和位置都不跳回
+      await page.locator(".wall").waitFor();
+      const bottomTop = await page.evaluate(() => { const sc = document.querySelector("[data-scroll]"); sc.scrollTop = sc.scrollHeight; return sc.scrollTop; });
+      await page.locator(".tile .open").first().click();
+      await page.locator(".viewer").waitFor();
+      const scanWhileViewer = page.waitForResponse(r => new URL(r.url()).pathname === "/api/v1/scan");
+      await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+      assert.equal((await scanWhileViewer).status(), 200);
+      await page.waitForTimeout(200);
+      await page.keyboard.press("Escape");
+      await page.locator(".viewer").waitFor({ state: "detached" });
+      assert.equal(await page.locator(".folder-grid li").count(), 130);
+      const afterViewerTop = await page.evaluate(() => document.querySelector("[data-scroll]").scrollTop);
+      assert.ok(Math.abs(afterViewerTop - bottomTop) <= 10, `关闭大图后滚动位置跳偏：${bottomTop} -> ${afterViewerTop}`);
+    } finally {
+      page.off("request", onReq);
+    }
+
+    // 3）全站通用后退恢复：时间线滚到中段点开大图 -> 跳文件夹 -> 后退关闭大图回到原时间线位置
+    await home();
+    await page.evaluate(() => { const sc = document.querySelector("[data-scroll]"); sc.scrollTop = Math.min(900, sc.scrollHeight - sc.clientHeight); });
+    await page.waitForTimeout(200);
+    // 选当前视口内可见的照片卡片点击，避免 Playwright 为点击视口外首张而滚回顶部
+    const visiblePhotoId = await page.evaluate(() => {
+      const sc = document.querySelector("[data-scroll]").getBoundingClientRect();
+      for (const el of document.querySelectorAll(".tile[data-id]")) {
+        const r = el.getBoundingClientRect();
+        if (r.top >= sc.top && r.bottom <= sc.bottom) return el.dataset.id;
+      }
+      return null;
+    });
+    assert.ok(visiblePhotoId, "滚动后视口内应有可见照片");
+    const tlTop = await page.evaluate(() => document.querySelector("[data-scroll]").scrollTop);
+    assert.ok(tlTop >= 300, `时间线应已滚动到中段（实际 scrollTop=${tlTop}）`);
+    await page.locator(`.tile[data-id="${visiblePhotoId}"] .open`).click();
+    await page.locator('.details button[title="在文件夹里查看"]').click();
+    await page.waitForURL(u => u.searchParams.get("view") === "folders");
+    await page.waitForTimeout(100);
+    await page.goBack();
+    await page.locator(".viewer").waitFor();
+    await page.keyboard.press("Escape");
+    await page.locator(".viewer").waitFor({ state: "detached" });
+    await page.waitForFunction(want => Math.abs(document.querySelector("[data-scroll]").scrollTop - want) <= 30, tlTop, { timeout: 6000 }).catch(async err => {
+      const diag = await page.evaluate(() => {
+        const sc = document.querySelector("[data-scroll]");
+        return { scrollTop: sc?.scrollTop, scrollHeight: sc?.scrollHeight, clientHeight: sc?.clientHeight, state: history.state, href: location.href, look: document.documentElement.dataset.look };
+      });
+      throw new Error(`时间线后退未恢复到 ${tlTop}: ${JSON.stringify(diag)} (${err.message})`);
+    });
+
+    // 4）手机宽度 320 / 390 / 430 × 两套主题：每张文件夹卡片右缘都不超出屏幕，无横向溢出，切换按钮贴右
+    for (const width of [320, 390, 430]) {
+      const mobile = await browser.newContext({ viewport: { width, height: 800 }, locale: "zh-CN", storageState: await page.context().storageState() });
+      const mp = await mobile.newPage();
+      try {
+        for (const look of ["tabs", "calendar"]) {
+          await mp.goto(`${address.url}/settings`);
+          await mp.getByRole("button", { name: look === "tabs" ? "年份标签" : "挂历" }).click();
+          await mp.waitForFunction(v => document.documentElement.dataset.look === v, look);
+          await mp.goto(`${address.url}/?view=folders&folder=${bulkId}&dir=many-dirs`);
+          await mp.locator(".folder-grid li").nth(15).waitFor();
+          await mp.waitForTimeout(120);
+          const check = await mp.evaluate(w => {
+            const sc = document.querySelector("[data-scroll]");
+            const cards = [...document.querySelectorAll(".folder-grid > li")].slice(0, 20).map(el => el.getBoundingClientRect());
+            const maxRight = Math.max(...cards.map(r => r.right));
+            const minLeft = Math.min(...cards.map(r => r.left));
+            const end = document.querySelector(".title-end").getBoundingClientRect();
+            return { docOverflow: document.documentElement.scrollWidth - w, scOverflow: sc.scrollWidth - sc.clientWidth, maxRight, minLeft, endRight: end.right };
+          }, width);
+          assert.ok(check.docOverflow <= 0 && check.scOverflow <= 0, `${look} ${width}px 横向溢出：${JSON.stringify(check)}`);
+          assert.ok(check.minLeft >= 0 && check.maxRight <= width + 0.5, `${look} ${width}px 文件夹卡片右列被裁切：${JSON.stringify(check)}`);
+          assert.ok(check.endRight >= width - 24, `${look} ${width}px 标题栏切换按钮未靠右对齐：${JSON.stringify(check)}`);
+        }
+      } finally {
+        await mobile.close();
+      }
+    }
+  } finally {
+    if (bulkId !== null) await req(`/api/v1/folders/${bulkId}`, { method: "DELETE" });
+    rmSync(bulkDir, { recursive: true, force: true });
   }
   assert.deepEqual(errors, []);
 });
