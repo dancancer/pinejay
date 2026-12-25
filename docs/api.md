@@ -364,7 +364,7 @@
 
 | 方法与路径 | 说明 |
 | --- | --- |
-| `GET /folders` | 返回 `{"folders": [{"id", "path", "name", "exclude", "added_at", "photos", "status", "message", "scanned_at"}]}` |
+| `GET /folders` | 返回 `{"folders": [{"id", "path", "name", "exclude", "added_at", "photos", "cover_photo_id", "cover_thumb_url", "status", "message", "scanned_at"}]}` |
 | `POST /folders` | 传 `{"path", "name"?, "exclude"?}` 添加文件夹并自动开始扫描，返回 201。`exclude` 是不收录的相对子路径列表 |
 | `PATCH /folders/{id}` | 修改 `path`、`name` 或 `exclude`，并触发扫描 |
 | `POST /folders/{id}/check` | 传 `{"path"}`，核对新位置里有没有原来登记的文件，不修改任何数据。从已有文件均匀抽最多 50 个比对相对路径和大小（不跟随软链接），返回 `{"checked", "found", "missing"}`（`missing` 最多列 5 个）。路径不存在、包含数据目录或与其他文件夹重叠时按添加文件夹的规则报错 |

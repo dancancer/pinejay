@@ -53,7 +53,9 @@ export interface Trip { title: string; from: string; to: string; photos: number;
 export interface CopyPlace { photo_id: number; path: string; name: string; files: number; bytes: number }
 export interface CopyGroups { groups: { photo: Photo; kept: CopyPlace; copies: CopyPlace[] }[]; total: number; photos: number; bytes: number }
 export interface Person { id: number; name: string | null; hidden: boolean; photos: number; face_url: string | null }
-export interface Folder { id: number; path: string; name: string; exclude: string[]; photos: number; status: "pending" | "online" | "offline" | "suspicious"; message: string | null }
+export interface Folder { id: number; path: string; name: string; exclude: string[]; photos: number; cover_photo_id?: number | null; cover_thumb_url?: string | null; status: "pending" | "online" | "offline" | "suspicious"; message: string | null }
+export interface FolderChild { name: string; dir: string; photos: number; direct_photos: number; has_children: boolean; cover_photo_id: number | null; cover_thumb_url: string | null }
+export interface FolderChildren { folder_id: number; dir: string; status: Folder["status"]; photos: number; direct_photos: number; children: FolderChild[] }
 export interface Progress { done?: number; total?: number; failed?: number; enabled?: boolean }
 export interface Scan {
   running: boolean; stage: string | null; next_scan_at: string | null; last_finished: string | null;

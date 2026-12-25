@@ -20,6 +20,7 @@ import { readStorage, writeStorage } from "./lib/theme";
 import { clamp, FIT, MIN_SCALE, pan, pinch, toggleZoom, zoomAt, type Bounds, type Point, type Zoom } from "./lib/zoom";
 import { useLookSpec } from "./looks";
 import type { AdjustField, ClockScope, Photo, PhotoDetail, PhotoFile, PlaceCandidate } from "./types";
+import { folderUrl } from "./views/Folders";
 
 const place = (p: PhotoDetail["place"]) => { if (!p) return ""; const names = [...new Set([p.country, p.province, p.city].filter(Boolean))]; return lang === "en" ? names.reverse().join(", ") : names.join(" "); };
 /** 库里一律用 / 分隔；Windows 的文件夹（C:\\… 或 \\\\NAS\\…）显示成那边习惯的 \\。 */
@@ -378,7 +379,8 @@ function Details({ p, onChange }: { p: PhotoDetail; onChange(d: PhotoDetail): vo
     <NoteSection p={p} onChange={onChange} />
     {p.people.length > 0 && <section><UsersRound size={18} /><div><p className="chips">{p.people.map(x => <Button key={x.id} variant="link" className="h-auto p-0 text-sm font-normal" onClick={() => go(`/people/${x.id}`)}>{x.name ?? t.whoIsThis}</Button>)}</p></div></section>}
     {c?.name && <section><Aperture size={18} /><div><p>{c.name}</p>{c.lens && <p className="soft">{c.lens}</p>}{shot && <p className="soft num shot">{shot}</p>}</div></section>}
-    {main && <section><File size={18} /><div><p className="path">{main.rel_path.split("/").at(-1)}</p><p className="soft path">{asPath([p.folder.path, p.folder.dir].filter(Boolean).join("/"))}</p>
+    {main && <section><File size={18} /><div><p className="path">{main.rel_path.split("/").at(-1)}</p>
+      <p><Button variant="link" className="h-auto p-0 text-left text-sm font-normal whitespace-normal path" title={t.openFolder} onClick={() => go(folderUrl(p.folder.id, p.folder.dir))}>{asPath([p.folder.path, p.folder.dir].filter(Boolean).join("/"))}</Button></p>
       <p className="soft num">{[c?.width && c.height && `${c.width} × ${c.height}`, size(main.size)].filter(Boolean).join("，")}</p></div></section>}
     {p.copies.length > 0 && <section><Copy size={18} /><div><p>{t.copiesAlso(p.copies.length)}</p>{p.copies.slice(0, 5).map(c => <p key={c.photo_id} className="soft path">{asPath(`${c.path}/${c.name}`)}</p>)}</div></section>}
     {p.similar.small.length > 0 && <section><Images size={18} /><div><p>{t.smallAlso(p.similar.small.length)}</p>{p.similar.small.slice(0, 5).map(c => <p key={c.photo_id} className="soft path">{asPath(`${c.path}/${c.name}`)}</p>)}</div></section>}

@@ -276,6 +276,8 @@
       .here .library { padding: 12px 0 44px; }
       .here .title { padding-left: 12px; padding-right: 48px; }
       .search-chips { padding: 0 12px; }
+      .folder-path, .folder-note { padding-left: 12px; padding-right: 12px; }
+      .folder-grid { padding: 0 12px; }
       .day { padding-bottom: 8px; gap: 7px; }
       .day-main { font-size: 15px; }
       .day-year { height: 19px; padding: 0 6px; font-size: 12px; }
