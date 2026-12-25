@@ -1247,5 +1247,19 @@ test("三档预览：电脑用 480 WebP、手机竖屏用 320 WebP 与每页 100
   } finally {
     await mobile.close();
   }
+
+  // 空间不足暂停旧预览图转换时，设置页应一行写明原因且不影响看图
+  await page.route("**/api/v1/scan", async route => {
+    const res = await route.fetch();
+    const json = await res.json();
+    json.insight.preview_problem = "硬盘空间不够，旧预览图先不转换，照片照常能看";
+    await route.fulfill({ response: res, json });
+  });
+  try {
+    await page.goto(`${address.url}/settings`);
+    await page.getByText("硬盘空间不够，旧预览图先不转换，照片照常能看").waitFor();
+  } finally {
+    await page.unroute("**/api/v1/scan");
+  }
   assert.deepEqual(errors, []);
 });

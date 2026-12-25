@@ -11,7 +11,7 @@ import { Switch } from "@/components/ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { api, ApiError } from "../api";
 import { Ask, Dialog } from "../Dialog";
-import { t } from "../i18n";
+import { lang, t } from "../i18n";
 import { go, useAsync } from "../lib/hooks";
 import { size } from "../lib/size";
 import { LOOKS, PALETTES, type Look, type Palette, type Theme } from "../lib/theme";
@@ -168,6 +168,7 @@ export function Settings({ look, setLook, theme, setTheme, palette, setPalette, 
                 {([30, 360, 1440, 0] as const).map(n => <SelectItem key={n} value={String(n)}>{t[`every_${n}`]}</SelectItem>)}
               </SelectContent>
             </Select></div></div>
+          {scan?.insight.preview_problem && <p className="note">{lang === "zh" ? scan.insight.preview_problem : t.previewMigratePaused}</p>}
           <ErrorMsg>{error || (!dialog ? addError : "")}</ErrorMsg></div></section>
         <Separator />
         <section id="set-smart" className="set"><h2>{t.smart}</h2><div className="set-body"><p className="soft">{t.smartHint}</p>

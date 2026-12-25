@@ -12,6 +12,8 @@ const day = (s: string) => new Date(`${s.slice(0, 10)}T12:00`);
 const IS_PHONE = typeof matchMedia === "function" && matchMedia("(max-width: 760px)").matches;
 const USE_SMALL = typeof matchMedia === "function" && matchMedia("(max-width: 760px) and (orientation: portrait)").matches;
 const DWELL_MS = 80;
+const BEHIND_DWELL_MS = 180;
+const FAST_SPEED = 2400; // 超过每秒 2400 像素视为飞快掠过，不请求掠过的图片
 const loadedUrls = new Set<string>();
 function rememberLoaded(url: string) {
   if (loadedUrls.size > 5000) loadedUrls.clear();
@@ -31,19 +33,54 @@ export function Wall({ source, picked, label, flat, compact, hideYears, onYearCh
   const spec = useLookSpec();
   const box = useRef<HTMLDivElement>(null), scroller = useRef<HTMLElement | null>(null);
   const [width, setWidth] = useState(0), [view, setView] = useState({ top: 0, height: 900 });
+  const [motion, setMotion] = useState<{ dir: 1 | -1; fast: boolean; idle: boolean }>({ dir: 1, fast: false, idle: true });
+  const scrollRef = useRef({ top: 0, time: 0, speed: 0, dir: 1 as 1 | -1 });
   const isFlat = flat ?? !source.byMonth;
   const { m, useSide } = useMemo(() => spec.metrics(width, isFlat, !!compact), [spec, width, isFlat, compact]);
 
   useLayoutEffect(() => {
     const el = box.current!, sc = scroller.current = el.closest<HTMLElement>("[data-scroll]")!;
-    const measure = () => { setWidth(Math.floor(el.clientWidth)); setView({ top: sc.scrollTop - el.offsetTop, height: sc.clientHeight }); };
-    let frame = 0;
-    const onScroll = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(() => setView({ top: sc.scrollTop - el.offsetTop, height: sc.clientHeight })); };
+    const measure = () => {
+      const top = sc.scrollTop - el.offsetTop;
+      setWidth(Math.floor(el.clientWidth));
+      setView({ top, height: sc.clientHeight });
+      scrollRef.current.top = top;
+    };
+    let frame = 0, settle = 0;
+    const onScroll = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        const nextTop = sc.scrollTop - el.offsetTop;
+        const now = performance.now();
+        const prev = scrollRef.current;
+        if (prev.time > 0) {
+          const dt = Math.max(1, now - prev.time);
+          const dy = nextTop - prev.top;
+          if (Math.abs(dy) > 0.5) {
+            const instant = (Math.abs(dy) * 1000) / dt;
+            // 突然高速甩屏立刻拉高速度并暂停加载，减速时平滑回落
+            prev.speed = instant > prev.speed ? instant : prev.speed * 0.5 + instant * 0.5;
+            prev.dir = dy > 0 ? 1 : -1;
+          }
+        }
+        prev.top = nextTop;
+        prev.time = now;
+        const fast = prev.speed > FAST_SPEED;
+        setMotion(cur => (cur.dir === prev.dir && cur.fast === fast && !cur.idle ? cur : { dir: prev.dir, fast, idle: false }));
+        setView({ top: nextTop, height: sc.clientHeight });
+        clearTimeout(settle);
+        settle = window.setTimeout(() => {
+          scrollRef.current.speed = 0;
+          scrollRef.current.time = 0;
+          setMotion(cur => (cur.fast || !cur.idle ? { ...cur, fast: false, idle: true } : cur));
+        }, 90);
+      });
+    };
     measure();
     const watch = new ResizeObserver(measure);
     watch.observe(el); watch.observe(sc);
     sc.addEventListener("scroll", onScroll, { passive: true });
-    return () => { watch.disconnect(); sc.removeEventListener("scroll", onScroll); cancelAnimationFrame(frame); };
+    return () => { watch.disconnect(); sc.removeEventListener("scroll", onScroll); cancelAnimationFrame(frame); clearTimeout(settle); };
   }, []);
 
   // 按“这批照片 + 这个宽度”缓存排版，滚动时不重算
@@ -106,22 +143,18 @@ export function Wall({ source, picked, label, flat, compact, hideYears, onYearCh
       : { key: p.s.key, photo: -1, offset: top - p.top };
   }, [placed, view, m.head, useSide]);
 
-  // 桌面多取两屏、手机只多取前后一屏；手机只在可视区内才触发图片请求
+  // 桌面列表多取两屏、手机只多取前后一屏；图片统一预取前后一屏，飞快掠过时不请求
   const fetchPad = IS_PHONE ? 1 : 2;
-  const imgPad = IS_PHONE ? 0 : view.height;
   const near = placed.filter(p => p.top + p.height > view.top - view.height && p.top < view.top + view.height * 2);
   useEffect(() => {
-    const ask = () => {
-      for (const p of placed) {
-        if (p.s.done || p.s.loading || p.s.failed) continue;
-        const start = p.top + p.yearHead + p.laid.height;
-        if (start < view.top + view.height * (fetchPad + 1) && p.top + p.height > view.top - view.height * fetchPad) void source.more(p.s);
-      }
-    };
-    // 拖着滚动条飞快掠过时不取，停下来再取
-    const timer = setTimeout(ask, 60);
-    return () => clearTimeout(timer);
-  }, [placed, view, source, fetchPad]);
+    if (motion.fast) return;
+    const list = motion.dir > 0 ? placed : [...placed].reverse();
+    for (const p of list) {
+      if (p.s.done || p.s.loading || p.s.failed) continue;
+      const start = p.top + p.yearHead + p.laid.height;
+      if (start < view.top + view.height * (fetchPad + 1) && p.top + p.height > view.top - view.height * fetchPad) void source.more(p.s);
+    }
+  }, [placed, view, source, fetchPad, motion.fast, motion.dir]);
 
   const jump = useCallback((key: string) => {
     const p = placed.find(p => p.s.key <= key) ?? placed.at(-1);
@@ -130,6 +163,8 @@ export function Wall({ source, picked, label, flat, compact, hideYears, onYearCh
       const offset = -spec.jumpOffset;
       const target = p.top === 0 ? 0 : Math.max(0, Math.round(p.top + el.offsetTop + offset));
       anchor.current = { key: p.s.key, photo: -1, offset: target - el.offsetTop - p.top };
+      scrollRef.current = { top: target - el.offsetTop, time: 0, speed: 0, dir: 1 };
+      setMotion({ dir: 1, fast: false, idle: true });
       sc.scrollTop = target;
       setView(v => ({ ...v, top: sc.scrollTop - el.offsetTop }));
     }
@@ -163,7 +198,8 @@ export function Wall({ source, picked, label, flat, compact, hideYears, onYearCh
     <div ref={box} className={picked.size ? "wall picking" : "wall"} role="group" aria-label={label} style={{ height: total }} onKeyDown={onKey}>
       {near.map(p => <SectionView key={p.s.key} s={p.s} top={p.top} yearHead={p.yearHead} year={p.year} laid={p.laid} height={p.height}
         from={view.top - p.top - view.height} to={view.top - p.top + view.height * 2}
-        imgFrom={view.top - p.top - imgPad} imgTo={view.top - p.top + view.height + imgPad}
+        visFrom={view.top - p.top} visTo={view.top - p.top + view.height}
+        dir={motion.dir} fast={motion.fast} idle={motion.idle}
         m={m} flat={isFlat} useSide={useSide} spec={spec} picked={picked} onOpen={onOpen} onPick={onPick} onStar={onStar} retry={() => void source.more(p.s)} />)}
     </div>
     {source.byMonth && !isFlat && !hideYears && <Years sections={source.sections} current={current} jump={jump} />}
@@ -171,9 +207,9 @@ export function Wall({ source, picked, label, flat, compact, hideYears, onYearCh
 }
 
 interface SectionProps extends Omit<Props, "source" | "label" | "flat" | "compact" | "hideYears" | "onYearChange"> {
-  s: Section; top: number; yearHead: number; year: string; laid: Laid; height: number; from: number; to: number; imgFrom: number; imgTo: number; m: Metrics; flat: boolean; useSide: boolean; spec: LookSpec; retry(): void;
+  s: Section; top: number; yearHead: number; year: string; laid: Laid; height: number; from: number; to: number; visFrom: number; visTo: number; dir: 1 | -1; fast: boolean; idle: boolean; m: Metrics; flat: boolean; useSide: boolean; spec: LookSpec; retry(): void;
 }
-function SectionView({ s, top, yearHead, year, laid, height, from, to, imgFrom, imgTo, m, flat, useSide, spec, picked, onOpen, onPick, onStar, retry }: SectionProps) {
+function SectionView({ s, top, yearHead, year, laid, height, from, to, visFrom, visTo, dir, fast, idle, m, flat, useSide, spec, picked, onOpen, onPick, onStar, retry }: SectionProps) {
   const YearSep = spec.YearSep;
   const DayHeader = spec.DayHeader;
   return <section style={{ position: "absolute", top, left: 0, right: 0, height }}>
@@ -185,11 +221,13 @@ function SectionView({ s, top, yearHead, year, laid, height, from, to, imgFrom, 
       }
       let left = b.left;
       const y = b.top + yearHead;
-      const inZone = y + b.height > imgFrom && y < imgTo;
+      // 0：屏幕内最先请求；1：前进方向预取一屏；2：身后一屏（仅停下时补预取，滚过未完成则取消）
+      const rank: 0 | 1 | 2 = (y + b.height > visFrom && y < visTo) ? 0
+        : (dir > 0 ? y >= visTo : y + b.height <= visFrom) ? 1 : 2;
       return s.photos.slice(b.start, b.end).map(p => {
         const w = ratio(p) * b.height, x = left;
         left += w + m.gap;
-        return <Tile key={p.id} p={p} x={x} y={y} w={w} h={b.height} inZone={inZone} flat={flat} TileMeta={spec.TileMeta} picked={picked.has(p.id)} picking={picked.size > 0} onOpen={onOpen} onPick={onPick} onStar={onStar} />;
+        return <Tile key={p.id} p={p} x={x} y={y} w={w} h={b.height} rank={rank} fast={fast} idle={idle} flat={flat} TileMeta={spec.TileMeta} picked={picked.has(p.id)} picking={picked.size > 0} onOpen={onOpen} onPick={onPick} onStar={onStar} />;
       });
     })}
     {!s.done && (s.failed
@@ -198,14 +236,14 @@ function SectionView({ s, top, yearHead, year, laid, height, from, to, imgFrom, 
   </section>;
 }
 
-interface TileProps { p: Photo; x: number; y: number; w: number; h: number; inZone: boolean; flat: boolean; TileMeta: LookSpec["TileMeta"]; picked: boolean; picking: boolean; onOpen(id: number): void; onPick(id: number, range: boolean): void; onStar(p: Photo): void }
-const Tile = memo(function Tile({ p, x, y, w, h, inZone, flat, TileMeta, picked, picking, onOpen, onPick, onStar }: TileProps) {
+interface TileProps { p: Photo; x: number; y: number; w: number; h: number; rank: 0 | 1 | 2; fast: boolean; idle: boolean; flat: boolean; TileMeta: LookSpec["TileMeta"]; picked: boolean; picking: boolean; onOpen(id: number): void; onPick(id: number, range: boolean): void; onStar(p: Photo): void }
+const Tile = memo(function Tile({ p, x, y, w, h, rank, fast, idle, flat, TileMeta, picked, picking, onOpen, onPick, onStar }: TileProps) {
   const click = (e: MouseEvent) => picking || e.metaKey || e.ctrlKey || e.shiftKey ? onPick(p.id, e.shiftKey) : onOpen(p.id);
   const name = [t.day(day(p.taken.at)), p.place_name, p.description, p.burst > 0 && t.burst(p.burst)].filter(Boolean).join("，");
   const src = USE_SMALL
     ? (p.small_url ?? p.thumb_url)
     : (h > 260 && p.preview_url ? p.preview_url : p.thumb_url);
-  const [activeSrc, setActiveSrc] = useState<string | null>(() => (src && inZone && loadedUrls.has(src) ? src : null));
+  const [activeSrc, setActiveSrc] = useState<string | null>(() => (src && (loadedUrls.has(src) || (!fast && rank === 0)) ? src : null));
   const prevImg = useRef<HTMLImageElement | null>(null);
   const bindImg = useCallback((node: HTMLImageElement | null) => {
     const prev = prevImg.current;
@@ -215,18 +253,17 @@ const Tile = memo(function Tile({ p, x, y, w, h, inZone, flat, TileMeta, picked,
 
   useEffect(() => {
     if (!src) { setActiveSrc(null); return; }
-    if (!inZone) {
-      if (!loadedUrls.has(src)) setActiveSrc(null);
-      return;
-    }
     if (loadedUrls.has(src)) { setActiveSrc(src); return; }
-    const timer = window.setTimeout(() => setActiveSrc(src), DWELL_MS);
+    if (fast) { setActiveSrc(null); return; }
+    if (rank === 0) { setActiveSrc(src); return; }
+    if (rank === 2 && !idle) { setActiveSrc(null); return; }
+    const timer = window.setTimeout(() => setActiveSrc(src), rank === 1 ? DWELL_MS : BEHIND_DWELL_MS);
     return () => clearTimeout(timer);
-  }, [src, inZone]);
+  }, [src, rank, fast, idle]);
 
   return <div data-id={p.id} className={`tile${p.starred ? " starred" : ""}${picked ? " picked" : ""}`}
     style={{ transform: `translate(${x.toFixed(2)}px,${y.toFixed(2)}px)`, width: w, height: h, ...(p.color && !picked && { backgroundColor: p.color }) }}>
-    <button className="open" aria-label={name} onClick={click}>{activeSrc ? <img ref={bindImg} src={activeSrc} alt="" decoding="async" draggable={false} onLoad={() => rememberLoaded(activeSrc)} /> : null}</button>
+    <button className="open" aria-label={name} onClick={click}>{activeSrc ? <img ref={bindImg} src={activeSrc} alt="" decoding="async" fetchPriority={rank === 0 ? "high" : "low"} draggable={false} onLoad={() => rememberLoaded(activeSrc)} /> : null}</button>
     <button className="pick" aria-label={t.select} aria-pressed={picked} onClick={e => onPick(p.id, e.shiftKey)}><Check size={14} strokeWidth={3} /></button>
     <button className="fav" aria-label={p.starred ? t.unstar : t.star} aria-pressed={p.starred} onClick={() => onStar(p)}><Star size={18} /></button>
     <TileMeta photo={p} flat={flat} />
