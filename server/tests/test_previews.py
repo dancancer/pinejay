@@ -5,6 +5,7 @@ import shutil
 import sqlite3
 import threading
 from collections import namedtuple
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -627,24 +628,47 @@ def test_migrate_mid_batch_put_back_bad_file_in_state_and_ignores_junk(library, 
         ctx.close()
     assert not (library.store.cfg.data_dir / "previews").exists()
 
-    # B. 坏旧图：在线时记入 state 并标回待生成，原片重做后自动清掉坏旧文件
-    bad_fp = fps[0]
+    # B. 坏旧图直接删除（不再写 migrate_bad），在线原片重做补齐三档；IO 错则留着文件本轮跳过、不挡后续、下轮重试
+    bad_fp, io_fp = fps[0], fps[1]
     _delete_previews(library.store, bad_fp)
     bad_thumb = library.store.cfg.image_path(bad_fp, "thumb")
     bad_thumb.parent.mkdir(parents=True, exist_ok=True)
     bad_thumb.write_bytes(b"corrupt")
+    io_thumb, io_large = _write_legacy_jpegs(library.store, io_fp, (50, 60, 70))
+    io_large.unlink()  # 只留 thumb，制造读字节 OSError
     with library.store.tx() as c:
         c.execute("DELETE FROM state WHERE key='migrate_done'")
+
+    real_read_bytes = Path.read_bytes
+
+    def flaky_read(self):
+        if self == io_thumb:
+            raise PermissionError("模拟磁盘权限不足")
+        return real_read_bytes(self)
+
+    monkeypatch.setattr(Path, "read_bytes", flaky_read)
     ctx = Context(library.store, threading.Event())
     try:
         preview.migrate(ctx, limit=10)
         assert ctx.need_files is True
     finally:
         ctx.close()
-    assert library.store.conn.execute("SELECT value FROM state WHERE key='migrate_bad'").fetchone() is not None
+    assert not bad_thumb.exists(), "解不出画面的坏旧图应直接删除"
+    assert io_thumb.is_file(), "读字节 IO 错不是坏图，必须保留"
+    assert library.store.conn.execute("SELECT value FROM state WHERE key='migrate_bad'").fetchone() is None
+    assert preview.migration_pending(library.store) is True, "还有 IO 错跳过的文件时不能标完成"
+
+    monkeypatch.setattr(Path, "read_bytes", real_read_bytes)
     library.index()
-    assert not bad_thumb.exists()
     assert library.store.has_previews(bad_fp, "small", "thumb", "preview")
+    ctx = Context(library.store, threading.Event())
+    try:
+        while preview.migrate(ctx, limit=10):
+            pass
+    finally:
+        ctx.close()
+    assert not io_thumb.exists()
+    assert library.store.has_previews(io_fp, "small", "thumb")
 
     # C. 跳过 .DS_Store / Thumbs.db / @eaDir，只剩这些时标为完成，不再反复扫描
     root = library.store.cfg.data_dir / "previews"
@@ -729,3 +753,302 @@ def test_journal_size_limit_and_mcp_strips_small_url(library, client):
     photos = json.loads(out[0]["text"])["photos"]
     assert len(photos) == 1
     assert "small_url" not in photos[0] and "thumb_url" not in photos[0] and "preview_url" not in photos[0]
+
+
+def test_people_avatar_skips_missing_preview_and_returns_null_when_none(library, cfg, client, tmp_path):
+    make_photo(library.root / "online_face.jpg", seed=1)
+    off_dir = tmp_path / "off_people"
+    off_dir.mkdir()
+    make_photo(off_dir / "offline_face.jpg", seed=2)
+    __import__("pinejay.folders", fromlist=["add"]).add(library.store, str(off_dir), "外接盘")
+    library.index()
+
+    on_cid = library.store.conn.execute("SELECT content_id FROM photos WHERE id=?", (library.id("online_face.jpg"),)).fetchone()[0]
+    off_cid = library.store.conn.execute("SELECT content_id FROM photos WHERE stem='offline_face'").fetchone()[0]
+    vec = np.ones(128, dtype=np.float32).tobytes()
+    with library.store.tx() as c:
+        mom = c.execute("INSERT INTO u.people(name, created_at) VALUES('妈妈', '2025-01-01')").lastrowid
+        solo = c.execute("INSERT INTO u.people(name, created_at) VALUES('路人', '2025-01-01')").lastrowid
+        # 妈妈最大的脸在离线盘、较小的脸在在线盘；路人只在离线盘
+        f_on = c.execute("INSERT INTO faces(content_id, x, y, w, h, score, vec, person_id) VALUES(?, 0.2, 0.2, 0.2, 0.2, 0.8, ?, ?)", (on_cid, vec, mom)).lastrowid
+        c.execute("INSERT INTO faces(content_id, x, y, w, h, score, vec, person_id) VALUES(?, 0.2, 0.2, 0.5, 0.5, 0.99, ?, ?)", (off_cid, vec, mom))
+        c.execute("INSERT INTO faces(content_id, x, y, w, h, score, vec, person_id) VALUES(?, 0.2, 0.2, 0.4, 0.4, 0.95, ?, ?)", (off_cid, vec, solo))
+
+    # 断开离线盘并删掉 previews.db，重启扫描在线盘
+    unplugged = tmp_path / "off_people_unplugged"
+    off_dir.rename(unplugged)
+    library.store.close()
+    for suf in ("", "-wal", "-shm"):
+        p = cfg.previews_db.with_name(cfg.previews_db.name + suf)
+        if p.exists():
+            p.unlink()
+    library.store = Store(cfg)
+    library.index()
+
+    by_name = {p["name"]: p for p in client.get("/api/v1/people").json()["people"]}
+    assert by_name["妈妈"]["face_url"] == f"/api/v1/people/{mom}/face?v={f_on}"
+    assert people.face_id(library.store.conn, mom) == f_on
+    r = client.get(by_name["妈妈"]["face_url"])
+    assert r.status_code == 200 and r.headers["etag"] == f'"face-{mom}-{f_on}"'
+    assert client.get(by_name["妈妈"]["face_url"], headers={"If-None-Match": r.headers["etag"]}).status_code == 304
+    # 没有可用预览的人物，face_url 为 None，不给会 404 的地址
+    assert by_name["路人"]["face_url"] is None
+    assert people.face_id(library.store.conn, solo) is None
+
+
+def test_offline_corrupt_never_served_and_new_previews_db_clears_migrate_done(library, cfg, client, tmp_path):
+    off_dir = tmp_path / "off_corrupt"
+    off_dir.mkdir()
+    make_photo(off_dir / "trip.jpg", size=(800, 600), seed=31)
+    make_photo(library.root / "only_thumb.jpg", size=(800, 600), seed=32)
+    __import__("pinejay.folders", fromlist=["add"]).add(library.store, str(off_dir), "外接盘")
+    library.index()
+
+    off_pid = library.store.conn.execute("SELECT id FROM photos WHERE stem='trip'").fetchone()[0]
+    off_fp = library.store.conn.execute("SELECT c.fingerprint FROM photos p JOIN contents c ON c.id=p.content_id WHERE p.id=?", (off_pid,)).fetchone()[0]
+    on_fp = library.store.conn.execute("SELECT c.fingerprint FROM photos p JOIN contents c ON c.id=p.content_id WHERE p.stem='only_thumb'").fetchone()[0]
+
+    # 离线照片：1600 坏了、480 完好；在线照片：只留旧 480、缺 1600
+    off_thumb, off_large = _write_legacy_jpegs(library.store, off_fp, (60, 140, 200))
+    off_large.write_bytes(b"corrupt-1600-bytes")
+    on_thumb, on_large = _write_legacy_jpegs(library.store, on_fp, (200, 100, 60))
+    on_large.unlink()
+
+    unplugged = tmp_path / "off_corrupt_unplugged"
+    off_dir.rename(unplugged)
+    with library.store.tx() as c:
+        c.execute("INSERT OR REPLACE INTO folder_state(folder_id, status, message, files, scanned_at) SELECT id, 'offline', '离线', 1, '2025-01-01' FROM u.folders WHERE name='外接盘'")
+        c.execute("INSERT OR REPLACE INTO state(key, value) VALUES('migrate_done', '1')")
+
+    # 1. 接口绝不把坏旧图字节当 200 返回：读坏 1600 会直接删掉并同步 preview_edge=NULL
+    assert client.get(f"/api/v1/photos/{off_pid}/preview").status_code == 404
+    assert not off_large.exists()
+    assert library.store.conn.execute("SELECT preview_edge FROM contents WHERE fingerprint=?", (off_fp,)).fetchone()[0] is None
+
+    # 2. 换新 previews.db 时同一事务清掉 migrate_done，且仅剩 480 的在线照片被标回待生成
+    library.store.close()
+    for suf in ("", "-wal", "-shm"):
+        p = cfg.previews_db.with_name(cfg.previews_db.name + suf)
+        if p.exists():
+            p.unlink()
+    library.store = Store(cfg)
+    assert preview.migration_pending(library.store) is True
+    assert library.store.conn.execute("SELECT preview_edge FROM contents WHERE fingerprint=?", (on_fp,)).fetchone()[0] is None
+
+    # 跑完迁移：离线照片的完好 480 照常迁入 small/thumb + color，列表离线期间仍可显示小图；在线缺大图的扫描补齐三档
+    ctx = Context(library.store, threading.Event())
+    try:
+        while preview.migrate(ctx, limit=16, budget=8.0):
+            pass
+    finally:
+        ctx.close()
+    assert not off_thumb.exists()
+    assert library.store.has_previews(off_fp, "small", "thumb")
+    listed = {p["id"]: p for p in client.get("/api/v1/photos").json()["photos"]}
+    assert listed[off_pid]["small_url"] and listed[off_pid]["thumb_url"] and listed[off_pid]["color"]
+    assert listed[off_pid]["preview_url"] is None
+    # client 仍指向重启前的旧 Store，这里新建一个连到新 Store 的客户端校验接口返回 200 WebP
+    from starlette.testclient import TestClient
+    from pinejay import app as web
+    fresh_client = TestClient(web.build(library.store, Indexer(library.store), token="t"), cookies={"pinejay_session": "t"})
+    assert fresh_client.get(listed[off_pid]["small_url"]).status_code == 200
+
+    # 插回离线盘再扫：离线照片和在线缺大图照片都自动补齐 1600
+    unplugged.rename(off_dir)
+    library.index()
+    assert library.store.has_previews(off_fp, "small", "thumb", "preview")
+    assert library.store.has_previews(on_fp, "small", "thumb", "preview")
+
+
+def test_corrupt_large_fallback_rawlab_rule_and_small_phase_continues(library, tmp_path):
+    from .conftest import make_program, with_config
+    # A. 自动修图 1600 坏了、480 完好：无 RawLab 保留小图与宽高；有 RawLab 清空宽高等重做
+    for name in ("no_rl", "with_rl"):
+        make_photo(library.root / f"{name}.jpg", seed=61 if name == "no_rl" else 62)
+        (library.root / f"{name}.arw").write_bytes(f"raw-{name}".encode())
+    library.index()
+    settings.update(library.store, {"auto_adjust": True})
+    fps = {}
+    for name in ("no_rl", "with_rl"):
+        cid, fp = library.store.conn.execute(
+            "SELECT c.id, c.fingerprint FROM photos p JOIN files f ON f.id=p.meta_file_id JOIN contents c ON c.id=f.content_id WHERE p.stem=?",
+            (name,)).fetchone()
+        fps[name] = (cid, fp)
+        with library.store.tx() as c:
+            c.execute("INSERT INTO adjustments VALUES(?, 'fake-rl', '2025-01-01', 1, 300, 200, '{}', '[]', '#223344')", (cid,))
+
+    # 1）未配置 RawLab：用 480 转出 adjusted-small/thumb，删坏 1600，保留 adjustments 宽高
+    t1, l1 = _write_legacy_jpegs(library.store, fps["no_rl"][1], (200, 50, 50), adjusted=True)
+    l1.write_bytes(b"broken-adjusted-1600")
+    ctx = Context(library.store, threading.Event())
+    try:
+        while preview.migrate(ctx, limit=16, budget=8.0):
+            pass
+    finally:
+        ctx.close()
+    assert not t1.exists() and not l1.exists()
+    assert library.store.has_previews(fps["no_rl"][1], "adjusted-small", "adjusted-thumb")
+    assert library.store.conn.execute("SELECT width FROM adjustments WHERE content_id=?", (fps["no_rl"][0],)).fetchone()[0] == 300
+
+    # 2）配置了 RawLab：删坏 1600 后清掉宽高等重做（保留配方）
+    fake_rl = make_program(tmp_path / "rl", 'import json, sys; print(json.dumps({"ok": True, "result": {"commands": ["info", "auto_adjust"]}}))')
+    with_config(library.store, rawlab=fake_rl)
+    t2, l2 = _write_legacy_jpegs(library.store, fps["with_rl"][1], (50, 200, 50), adjusted=True)
+    l2.write_bytes(b"broken-adjusted-1600")
+    with library.store.tx() as c:
+        c.execute("DELETE FROM state WHERE key='migrate_done'")
+    ctx = Context(library.store, threading.Event())
+    try:
+        while preview.migrate(ctx, limit=16, budget=8.0):
+            pass
+    finally:
+        ctx.close()
+    assert not t2.exists() and not l2.exists()
+    assert library.store.conn.execute("SELECT width, recipe FROM adjustments WHERE content_id=?", (fps["with_rl"][0],)).fetchone()[:] == (None, "{}")
+
+    # B. 首桶全坏（done == 0）时小图阶段绝不提前退出，必须把后续桶的好小图一次转完
+    root = library.store.cfg.data_dir / "previews"
+    (root / "00").mkdir(parents=True, exist_ok=True)
+    for i in range(2):
+        (root / "00" / f"00deadbeef{i:06x}.thumb.jpg").write_bytes(b"corrupt")
+    (root / "ff").mkdir(parents=True, exist_ok=True)
+    good_thumb = root / "ff" / "ffgood0000000001.thumb.jpg"
+    Image.new("RGB", (320, 240), (90, 180, 120)).save(good_thumb, "JPEG")
+    with library.store.tx() as c:
+        c.execute("DELETE FROM state WHERE key='migrate_done'")
+    ctx = Context(library.store, threading.Event())
+    try:
+        assert preview.migrate(ctx, limit=2, budget=8.0) == 1
+    finally:
+        ctx.close()
+    assert not good_thumb.exists()
+    assert library.store.has_previews("ffgood0000000001", "small", "thumb")
+
+
+def test_mixed_200_legacy_migration_end_to_end(library, cfg, client, tmp_path):
+    """200 张混合旧图（正常、坏大图、坏小图、全坏、离线、自动修图），转完逐张核对且重启不重扫。"""
+    from pinejay import adjust
+    from .conftest import make_program, with_config
+    from .test_adjust import FAKE as FAKE_RAWLAB
+
+    off_dir = tmp_path / "off_200"
+    off_dir.mkdir()
+    # 160 张在线普通 + 10 张在线 RAW+JPG（自动修图）+ 30 张离线
+    for i in range(160):
+        make_photo(library.root / f"on_{i:03d}.jpg", size=(400, 300), seed=1000 + i)
+    for i in range(10):
+        make_photo(library.root / f"raw_{i:02d}.jpg", size=(400, 300), seed=2000 + i)
+        (library.root / f"raw_{i:02d}.arw").write_bytes(f"raw-data-{i}".encode())
+    for i in range(30):
+        make_photo(off_dir / f"off_{i:02d}.jpg", size=(400, 300), seed=3000 + i)
+
+    __import__("pinejay.folders", fromlist=["add"]).add(library.store, str(off_dir), "外接盘200")
+    rl_bin = make_program(tmp_path / "rawlab200", FAKE_RAWLAB.format(supported=1))
+    with_config(library.store, rawlab=rl_bin)
+    library.index()
+    settings.update(library.store, {"auto_adjust": True})
+    ctx = Context(library.store, threading.Event())
+    try:
+        while adjust.run(ctx, 32):
+            pass
+    finally:
+        ctx.close()
+
+    # 收集每张照片的指纹并全部转成旧 JPEG 目录结构，再注入各类损坏
+    rows = library.store.conn.execute("""SELECT p.id, p.stem, c.fingerprint AS fp, rc.fingerprint AS raw_fp
+                                         FROM photos p JOIN contents c ON c.id=p.content_id
+                                         LEFT JOIN files rf ON rf.id=p.meta_file_id
+                                         LEFT JOIN contents rc ON rc.id=rf.content_id AND rf.kind='raw'""").fetchall()
+    assert len(rows) == 200
+    by_stem = {r["stem"]: r for r in rows}
+
+    for r in rows:
+        t_p, l_p = _write_legacy_jpegs(library.store, r["fp"], (80, 120, 160))
+        stem = r["stem"]
+        if stem.startswith("on_"):
+            idx = int(stem.split("_")[1])
+            if idx < 20:       # 坏大图 + 好小图
+                l_p.write_bytes(b"bad-large")
+            elif idx < 40:     # 好大图 + 坏小图
+                t_p.write_bytes(b"bad-thumb")
+            elif idx < 55:     # 全坏
+                t_p.write_bytes(b"bad-thumb")
+                l_p.write_bytes(b"bad-large")
+        elif stem.startswith("off_"):
+            idx = int(stem.split("_")[1])
+            if idx < 10:       # 离线：坏大图 + 好小图
+                l_p.write_bytes(b"bad-large")
+            elif idx < 15:     # 离线：全坏
+                t_p.write_bytes(b"bad-thumb")
+                l_p.write_bytes(b"bad-large")
+        if r["raw_fp"]:
+            at_p, al_p = _write_legacy_jpegs(library.store, r["raw_fp"], (240, 30, 30), adjusted=True)
+            idx = int(stem.split("_")[1])
+            if idx < 5:        # 自动修图：坏大图 + 好小图（配了 RawLab，应重做）
+                al_p.write_bytes(b"bad-adj-large")
+    with library.store.tx() as c:
+        c.execute("UPDATE contents SET color=NULL")
+        c.execute("UPDATE adjustments SET color=NULL")
+
+    # 断开离线盘
+    unplugged = tmp_path / "off_200_unplugged"
+    off_dir.rename(unplugged)
+    with library.store.tx() as c:
+        c.execute("INSERT OR REPLACE INTO folder_state(folder_id, status, message, files, scanned_at) SELECT id, 'offline', '离线', 30, '2025-01-01' FROM u.folders WHERE name='外接盘200'")
+
+    # 跑完旧图迁移 + 在线重做（files + adjust）
+    ctx = Context(library.store, threading.Event())
+    try:
+        while preview.migrate(ctx, limit=32, budget=8.0):
+            pass
+    finally:
+        ctx.close()
+    library.index()
+    ctx = Context(library.store, threading.Event())
+    try:
+        while adjust.run(ctx, 32):
+            pass
+    finally:
+        ctx.close()
+
+    # 1. 旧 previews/ 目录应已完全清空，不剩任何旧文件
+    assert not (cfg.data_dir / "previews").exists()
+
+    # 2. 逐张核对：全部 170 张在线照片（含 10 张 RAW）三档齐全且可解码；10 张 RAW 自动修图三档齐全
+    for i in range(160):
+        fp = by_stem[f"on_{i:03d}"]["fp"]
+        assert library.store.has_previews(fp, "small", "thumb", "preview"), f"on_{i:03d} 缺档位"
+        assert library.store.conn.execute("SELECT preview_edge, color FROM contents WHERE fingerprint=?", (fp,)).fetchone()[:] == (1600, library.store.conn.execute("SELECT color FROM contents WHERE fingerprint=?", (fp,)).fetchone()[0])
+        assert library.store.conn.execute("SELECT color FROM contents WHERE fingerprint=?", (fp,)).fetchone()[0] is not None
+    for i in range(10):
+        r = by_stem[f"raw_{i:02d}"]
+        assert library.store.has_previews(r["fp"], "small", "thumb", "preview")
+        assert library.store.has_previews(r["raw_fp"], "adjusted-small", "adjusted-thumb", "adjusted")
+
+    # 3. 逐张核对 30 张离线照片：0..9 坏大图但小档在（列表可显示）；10..14 全坏（无图不返回坏字节）；15..29 正常三档齐全
+    for i in range(30):
+        r = by_stem[f"off_{i:02d}"]
+        edge, color = library.store.conn.execute("SELECT preview_edge, color FROM contents WHERE fingerprint=?", (r["fp"],)).fetchone()
+        if i < 10:
+            assert edge is None and color is not None
+            assert library.store.has_previews(r["fp"], "small", "thumb")
+            assert client.get(f"/api/v1/photos/{r['id']}/small").status_code == 200
+            assert client.get(f"/api/v1/photos/{r['id']}/preview").status_code == 404
+        elif i < 15:
+            assert edge is None and color is None
+            assert client.get(f"/api/v1/photos/{r['id']}/small").status_code == 404
+        else:
+            assert edge == 1600 and color is not None
+            assert library.store.has_previews(r["fp"], "small", "thumb", "preview")
+
+    # 4. 重启后不再重复扫描迁移
+    library.store.close()
+    library.store = Store(cfg)
+    assert preview.migration_pending(library.store) is False
+
+    # 5. 插回离线盘扫描，原来坏掉的 15 张离线照片也全部从原片补齐三档
+    unplugged.rename(off_dir)
+    library.index()
+    for i in range(30):
+        fp = by_stem[f"off_{i:02d}"]["fp"]
+        assert library.store.has_previews(fp, "small", "thumb", "preview"), f"off_{i:02d} 重连后未补齐"

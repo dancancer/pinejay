@@ -310,8 +310,14 @@ def remove(store, person_id: int, photo_ids: list[int]) -> None:
 
 # ---------- 查询 ----------
 
+# 选头像用同一段查询：只从有预览图的照片里挑最清楚的一张，保证列表、304 与头像一致
+BEST_FACE = """SELECT a.id FROM faces a JOIN contents ct ON ct.id=a.content_id
+               WHERE a.person_id={pid} AND ct.preview_edge IS NOT NULL
+               ORDER BY a.w*a.h*a.score DESC, a.id LIMIT 1"""
+
+
 def listing(conn, hidden: bool = False, only: int | None = None) -> list[dict]:
-    rows = conn.execute(f"""SELECT k.id, k.name, k.hidden, COUNT(DISTINCT p.id) AS photos, MAX(a.w*a.h*a.score) AS best, a.id AS face_id
+    rows = conn.execute(f"""SELECT k.id, k.name, k.hidden, COUNT(DISTINCT p.id) AS photos, ({BEST_FACE.format(pid='k.id')}) AS face_id
                             FROM u.people k LEFT JOIN faces a ON a.person_id=k.id LEFT JOIN photos p ON p.content_id=a.content_id AND {copies.SHOWN}
                             WHERE {'k.id=:only' if only else 'k.hidden=:hidden'} GROUP BY k.id
                             HAVING photos>0 OR k.name IS NOT NULL OR :only IS NOT NULL
@@ -327,20 +333,18 @@ def in_photo(conn, content_id: int | None) -> list[dict]:
 
 
 def face_id(conn, person_id: int) -> int | None:
-    """只查最清楚那张脸的编号，不读预览图也不裁剪，供 304 快速校验。"""
+    """只查最清楚且有预览图那张脸的编号，不读预览图也不裁剪，供 304 快速校验。"""
     _require(conn, person_id)
-    r = conn.execute("""SELECT a.id, MAX(a.w*a.h*a.score) FROM faces a JOIN contents ct ON ct.id=a.content_id
-                        WHERE a.person_id=? AND ct.preview_edge IS NOT NULL""", (person_id,)).fetchone()
-    return r["id"] if r and r["id"] is not None else None
+    r = conn.execute(BEST_FACE.format(pid="?"), (person_id,)).fetchone()
+    return r[0] if r else None
 
 
 def face(store, person_id: int, edge: int = 240) -> tuple[bytes, int]:
-    """最清楚的那张脸，四周留一点头发和下巴。返回 (JPEG 字节, 脸部编号)。"""
+    """最清楚且有预览图的那张脸，四周留一点头发和下巴。返回 (JPEG 字节, 脸部编号)。"""
     conn = store.conn
-    _require(conn, person_id)
-    r = conn.execute("""SELECT a.*, ct.fingerprint, MAX(a.w*a.h*a.score) FROM faces a JOIN contents ct ON ct.id=a.content_id
-                        WHERE a.person_id=?""", (person_id,)).fetchone()
-    found = store.read_preview(r["fingerprint"], "preview") if r["fingerprint"] else None
+    fid = face_id(conn, person_id)
+    r = conn.execute("SELECT a.*, ct.fingerprint FROM faces a JOIN contents ct ON ct.id=a.content_id WHERE a.id=?", (fid,)).fetchone() if fid else None
+    found = store.read_preview(r["fingerprint"], "preview") if r else None
     if found is None:
         raise ApiError("photo_not_ready", "这个人物还没有可用的照片", 404)
     with Image.open(io.BytesIO(found[1])) as im:
@@ -350,4 +354,4 @@ def face(store, person_id: int, edge: int = 240) -> tuple[bytes, int]:
         cy = min(max((r["y"] + r["h"] / 2) * h, half), h - half)
         buf = io.BytesIO()
         im.convert("RGB").resize((edge, edge), Image.Resampling.LANCZOS, box=(cx - half, cy - half, cx + half, cy + half)).save(buf, "JPEG", quality=88)
-    return buf.getvalue(), r["id"]
+    return buf.getvalue(), fid

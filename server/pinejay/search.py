@@ -246,9 +246,11 @@ def image_url(r, size: str, adjusted: bool) -> str:
 
 def item(r) -> dict:
     """列表里的一张照片，只带排版和显示要用的。"""
-    ready = r["preview_edge"] is not None
-    adjusted = ready and bool(r["adjusted"])
-    url = lambda size: image_url(r, size, adjusted) if ready else None
+    full = r["preview_edge"] is not None
+    # 离线照片丢了 1600 大图但小档和平均色还在时，列表照样能显示小图，重连后再补大图
+    has_small = full or r["color"] is not None
+    adjusted = has_small and bool(r["adjusted"])
+    url = lambda size: image_url(r, size, adjusted) if (full if size == "preview" else has_small) else None
     # RAW 调出来的画面可能比相机 JPEG 宽一点或窄一点，排版按实际显示的那张算
     w, h = (r["aw"], r["ah"]) if adjusted else (r["w"], r["h"])
     return {"id": r["id"], "taken": taken(r), "width": w, "height": h, "adjusted": adjusted, "starred": bool(r["starred"]),
@@ -886,13 +888,14 @@ _ADJUSTED_KIND = {"small": "adjusted-small", "thumb": "adjusted-thumb", "preview
 
 def image_info(conn, photo_id: int, size: str, view: str | None = None) -> ImageInfo:
     """view 为 original / adjusted 时指定要哪一张；不指定就给当前应该显示的。"""
-    r = conn.execute(f"""SELECT c.id, c.fingerprint, c.preview_edge, rc.id AS raw_id, rc.fingerprint AS raw_fp, a.engine,
+    r = conn.execute(f"""SELECT c.id, c.fingerprint, c.preview_edge, c.color, rc.id AS raw_id, rc.fingerprint AS raw_fp, a.engine,
                                 {SHOW_ADJUSTED} AS adjusted, {AVAILABLE} AS available
                          FROM photos p LEFT JOIN contents c ON c.id=p.content_id{ADJUSTED} WHERE p.id=?""", (photo_id,)).fetchone()
     if r is None:
         raise ApiError("not_found", f"没有编号 {photo_id} 的照片", 404, {"photo_id": photo_id})
     online = bool(r["available"])
-    if r["preview_edge"] is None:
+    ready = r["preview_edge"] is not None or (size != "preview" and r["color"] is not None)
+    if not ready:
         return ImageInfo(r["id"], None, None, None, False, online, r["id"], r["fingerprint"])
     if r["engine"] and (view == "adjusted" or view is None and r["adjusted"]):
         return ImageInfo(r["raw_id"], r["raw_fp"], _ADJUSTED_KIND[size], version(r["raw_fp"], r["engine"]), True, online, r["id"], r["fingerprint"])

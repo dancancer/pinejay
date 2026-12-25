@@ -335,18 +335,12 @@ class Views:
     def _forget_preview(self, found: search.ImageInfo, *, adjusted_only: bool) -> None:
         if not found.online:
             return
-        with self.store.tx() as c:
+        fp = found.fingerprint if adjusted_only else (found.orig_fingerprint if found.adjusted else found.fingerprint)
+        if fp and self.store.sync_preview_state(fp, adjusted=adjusted_only):
             if adjusted_only:
-                if found.content_id is not None:
-                    c.execute("UPDATE adjustments SET width=NULL, height=NULL, color=NULL WHERE content_id=?", (found.content_id,))
+                self.indexer.insight.wake.set()
             else:
-                cid = found.orig_id if found.adjusted else found.content_id
-                if cid is not None:
-                    c.execute("UPDATE contents SET preview_edge=NULL, color=NULL WHERE id=?", (cid,))
-        if adjusted_only:
-            self.indexer.insight.wake.set()
-        else:
-            self.indexer.trigger()
+                self.indexer.trigger()
 
     async def file_original(self, request):
         found = await run_in_threadpool(lambda: search.original_file(self.store.conn, request.path_params["id"]))

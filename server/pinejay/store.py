@@ -309,63 +309,63 @@ class Store:
                 c.execute("INSERT OR REPLACE INTO u.kv(key, value) VALUES('library_id', ?)", (library_id,))
 
     def _bind_previews(self) -> None:
-        """previews.db 每次新建带一个随机编号；两边对不上说明预览库是新的，把缺图的照片标回待生成。"""
+        """previews.db 换新时两边编号对不上：核对缺失的 1600 预览，并在同一事务里重置 migrate_done。"""
         pconn = self.preview_conn
         pconn.execute("CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
-        cur = pconn.execute("SELECT value FROM meta WHERE key='id'")
-        try:
-            row = cur.fetchone()
-        finally:
-            cur.close()
-        if row is None:
-            pid = uuid.uuid4().hex
+        row = self._p_one("SELECT value FROM meta WHERE key='id'")
+        pid = row[0] if row else uuid.uuid4().hex
+        if not row:
             pconn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('id', ?)", (pid,))
-        else:
-            pid = row[0]
         bound = self.conn.execute("SELECT value FROM main.state WHERE key='previews_id'").fetchone()
-        if bound is not None and bound[0] == pid:
+        if bound and bound[0] == pid:
             return
-        self._reconcile_missing_previews()
         with self.tx() as c:
+            self._reconcile_missing_previews(c)
             c.execute("INSERT OR REPLACE INTO main.state(key, value) VALUES('previews_id', ?)", (pid,))
+            c.execute("DELETE FROM main.state WHERE key='migrate_done'")
 
-    def _reconcile_missing_previews(self) -> None:
-        """只在 previews.db 换新时跑一次：新库和旧文件都没有的标回待生成，保留自动修图配方，离线盘等连上再补。"""
-        orig_rows = self.conn.execute("SELECT id, fingerprint FROM contents WHERE preview_edge IS NOT NULL").fetchall()
-        adj_rows = self.conn.execute(
-            "SELECT a.content_id, c.fingerprint FROM adjustments a JOIN contents c ON c.id=a.content_id WHERE a.changed=1 AND a.width IS NOT NULL"
-        ).fetchall()
-        if not orig_rows and not adj_rows:
-            return
-        pconn = self.preview_conn
-        cur = pconn.execute("SELECT DISTINCT fingerprint FROM previews WHERE kind IN ('small','thumb','preview')")
-        try:
-            have_orig = {r[0] for r in cur}
-        finally:
-            cur.close()
-        cur = pconn.execute("SELECT DISTINCT fingerprint FROM previews WHERE kind IN ('adjusted-small','adjusted-thumb','adjusted')")
-        try:
-            have_adj = {r[0] for r in cur}
-        finally:
-            cur.close()
-        missing_orig = [
-            (r["id"],) for r in orig_rows
-            if r["fingerprint"] not in have_orig
-            and not self.cfg.image_path(r["fingerprint"], "preview").is_file()
-            and not self.cfg.image_path(r["fingerprint"], "thumb").is_file()
-        ]
-        missing_adj = [
-            (r["content_id"],) for r in adj_rows
-            if r["fingerprint"] not in have_adj
-            and not self.cfg.image_path(r["fingerprint"], "adjusted").is_file()
-            and not self.cfg.image_path(r["fingerprint"], "adjusted-thumb").is_file()
-        ]
-        if missing_orig or missing_adj:
+    def _can_redo_adjust(self) -> bool:
+        if not self.cfg.rawlab:
+            return False
+        from . import adjust
+        return adjust.engine(self.cfg.rawlab) is not None
+
+    def has_full_preview(self, fingerprint: str, *, adjusted: bool = False) -> bool:
+        """一条照片算“有预览图”的唯一条件：1600 那档在 previews.db 里，或旧 1600 文件还在磁盘上。"""
+        kind = "adjusted" if adjusted else "preview"
+        return self._get_mime(fingerprint, kind) is not None or self.cfg.image_path(fingerprint, kind).is_file()
+
+    def _has_small_preview(self, fingerprint: str, *, adjusted: bool = False) -> bool:
+        kinds = ("adjusted-small", "adjusted-thumb") if adjusted else ("small", "thumb")
+        return any(self._get_mime(fingerprint, k) is not None for k in kinds) or self.cfg.image_path(fingerprint, kinds[1]).is_file()
+
+    def sync_preview_state(self, fingerprint: str, *, adjusted: bool = False, conn=None) -> bool:
+        """按唯一条件核对这条照片的预览标记；清掉了标记返回 True。"""
+        if self.has_full_preview(fingerprint, adjusted=adjusted):
+            return False
+        has_small = self._has_small_preview(fingerprint, adjusted=adjusted)
+        if adjusted and not self._can_redo_adjust() and has_small:
+            return False
+        def apply(c):
+            if adjusted:
+                c.execute("UPDATE adjustments SET width=NULL, height=NULL, color=NULL WHERE content_id=(SELECT id FROM contents WHERE fingerprint=?)", (fingerprint,))
+            elif has_small:
+                c.execute("UPDATE contents SET preview_edge=NULL WHERE fingerprint=?", (fingerprint,))
+            else:
+                c.execute("UPDATE contents SET preview_edge=NULL, color=NULL WHERE fingerprint=?", (fingerprint,))
+        if conn is not None:
+            apply(conn)
+        else:
             with self.tx() as c:
-                if missing_orig:
-                    c.executemany("UPDATE contents SET preview_edge=NULL, color=NULL WHERE id=?", missing_orig)
-                if missing_adj:
-                    c.executemany("UPDATE adjustments SET width=NULL, height=NULL, color=NULL WHERE content_id=?", missing_adj)
+                apply(c)
+        return True
+
+    def _reconcile_missing_previews(self, c) -> None:
+        """只在 previews.db 换新时跑一次：用同一条 1600 判断核对全库，离线盘留待重连补齐。"""
+        for r in c.execute("SELECT fingerprint FROM contents WHERE preview_edge IS NOT NULL").fetchall():
+            self.sync_preview_state(r["fingerprint"], adjusted=False, conn=c)
+        for r in c.execute("SELECT c.fingerprint FROM adjustments a JOIN contents c ON c.id=a.content_id WHERE a.changed=1 AND a.width IS NOT NULL").fetchall():
+            self.sync_preview_state(r["fingerprint"], adjusted=True, conn=c)
 
     @property
     def conn(self) -> sqlite3.Connection:
@@ -411,51 +411,39 @@ class Store:
             self._local.preview_conn = conn
         return conn
 
-    def get_preview(self, fingerprint: str, kind: str) -> tuple[str, bytes] | None:
-        cur = self.preview_conn.execute("SELECT mime, data FROM previews WHERE fingerprint=? AND kind=?", (fingerprint, kind))
+    def _p_one(self, sql: str, args=()):
+        cur = self.preview_conn.execute(sql, args)
         try:
-            row = cur.fetchone()
+            return cur.fetchone()
         finally:
             cur.close()
+
+    def get_preview(self, fingerprint: str, kind: str) -> tuple[str, bytes] | None:
+        row = self._p_one("SELECT mime, data FROM previews WHERE fingerprint=? AND kind=?", (fingerprint, kind))
         return (row[0], bytes(row[1])) if row else None
 
     def get_preview_meta(self, fingerprint: str, kind: str) -> tuple[str, bytes, str | None] | None:
-        cur = self.preview_conn.execute("SELECT mime, data, sha FROM previews WHERE fingerprint=? AND kind=?", (fingerprint, kind))
-        try:
-            row = cur.fetchone()
-        finally:
-            cur.close()
+        row = self._p_one("SELECT mime, data, sha FROM previews WHERE fingerprint=? AND kind=?", (fingerprint, kind))
         return (row[0], bytes(row[1]), row[2]) if row else None
 
     def _get_mime(self, fingerprint: str, kind: str) -> str | None:
-        cur = self.preview_conn.execute("SELECT mime FROM previews WHERE fingerprint=? AND kind=?", (fingerprint, kind))
-        try:
-            row = cur.fetchone()
-        finally:
-            cur.close()
+        row = self._p_one("SELECT mime FROM previews WHERE fingerprint=? AND kind=?", (fingerprint, kind))
         return row[0] if row else None
 
     def preview_mime(self, fingerprint: str, kind: str) -> str | None:
         """只查预览是否存在及类型，不读图片字节、不解码，供 304 快速校验。"""
         if mime := self._get_mime(fingerprint, kind):
             return mime
-        adjusted = kind.startswith("adjusted")
-        large = "adjusted" if adjusted else "preview"
+        adj = kind.startswith("adjusted")
         if kind in ("small", "adjusted-small"):
-            bigger = "adjusted-thumb" if adjusted else "thumb"
+            bigger = "adjusted-thumb" if adj else "thumb"
             if mime := self._get_mime(fingerprint, bigger):
                 return mime
             if self.cfg.image_path(fingerprint, bigger).is_file():
                 return "image/jpeg"
-            if self._get_mime(fingerprint, large) or self.cfg.image_path(fingerprint, large).is_file():
-                return "image/webp"
-            return None
-        if self.cfg.image_path(fingerprint, kind).is_file():
+        elif self.cfg.image_path(fingerprint, kind).is_file():
             return "image/jpeg"
-        if kind in ("thumb", "adjusted-thumb"):
-            if self._get_mime(fingerprint, large) or self.cfg.image_path(fingerprint, large).is_file():
-                return "image/webp"
-        return None
+        return "image/webp" if kind not in ("preview", "adjusted") and self.has_full_preview(fingerprint, adjusted=adj) else None
 
     @staticmethod
     def _resize_webp(data: bytes, edge: int) -> tuple[str, bytes] | None:
@@ -469,46 +457,47 @@ class Store:
         except Exception:
             return None
 
+    def _read_legacy_jpeg(self, fingerprint: str, kind: str) -> tuple[str, bytes] | None:
+        """回退读磁盘旧 JPEG：读不到字节（IO 错误）留着文件；读得到但解不出画面则直接删坏图并同步状态。"""
+        path = self.cfg.image_path(fingerprint, kind)
+        try:
+            data = path.read_bytes()
+        except OSError:
+            return None
+        try:
+            with Image.open(io.BytesIO(data)) as im:
+                im.load()
+            return ("image/jpeg", data)
+        except Exception:
+            path.unlink(missing_ok=True)
+            self.sync_preview_state(fingerprint, adjusted=kind.startswith("adjusted"))
+            return None
+
     def read_preview(self, fingerprint: str, kind: str) -> tuple[str, bytes] | None:
-        """优先从 previews.db 读；旧图转换期间回退磁盘旧文件；缺小图但有大图时直接缩一张返回。"""
+        """优先从 previews.db 读；旧图转换期间回退磁盘旧文件（绝不返回坏字节）；缺小图但有大图时现缩 WebP。"""
         if found := self.get_preview(fingerprint, kind):
             return found
-        adjusted = kind.startswith("adjusted")
-        large = "adjusted" if adjusted else "preview"
+        adj = kind.startswith("adjusted")
+        large = "adjusted" if adj else "preview"
         if kind in ("small", "adjusted-small"):
-            bigger = "adjusted-thumb" if adjusted else "thumb"
-            if found := self.get_preview(fingerprint, bigger):
+            bigger = "adjusted-thumb" if adj else "thumb"
+            if found := self.get_preview(fingerprint, bigger) or self._read_legacy_jpeg(fingerprint, bigger):
                 return found
-            path = self.cfg.image_path(fingerprint, bigger)
-            try:
-                if path.is_file():
-                    return ("image/jpeg", path.read_bytes())
-            except OSError:
-                pass
             if fallback := self.read_preview(fingerprint, large):
                 return self._resize_webp(fallback[1], self.cfg.small_edge)
             return None
-        path = self.cfg.image_path(fingerprint, kind)
-        try:
-            if path.is_file():
-                return ("image/jpeg", path.read_bytes())
-        except OSError:
-            pass
-        if kind in ("thumb", "adjusted-thumb"):
-            if fallback := self.read_preview(fingerprint, large):
-                return self._resize_webp(fallback[1], self.cfg.thumb_edge)
+        if found := self._read_legacy_jpeg(fingerprint, kind):
+            return found
+        if kind in ("thumb", "adjusted-thumb") and (fallback := self.read_preview(fingerprint, large)):
+            return self._resize_webp(fallback[1], self.cfg.thumb_edge)
         return None
 
     def has_previews(self, fingerprint: str, *kinds: str) -> bool:
         if not kinds:
             return True
         marks = ",".join("?" * len(kinds))
-        cur = self.preview_conn.execute(
-            f"SELECT COUNT(*) FROM previews WHERE fingerprint=? AND kind IN ({marks})", (fingerprint, *kinds))
-        try:
-            return cur.fetchone()[0] == len(kinds)
-        finally:
-            cur.close()
+        row = self._p_one(f"SELECT COUNT(*) FROM previews WHERE fingerprint=? AND kind IN ({marks})", (fingerprint, *kinds))
+        return bool(row and row[0] == len(kinds))
 
     def put_previews(self, items: list[tuple]) -> None:
         if not items:
