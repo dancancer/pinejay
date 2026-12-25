@@ -1012,3 +1012,170 @@ test("两套主题下手机宽度都没有横向滚动条，主题示意图并�
   assert.deepEqual(mobileErrors, []);
   assert.deepEqual(errors, []);
 });
+
+
+test("年份标签点当前年份回到年初，拖动同一年不反复跳，月份框 Esc 不清空已选且还焦点", async () => {
+  await home();
+  // 滚到 2023 年中段后点当前年份 2023（鼠标和键盘），应回到年初
+  await page.evaluate(() => { document.querySelector(".scroll").scrollTop = 480; });
+  await page.waitForTimeout(120);
+  const tab2023 = page.locator('.years button[data-year="2023"]');
+  assert.equal(await tab2023.getAttribute("aria-current"), "true");
+  await tab2023.click();
+  await page.waitForFunction(() => document.querySelector(".scroll").scrollTop < 30);
+
+  await page.evaluate(() => { document.querySelector(".scroll").scrollTop = 480; });
+  await page.waitForTimeout(120);
+  await tab2023.focus();
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => document.querySelector(".scroll").scrollTop < 30);
+
+  // 拖动跨越年份时只切到目标年，在同一年内小幅移动不会反复跳动
+  const b23 = await tab2023.boundingBox();
+  const b22 = await page.locator('.years button[data-year="2022"]').boundingBox();
+  await page.mouse.move(b23.x + b23.width / 2, b23.y + b23.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(b22.x + b22.width / 2, b22.y + b22.height / 2, { steps: 6 });
+  await page.waitForTimeout(80);
+  const yAfterEnter22 = await page.evaluate(() => document.querySelector(".scroll").scrollTop);
+  await page.mouse.move(b22.x + b22.width / 2, b22.y + b22.height / 2 + 6, { steps: 3 });
+  await page.mouse.up();
+  const yAfterStay22 = await page.evaluate(() => document.querySelector(".scroll").scrollTop);
+  assert.ok(Math.abs(yAfterStay22 - yAfterEnter22) <= 2, `同一年内拖动导致位置跳动：${yAfterEnter22} -> ${yAfterStay22}`);
+
+  // 选两张照片后打开月份框，按 Esc 只关月份框、不清空选择且焦点回对应年份标签
+  await home();
+  for (const i of [0, 1]) {
+    await page.locator(".tile").nth(i).hover();
+    await page.locator(".tile .pick").nth(i).click();
+  }
+  await page.locator(".bar", { hasText: "已选 2 张" }).waitFor();
+  const tab2022 = page.locator('.years button[data-year="2022"]');
+  await tab2022.focus();
+  await page.locator(".year-pop .year-pop-m").first().waitFor();
+  await page.locator(".year-pop .year-pop-m").first().focus();
+  await page.keyboard.press("Escape");
+  await page.locator(".year-pop").waitFor({ state: "detached" });
+  assert.equal(await page.locator(".bar", { hasText: "已选 2 张" }).count(), 1, "月份框按 Esc 清空了已选照片");
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("data-year")), "2022");
+
+  // 选月份后焦点也回到对应年份标签
+  const tab2020 = page.locator('.years button[data-year="2020"]');
+  await tab2020.hover();
+  await page.locator(".year-pop .year-pop-m").first().waitFor();
+  await page.locator(".year-pop .year-pop-m").first().click();
+  await page.locator(".year-pop").waitFor({ state: "detached" });
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("data-year")), "2020");
+  await page.keyboard.press("Escape"); // 清空测试选择的 2 张
+  assert.deepEqual(errors, []);
+});
+
+test("某个人页面标题头像是 52 像素，设置页切换主题外观一节留在原位，搜索标签间距合适", async () => {
+  await page.route("**/api/v1/people/999", route => route.fulfill({
+    status: 200,
+    contentType: "application/json",
+    body: JSON.stringify({ id: 999, name: "测试人物", photos: 0, face_url: null, hidden: false }),
+  }));
+  try {
+    for (const look of ["tabs", "calendar"]) {
+      await page.goto(`${address.url}/settings`);
+      await page.getByRole("button", { name: look === "tabs" ? "年份标签" : "挂历" }).click();
+      await page.waitForFunction(v => document.documentElement.dataset.look === v, look);
+
+      await page.goto(`${address.url}/people/999`);
+      const face = page.locator(".title .face");
+      await face.waitFor();
+      const fb = await face.boundingBox();
+      assert.ok(fb && Math.abs(fb.width - 52) <= 1 && Math.abs(fb.height - 52) <= 1, `${look} 人物标题头像尺寸不对：${JSON.stringify(fb)}`);
+
+      await page.goto(`${address.url}/search?q=2022`);
+      await page.locator(".search-chips").waitFor();
+      await page.locator(".day").first().waitFor();
+      const gap = await page.evaluate(() => {
+        const chips = document.querySelector(".search-chips").getBoundingClientRect();
+        const firstDay = document.querySelector(".day-side .day-num, .day").getBoundingClientRect();
+        return firstDay.top - chips.bottom;
+      });
+      assert.ok(gap >= 12 && gap <= 20, `${look} 搜索条件标签与首日间距异常：${gap}`);
+    }
+
+    // 设置页滚动到“外观”一节后切换主题，“外观”一节留在屏幕原位
+    await page.goto(`${address.url}/settings`);
+    const sec = page.locator("#set-look");
+    await sec.waitFor();
+    await sec.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(120);
+    const yBefore = (await sec.boundingBox()).y;
+    await page.getByRole("button", { name: "年份标签" }).click();
+    await page.waitForFunction(() => document.documentElement.dataset.look === "tabs");
+    const yAfter = (await sec.boundingBox()).y;
+    assert.ok(Math.abs(yAfter - yBefore) <= 2, `切回年份标签后外观节跳动：${yBefore} -> ${yAfter}`);
+  } finally {
+    await page.unroute("**/api/v1/people/999");
+  }
+  assert.deepEqual(errors, []);
+});
+
+test("localStorage 抛错时首屏仍有默认主题和系统深浅，手机地图抽屉照片贴边且标题对齐", async () => {
+  // 1. localStorage 抛错时 theme-init.js 仍设好 data-look="tabs" 与系统深色
+  const restricted = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: "zh-CN", colorScheme: "dark" });
+  await restricted.addInitScript(() => {
+    Object.defineProperty(window, "localStorage", {
+      configurable: true,
+      get() { throw new DOMException("blocked", "SecurityError"); },
+    });
+  });
+  const rp = await restricted.newPage();
+  const rpErrors = [];
+  rp.on("pageerror", e => rpErrors.push(e.message));
+  try {
+    // 拦住主脚本验证纯首帧（theme-init.js + CSS）状态
+    await rp.route("**/assets/index-*.js", route => route.abort());
+    await rp.goto(address.url, { waitUntil: "domcontentloaded" });
+    const firstPaint = await rp.evaluate(() => ({
+      look: document.documentElement.dataset.look,
+      theme: document.documentElement.dataset.theme,
+      bg: getComputedStyle(document.body).backgroundColor,
+    }));
+    assert.equal(firstPaint.look, "tabs");
+    assert.equal(firstPaint.theme, "dark");
+    assert.equal(firstPaint.bg, "rgb(19, 20, 22)");
+  } finally {
+    await restricted.close();
+  }
+  assert.deepEqual(rpErrors, []);
+
+  // 2. 手机地图抽屉：两套主题下照片贴边、标题左缘与日期对齐且不压关闭按钮
+  const mobile = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: "zh-CN", storageState: await page.context().storageState() });
+  const mp = await mobile.newPage();
+  try {
+    for (const look of ["tabs", "calendar"]) {
+      await mp.goto(`${address.url}/settings`);
+      await mp.getByRole("button", { name: look === "tabs" ? "年份标签" : "挂历" }).click();
+      await mp.waitForFunction(v => document.documentElement.dataset.look === v, look);
+
+      await mp.goto(`${address.url}/map`);
+      await mp.locator(".pin").first().waitFor();
+      await mp.locator(".pin").first().click();
+      await mp.locator(".here .tile").first().waitFor();
+      const layout = await mp.evaluate(() => {
+        const wall = document.querySelector(".here .wall").getBoundingClientRect();
+        const tiles = [...document.querySelectorAll(".here .tile")].map(el => el.getBoundingClientRect());
+        const minLeft = Math.min(...tiles.map(r => r.left));
+        const title = document.querySelector(".here .title").getBoundingClientRect();
+        const h1 = document.querySelector(".here .title h1").getBoundingClientRect();
+        const shut = document.querySelector(".here .shut").getBoundingClientRect();
+        const day = document.querySelector(".here .day-main, .here .day-bar .day-num")?.getBoundingClientRect();
+        return { wallLeft: wall.left, wallRight: wall.right, minLeft, titleLeft: title.left, h1Left: h1.left, h1Right: h1.right, shutLeft: shut.left, dayLeft: day?.left ?? null };
+      });
+      assert.ok(layout.wallLeft <= 1 && layout.wallRight >= 388, `${look} 手机地图抽屉照片墙未贴边：${JSON.stringify(layout)}`);
+      assert.ok(layout.minLeft <= 1, `${look} 手机地图抽屉照片未贴左边：${JSON.stringify(layout)}`);
+      assert.ok(layout.titleLeft <= 1, `${look} 手机地图抽屉标题容器未与照片左缘对齐：${JSON.stringify(layout)}`);
+      assert.ok(layout.dayLeft !== null && Math.abs(layout.h1Left - layout.dayLeft) <= 2, `${look} 标题与日期未左对齐：${JSON.stringify(layout)}`);
+      assert.ok(layout.h1Right <= layout.shutLeft + 1, `${look} 标题与关闭按钮重叠：${JSON.stringify(layout)}`);
+    }
+  } finally {
+    await mobile.close();
+  }
+  assert.deepEqual(errors, []);
+});

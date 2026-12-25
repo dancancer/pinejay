@@ -34,9 +34,9 @@
 ## 新增一套主题要填什么
 
 1. **注册标识**：在 `web/src/lib/theme.ts` 的 `LOOKS` 加入新键，并在 `web/public/theme-init.js` 放行该值；在 `web/src/i18n.ts` 补齐中英文名称（`look_<id>`）。
-2. **主题样式**：新建 `web/src/looks/<id>.css` 并在 `web/src/main.tsx` 引入。基础变量写成 `[data-look="<id>"]` 和 `:root[data-theme="dark"][data-look="<id>"], :root[data-theme="dark"] [data-look="<id>"]`，六套配色用 `:not([data-look])` 隔离，保证设置页里的小示意图可以独立指定主题并跟随深浅切换；独有布局和组件样式嵌套在 `[data-look="<id>"] { … }` 内；若用数字字体需起独立 `@font-face` 名称并写入 `--font-digits`。
+2. **主题样式**：新建 `web/src/looks/<id>.css` 并在 `web/src/main.tsx` 引入。样式层级在 `web/src/styles.css` 顶部固定为 `@layer theme, base, components, looks, phone, utilities;`：基础变量写成 `[data-look="<id>"]` 和 `:root[data-theme="dark"][data-look="<id>"], :root[data-theme="dark"] [data-look="<id>"]`，六套配色用 `:not([data-look])` 隔离，保证设置页里的小示意图可以独立指定主题并跟随深浅切换；桌面独有规则放 `@layer looks`、手机独有规则放 `@layer phone`，外层均用零优先级 `:where([data-look="<id>"])` 包裹，不压过共用窄屏规则；若用数字字体需起独立 `@font-face` 名称并写入 `--font-digits`。
 3. **实现主题表**：新建 `web/src/looks/<id>.tsx` 导出 `LookSpec`，并在 `web/src/looks/index.ts` 的 `LOOK_SPECS` 中登记，补全以下统一字段：
-   - 骨架开关：`brandSub`（品牌副标题）、`hasBoard`（右侧底板）、`syncYearHue`（是否同步当前年份色到 `.app`）、`mapWall`（地图侧栏排版参数）；
+   - 骨架开关：`brandSub`（品牌副标题）、`hasBoard`（右侧底板）、`syncYearHue`（是否同步当前年份色到 `.app`）、`mapByMonth`（地图侧栏是否按月分段加载）；
    - 照片墙排版：`metrics`（行高、间距、日期栏）、`sectionSpacing`（跨段/跨年留白与换年标题高度）、`jumpOffset`（跳转后顶部留白）；
    - 视图部件：`YearSep`（换年分隔）、`DayHeader`（一天日期标题）、`Years`（右侧年份导航）、`TileMeta`（缩略图左下标记）、`ViewerDate`（大图信息日期头）、`TripsList`（旅行列表）、`AlbumCover`（相册封面）。
 4. **设置示意图与测试**：在 `web/src/views/Settings.tsx` 的 `LookPreview` 补一张纯 HTML/CSS 小示意图（不触发未激活主题的数字字体下载），运行 `web/src/lib/theme.test.ts` 与 `web/e2e/app.test.mjs` 验证对比度、切换和移动端无溢出。

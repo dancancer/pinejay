@@ -1,6 +1,6 @@
 import { createContext, useContext, type ComponentType, type ReactNode } from "react";
 import type { DayBlock, Metrics } from "../lib/layout";
-import type { PhotoSource, Section } from "../lib/source";
+import type { Section } from "../lib/source";
 import type { Look } from "../lib/theme";
 import type { Album, Photo, PhotoDetail, Trip } from "../types";
 import { calendarLook } from "./calendar";
@@ -51,8 +51,8 @@ export interface LookSpec {
   hasBoard: boolean;
   /** 是否把当前年份色挂到 .app 的 data-hue 上 */
   syncYearHue: boolean;
-  /** 地图地点侧栏的排法参数 */
-  mapWall: { byMonth: boolean; flat?: boolean; compact?: boolean; hideYears?: boolean };
+  /** 地图地点侧栏是否按月分段加载 */
+  mapByMonth: boolean;
   /** 照片墙尺寸：行高、间距、日期栏 */
   metrics(width: number, flat: boolean, compact: boolean): { m: Metrics; useSide: boolean };
   /** 跨段/跨年留白与年份标题高度 */
@@ -99,6 +99,4 @@ export const LOOK_SPECS: Record<Look, LookSpec> = {
 };
 
 export const LookContext = createContext<Look>("tabs");
-export const useLook = () => useContext(LookContext);
 export const useLookSpec = () => LOOK_SPECS[useContext(LookContext)];
-export type { PhotoSource };

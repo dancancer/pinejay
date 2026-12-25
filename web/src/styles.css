@@ -1,3 +1,4 @@
+@layer theme, base, components, looks, phone, utilities;
 @import "tailwindcss";
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
@@ -84,14 +85,14 @@
   /* 骨架共用 */
   .app { display: grid; grid-template: minmax(0, 1fr) / 208px minmax(0, 1fr); height: 100%; }
   .side { display: flex; flex-direction: column; background: var(--sidebar); color: var(--sidebar-foreground); }
-  .side > a:not(.brand) { display: flex; align-items: center; padding: 0 12px; }
-  .brand { display: flex; align-items: center; }
+  .side > a:not(.brand) { display: flex; align-items: center; padding: 0 12px; border-radius: 8px; color: var(--sidebar-foreground); transition: background-color .16s ease-out, color .16s ease-out; }
+  .brand { display: flex; align-items: center; border-radius: 8px; }
   .brand img { display: block; flex: none; }
   main { display: flex; flex-direction: column; min-width: 0; height: 100%; position: relative; }
   .top { display: grid; align-items: center; gap: 10px; }
   .top .search { grid-column: 2; }
   .search { display: flex; align-items: center; color: var(--muted-foreground); }
-  .search input { flex: 1; min-width: 0; height: 100%; border: 0; background: none; outline: 0; color: var(--foreground); }
+  .search input { flex: 1; min-width: 0; height: 100%; border: 0; background: none; outline: 0; font-size: 15px; color: var(--foreground); }
   .search input::placeholder { color: var(--muted-foreground); opacity: 1; }
   .search input::-webkit-search-cancel-button { display: none; }
   .filter-trigger.active { color: var(--primary); }
@@ -99,11 +100,13 @@
 
   /* 整理进度 */
   .status { display: grid; gap: 3px; font-size: 13px; }
+  .status b { font-size: 13px; font-weight: 600; }
 
   /* 照片墙共用 */
   .title { display: flex; align-items: center; gap: 14px; }
-  .title > .soft { margin-right: auto; }
+  .title > .soft { margin-right: auto; font-size: 13px; font-variant-numeric: tabular-nums; }
   .tools { display: flex; margin-left: -6px; }
+  .search-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 14px; }
   .similar-ref { display: grid; place-items: center; flex: none; width: 44px; height: 44px; overflow: hidden; border-radius: 6px; background: var(--well); color: var(--muted-foreground); }
   .similar-ref img { display: block; width: 100%; height: 100%; object-fit: cover; }
   .wall { position: relative; }
@@ -131,7 +134,7 @@
 
   .empty { display: grid; justify-items: center; gap: 8px; text-align: center; color: var(--muted-foreground); }
   .empty h2 { color: var(--foreground); }
-  .bar { position: fixed; z-index: 20; bottom: 26px; transform: translateX(-50%); display: flex; align-items: center; gap: 8px; background: var(--popover); box-shadow: var(--shade); }
+  .bar { position: fixed; z-index: 20; bottom: 26px; transform: translateX(-50%); display: flex; align-items: center; gap: 8px; border-radius: 12px; border: 1px solid var(--border); background: var(--popover); box-shadow: var(--shade); }
   .bar b { font-weight: 600; white-space: nowrap; font-variant-numeric: tabular-nums; }
   .less { margin: 26px 0 0; text-align: center; }
 
@@ -273,30 +276,38 @@
   .canvas { position: absolute !important; inset: 0; background: var(--sea); }
   .here { position: relative; overflow-y: auto; border-left: 1px solid var(--border); background: var(--background); }
   .here .shut { position: absolute; z-index: 3; }
-  .pin { position: relative; padding: 0; border-radius: 50%; border: 3px solid #fff; box-shadow: 0 3px 10px #0005; }
+  .pin { position: relative; padding: 0; border-radius: 50%; border: 3px solid #fff; background: var(--pin-bg, var(--foreground)); box-shadow: 0 3px 10px #0005; }
   .pin img { display: block; width: 100%; height: 100%; border-radius: 50%; object-fit: cover; }
-  .pin span { position: absolute; right: -9px; top: -7px; padding: 0 6px; border-radius: 10px; font-variant-numeric: tabular-nums; }
+  .pin span { position: absolute; right: -9px; top: -7px; padding: 0 6px; border-radius: 10px; background: var(--pin-bg, var(--foreground)); color: var(--pin-fg, var(--background)); font-variant-numeric: tabular-nums; }
   .pin.guess { border: 2.5px dashed var(--guess); background: var(--background); }
+  .pin.guess span { background: var(--guess); color: var(--background); }
   .pin.on { outline-offset: 2px; }
   .pin:hover { z-index: 3; }
-  .zoom { position: absolute; right: 16px; bottom: 52px; display: grid; overflow: hidden; background: var(--popover); box-shadow: var(--shade); }
-  .mapnote { position: absolute; left: 16px; bottom: 20px; padding: 7px 13px; border-radius: 10px; background: var(--popover); color: var(--muted-foreground); font-size: 13px; box-shadow: var(--shade); }
+  .zoom { position: absolute; right: 16px; bottom: 52px; display: grid; overflow: hidden; border: 1px solid var(--border); background: var(--popover); box-shadow: var(--shade); }
+  .mapnote { position: absolute; left: 16px; bottom: 20px; padding: 7px 13px; border-radius: 10px; border: 1px solid var(--border); background: var(--popover); color: var(--muted-foreground); font-size: 13px; box-shadow: var(--shade); }
   .mapnote span:not(:first-child) { margin-left: 12px; }
   @container (max-width: 700px) { .mapnote { bottom: 52px; max-width: calc(100% - 88px); } }
   .empty.over { position: absolute; inset: 0; align-content: center; padding: 0; background: color-mix(in srgb, var(--background) 74%, transparent); }
 
   .library > .title > .soft + .soft { margin-left: -6px; }
   .library > .title > .soft:not(:last-child) { margin-right: 0; }
+}
+
+/* 手机宽度共用规则放在 phone 层，自动盖过两套主题的桌面规则（looks 层） */
+@layer phone {
   @media (max-width: 720px) {
     .library > .title { flex-wrap: wrap; gap: 6px 12px; padding-bottom: 8px; }
   }
 
   @media (max-width: 760px) {
     .looks { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+    .app { grid-template: minmax(0, 1fr) auto / minmax(0, 1fr); }
     .side { grid-row: 2; flex-direction: row; justify-content: space-around; gap: 0; padding: 5px 4px calc(5px + env(safe-area-inset-bottom)); }
     .side .brand, .side .grow, .side .status { display: none; }
-    .side > a:not(.brand) { flex-direction: column; justify-content: center; min-width: 52px; padding: 0 2px; }
+    .side > a:not(.brand) { flex-direction: column; justify-content: center; gap: 2px; height: 50px; min-width: 52px; padding: 0 2px; font-size: 12px; }
+    .top { grid-template-columns: minmax(0, 1fr) auto; }
     .top .search { grid-column: 1; }
+    .tile { border-radius: 0; }
     .bar { left: 8px; right: 8px; bottom: calc(70px + env(safe-area-inset-bottom)); transform: none; overflow-x: auto; padding-left: 14px; }
     .viewer.with-info { grid-template: minmax(0, 56fr) minmax(0, 44fr) / minmax(0, 1fr); }
     .viewer.with-info:has(.details input:focus, .details textarea:focus) { grid-template: minmax(0, 32fr) minmax(0, 68fr) / minmax(0, 1fr); }
@@ -306,6 +317,8 @@
     .with-info .stage.has-strip > img { max-height: calc(56dvh - 146px); }
     .mapview.split { grid-template: minmax(0, 1fr) minmax(0, 1fr) / minmax(0, 1fr); }
     .here { border-left: 0; border-top: 1px solid var(--border); }
+    .here .library { padding: 0 0 40px; }
+    .here .title { padding-right: 48px; }
     [data-sonner-toaster] { --offset-bottom: calc(132px + env(safe-area-inset-bottom)) !important; }
   }
 }

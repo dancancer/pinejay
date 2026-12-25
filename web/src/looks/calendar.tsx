@@ -183,7 +183,7 @@ export const calendarLook: LookSpec = {
   brandSub: false,
   hasBoard: false,
   syncYearHue: false,
-  mapWall: { byMonth: false, flat: false, compact: true, hideYears: true },
+  mapByMonth: false,
   metrics(width: number, flat: boolean, compact: boolean): { m: Metrics; useSide: boolean } {
     const useSide = !flat && !compact && width >= 680;
     if (flat) return { useSide: false, m: { width, row: width < 560 ? 116 : width < 960 ? 190 : 222, gap: width < 560 ? 3 : 8, head: 0, space: 0 } };

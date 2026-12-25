@@ -115,7 +115,7 @@ function Main({ mode, look, setLook, theme, now, palette, setTheme, setPalette }
     </nav>
     <main tabIndex={-1} className="outline-none">
       <TopBar key={text} text={text} filterable={wall} scopeName={scopeName} />
-      <Guard key={path}><Suspense>{path === "/map" ? <MapView theme={now} relief={scan ? scan.relief.top : lost === null ? undefined : 0} area={area} setArea={a => setParams({ area: a, photo: null })}>{area && <PhotoLibrary key={`${area}:${look}`} filters={{ bbox: area }} {...spec.mapWall} sort={spec.mapWall.byMonth ? undefined : "newest"} {...{ photo, albums, reloadAlbums, scan, smart }} title={<h1>{t.here}</h1>} empty={["", ""]} />}</MapView>
+      <Guard key={path}><Suspense>{path === "/map" ? <MapView theme={now} relief={scan ? scan.relief.top : lost === null ? undefined : 0} area={area} setArea={a => setParams({ area: a, photo: null })}>{area && <PhotoLibrary key={`${area}:${look}`} filters={{ bbox: area }} byMonth={spec.mapByMonth} flat={false} compact hideYears sort={spec.mapByMonth ? undefined : "newest"} {...{ photo, albums, reloadAlbums, scan, smart }} title={<h1>{t.here}</h1>} empty={["", ""]} />}</MapView>
         : path === "/settings" ? <div className="scroll" data-scroll><Settings {...{ look, setLook, theme, setTheme, palette, setPalette, mode, library, changed, scan }} /></div>
         : path === "/copies" ? <div className="scroll" data-scroll><Copies /></div>
         : path === "/people" ? <div className="scroll" data-scroll><People {...{ library, scan, changed }} /></div>
@@ -244,7 +244,7 @@ function SearchPage({ q, text, scope, scopeName, narrowed, any, ...shared }: Sha
   const plan = buildSearch(ready, scope, narrowed, smart);
   const revertHint = smart ? t.asPicture : t.asPlainWord;
   const clearScope = () => go(withoutScopeUrl(q));
-  const chips = (scope || plan.parts.length > 0) ? <div className="flex flex-wrap items-center gap-2 pb-3 max-[760px]:px-3.5" role="group" aria-label={t.filter}>
+  const chips = (scope || plan.parts.length > 0) ? <div className="search-chips" role="group" aria-label={t.filter}>
     {scope && scopeName && <Button type="button" variant="secondary" size="sm" className="h-7 rounded-full bg-accent px-3 text-[13px] font-medium text-accent-foreground hover:bg-accent/80" aria-label={t.removeScope(scopeName)} title={t.searchEverywhere} onClick={clearScope}>
       <span>{t.onlyIn(scopeName)}</span><X className="size-3.5" aria-hidden="true" />
     </Button>}
@@ -353,7 +353,7 @@ function PhotoLibrary({ filters, byMonth, flat, compact, hideYears, sort, title,
   useEffect(() => () => onRailChange?.(false), [onRailChange]);
   const failText = source.error instanceof ApiError && source.error.code === "photo_not_ready" ? t.similarNotReady
     : source.error instanceof ApiError && source.error.code === "semantic_unavailable" ? t.semanticPreparing : t.loadFailed;
-  return <div className={`library${hasYears ? " has-years" : ""}${title ? " has-title" : ""}`}>
+  return <div className={hasYears ? "library has-years" : "library"}>
     {title && <header className="title">{title}{source.state === "ready" && !none && <span className="soft num">{t.count(source.total)}</span>}</header>}
     {belowTitle}
     {source.state === "failed" && <div className="empty"><h2>{failText}</h2><Button variant="secondary" onClick={() => void source.start()}>{t.retry}</Button></div>}

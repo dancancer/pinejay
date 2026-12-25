@@ -117,8 +117,8 @@ export function Wall({ source, picked, label, flat, compact, hideYears, onYearCh
     const el = box.current, sc = scroller.current;
     if (p && el && sc) {
       const offset = -spec.jumpOffset;
-      const target = Math.max(0, Math.round(p.top + el.offsetTop + offset));
-      anchor.current = { key: p.s.key, photo: -1, offset };
+      const target = p.top === 0 ? 0 : Math.max(0, Math.round(p.top + el.offsetTop + offset));
+      anchor.current = { key: p.s.key, photo: -1, offset: target - el.offsetTop - p.top };
       sc.scrollTop = target;
       setView(v => ({ ...v, top: sc.scrollTop - el.offsetTop }));
     }

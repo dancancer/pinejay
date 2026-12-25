@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState } from "react";
 import { ErrorMsg } from "@/components/ErrorMsg";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -18,7 +18,6 @@ const useRun = () => {
   const [error, fail] = useState("");
   return { error, fail, run: (job: Promise<unknown>, then: () => void = () => undefined) => void job.then(() => { fail(""); then(); }, (e: Error) => fail(e.message)) };
 };
-const Problem = ({ children }: { children: ReactNode }) => <ErrorMsg>{children}</ErrorMsg>;
 
 const NO_THINKING = { chat_template_kwargs: { enable_thinking: false } };
 const noThinking = (s: SettingsData) => (s.vision_extra_body.chat_template_kwargs as { enable_thinking?: boolean } | undefined)?.enable_thinking === false;
@@ -96,7 +95,7 @@ export function Vision({ settings, reread, changed, library, scan }: Common & { 
             <span className="soft text-sm">{t.visionDirectHint}</span>
           </SwitchRow>
           <div className="acts"><Button type="submit" disabled={busy}>{busy ? models ? t.visionTrying : t.connecting : models ? t.visionStart : t.connect}</Button><Button type="button" variant="secondary" onClick={() => { show(false); found(undefined); fail(""); }}>{t.cancel}</Button></div></form>}</>}
-    <Problem>{error}</Problem>
+    <ErrorMsg>{error}</ErrorMsg>
     {host && <Ask title={t.visionOutside} text={t.visionOutsideAsk(host)} yes={t.visionAgree} onNo={() => ask("")} onYes={() => void begin(true)} />}</div>;
 }
 
@@ -128,7 +127,7 @@ export function Clock({ settings, reread, changed }: Common) {
     </SwitchRow>
     {!!rules?.length && <ul className="lines">{rules.map((r, i) => <li key={i}><div className="grow"><b>{r.model}</b><span className="soft">{[r.dir, r.from && r.to ? r.from.slice(0, 10) === r.to.slice(0, 10) ? r.from.slice(0, 10) : `${r.from.slice(0, 10)} – ${r.to.slice(0, 10)}` : !r.dir && t.clockAll].filter(Boolean).join("，")}</span><span className="soft">{t.clockMoved(gap(r.offset_s), r.offset_s > 0)}</span></div>
       <Button variant="secondary" onClick={() => run(api.saveClockRules(rules.filter(x => x !== r)), done)}>{t.clockUndo}</Button></li>)}</ul>}
-    <Problem>{error}</Problem></div></section>;
+    <ErrorMsg>{error}</ErrorMsg></div></section>;
 }
 
 export function Care({ scan, changed }: { scan: Scan | null; changed(): void }) {
@@ -141,7 +140,7 @@ export function Care({ scan, changed }: { scan: Scan | null; changed(): void }) 
     <Separator />
     <section id="set-backup" className="set"><h2>{t.backup}</h2><div className="set-body"><p className="soft">{t.backupHint}</p>
       {backups && <p className="mt-2 num">{last ? t.backupLast(t.day(new Date(+last[1]!, +last[2]! - 1, +last[3]!)), `${last[4]}:${last[5]}`, backups.backups.length) : t.backupNone}</p>}{backups && <p className="soft path small">{backups.folder}</p>}
-      <div className="acts"><Button variant="secondary" onClick={() => run(api.makeBackup(), again)}>{t.backupNow}</Button></div><Problem>{error}</Problem></div></section></>;
+      <div className="acts"><Button variant="secondary" onClick={() => run(api.makeBackup(), again)}>{t.backupNow}</Button></div><ErrorMsg>{error}</ErrorMsg></div></section></>;
 }
 
 export function Connections() {
@@ -151,5 +150,5 @@ export function Connections() {
     {!!tokens?.length && <ul className="lines">{tokens.map(x => <li key={x.id}><div className="grow"><b>{x.name}</b><span className="soft">{t.tokenSeen(t.day(new Date(x.seen_at)))}</span></div><Button variant="secondary" onClick={() => run(api.deleteToken(x.id), reload)}>{t.tokenRevoke}</Button></li>)}</ul>}
     {fresh && <div className="fresh"><p><b>{fresh.name}</b> {t.tokenOnce}</p><code className="path">{fresh.token}</code><div className="acts"><Button variant="outline" className="bg-popover" onClick={() => void navigator.clipboard.writeText(fresh.token).then(() => copy(true), () => fail(t.tokenCopyFailed))}>{copied ? t.copied : t.copy}</Button><Button variant="outline" className="bg-popover" onClick={() => made(undefined)}>{t.done}</Button></div></div>}
     <form className="row" onSubmit={e => { e.preventDefault(); create(); }}><Input required maxLength={100} aria-label={t.tokenName} placeholder={t.tokenName} value={name} onChange={e => set(e.target.value)} /><Button type="submit" variant="secondary" disabled={!name.trim()}>{t.tokenCreate}</Button></form>
-    <Problem>{error}</Problem></div></section>;
+    <ErrorMsg>{error}</ErrorMsg></div></section>;
 }

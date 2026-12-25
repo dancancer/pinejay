@@ -80,11 +80,11 @@
   --sidebar-ring: var(--ring);
 }
 
-/* 年份色表：按 year % 7 映射，橙色竖线/图标用鲜亮 #f26018，标签/色块用 #de5209 配白字；黄色保持亮黄配近黑字。 */
+/* 年份色表：按 year % 7 映射，橙色竖线/图标保留鲜亮 #f26018，标签/色块用 #cc4a06 配白字（4.62:1）；黄色保持亮黄配近黑字。 */
 [data-look="tabs"] [data-hue="0"] { --y: #0d807e; --y-on: #ffffff; --y-accent: #0d807e; --y-ink: #0b6e6c; --y-soft: #e4f4f3; }
 [data-look="tabs"] [data-hue="1"] { --y: #2e8532; --y-on: #ffffff; --y-accent: #2e8532; --y-ink: #256e29; --y-soft: #e7f4e8; }
 [data-look="tabs"] [data-hue="2"] { --y: #f5c518; --y-on: #17191c; --y-accent: #8a6200; --y-ink: #8a6200; --y-soft: #fdf5d7; }
-[data-look="tabs"] [data-hue="3"] { --y: #de5209; --y-on: #ffffff; --y-accent: #f26018; --y-ink: #b24307; --y-soft: #fdece2; }
+[data-look="tabs"] [data-hue="3"] { --y: #cc4a06; --y-on: #ffffff; --y-accent: #f26018; --y-ink: #b24307; --y-soft: #fdece2; }
 [data-look="tabs"] [data-hue="4"] { --y: #9a4a2a; --y-on: #ffffff; --y-accent: #9a4a2a; --y-ink: #873e21; --y-soft: #f5e9e4; }
 [data-look="tabs"] [data-hue="5"] { --y: #7548bf; --y-on: #ffffff; --y-accent: #7548bf; --y-ink: #6138a6; --y-soft: #efe9fa; }
 [data-look="tabs"] [data-hue="6"] { --y: #2a47c7; --y-on: #ffffff; --y-accent: #2a47c7; --y-ink: #243bae; --y-soft: #e7ecfb; }
@@ -96,7 +96,7 @@
 :root[data-theme="dark"][data-look="tabs"] [data-hue="2"],
 :root[data-theme="dark"] [data-look="tabs"] [data-hue="2"] { --y: #ecc020; --y-on: #131416; --y-accent: #f2c94c; --y-ink: #f2c94c; --y-soft: #302814; }
 :root[data-theme="dark"][data-look="tabs"] [data-hue="3"],
-:root[data-theme="dark"] [data-look="tabs"] [data-hue="3"] { --y: #de5209; --y-on: #ffffff; --y-accent: #f26018; --y-ink: #ff9b66; --y-soft: #332016; }
+:root[data-theme="dark"] [data-look="tabs"] [data-hue="3"] { --y: #cc4a06; --y-on: #ffffff; --y-accent: #f26018; --y-ink: #ff9b66; --y-soft: #332016; }
 :root[data-theme="dark"][data-look="tabs"] [data-hue="4"],
 :root[data-theme="dark"] [data-look="tabs"] [data-hue="4"] { --y: #a4502e; --y-on: #ffffff; --y-accent: #e89a7b; --y-ink: #e89a7b; --y-soft: #301f18; }
 :root[data-theme="dark"][data-look="tabs"] [data-hue="5"],
@@ -104,21 +104,21 @@
 :root[data-theme="dark"][data-look="tabs"] [data-hue="6"],
 :root[data-theme="dark"] [data-look="tabs"] [data-hue="6"] { --y: #3b58d6; --y-on: #ffffff; --y-accent: #90a8ff; --y-ink: #90a8ff; --y-soft: #1b2340; }
 
-@layer components {
-  [data-look="tabs"] {
+@layer looks {
+  :where([data-look="tabs"]) {
     /* 骨架：侧栏 206 + 白纸主区 +（有年份条时）右缘 4px 彩色竖线与 52px 深绿底板 */
     .app { grid-template-columns: 206px minmax(0, 1fr); }
     .app.with-rail { grid-template-columns: 206px minmax(0, 1fr) 52px; }
     .rail-board { background: var(--board); height: 100%; }
     .side { gap: 5px; padding: 16px 12px 14px; border-right: 1px solid var(--sidebar-border); }
-    .side > a:not(.brand) { gap: 11px; height: 40px; border-radius: 8px; font-size: 15px; color: var(--sidebar-foreground); transition: background-color .16s ease-out, color .16s ease-out; }
+    .side > a:not(.brand) { gap: 11px; height: 40px; font-size: 15px; }
     .side > a:not(.brand) svg { flex: none; color: var(--sidebar-foreground); transition: color .2s ease-out; }
     .side > a:not(.brand):hover { background: color-mix(in srgb, var(--foreground) 5%, transparent); }
     .side > a:not(.brand):hover svg { color: var(--sidebar-foreground); }
     .side > a[aria-current] { background: var(--nav-active) !important; color: var(--sidebar-foreground); font-weight: 600; }
     .side > a[aria-current] svg { color: var(--primary); }
     .app[data-hue] .side > a[aria-current] svg { color: var(--y-accent); }
-    .brand { gap: 10px; padding: 2px 10px 18px; border-radius: 8px; }
+    .brand { gap: 10px; padding: 2px 10px 18px; }
     .brand img { border-radius: 7px; }
     .brand-text { display: flex; flex-direction: column; min-width: 0; line-height: 1.15; }
     .brand b { font-size: 19px; font-weight: 700; letter-spacing: -.01em; color: var(--sidebar-foreground); }
@@ -133,19 +133,18 @@
     .search { gap: 10px; height: 43px; padding: 0 8px 0 16px; border-radius: 9999px; background: var(--search-bg); border: 1px solid var(--border); outline: 2px solid transparent; outline-offset: -1px; transition: background-color .16s ease-out, border-color .16s ease-out, outline-color .2s ease-out; }
     .search:focus-within { background: var(--background); border-color: transparent; outline: 2px solid var(--ring); }
     .app[data-hue] .search:focus-within { outline-color: var(--y-ink); }
-    .search input { font-size: 15px; }
 
     /* 整理进度 */
     .status { padding: 10px 12px; color: var(--muted-foreground); }
-    .status b { font-size: 13px; font-weight: 600; color: var(--foreground); }
+    .status b { color: var(--foreground); }
 
     /* 照片墙：第一天在顶栏分隔线下 24；照片间距 5，圆角 6 */
     .library { padding: 24px 24px 60px; }
-    .library.has-title { padding-top: 12px; }
-    .library.has-title > .title { margin-bottom: 10px; }
+    .library:has(> .title) { padding-top: 12px; }
+    .library:has(> .title) > .title { margin-bottom: 10px; }
+    .library:has(> .search-chips) > .title { margin-bottom: 6px; }
     .title { min-height: 52px; }
     .title h1 { font-size: 28px; font-weight: 600; line-height: 1.2; letter-spacing: -.015em; }
-    .title > .soft { font-size: 13px; }
 
     /* 每天标题：11月28日 周六 [2026] 山西 忻州 · 5 张 */
     .day { position: absolute; display: flex; align-items: center; gap: 10px; padding-bottom: 14px; font-size: 15px; font-weight: 400; line-height: 1.25; white-space: nowrap; overflow: hidden; box-sizing: border-box; }
@@ -166,7 +165,7 @@
     @media (hover: hover) { .tile:hover .tile-meta { opacity: 1; } }
     .picked .open { padding: 8px; }
     .picked img { border-radius: 4px; }
-    .gap { background: repeating-linear-gradient(var(--well) 0 calc(var(--row) - 5px), transparent 0 var(--row)); border-radius: 6px; }
+    .gap:not(.failed) { background: repeating-linear-gradient(var(--well) 0 calc(var(--row) - 5px), transparent 0 var(--row)); border-radius: 6px; }
     .gap span { position: absolute; left: 0; top: -32px; font-size: 15px; font-weight: 600; color: var(--muted-foreground); }
 
     /* 右侧年份标签：贴着 4px 竖线往右伸出在深绿底板上，竖写 Barlow 白字 */
@@ -188,7 +187,7 @@
     .year-pop-m:hover { background: color-mix(in srgb, var(--y) 24%, var(--y-soft)); }
     .year-pop-m[data-active="true"] { background: var(--y); color: var(--y-on); font-weight: 700; }
 
-    .bar { left: calc(50% + 103px); padding: 8px 8px 8px 18px; border-radius: 12px; border: 1px solid var(--border); }
+    .bar { left: calc(50% + 103px); padding: 8px 8px 8px 18px; }
     .bar b { margin-right: 6px; }
     .empty { padding: 16vh 24px 0; }
     .empty h2 { font-size: 20px; }
@@ -211,7 +210,7 @@
     .people { grid-template-columns: repeat(auto-fill, minmax(136px, 1fr)); gap: 28px 20px; }
     .people b { margin-top: 10px; font-size: 15px; }
     .people .soft { font-size: 13px; }
-    .face { width: 120px; }
+    .people .face { width: 120px; }
 
     .albums { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 28px 22px; }
     .albums button { border-radius: 6px; padding-top: 14px; }
@@ -243,39 +242,43 @@
     .here .library { padding: 12px 18px 60px; }
     .here .title h1 { font-size: 20px; }
     .here .shut { top: 10px; right: 12px; }
-    .pin { background: var(--foreground); }
-    .pin span { background: var(--foreground); color: var(--background); font-family: var(--font-digits); font-size: 13px; font-weight: 700; line-height: 20px; }
-    .pin.guess span { background: var(--guess); color: var(--background); }
+    .pin span { font-family: var(--font-digits); font-size: 13px; font-weight: 700; line-height: 20px; }
     .pin.on { outline: 3px solid var(--ring); }
-    .zoom { border-radius: 10px; border: 1px solid var(--border); }
-    .mapnote { border: 1px solid var(--border); }
+    .zoom { border-radius: 10px; }
 
     @media (max-width: 900px) {
       .settings-layout { grid-template-columns: minmax(0, 1fr); }
       .settings-toc { display: none; }
     }
+  }
 
-    @media (max-width: 760px) {
-      .app, .app.with-rail { grid-template: minmax(0, 1fr) auto / minmax(0, 1fr); }
+  :where([data-theme="dark"][data-look="tabs"]) .pin { border-color: #2e333a; box-shadow: 0 3px 12px #0009; }
+}
+
+@layer phone {
+  @media (max-width: 760px) {
+    :where([data-look="tabs"]) {
+      .app.with-rail { grid-template: minmax(0, 1fr) auto / minmax(0, 1fr); }
       .app.with-rail main { border-right: 0; }
       .rail-board { display: none; }
-      .side { gap: 0; padding: 5px 4px calc(5px + env(safe-area-inset-bottom)); border-right: 0; border-top: 1px solid var(--sidebar-border); }
-      .side > a:not(.brand) { gap: 2px; height: 50px; font-size: 12px; }
+      .side { border-right: 0; border-top: 1px solid var(--sidebar-border); }
       .side > a[aria-current] { background: none !important; color: var(--sidebar-foreground); }
       .side > a[aria-current] svg { color: var(--primary); }
       .app[data-hue] .side > a[aria-current] { background: none !important; color: var(--sidebar-foreground); }
       .app[data-hue] .side > a[aria-current] svg { color: var(--y-ink); }
-      .top { height: 56px; grid-template-columns: minmax(0, 1fr) auto; padding: 0 12px; }
+      .top { height: 56px; padding: 0 12px; }
       .top .search { height: 40px; }
       .library { padding: 12px 0 44px; }
       .library.has-years { padding-right: 12px; }
       .library > .title, .day { padding-left: 12px; padding-right: 12px; }
       .library.has-years > .title { padding-right: 52px; }
+      .here .library { padding: 12px 0 44px; }
+      .here .title { padding-left: 12px; padding-right: 48px; }
+      .search-chips { padding: 0 12px; }
       .day { padding-bottom: 8px; gap: 7px; }
       .day-main { font-size: 15px; }
       .day-year { height: 19px; padding: 0 6px; font-size: 12px; }
       .day-meta { font-size: 13px; gap: 5px; }
-      .tile { border-radius: 0; }
       .page { padding: 12px 16px 44px; }
       .title h1 { font-size: 24px; }
 
@@ -288,18 +291,13 @@
       .years.dragging .year-tab[aria-current] span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
       .year-drag-bubble { display: inline-flex; align-items: center; justify-content: center; position: absolute; right: 20px; transform: translateY(-50%); height: 36px; padding: 0 12px; border-radius: 8px; background: var(--y); color: var(--y-on); font-size: 18px; font-weight: 700; box-shadow: var(--shade); pointer-events: none; z-index: 20; }
 
-      .bar { left: 8px; right: 16px; bottom: calc(70px + env(safe-area-inset-bottom)); transform: none; padding-left: 14px; }
-      .details { border-left: 0; border-top: 1px solid var(--border); padding-bottom: calc(32px + env(safe-area-inset-bottom)); }
-      .mapview.split { grid-template: minmax(0, 1fr) minmax(0, 1fr) / minmax(0, 1fr); }
-      .here { border-left: 0; border-top: 1px solid var(--border); }
+      .bar { right: 16px; }
       .albums { grid-template-columns: 1fr 1fr; gap: 22px 12px; }
       .albums b { font-size: 15px; }
       .people { grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 20px 14px; }
-      .face { width: 96px; }
+      .people .face { width: 96px; }
     }
   }
-
-  :root[data-theme="dark"][data-look="tabs"] .pin { border-color: #2e333a; box-shadow: 0 3px 12px #0009; }
 }
 
 :root[data-theme="dark"][data-look="tabs"] [data-slot="button"][data-variant="default"]:disabled { opacity: 1; background: var(--secondary); color: var(--muted-foreground); }

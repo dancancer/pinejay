@@ -87,12 +87,14 @@ const mobileQuery = matchMedia("(max-width: 760px)");
 
 /** 右侧年份标签：从白纸右缘竖线向右伸到深绿底板上，悬停或聚焦 0.15 秒在左侧弹出月份网格。 */
 function TabsYears({ sections, current, jump }: YearsProps) {
-  const nav = useRef<HTMLElement>(null);
+  const nav = useRef<HTMLElement>(null), popRef = useRef<HTMLDivElement>(null);
   const [navH, setNavH] = useState(650);
   const [mobile, setMobile] = useState(mobileQuery.matches);
   const [popover, setPopover] = useState<{ year: string; centerY: number } | null>(null);
   const [dragging, setDragging] = useState<{ year: string; y: number } | null>(null);
   const openTimer = useRef(0), closeTimer = useRef(0);
+  const dragRef = useRef<{ id: number; startY: number; captured: boolean; lastYear: string } | null>(null);
+  const suppressFocusOpen = useRef(false);
 
   const years = useMemo<YearEntry[]>(() => {
     const map = new Map<string, YearEntry>();
@@ -129,12 +131,30 @@ function TabsYears({ sections, current, jump }: YearsProps) {
     return () => ro.disconnect();
   }, [years.length]);
 
+  const closePopover = (restoreFocus: boolean) => {
+    const yr = popover?.year;
+    setPopover(null);
+    if (restoreFocus && yr) {
+      // 归还焦点到年份标签时抑制一次 onFocus 自动重开浮层
+      suppressFocusOpen.current = true;
+      nav.current?.querySelector<HTMLButtonElement>(`.year-tab[data-year="${yr}"]`)?.focus({ preventScroll: true });
+      requestAnimationFrame(() => { suppressFocusOpen.current = false; });
+    }
+  };
+
   useEffect(() => () => { clearTimeout(openTimer.current); clearTimeout(closeTimer.current); }, []);
   useEffect(() => {
     if (!popover) return;
-    const onKey = (e: globalThis.KeyboardEvent) => { if (e.key === "Escape") setPopover(null); };
-    addEventListener("keydown", onKey);
-    return () => removeEventListener("keydown", onKey);
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        closePopover(true);
+      }
+    };
+    // 用捕获阶段拦截 Esc，避免穿透到照片墙清空已选照片
+    addEventListener("keydown", onKey, { capture: true });
+    return () => removeEventListener("keydown", onKey, { capture: true });
   }, [popover]);
 
   if (years.length < 2) return null;
@@ -153,8 +173,8 @@ function TabsYears({ sections, current, jump }: YearsProps) {
   const heights = equalDesktop ? years.map(() => Math.min(maxH, avg)) : proportional;
   const railMode = mobile ? "" : (equalDesktop && avg < VERT_MIN) ? " horiz" : avg < 54 ? " compact" : "";
 
-  const scheduleOpen = (year: string, el: HTMLElement) => {
-    if (mobile || dragging) return;
+  const scheduleOpen = (year: string, el: HTMLElement, fromFocus = false) => {
+    if (mobile || dragging || (fromFocus && suppressFocusOpen.current)) return;
     clearTimeout(closeTimer.current);
     clearTimeout(openTimer.current);
     const r = el.getBoundingClientRect();
@@ -188,25 +208,39 @@ function TabsYears({ sections, current, jump }: YearsProps) {
   const onPointerDown = (e: PointerEvent<HTMLElement>) => {
     if ((e.target as HTMLElement).closest(".year-pop")) return;
     if (e.button !== 0 && e.pointerType === "mouse") return;
-    clearTimeout(openTimer.current);
-    clearTimeout(closeTimer.current);
-    setPopover(null);
-    e.currentTarget.setPointerCapture(e.pointerId);
-    const hit = pickByY(e.clientY);
-    if (hit) {
-      setDragging({ year: hit.entry.year, y: hit.rel });
-      if (hit.entry.year !== now) jump(hit.entry.firstKey);
-    }
+    dragRef.current = { id: e.pointerId, startY: e.clientY, captured: false, lastYear: "" };
   };
   const onPointerMove = (e: PointerEvent<HTMLElement>) => {
-    if (!dragging && !e.buttons) return;
+    const d = dragRef.current;
+    if (!d || d.id !== e.pointerId) return;
+    if (!d.captured) {
+      if (Math.abs(e.clientY - d.startY) < 4) return;
+      d.captured = true;
+      clearTimeout(openTimer.current);
+      clearTimeout(closeTimer.current);
+      setPopover(null);
+      e.currentTarget.setPointerCapture(e.pointerId);
+    }
     const hit = pickByY(e.clientY);
     if (hit) {
       setDragging({ year: hit.entry.year, y: hit.rel });
-      if (hit.entry.year !== now) jump(hit.entry.firstKey);
+      if (hit.entry.year !== d.lastYear) {
+        d.lastYear = hit.entry.year;
+        jump(hit.entry.firstKey);
+      }
     }
   };
-  const onPointerUp = () => { if (dragging) setDragging(null); };
+  const onPointerUp = (e: PointerEvent<HTMLElement>) => {
+    const d = dragRef.current;
+    if (!d || d.id !== e.pointerId) return;
+    dragRef.current = null;
+    if (d.captured) {
+      setDragging(null);
+    } else if (e.target === nav.current) {
+      const hit = pickByY(e.clientY);
+      if (hit) jump(hit.entry.firstKey);
+    }
+  };
 
   const dragEntry = dragging ? years.find(y => y.year === dragging.year) : null;
   const popEntry = !mobile && !dragging && popover ? years.find(y => y.year === popover.year) ?? null : null;
@@ -226,9 +260,9 @@ function TabsYears({ sections, current, jump }: YearsProps) {
             style={{ height: `${h.toFixed(1)}px`, zIndex: active ? years.length + 2 : years.length - idx }}
             onMouseEnter={e => scheduleOpen(y.year, e.currentTarget)}
             onMouseLeave={scheduleClose}
-            onFocus={e => scheduleOpen(y.year, e.currentTarget)}
+            onFocus={e => scheduleOpen(y.year, e.currentTarget, true)}
             onBlur={scheduleClose}
-            onClick={() => jump(y.firstKey)}>
+            onClick={() => { clearTimeout(openTimer.current); setPopover(null); jump(y.firstKey); }}>
             <span>{y.year}</span>
           </button>
         );
@@ -240,7 +274,7 @@ function TabsYears({ sections, current, jump }: YearsProps) {
       )}
     </nav>
     {popEntry && (
-      <div className="year-pop" data-hue={popEntry.hue} style={{ top: `${popTop}px` }}
+      <div ref={popRef} className="year-pop" data-hue={popEntry.hue} style={{ top: `${popTop}px` }}
         onMouseEnter={keepOpen} onMouseLeave={scheduleClose} onFocus={keepOpen}
         onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) scheduleClose(); }}>
         <div className="year-pop-head num">
@@ -252,7 +286,7 @@ function TabsYears({ sections, current, jump }: YearsProps) {
             <button key={mo.key} type="button" className="year-pop-m digits"
               data-active={mo.key === current ? "true" : undefined}
               aria-label={t.month(popEntry.year, mo.raw)}
-              onClick={() => { setPopover(null); jump(mo.key); }}>
+              onClick={() => { closePopover(true); jump(mo.key); }}>
               {mo.num}
             </button>
           ))}
@@ -343,7 +377,7 @@ export const tabsLook: LookSpec = {
   brandSub: true,
   hasBoard: true,
   syncYearHue: true,
-  mapWall: { byMonth: true, hideYears: true, compact: true },
+  mapByMonth: true,
   metrics(width: number, flat: boolean): { m: Metrics; useSide: boolean } {
     return {
       useSide: false,

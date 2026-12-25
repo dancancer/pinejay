@@ -1,5 +1,5 @@
 import { Check, Folder as FolderIcon, FolderPlus, HardDrive } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ErrorMsg } from "@/components/ErrorMsg";
 import { Button } from "@/components/ui/button";
 import { DialogFooter } from "@/components/ui/dialog";
@@ -93,8 +93,23 @@ export function Settings({ look, setLook, theme, setTheme, palette, setPalette, 
   const { data: settings, reload: reread } = useAsync(api.settings, []);
   const [removing, remove] = useState<Folder | null>(null), [error, fail] = useState(""), scanning = !!scan?.running;
   const [activeSection, setActiveSection] = useState<string>("set-folders");
-  const pageRef = useRef<HTMLDivElement>(null);
+  const pageRef = useRef<HTMLDivElement>(null), lookSecRef = useRef<HTMLElement>(null), keepLookY = useRef<number | null>(null);
   const again = () => { reload(); changed(); };
+  const switchLook = (next: Look) => {
+    if (next === look) return;
+    if (lookSecRef.current) keepLookY.current = lookSecRef.current.getBoundingClientRect().top;
+    setLook(next);
+  };
+  // 切换主题后两套设置页总高不同，把“外观”一节钉在屏幕原位
+  useLayoutEffect(() => {
+    if (keepLookY.current === null) return;
+    const want = keepLookY.current;
+    keepLookY.current = null;
+    const sec = lookSecRef.current, sc = pageRef.current?.closest<HTMLElement>("[data-scroll]");
+    if (!sec || !sc) return;
+    const delta = sec.getBoundingClientRect().top - want;
+    if (Math.abs(delta) > 0.5) sc.scrollTop += delta;
+  }, [look]);
   const { start, error: addError, dialog } = useAddFolder(again);
   const run = async (job: Promise<unknown>) => { try { await job; fail(""); again(); } catch (e) { fail((e as Error).message); } };
   useEffect(() => { reload(); }, [scanning, reload]);
@@ -202,10 +217,10 @@ export function Settings({ look, setLook, theme, setTheme, palette, setPalette, 
             {land?.problem && <span className="note">{land.problem}<br />{t.reliefRetry}</span>}
           </SwitchRow></div></section>
         <Separator />
-        <section id="set-look" className="set"><h2>{t.lookAndFeel}</h2><div className="set-body">
+        <section id="set-look" ref={lookSecRef} className="set"><h2>{t.lookAndFeel}</h2><div className="set-body">
           <div className="looks" role="group" aria-label={t.look}>
             {LOOKS.map(id => (
-              <button key={id} type="button" className="look-card" aria-pressed={look === id} onClick={() => setLook(id)}>
+              <button key={id} type="button" className="look-card" aria-pressed={look === id} onClick={() => switchLook(id)}>
                 <LookPreview id={id} palette={palette} />
                 <span className="look-foot">
                   <span className="look-name">{t[`look_${id}`]}</span>

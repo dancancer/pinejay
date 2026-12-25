@@ -105,11 +105,23 @@ describe("theme palettes", () => {
         expect(h["--y-on"], `hue ${hue} ${mode} --y-on`).toMatch(/^#[0-9a-f]{6}$/i);
         expect(h["--y-ink"], `hue ${hue} ${mode} --y-ink`).toMatch(/^#[0-9a-f]{6}$/i);
         expect(h["--y-soft"], `hue ${hue} ${mode} --y-soft`).toMatch(/^#[0-9a-f]{6}$/i);
-        // 橙色 #de5209 配白粗体数字为演示确认值（对比度约 4.0），其余年份色均 >= 4.5
-        const minTab = hue === 3 ? 3.9 : 4.5;
-        expect(contrast(h["--y-on"]!, h["--y"]!), `hue ${hue} ${mode} tab text`).toBeGreaterThanOrEqual(minTab);
+        expect(contrast(h["--y-on"]!, h["--y"]!), `hue ${hue} ${mode} tab text`).toBeGreaterThanOrEqual(4.5);
         expect(contrast(h["--y-ink"]!, h["--y-soft"]!), `hue ${hue} ${mode} popover month text`).toBeGreaterThanOrEqual(4.5);
         expect(contrast(h["--y-ink"]!, base["--background"]!), `hue ${hue} ${mode} ink on bg`).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
+
+  it("keeps map pin and guessed-place badge contrast >= 4.5 in both looks and modes", () => {
+    for (const look of LOOKS) {
+      for (const mode of ["light", "dark"] as const) {
+        const base = baseVars(look, mode);
+        // 推测地点角标 .pin.guess span（--background 字配 --guess 底）
+        expect(contrast(base["--background"]!, base["--guess"]!), `${look} ${mode} guessed pin badge`).toBeGreaterThanOrEqual(4.5);
+        // 普通地点角标 .pin span
+        const pinBg = look === "calendar" ? base["--cal-ink"]! : base["--foreground"]!;
+        const pinFg = look === "calendar" ? "#ffffff" : base["--background"]!;
+        expect(contrast(pinFg, pinBg), `${look} ${mode} pin badge`).toBeGreaterThanOrEqual(4.5);
       }
     }
   });
