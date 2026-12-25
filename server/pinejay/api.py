@@ -1,4 +1,5 @@
 """/api/v1 的全部接口。说明文档见 docs/api.md，改接口时一起改。"""
+import hashlib
 import json
 import mimetypes
 import os
@@ -10,7 +11,7 @@ from urllib.parse import quote
 
 from starlette.datastructures import QueryParams
 from starlette.concurrency import run_in_threadpool
-from starlette.requests import Request
+from starlette.requests import ClientDisconnect, Request
 from starlette.responses import FileResponse, JSONResponse, MalformedRangeHeader, RangeNotSatisfiable, Response
 from starlette.routing import Route
 
@@ -286,11 +287,15 @@ class Views:
 
     def put_edit(self, request, data):
         only(data, "expected_version", "expected_epoch", "state", "unknown_slices", "summary", "save_snapshot")
+        fp = request.path_params["fingerprint"]
+        was_active = edits.is_active(self.store.conn, fp)
         result, touched = edits.put(
-            self.store, request.path_params["fingerprint"], data.get("expected_version"), data.get("state"),
+            self.store, fp, data.get("expected_version"), data.get("state"),
             data.get("unknown_slices"), data.get("summary"), data.get("save_snapshot", False), data.get("expected_epoch"))
         for pid in touched:
             search.refresh_texts(self.store, pid)
+        if not was_active and touched:
+            self.indexer.refresh_similar()
         return result
 
     def delete_edit(self, request, data):
@@ -311,9 +316,13 @@ class Views:
             save_snap = raw_snap in ("true", "1")
         else:
             save_snap = False
-        result, touched = edits.clear(self.store, request.path_params["fingerprint"], expected, save_snap, expected_epoch)
+        fp = request.path_params["fingerprint"]
+        was_active = edits.is_active(self.store.conn, fp)
+        result, touched = edits.clear(self.store, fp, expected, save_snap, expected_epoch)
         for pid in touched:
             search.refresh_texts(self.store, pid)
+        if was_active and touched:
+            self.indexer.refresh_similar()
         return result
 
     def list_edit_snapshots(self, request):
@@ -337,6 +346,8 @@ class Views:
         result, touched = edits.import_batch(self.store, data.get("items"))
         for pid in touched:
             search.refresh_texts(self.store, pid)
+        if touched:
+            self.indexer.refresh_similar()
         return result
 
     def lookup_files(self, request, data):
@@ -364,11 +375,11 @@ class Views:
         else:
             raise search.bad("full", "应为 true 或 false")
         fp = await run_in_threadpool(lambda: edits.check_render_target(self.store.conn, request.path_params["fingerprint"], ver))
-        parent = self.store.cfg.render_path(fp).parent
-        parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        tmp = tempfile.NamedTemporaryFile(dir=parent, prefix=f".{fp}.", suffix=".tmp", delete=False)
+        renders_root = self.store.cfg.data_dir / "renders"
+        renders_root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        tmp = tempfile.NamedTemporaryFile(dir=renders_root, prefix=f".{fp}.", suffix=".tmp", delete=False)
         tmp_path = Path(tmp.name)
-        total = 0
+        hasher, total = hashlib.sha256(), 0
         try:
             async for chunk in request.stream():
                 if not chunk:
@@ -376,10 +387,14 @@ class Views:
                 total += len(chunk)
                 if total > edits.MAX_RENDER_BYTES:
                     raise ApiError("request_too_large", "修好的图不能超过 80 MB", 413)
+                hasher.update(chunk)
                 await run_in_threadpool(tmp.write, chunk)
             await run_in_threadpool(_sync_and_close, tmp)
-            result = await run_in_threadpool(edits.save_render, self.store, fp, ver, full, tmp_path, total)
+            digest = hasher.hexdigest()[:16]
+            result = await run_in_threadpool(edits.save_render, self.store, fp, ver, full, tmp_path, total, digest)
             return JSONResponse(result)
+        except ClientDisconnect:
+            return Response(status_code=499)
         finally:
             if not tmp.closed:
                 tmp.close()
@@ -425,6 +440,7 @@ class Views:
                             if size == "preview" and mime == "image/avif" and not wants_avif:
                                 return info, "image/jpeg", preview.to_jpeg(data), False, True
                             return info, mime, data, False, True
+                    self._forget_preview(info, adjusted_only=False)
                     return info, None, None, False, False
                 # 缺图处理：自动修图缺图时不删配方，标成要重做并先回退原图预览；离线盘什么标记都不动
                 if info.adjusted:
@@ -463,7 +479,7 @@ class Views:
     def _forget_preview(self, found: search.ImageInfo, *, adjusted_only: bool) -> None:
         if not found.online:
             return
-        fp = found.fingerprint if adjusted_only else (found.orig_fingerprint if found.adjusted else found.fingerprint)
+        fp = found.fingerprint if adjusted_only else (found.orig_fingerprint if (found.adjusted or found.edited) else found.fingerprint)
         if fp and self.store.sync_preview_state(fp, adjusted=adjusted_only):
             if adjusted_only:
                 self.indexer.insight.wake.set()

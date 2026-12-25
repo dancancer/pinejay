@@ -245,9 +245,9 @@ def version(fingerprint: str, engine: str | None = None) -> str:
     return fingerprint[:12] + (f"-{engine}" if engine else "")
 
 
-def render_version(fingerprint: str, ver: int, full: int, size: int) -> str:
-    """修图成片的版本号：编辑版本、是否全尺寸或文件大小任一变化都会换新地址，防浏览器显示旧图。"""
-    return version(fingerprint, f"e{ver}-{int(bool(full))}-{size}")
+def render_version(fingerprint: str, ver: int, full: int, digest: str) -> str:
+    """修图成片的版本号：内容编号、编辑版本或是否全尺寸任一变化都会换新地址，防浏览器显示旧图。"""
+    return version(fingerprint, f"e{ver}-{int(bool(full))}-{digest}")
 
 
 def image_url(r, size: str, adjusted: bool) -> str:
@@ -256,7 +256,7 @@ def image_url(r, size: str, adjusted: bool) -> str:
 
 
 def _photo_renders(conn, photo_ids: list[int]) -> dict[int, object]:
-    """批量查这批照片当前有效的修图成片；库里没有任何成片时直接跳过。"""
+    """先按 _file_rank 定出每张照片以哪个已编辑文件为准，只用那个文件的成片；它没有成片就不借用同组另一文件的。"""
     ids = list(dict.fromkeys(i for i in photo_ids if i is not None))
     if not ids or conn.execute("SELECT 1 FROM u.renders LIMIT 1").fetchone() is None:
         return {}
@@ -264,21 +264,25 @@ def _photo_renders(conn, photo_ids: list[int]) -> dict[int, object]:
     for i in range(0, len(ids), 900):
         chunk = ids[i:i + 900]
         for r in conn.execute(
-            f"""SELECT f.photo_id, f.id AS file_id, f.kind, f.role, e.fingerprint, e.version AS edit_version, e.seq,
-                       r.version, r.full, r.width, r.height, r.size, r.color
+            f"""SELECT f.photo_id, f.id, f.id AS file_id, f.kind, f.role, f.rel_path, e.fingerprint, e.version AS edit_version,
+                       r.version, r.full, r.width, r.height, r.size, r.color, r.digest
                 FROM files f JOIN contents c ON c.id=f.content_id
                 JOIN u.edits e ON e.fingerprint=c.fingerprint AND e.cleared=0
-                JOIN u.renders r ON r.fingerprint=e.fingerprint
+                LEFT JOIN u.renders r ON r.fingerprint=e.fingerprint
                 WHERE f.photo_id IN ({','.join('?' * len(chunk))})""", chunk):
             by_photo.setdefault(r["photo_id"], []).append(r)
-    return {pid: min(grp, key=lambda r: (r["kind"] != "raw", r["role"] == "derivative", -r["seq"], r["file_id"]))
-            for pid, grp in by_photo.items()}
+    out: dict[int, object] = {}
+    for pid, grp in by_photo.items():
+        winner = min(grp, key=lambda r: _file_rank(r, True))
+        if winner["digest"] is not None:
+            out[pid] = winner
+    return out
 
 
 def item(r, ren=None) -> dict:
     """列表里的一张照片，只带排版和显示要用的。"""
     if ren is not None:
-        rv = render_version(ren["fingerprint"], ren["version"], ren["full"], ren["size"])
+        rv = render_version(ren["fingerprint"], ren["version"], ren["full"], ren["digest"])
         url = lambda size: f"/api/v1/photos/{r['id']}/{size}?view=edited&v={rv}"
         adjusted, w, h, color = False, ren["width"], ren["height"], ren["color"] or r["color"]
     else:
@@ -335,7 +339,7 @@ def cover_urls(conn, photo_ids: list[int], size: str = "small") -> dict[int, str
     out: dict[int, str | None] = {}
     for r in rows:
         if ren := renders.get(r["id"]):
-            rv = render_version(ren["fingerprint"], ren["version"], ren["full"], ren["size"])
+            rv = render_version(ren["fingerprint"], ren["version"], ren["full"], ren["digest"])
             out[r["id"]] = f"/api/v1/photos/{r['id']}/{size}?view=edited&v={rv}"
             continue
         ready = r["preview_edge"] is not None
@@ -375,7 +379,7 @@ def thumb_urls(conn, photo_ids: list[int], size: str = "small") -> dict[int, str
                    f"WHERE p.id IN ({marks})")
             for pid, fp, edge, raw_fp, engine in conn.execute(sql, chunk):
                 if ren := renders.get(pid):
-                    rv = render_version(ren["fingerprint"], ren["version"], ren["full"], ren["size"])
+                    rv = render_version(ren["fingerprint"], ren["version"], ren["full"], ren["digest"])
                     out[pid] = f"/api/v1/photos/{pid}/{size}?view=edited&v={rv}"
                 elif edge is None:
                     out[pid] = None
@@ -387,7 +391,7 @@ def thumb_urls(conn, photo_ids: list[int], size: str = "small") -> dict[int, str
             sql = f"SELECT p.id, c.fingerprint, c.preview_edge FROM photos p LEFT JOIN contents c ON c.id=p.content_id WHERE p.id IN ({marks})"
             for pid, fp, edge in conn.execute(sql, chunk):
                 if ren := renders.get(pid):
-                    rv = render_version(ren["fingerprint"], ren["version"], ren["full"], ren["size"])
+                    rv = render_version(ren["fingerprint"], ren["version"], ren["full"], ren["digest"])
                     out[pid] = f"/api/v1/photos/{pid}/{size}?view=edited&v={rv}"
                 else:
                     out[pid] = f"/api/v1/photos/{pid}/{size}?view=original&v={version(fp)}" if edge is not None else None
@@ -986,8 +990,8 @@ def image_info(conn, photo_id: int, size: str, view: str | None = None) -> Image
         raise ApiError("not_found", f"没有编号 {photo_id} 的照片", 404, {"photo_id": photo_id})
     online = bool(r["available"])
     if view in (None, "edited") and (ren := _photo_renders(conn, [photo_id]).get(photo_id)):
-        rv = render_version(ren["fingerprint"], ren["version"], ren["full"], ren["size"])
-        return ImageInfo(r["id"], ren["fingerprint"], _EDITED_KIND[size], rv, False, online,
+        rv = render_version(ren["fingerprint"], ren["version"], ren["full"], ren["digest"])
+        return ImageInfo(r["id"], edits.render_preview_key(ren["fingerprint"], ren["digest"]), _EDITED_KIND[size], rv, False, online,
                          r["id"], r["fingerprint"], True, r["raw_fp"], r["engine"] if r["adjusted"] else None)
     ready = r["preview_edge"] is not None or (size != "preview" and r["color"] is not None)
     if not ready:

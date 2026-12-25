@@ -8,6 +8,7 @@ import logging
 import os
 import re
 import stat
+import time
 from collections import defaultdict
 from pathlib import Path
 
@@ -22,7 +23,9 @@ log = logging.getLogger(__name__)
 
 MAX_SNAPSHOTS, MAX_IMPORT, MAX_LOOKUP, MAX_CHANGES, MAX_EDIT_BYTES = 3, 500, 1000, 500, 2 * 1024 * 1024
 MAX_RENDER_BYTES = 80 * 2 ** 20
+ORPHAN_AGE_S = 3600
 EDITED_PREVIEW_KINDS = ("edited", "edited-thumb", "edited-small")
+DIGEST_RE = re.compile(r"^[0-9a-f]{16}$")
 SUMMARY_FIELDS = {"look", "monochrome", "hdr", "local_adjustments", "crop_aspect"}
 FP_RE = re.compile(r"^[0-9a-f]{32}$")
 
@@ -178,26 +181,48 @@ def _write(store, fingerprint: str, expected_version, save_snapshot: bool, expec
 def put(store, fingerprint: str, expected_version, state, unknown_slices=None, summary=None, save_snapshot: bool = False, expected_epoch=None) -> tuple[dict, set[int]]:
     return _write(store, fingerprint, expected_version, save_snapshot, expected_epoch, 0, *_payload(state, unknown_slices), _summary(summary))
 
+def is_active(conn, fingerprint: str) -> bool:
+    """该指纹目前是否存在未清除的编辑记录。"""
+    if not isinstance(fingerprint, str) or not FP_RE.fullmatch(fingerprint):
+        return False
+    row = conn.execute("SELECT cleared FROM u.edits WHERE fingerprint=?", (fingerprint,)).fetchone()
+    return bool(row is not None and not row["cleared"])
+
+
 def clear(store, fingerprint: str, expected_version, save_snapshot: bool = False, expected_epoch=None) -> tuple[dict, set[int]]:
     fp = _fp(fingerprint)
     with store.render_lock:
         with store.tx() as c:
+            old = c.execute("SELECT digest FROM u.renders WHERE fingerprint=?", (fp,)).fetchone()
             result, touched = _write(store, fp, expected_version, save_snapshot, expected_epoch, 1)
             c.execute("DELETE FROM u.renders WHERE fingerprint=?", (fp,))
-        _remove_render_assets(store, fp)
+        if old is not None:
+            _remove_render_assets(store, fp, old["digest"])
     return result, touched
 
 
-# ---------- 修图成片的接收、重建与下载 ----------
+# ---------- 修图成片的接收、对账重建与下载 ----------
 
-def _remove_render_assets(store, fp: str) -> None:
-    path = store.cfg.render_path(fp)
-    path.unlink(missing_ok=True)
+def render_preview_key(fp: str, digest: str) -> str:
+    """previews.db 里手动修图三档预览的键：带内容编号，新旧成片互不覆盖。"""
+    return f"{fp}-{digest}"
+
+
+def _remove_render_assets(store, fp: str, digest: str) -> None:
+    """数据库已提交后清理旧成片与旧预览；磁盘或预览库偶发报错只记日志，留待对账兜底，绝不向客户端报 500。"""
     try:
-        path.parent.rmdir()
-    except OSError:
-        pass
-    store.delete_previews(fp, *EDITED_PREVIEW_KINDS)
+        path = store.cfg.render_path(fp, digest)
+        path.unlink(missing_ok=True)
+        try:
+            path.parent.rmdir()
+        except OSError:
+            pass
+    except Exception as exc:
+        log.warning("删除旧修图文件 %s-%s 失败：%s", fp, digest, exc)
+    try:
+        store.delete_previews(render_preview_key(fp, digest), *EDITED_PREVIEW_KINDS)
+    except Exception as exc:
+        log.warning("删除旧修图预览 %s-%s 失败：%s", fp, digest, exc)
 
 
 def check_render_target(conn, fingerprint: str, version: int) -> str:
@@ -236,65 +261,143 @@ def _decode_render_jpeg(path: Path, cfg) -> tuple[int, int, str, list]:
         raise ApiError("invalid_request", "无法解码这张 JPEG 图片，文件可能损坏或不完整") from None
 
 
-def save_render(store, fingerprint: str, version: int, full: bool, tmp_path: Path, size: int) -> dict:
-    """校验临时文件并原子替换成正式渲染图，写入 previews.db 和 user.db。调用方负责清理未替换走的临时文件。"""
+def save_render(store, fingerprint: str, version: int, full: bool, tmp_path: Path, size: int, digest: str) -> dict:
+    """固定顺序：核对临时文件 → 改名成带内容编号的正式文件 → 写三档预览 → 数据库指过去 → 删旧文件和旧预览。"""
     if size <= 0:
         raise ApiError("invalid_request", "上传的图片为空")
     fp = _fp(fingerprint)
+    if not isinstance(digest, str) or not DIGEST_RE.fullmatch(digest):
+        raise ApiError("invalid_request", "成片内容编号格式不对")
     width, height, color, blobs = _decode_render_jpeg(tmp_path, store.cfg)
-    target = store.cfg.render_path(fp)
+    target = store.cfg.render_path(fp, digest)
+    pkey = render_preview_key(fp, digest)
     with store.render_lock:
+        check_render_target(store.conn, fp, version)
+        target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        os.chmod(tmp_path, 0o600)
+        os.replace(tmp_path, target)
+        stamp = str(int(time.time()))
+        store.put_previews([(pkey, kind, mime, data, stamp) for kind, mime, data, _ in blobs])
         with store.tx() as c:
             check_render_target(c, fp, version)
-            target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            os.chmod(tmp_path, 0o600)
-            os.replace(tmp_path, target)
-            store.put_previews([(fp, kind, mime, data, sha) for kind, mime, data, sha in blobs])
+            old = c.execute("SELECT digest FROM u.renders WHERE fingerprint=?", (fp,)).fetchone()
+            old_digest = old["digest"] if old else None
             created_at = now()
             c.execute(
-                """INSERT OR REPLACE INTO u.renders(fingerprint, version, full, width, height, size, color, created_at)
-                   VALUES(?,?,?,?,?,?,?,?)""",
-                (fp, version, int(full), width, height, size, color, created_at))
+                """INSERT OR REPLACE INTO u.renders(fingerprint, version, full, width, height, size, color, digest, created_at)
+                   VALUES(?,?,?,?,?,?,?,?,?)""",
+                (fp, version, int(full), width, height, size, color, digest, created_at))
+        if old_digest and old_digest != digest:
+            _remove_render_assets(store, fp, old_digest)
     return {"fingerprint": fp, "version": version, "full": full, "width": width, "height": height,
-            "size": size, "color": color, "created_at": created_at}
+            "size": size, "color": color, "digest": digest, "created_at": created_at}
 
 
-def rebuild_render_previews(store, fingerprint: str) -> bool:
-    """previews.db 丢失或缺少某档 edited 预览时，从 renders/ 里留存的 JPEG 重新生成三档。"""
+def rebuild_render_previews(store, fingerprint: str, digest: str) -> bool:
+    """previews.db 丢失或缺少某档 edited 预览时，从 renders/ 里留存的对应 JPEG 重新生成三档。"""
+    pkey = render_preview_key(fingerprint, digest)
     with store.render_lock:
-        if store.has_previews(fingerprint, *EDITED_PREVIEW_KINDS):
+        if store.has_previews(pkey, *EDITED_PREVIEW_KINDS):
             return True
-        path = store.cfg.render_path(fingerprint)
+        path = store.cfg.render_path(fingerprint, digest)
         if not path.is_file():
             return False
         row = store.conn.execute(
-            "SELECT 1 FROM u.renders r JOIN u.edits e ON e.fingerprint=r.fingerprint WHERE r.fingerprint=? AND e.cleared=0",
-            (fingerprint,)).fetchone()
+            "SELECT 1 FROM u.renders r JOIN u.edits e ON e.fingerprint=r.fingerprint WHERE r.fingerprint=? AND r.digest=? AND e.cleared=0",
+            (fingerprint, digest)).fetchone()
         if row is None:
             return False
         try:
             _, _, _, blobs = _decode_render_jpeg(path, store.cfg)
-            store.put_previews([(fingerprint, kind, mime, data, sha) for kind, mime, data, sha in blobs])
+            stamp = str(int(time.time()))
+            store.put_previews([(pkey, kind, mime, data, stamp) for kind, mime, data, _ in blobs])
             return True
         except Exception as exc:
-            log.warning("从渲染图 %s 重做预览失败：%s", fingerprint, exc)
+            log.warning("从渲染图 %s-%s 重做预览失败：%s", fingerprint, digest, exc)
             return False
 
 
-def rebuild_missing_renders(store) -> int:
-    """扫描或重建 previews.db 后补齐缺失的修图三档预览。"""
-    rows = store.conn.execute(
-        "SELECT r.fingerprint FROM u.renders r JOIN u.edits e ON e.fingerprint=r.fingerprint WHERE e.cleared=0").fetchall()
-    done = 0
-    for (fp,) in rows:
-        if not store.has_previews(fp, *EDITED_PREVIEW_KINDS) and store.cfg.render_path(fp).is_file():
-            if rebuild_render_previews(store, fp):
-                done += 1
-    return done
+def rebuild_missing_renders(store, *, orphan_age_s: int = ORPHAN_AGE_S) -> int:
+    """整理与恢复备份后的成片对账：清掉文件已丢失的库记录、补齐缺失三档预览、清掉超 1 小时的无主文件和预览。"""
+    now_ts = time.time()
+    rebuilt = 0
+    with store.render_lock:
+        rows = store.conn.execute(
+            "SELECT r.fingerprint, r.digest, r.size, e.cleared FROM u.renders r LEFT JOIN u.edits e ON e.fingerprint=r.fingerprint").fetchall()
+        stale_fps: list[tuple[str]] = []
+        live: list[tuple[str, str]] = []
+        for r in rows:
+            fp, digest = r["fingerprint"], r["digest"]
+            path = store.cfg.render_path(fp, digest)
+            try:
+                st = os.stat(path)
+                file_ok = stat.S_ISREG(st.st_mode) and st.st_size == r["size"]
+            except OSError:
+                file_ok = False
+            if r["cleared"] != 0 or not file_ok:
+                stale_fps.append((fp,))
+            else:
+                live.append((fp, digest))
+        if stale_fps:
+            with store.tx() as c:
+                c.executemany("DELETE FROM u.renders WHERE fingerprint=?", stale_fps)
+
+        live_keys = {render_preview_key(fp, digest) for fp, digest in live}
+        for fp, digest in live:
+            if not store.has_previews(render_preview_key(fp, digest), *EDITED_PREVIEW_KINDS):
+                if rebuild_render_previews(store, fp, digest):
+                    rebuilt += 1
+
+        # 清理 renders/ 下超过 orphan_age_s 且无主的文件（含根下中断遗留的 .tmp）
+        renders_root = store.cfg.data_dir / "renders"
+        if renders_root.is_dir():
+            for entry in list(renders_root.iterdir()):
+                if entry.is_file():
+                    try:
+                        if now_ts - entry.stat().st_mtime >= orphan_age_s:
+                            entry.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                elif entry.is_dir():
+                    for f in list(entry.iterdir()):
+                        if not f.is_file():
+                            continue
+                        if f.suffix == ".jpg" and f.stem in live_keys:
+                            continue
+                        try:
+                            if now_ts - f.stat().st_mtime >= orphan_age_s:
+                                f.unlink(missing_ok=True)
+                        except OSError:
+                            pass
+                    try:
+                        entry.rmdir()
+                    except OSError:
+                        pass
+
+        # 清理 previews.db 里无主且超过 orphan_age_s 的 edited* 预览（刚落盘的在途上传保留）
+        pconn = store.preview_conn
+        marks = ",".join("?" * len(EDITED_PREVIEW_KINDS))
+        by_key: dict[str, list[str | None]] = defaultdict(list)
+        for key, sha in pconn.execute(f"SELECT fingerprint, sha FROM previews WHERE kind IN ({marks})", EDITED_PREVIEW_KINDS).fetchall():
+            if key not in live_keys:
+                by_key[key].append(sha)
+        for key, shas in by_key.items():
+            fp, sep, digest = key.partition("-")
+            if sep and digest:
+                disk = store.cfg.render_path(fp, digest)
+                try:
+                    if disk.is_file() and now_ts - disk.stat().st_mtime < orphan_age_s:
+                        continue
+                except OSError:
+                    pass
+            fresh_sha = any(s and s.isdigit() and now_ts - int(s) < orphan_age_s for s in shas)
+            if not fresh_sha:
+                store.delete_previews(key, *EDITED_PREVIEW_KINDS)
+    return rebuilt
 
 
 def render_file(store, file_id: int) -> tuple[Path, str, os.stat_result, str]:
-    """返回可下载的修好全尺寸图信息；没有全尺寸图时 404 not_ready。"""
+    """返回可下载的修好全尺寸图信息；没有全尺寸图或磁盘文件不匹配时 404 not_ready。"""
     r = store.conn.execute(
         "SELECT f.id, f.name, c.fingerprint FROM files f LEFT JOIN contents c ON c.id=f.content_id WHERE f.id=?",
         (file_id,)).fetchone()
@@ -304,20 +407,20 @@ def render_file(store, file_id: int) -> tuple[Path, str, os.stat_result, str]:
     if fp is None:
         raise ApiError("not_ready", "修好的全尺寸图还没有准备好", 404, {"file_id": file_id})
     ren = store.conn.execute(
-        """SELECT r.version, r.full FROM u.edits e JOIN u.renders r ON r.fingerprint=e.fingerprint
+        """SELECT r.version, r.full, r.size, r.digest FROM u.edits e JOIN u.renders r ON r.fingerprint=e.fingerprint
            WHERE e.fingerprint=? AND e.cleared=0""", (fp,)).fetchone()
     if ren is None or not ren["full"]:
         raise ApiError("not_ready", "修好的全尺寸图还没有准备好", 404, {"file_id": file_id})
-    path = store.cfg.render_path(fp)
+    path = store.cfg.render_path(fp, ren["digest"])
     try:
         st = os.stat(path)
     except OSError:
         raise ApiError("not_ready", "修好的全尺寸图还没有准备好", 404, {"file_id": file_id}) from None
-    if not stat.S_ISREG(st.st_mode):
+    if not stat.S_ISREG(st.st_mode) or st.st_size != ren["size"]:
         raise ApiError("not_ready", "修好的全尺寸图还没有准备好", 404, {"file_id": file_id})
     stem, dot, _ = r["name"].rpartition(".")
     base = stem if dot and stem else r["name"]
-    etag = f'"render-{fp[:12]}-v{ren["version"]}-{st.st_size}-{st.st_mtime_ns}"'
+    etag = f'"render-{fp[:12]}-v{ren["version"]}-{ren["digest"]}"'
     return path, f"{base}-已修.jpg", st, etag
 
 def _snap_meta(s) -> dict:

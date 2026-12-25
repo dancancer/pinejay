@@ -110,6 +110,7 @@ CREATE TABLE IF NOT EXISTS renders(  -- RawLab 渲染好的修图结果，按文
   height INTEGER NOT NULL,
   size INTEGER NOT NULL,
   color TEXT,
+  digest TEXT NOT NULL,
   created_at TEXT NOT NULL
 );
 """
@@ -334,10 +335,13 @@ class Store:
         self.derive_lock = threading.RLock()
         # 渲染图替换、清除和重建预览涉及磁盘文件、previews.db 与 user.db，用这把锁保证一致
         self.render_lock = threading.RLock()
-        self._bind()
+        rebound = self._bind()
         self._bind_previews()
+        if rebound:
+            from . import edits
+            edits.rebuild_missing_renders(self)
 
-    def _bind(self) -> None:
+    def _bind(self) -> bool:
         """links 里存的是 library.db 的照片编号；library.db 换了新的一份时，旧编号全部作废。"""
         with self.tx() as c:
             # library_uuid 是对外（GET /library 的 library_id）的长期图库编号，重建 library.db 或恢复备份都不改；
@@ -351,6 +355,8 @@ class Store:
             if bound is None or bound[0] != library_id:
                 c.execute("DELETE FROM u.links")
                 c.execute("INSERT OR REPLACE INTO u.kv(key, value) VALUES('library_id', ?)", (library_id,))
+                return True
+            return False
 
     def library_uuid(self) -> str:
         return self.conn.execute("SELECT value FROM u.kv WHERE key='library_uuid'").fetchone()[0]
@@ -530,8 +536,11 @@ class Store:
         if found := self.get_preview(fingerprint, kind):
             return found
         if kind.startswith("edited"):
+            fp, sep, digest = fingerprint.partition("-")
+            if not sep or not digest:
+                return None
             from . import edits
-            if edits.rebuild_render_previews(self, fingerprint):
+            if edits.rebuild_render_previews(self, fp, digest):
                 return self.get_preview(fingerprint, kind)
             return None
         adj = kind.startswith("adjusted")

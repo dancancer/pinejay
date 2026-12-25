@@ -138,8 +138,11 @@ class Indexer:
         self._relief_busy = False          # 正在下载地形，或者马上就要开始
         self._device: dict = {}            # 最近一次看图用的是显卡还是处理器，见 embed.Looker
         self._counts: tuple | None = None
+        self._scan_due = threading.Event()
+        self._similar_due = threading.Event()
 
     def start(self) -> None:
+        self._scan_due.set()
         self.files.wake.set()
         self.files.thread.start()
         self.insight.thread.start()
@@ -165,7 +168,13 @@ class Indexer:
     def trigger(self, accept_missing=()) -> None:
         with self._lock:
             self._accept |= set(accept_missing)
+        self._scan_due.set()
         self.files.stop.clear()
+        self.files.wake.set()
+
+    def refresh_similar(self) -> None:
+        """只在编辑从无到有或从有到无时交给后台重算连拍封面，不扫磁盘也不拖慢接口。"""
+        self._similar_due.set()
         self.files.wake.set()
 
     def halt(self) -> None:
@@ -177,6 +186,7 @@ class Indexer:
         self._waiting = None
         self._counts = None
         if {"home_timezone", "camera_clock", "scan_interval_minutes", "group_similar"} & set(keys):
+            self._scan_due.set()
             self.files.wake.set()  # 重算时间和归拢；扫描没有变化时很快
         if "map_relief" in keys:
             self._relief_problem, self._relief_busy = None, True
@@ -247,9 +257,20 @@ class Indexer:
             if self.closing.is_set():
                 return
             self._guard(lambda: userdata.backup_if_due(self.store.cfg))
-            if not triggered and (due is None or datetime.now().astimezone() < due):
+            need_scan = self._scan_due.is_set() or (due is not None and datetime.now().astimezone() >= due)
+            if not need_scan:
+                if self._similar_due.is_set():
+                    self.files.wake.clear()
+                    self._similar_due.clear()
+                    self._guard(self._run_similar_refresh)
+                    continue
+                if not triggered:
+                    continue
+                self.files.wake.clear()
                 continue
             self.files.wake.clear()
+            self._scan_due.clear()
+            self._similar_due.clear()
             self.files.stop.clear()
             if self.closing.is_set():
                 return
@@ -297,6 +318,7 @@ class Indexer:
                 n += did
                 if name == "preview_migrate" and ctx.need_files:
                     ctx.need_files = False
+                    self._scan_due.set()
                     self.files.wake.set()
                 if name in ("preview_migrate", "adjust", "people", "embed"):
                     local += did
@@ -337,6 +359,10 @@ class Indexer:
             relief.fetch(self.store.cfg, stopped)
         except models.ModelMissing as exc:
             return None if stopped() else str(exc)
+
+    def _run_similar_refresh(self) -> None:
+        with self.store.derive_lock:
+            similar.refresh(self.store)
 
     @staticmethod
     def _guard(fn, default=None):
