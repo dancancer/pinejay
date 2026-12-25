@@ -9,7 +9,7 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route
 
-from . import __version__, adjust, auth, clock, copies, embed, folders, geo, models, people, places, relief, search, settings, trips, userdata, vision
+from . import __version__, adjust, auth, clock, copies, edits, embed, folders, geo, models, people, places, relief, search, settings, trips, userdata, vision
 from .errors import ApiError
 from .indexer import FILE_STEPS
 
@@ -134,7 +134,8 @@ class Views:
         conn, s = self.store.conn, settings.load(self.store.conn)
         photos, first, last = conn.execute(f"SELECT COUNT(*), MIN(taken_at), MAX(taken_at) FROM photos p WHERE {copies.SHOWN}").fetchone()
         return {
-            "version": __version__, "platform": sys.platform, "photos": photos, "first_taken_at": first, "last_taken_at": last,
+            "version": __version__, "platform": sys.platform, "library_id": self.store.library_uuid(),
+            "photos": photos, "first_taken_at": first, "last_taken_at": last,
             "copies": conn.execute("SELECT COUNT(*) FROM photos WHERE copy_of IS NOT NULL").fetchone()[0],
             "starred": search.count(conn, {"starred": True}), "albums": conn.execute("SELECT COUNT(*) FROM u.albums").fetchone()[0],
             "features": {
@@ -267,6 +268,56 @@ class Views:
         ids, starred = id_list(only(data, "photo_ids", "starred"), "photo_ids"), boolean(data, "starred")
         userdata.set_star(self.store, ids, starred)
         return {"photo_ids": ids, "starred": starred}
+
+    # ---------- RawLab 编辑与文件指纹 ----------
+
+    def get_edit(self, request):
+        return edits.get(self.store.conn, request.path_params["id"])
+
+    def put_edit(self, request, data):
+        only(data, "expected_version", "state", "unknown_slices", "summary", "save_snapshot")
+        result, photo_id = edits.put(
+            self.store, request.path_params["id"], data.get("expected_version"), data.get("state"),
+            data.get("unknown_slices"), data.get("summary"), data.get("save_snapshot", False))
+        search.refresh_texts(self.store, photo_id)
+        return result
+
+    def delete_edit(self, request, data):
+        only(data, "expected_version", "save_snapshot")
+        q = request.query_params
+        expected = data["expected_version"] if "expected_version" in data else (
+            query_int(q, "expected_version", 0) if "expected_version" in q else None)
+        save_snap = data["save_snapshot"] if "save_snapshot" in data else (q.get("save_snapshot") == "true")
+        result, photo_id = edits.clear(self.store, request.path_params["id"], expected, save_snap)
+        search.refresh_texts(self.store, photo_id)
+        return result
+
+    def list_edit_snapshots(self, request):
+        return {"snapshots": edits.list_snapshots(self.store.conn, request.path_params["id"])}
+
+    def add_edit_snapshot(self, request, data):
+        only(data, "version", "state", "unknown_slices", "summary")
+        return edits.add_snapshot(
+            self.store, request.path_params["id"], data.get("version"), data.get("state"),
+            data.get("unknown_slices"), data.get("summary")), 201
+
+    def get_edit_snapshot(self, request):
+        return edits.get_snapshot(self.store.conn, request.path_params["id"], request.path_params["snapshot_id"])
+
+    def edit_changes(self, request):
+        q = request.query_params
+        return edits.changes(self.store.conn, query_int(q, "after", 0), query_int(q, "limit", 100))
+
+    def import_edits(self, request, data):
+        only(data, "items")
+        result, touched = edits.import_batch(self.store, data.get("items"))
+        for pid in touched:
+            search.refresh_texts(self.store, pid)
+        return result
+
+    def lookup_files(self, request, data):
+        only(data, "fingerprints")
+        return edits.lookup_files(self.store.conn, data.get("fingerprints"))
 
     def image(self, size: str):
         async def view(request):
@@ -581,6 +632,12 @@ def routes(store, indexer, checker: auth.Auth) -> list[Route]:
         *table("/photos/{id:int}/clock", GET=read(v.clock_scopes), POST=write(v.fix_clock)),
         *table("/photos/{id:int}/thumb", GET=v.image("thumb")),
         *table("/photos/{id:int}/preview", GET=v.image("preview")),
+        *table("/files/lookup", POST=write(v.lookup_files)),
+        *table("/files/{id:int}/edit", GET=read(v.get_edit), PUT=write(v.put_edit), DELETE=write(v.delete_edit)),
+        *table("/files/{id:int}/edit/snapshots", GET=read(v.list_edit_snapshots), POST=write(v.add_edit_snapshot)),
+        *table("/files/{id:int}/edit/snapshots/{snapshot_id:int}", GET=read(v.get_edit_snapshot)),
+        *table("/edits/changes", GET=read(v.edit_changes)),
+        *table("/edits/import", POST=write(v.import_edits)),
         *table("/trips", GET=read(v.trips)),
         *table("/albums", GET=read(v.albums), POST=write(v.create_album)),
         *table("/albums/order", PUT=write(v.order_albums)),

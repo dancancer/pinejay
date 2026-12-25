@@ -18,7 +18,7 @@ from . import places
 log = logging.getLogger(__name__)
 
 LIBRARY_VERSION = 6
-USER_VERSION = 4
+USER_VERSION = 5
 
 ADJUSTMENTS = """
 CREATE TABLE adjustments(       -- 自动修图的结果，挂在 RAW 的内容上；changed=0 表示看过了、不需要调
@@ -52,6 +52,34 @@ CREATE TABLE embeddings(        -- 换看图模型期间新旧两份都在；搜
   content_id INTEGER NOT NULL, model TEXT NOT NULL, vec BLOB NOT NULL, PRIMARY KEY(content_id, model)
 );
 """
+EDITS = """
+CREATE TABLE edits(             -- RawLab 编辑参数，按具体文件记录；cleared=1 表示已清除但保留版本号和序号
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  mark_id INTEGER NOT NULL REFERENCES marks(id) ON DELETE CASCADE,
+  file_name TEXT NOT NULL,
+  fingerprint TEXT,
+  version INTEGER NOT NULL DEFAULT 1,
+  seq INTEGER NOT NULL UNIQUE,
+  cleared INTEGER NOT NULL DEFAULT 0,
+  state TEXT,
+  unknown_slices TEXT,
+  summary TEXT,
+  updated_at TEXT NOT NULL,
+  UNIQUE(mark_id, file_name)
+);
+CREATE INDEX edits_mark ON edits(mark_id);
+CREATE INDEX edits_fp ON edits(fingerprint) WHERE fingerprint IS NOT NULL;
+CREATE TABLE edit_snapshots(    -- 冲突时被替换下来的版本快照，每条编辑最多保留 3 份
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  edit_id INTEGER NOT NULL REFERENCES edits(id) ON DELETE CASCADE,
+  version INTEGER NOT NULL,
+  state TEXT NOT NULL,
+  unknown_slices TEXT NOT NULL,
+  summary TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX edit_snapshots_edit ON edit_snapshots(edit_id, id DESC);
+"""
 # 从旧版本升上来要补的语句：键是升到的版本
 COPIES = "CREATE INDEX photos_copies ON photos(copy_of) WHERE copy_of IS NOT NULL;\n"
 SIMILAR = "CREATE INDEX photos_like ON photos(like_of) WHERE like_of IS NOT NULL;\n"
@@ -60,7 +88,7 @@ LIBRARY_UPGRADES = {2: ADJUSTMENTS, 3: FACES, 4: "ALTER TABLE photos ADD COLUMN 
                                                                  "photos ADD COLUMN like_of INTEGER", "photos ADD COLUMN like_kind TEXT")) + SIMILAR,
                     6: "ALTER TABLE embeddings RENAME TO embeddings_5;" + EMBEDDINGS + "INSERT INTO embeddings SELECT content_id, model, vec FROM embeddings_5;\n"
                        "INSERT INTO state(key, value) SELECT 'embed_model', model FROM embeddings_5 LIMIT 1;\nDROP TABLE embeddings_5;\n"}
-USER_UPGRADES = {2: "ALTER TABLE marks ADD COLUMN keep_original INTEGER;", 3: PEOPLE, 4: "ALTER TABLE albums ADD COLUMN filters TEXT;"}
+USER_UPGRADES = {2: "ALTER TABLE marks ADD COLUMN keep_original INTEGER;", 3: PEOPLE, 4: "ALTER TABLE albums ADD COLUMN filters TEXT;", 5: EDITS}
 
 LIBRARY_SCHEMA = """
 CREATE TABLE contents(          -- 一份文件内容；预览、标注和向量都挂在内容上，与文件放在哪、叫什么无关
@@ -203,7 +231,7 @@ CREATE TABLE sessions(          -- 只存令牌的摘要；name 非空的是给�
   created_at TEXT NOT NULL, seen_at TEXT NOT NULL, expires_at TEXT
 );
 CREATE TABLE kv(key TEXT PRIMARY KEY, value TEXT);
-""" + PEOPLE
+""" + PEOPLE + EDITS
 
 # 某一步失败达到这个次数后不再自动重试，要用户在界面上点重试
 MAX_ATTEMPTS = 3
@@ -273,12 +301,17 @@ class Store:
     def _bind(self) -> None:
         """links 里存的是 library.db 的照片编号；library.db 换了新的一份时，旧编号全部作废。"""
         with self.tx() as c:
+            # 长期不变的图库编号，重建索引或恢复备份都不改，给 RawLab 识别图库用
+            c.execute("INSERT OR IGNORE INTO u.kv(key, value) VALUES('library_uuid', ?)", (uuid.uuid4().hex,))
             c.execute("INSERT OR IGNORE INTO main.state(key, value) VALUES('library_id', ?)", (uuid.uuid4().hex,))
             library_id = c.execute("SELECT value FROM main.state WHERE key='library_id'").fetchone()[0]
             bound = c.execute("SELECT value FROM u.kv WHERE key='library_id'").fetchone()
             if bound is None or bound[0] != library_id:
                 c.execute("DELETE FROM u.links")
                 c.execute("INSERT OR REPLACE INTO u.kv(key, value) VALUES('library_id', ?)", (library_id,))
+
+    def library_uuid(self) -> str:
+        return self.conn.execute("SELECT value FROM u.kv WHERE key='library_uuid'").fetchone()[0]
 
     @property
     def conn(self) -> sqlite3.Connection:
