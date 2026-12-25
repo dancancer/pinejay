@@ -5,6 +5,7 @@ import { Ask, Dialog } from "../Dialog";
 import { t } from "../i18n";
 import { go, useAsync } from "../lib/hooks";
 import { size } from "../lib/size";
+import { PALETTES, type Palette, type Theme } from "../lib/theme";
 import type { Folder, Library, Scan } from "../types";
 import { Care, Clock, Connections, Vision } from "./More";
 
@@ -55,8 +56,7 @@ export function SignIn({ onDone }: { onDone(): void }) {
     <button className="btn main big" disabled={busy}>{t.signIn}</button>{error && <p className="err" role="alert">{error}</p>}</form>;
 }
 
-export type Theme = "auto" | "light" | "dark";
-export function Settings({ theme, setTheme, mode, library, changed, scan }: { theme: Theme; setTheme(v: Theme): void; mode: string; library?: Library; changed(): void; scan: Scan | null }) {
+export function Settings({ theme, setTheme, palette, setPalette, mode, library, changed, scan }: { theme: Theme; setTheme(v: Theme): void; palette: Palette; setPalette(v: Palette): void; mode: string; library?: Library; changed(): void; scan: Scan | null }) {
   const { data: folders, reload } = useAsync(api.folders, []);
   const { data: settings, reload: reread } = useAsync(api.settings, []);
   const [removing, remove] = useState<Folder | null>(null), [error, fail] = useState(""), scanning = !!scan?.running;
@@ -94,7 +94,10 @@ export function Settings({ theme, setTheme, mode, library, changed, scan }: { th
     <section className="set"><h2>{t.map}</h2>
       <label className="switch"><input type="checkbox" checked={settings?.map_relief === "on" || settings?.map_relief === "auto" && !!land?.top} disabled={!settings || !land} onChange={e => void run(api.saveSettings({ map_relief: e.target.checked ? "on" : "off" }).then(reread))} /><span><b>{t.relief}</b><span className="soft">{t.reliefHint}</span>
         {land?.download && <span className="soft">{`${t.working_relief} ${size(land.download.done)} / ${size(land.download.total)}`}</span>}{land?.problem && <span className="note">{land.problem}<br />{t.reliefRetry}</span>}</span></label></section>
-    <section className="set"><h2>{t.lookAndFeel}</h2><div className="seg" role="group" aria-label={t.lookAndFeel}>{(["auto", "light", "dark"] as const).map(v => <button key={v} aria-pressed={theme === v} onClick={() => setTheme(v)}>{t[`theme_${v}`]}</button>)}</div></section>
+    <section className="set"><h2>{t.lookAndFeel}</h2>
+      <div className="seg" role="group" aria-label={t.lookAndFeel}>{(["auto", "light", "dark"] as const).map(v => <button key={v} aria-pressed={theme === v} onClick={() => setTheme(v)}>{t[`theme_${v}`]}</button>)}</div>
+      <div className="palettes" role="group" aria-label={t.palette}>{PALETTES.map(id => <button key={id} className="swatch" data-palette={id} aria-pressed={palette === id} onClick={() => setPalette(id)}><span className="swatch-dot" aria-hidden="true" /><span>{t[`palette_${id}`]}</span></button>)}</div>
+    </section>
     <Care {...{ scan, changed }} />
     <Connections />
     {mode === "password" && <section className="set"><button className="btn" onClick={() => void api.signOut().finally(() => location.assign("/"))}>{t.signOut}</button></section>}

@@ -6,24 +6,31 @@ import { Guard } from "./Guard";
 import { t } from "./i18n";
 import { go, setParams, useAlbums, useAsync, useLocation, useScan, useSource } from "./lib/hooks";
 import { size } from "./lib/size";
+import { readPalette, readTheme, resolveTheme, savePalette, saveTheme, type Palette, type Theme } from "./lib/theme";
 import type { Album, Facets, Filters, Photo, Scan } from "./types";
 import { Viewer } from "./Viewer";
 import { span, Albums } from "./views/Albums";
 import { Copies } from "./views/Copies";
 import { People, PersonTitle } from "./views/People";
-import { Settings, SignIn, Welcome, type Theme } from "./views/Settings";
+import { Settings, SignIn, Welcome } from "./views/Settings";
 import { Wall } from "./Wall";
 
 const MapView = lazy(() => import("./views/MapView").then(m => ({ default: m.MapView })));
 const dark = matchMedia("(prefers-color-scheme: dark)");
 
 function useTheme() {
-  const [theme, set] = useState<Theme>(() => (localStorage.getItem("theme") as Theme | null) ?? "auto");
+  const [theme, set] = useState<Theme>(readTheme);
+  const [palette, setPal] = useState<Palette>(readPalette);
   const [system, setSystem] = useState(dark.matches);
   useEffect(() => { const on = () => setSystem(dark.matches); dark.addEventListener("change", on); return () => dark.removeEventListener("change", on); }, []);
-  const now = theme === "auto" ? (system ? "dark" : "light") : theme;
+  const now = resolveTheme(theme, system);
   document.documentElement.dataset.theme = now;
-  return { theme, now, setTheme: (v: Theme) => { localStorage.setItem("theme", v); set(v); } };
+  document.documentElement.dataset.palette = palette;
+  return {
+    theme, now, palette,
+    setTheme: (v: Theme) => { saveTheme(v); set(v); },
+    setPalette: (v: Palette) => { savePalette(v); setPal(v); },
+  };
 }
 
 export function App() {
@@ -37,7 +44,7 @@ export function App() {
 
 const NAV = [["/", "photos", Images], ["/map", "map", MapIcon], ["/people", "people", UsersRound], ["/albums", "albums", AlbumIcon], ["/starred", "starred", Star]] as const;
 
-function Main({ mode, theme, now, setTheme }: { mode: string } & ReturnType<typeof useTheme>) {
+function Main({ mode, theme, now, palette, setTheme, setPalette }: { mode: string } & ReturnType<typeof useTheme>) {
   const { path, query: q } = useLocation();
   const { scan, lost, poke } = useScan();
   const { data: library, reload: reloadLibrary } = useAsync(api.library, []);
@@ -66,7 +73,7 @@ function Main({ mode, theme, now, setTheme }: { mode: string } & ReturnType<type
     <main>
       <TopBar key={text} text={text} filterable={wall} />
       <Guard key={path}>{path === "/map" ? <Suspense><MapView theme={now} relief={scan ? scan.relief.top : lost === null ? undefined : 0} area={area} setArea={a => setParams({ area: a, photo: null })}>{area && <PhotoLibrary key={area} filters={{ bbox: area }} byMonth={false} sort="newest" {...{ photo, albums, reloadAlbums, scan }} title={<h1>{t.here}</h1>} empty={["", ""]} />}</MapView></Suspense>
-        : path === "/settings" ? <div className="scroll" data-scroll><Settings {...{ theme, setTheme, mode, library, changed, scan }} /></div>
+        : path === "/settings" ? <div className="scroll" data-scroll><Settings {...{ theme, setTheme, palette, setPalette, mode, library, changed, scan }} /></div>
         : path === "/copies" ? <div className="scroll" data-scroll><Copies /></div>
         : path === "/people" ? <div className="scroll" data-scroll><People {...{ library, scan, changed }} /></div>
         : path === "/albums" ? <div className="scroll" data-scroll><AlbumsPage albums={albums} reload={reloadAlbums} /></div>
