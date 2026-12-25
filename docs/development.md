@@ -54,7 +54,7 @@ uv run pinejay serve --host 0.0.0.0 --port 8686
 | `PINEJAY_WEB_DIR` | 界面文件目录，默认仓库的 `web/dist`；没有时显示占位页 |
 | `PINEJAY_EXIFTOOL` | `exiftool` 的路径 |
 | `PINEJAY_MODEL_URL` | 人物和找图模型的下载地址模板，可用 `{repo}` `{revision}` `{path}` `{name}`。不设时先连 `huggingface.co`，不行再连镜像 `hf-mirror.com`，下载后都核对校验值；也可把文件直接放进数据目录的 `models/`，文件名和校验值见 `pinejay/people.py`、`pinejay/embed.py`。找图模型第一次用时会拆成看图、读字两个文件，原文件随后删掉 |
-| `PINEJAY_RELIEF_URL` | 地形图块包的完整下载地址，设了就只用它。包的校验值见 `pinejay/relief.py` |
+| `PINEJAY_RELIEF_URL` | 地形图块包的完整下载地址，设了就只用它。不设时先连 GitHub，不行再连镜像站 `gh-proxy.com` 和 `ghproxy.net`，下载后都核对校验值，见 `pinejay/relief.py` |
 | `PINEJAY_RAWLAB` | RawLab 命令行程序 `sony2fuji` 的路径，自动修图用；要支持 `--auto-adjust` |
 | `PINEJAY_WORKERS` | 生成预览的进程数 |
 

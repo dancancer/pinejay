@@ -9,8 +9,9 @@ from pathlib import Path
 
 from . import models
 
-# 图块包的下载地址，依次试；内容都要核对校验值，从哪里下都一样
-SOURCES: tuple[str, ...] = ()
+URL = "https://github.com/dancancer/painted-atlas/releases/download/relief-v1/relief-0-5.tar"
+# 后两个是别人办的镜像站，国内连不上 GitHub 时用；内容都要核对校验值，从哪里下都一样
+SOURCES = (URL, f"https://gh-proxy.com/{URL}", f"https://ghproxy.net/{URL}")
 DIGEST = "2242c894e4247c09e4ec7996928341d022393a179d4a32515f438eb6995f815f"
 SIZE = 56_940_544  # 界面和文档里写的大小要跟着改
 TILE = re.compile(r"(light|dark)/\d{1,2}/\d{1,7}/\d{1,7}\.webp")

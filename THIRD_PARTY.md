@@ -13,7 +13,7 @@
 | Python 运行环境 | [python-build-standalone](https://github.com/astral-sh/python-build-standalone) | PSF 等，具体见各组件 | 随桌面版打包 |
 | 地名数据，含省界和主要城市，经简化并调整归属 | [Natural Earth](https://www.naturalearthdata.com) v5.1.2 | 公有领域 | 随服务端附带 |
 | 地图底图 `painted-atlas`，含海岸线和插画 | [dancancer/painted-atlas](https://github.com/dancancer/painted-atlas)，海岸线来自 [topojson/world-atlas](https://github.com/topojson/world-atlas) | MIT，海岸线数据为 ISC | 随界面打包 |
-| 地图的地形图块，用 `painted-atlas` 从高程、植被和河流湖泊数据渲染 | 高程来自 [ETOPO 2022](https://doi.org/10.25921/fd45-gt74)，植被、河流和湖泊来自 [Natural Earth](https://www.naturalearthdata.com) v5.1.2 | 高程为 CC0 1.0，不能用于导航；Natural Earth 为公有领域 | 开启“画出地形”时下载，不在仓库里 |
+| 地图的地形图块，用 `painted-atlas` 从高程、植被和河流湖泊数据渲染 | [dancancer/painted-atlas](https://github.com/dancancer/painted-atlas/releases/tag/relief-v1)，高程来自 [ETOPO 2022](https://doi.org/10.25921/fd45-gt74)，植被、河流和湖泊来自 [Natural Earth](https://www.naturalearthdata.com) v5.1.2 | 高程为 CC0 1.0，不能用于导航；Natural Earth 为公有领域 | 开启“画出地形”时下载，不在仓库里 |
 | 地图上的城市和县镇名，挑选了一部分，改过名字、合并过来源 | [GeoNames](https://www.geonames.org) `cities500`，2026 年 6 月 16 日版，经 `painted-atlas` 整理 | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) | 随界面打包 |
 
 NOAA 建议这样引用高程数据：NOAA National Centers for Environmental Information. 2022: ETOPO 2022 15 Arc-Second Global Relief Model. https://doi.org/10.25921/fd45-gt74

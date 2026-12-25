@@ -69,6 +69,14 @@ def test_a_broken_download_continues_and_never_counts_as_relief(cfg, pack):
     assert cfg.relief_top() == 2 and pack.asked[-1] == 5000
 
 
+def test_the_mirror_is_used_when_github_fails(cfg, pack, monkeypatch):
+    cfg.data_dir.mkdir()
+    monkeypatch.delenv("PINEJAY_RELIEF_URL")
+    monkeypatch.setattr(relief, "SOURCES", ("http://127.0.0.1:1/relief.tar", pack.url))
+    relief.fetch(cfg)
+    assert cfg.relief_top() == 2
+
+
 def test_unpacking_halfway_does_not_count(cfg, pack):
     """程序在解开途中退出，下次从头解，不用重新下载。"""
     cfg.data_dir.mkdir()
