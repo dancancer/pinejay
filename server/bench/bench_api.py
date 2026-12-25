@@ -114,6 +114,7 @@ def measure(c: httpx.Client, n: int) -> None:
     get("子文件夹（某一年）", "/folders/1/children", dir="2015")
     get("子文件夹（某一月）", "/folders/1/children", dir="2015/2015-06")
     get("按子目录筛选（含更深层）", "/photos", folder_id=1, dir="2015", include_subfolders="true")
+    get("按文件名排序（单层）", "/photos", folder_id=1, dir="2015/2015-06/2015-06-01", include_subfolders="false", sort="name")
     get("搜索词识别（混合词）", "/photos/understand", q="省3 2019 A3 日落")
     get("搜索词识别（文件名）", "/photos/understand", q="DSC099999 日落")
     get("扫描进度", "/scan")

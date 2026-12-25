@@ -40,6 +40,7 @@ SORTS = {
     "oldest": (("p.taken_at", "p.id"), "ASC"),
     "added": (("p.added_at", "p.id"), "DESC"),
     "best": (("COALESCE(v.aesthetic,0)", "p.taken_at", "p.id"), "DESC"),
+    "name": (("p.dir", "p.stem", "p.id"), "ASC"),
     "album": (("a.position", "p.id"), "ASC"),
 }
 
