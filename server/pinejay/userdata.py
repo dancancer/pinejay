@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import sqlite3
+import uuid
 from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
@@ -413,8 +414,10 @@ def restore(cfg, source: Path) -> None:
     dst = sqlite3.connect(cfg.user_db, timeout=30)
     try:
         content.backup(dst)
-        # 备份里的对应关系已经过时，强制重新对应；恢复没有 library_uuid 的旧版备份时沿用原图库编号
+        # 备份里的对应关系已经过时，强制重新对应；恢复没有 library_uuid 的旧版备份时沿用原图库编号；
+        # 每次恢复都换新的 edits_epoch，避免 edit_seq/version 回退后让 RawLab 漏掉新变化
         dst.execute("DELETE FROM kv WHERE key='library_id'")
+        dst.execute("INSERT OR REPLACE INTO kv(key, value) VALUES('edits_epoch', ?)", (uuid.uuid4().hex,))
         if current_uuid:
             dst.execute("INSERT OR IGNORE INTO kv(key, value) VALUES('library_uuid', ?)", (current_uuid,))
         dst.commit()

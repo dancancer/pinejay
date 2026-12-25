@@ -275,20 +275,21 @@ class Views:
         return edits.get(self.store.conn, request.path_params["id"])
 
     def put_edit(self, request, data):
-        only(data, "expected_version", "state", "unknown_slices", "summary", "save_snapshot")
+        only(data, "expected_version", "expected_epoch", "state", "unknown_slices", "summary", "save_snapshot")
         result, photo_id = edits.put(
             self.store, request.path_params["id"], data.get("expected_version"), data.get("state"),
-            data.get("unknown_slices"), data.get("summary"), data.get("save_snapshot", False))
+            data.get("unknown_slices"), data.get("summary"), data.get("save_snapshot", False), data.get("expected_epoch"))
         search.refresh_texts(self.store, photo_id)
         return result
 
     def delete_edit(self, request, data):
-        only(data, "expected_version", "save_snapshot")
+        only(data, "expected_version", "expected_epoch", "save_snapshot")
         q = request.query_params
         expected = data["expected_version"] if "expected_version" in data else (
             query_int(q, "expected_version", 0) if "expected_version" in q else None)
+        expected_epoch = data["expected_epoch"] if "expected_epoch" in data else q.get("expected_epoch")
         save_snap = data["save_snapshot"] if "save_snapshot" in data else (q.get("save_snapshot") == "true")
-        result, photo_id = edits.clear(self.store, request.path_params["id"], expected, save_snap)
+        result, photo_id = edits.clear(self.store, request.path_params["id"], expected, save_snap, expected_epoch)
         search.refresh_texts(self.store, photo_id)
         return result
 

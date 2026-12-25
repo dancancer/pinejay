@@ -317,15 +317,17 @@
 
 编辑记录保存在 `user.db`，按具体文件（标记编号、文件名、内容指纹）区分，同一张照片的 RAW、JPEG 和增强 DNG 各自独立。松鸦原样保存 `state` 和 `unknown_slices` 两个 JSON 对象，不解读也不裁剪未知字段；`summary` 为可选只读摘要 `{"look", "monochrome", "hdr", "local_adjustments", "crop_aspect"}`，会写入照片详情和搜索词。
 
+服务端维护一个随机的 `epoch`（存在 `user.db` 中），首次建库、`user.db` 丢失重建以及每次从备份恢复后都会换新的。客户端收到回复或增量列表后应对比 `epoch`：如果 `epoch` 变了，说明服务端的 `seq` 与 `version` 可能已回退，客户端必须把同步游标重置为 `after=0` 重新拉取一遍，本机尚未上传的修改按冲突处理（避免旧游标漏掉恢复后的新修改或同版本号覆盖不同内容）。
+
 | 方法与路径 | 说明 |
 | --- | --- |
-| `GET /files/{id}/edit` | 读取文件当前编辑记录，返回 `{"file_id", "photo_id", "file_name", "fingerprint", "file_fingerprint", "content_changed", "version", "seq", "cleared", "state", "unknown_slices", "summary", "updated_at", "snapshots"}`。从未修过时 `version` 为 `0`、`cleared` 为 `false`、`state` 为 `null`；文件内容原地改动后 `content_changed` 为 `true` |
-| `PUT /files/{id}/edit` | 写入编辑，传 `{"expected_version", "state", "unknown_slices"?, "summary"?, "save_snapshot"?}`。`expected_version` 与服务端当前版本号不符时返回 409 `conflict` 并在 `details.current` 附带服务端当前记录；`save_snapshot: true` 时会把被替换的旧版本存成快照（最多留 3 份） |
-| `DELETE /files/{id}/edit` | 清除文件编辑，通过查询参数 `expected_version` 或请求体 `{"expected_version", "save_snapshot"?}` 校验版本号。清除会保留记录（`cleared: true`）、递增版本号与序号，两份标记指向同一张照片时一起清除 |
+| `GET /files/{id}/edit` | 读取文件当前编辑记录，返回 `{"epoch", "file_id", "photo_id", "file_name", "fingerprint", "file_fingerprint", "content_changed", "version", "seq", "cleared", "state", "unknown_slices", "summary", "updated_at", "snapshots"}`。从未修过时 `version` 为 `0`、`cleared` 为 `false`、`state` 为 `null`；文件内容原地改动后 `content_changed` 为 `true` |
+| `PUT /files/{id}/edit` | 写入编辑，传 `{"expected_version", "expected_epoch"?, "state", "unknown_slices"?, "summary"?, "save_snapshot"?}`。`expected_epoch` 对不上或 `expected_version` 与服务端当前版本号不符时返回 409 `conflict`，并在 `details` 中给出 `reason`（`epoch_changed` 或 `version_mismatch`）、`epoch` 和 `current`（服务端当前记录）；`save_snapshot: true` 时会把被替换的旧版本存成快照（最多留 3 份） |
+| `DELETE /files/{id}/edit` | 清除文件编辑，通过查询参数或请求体传 `expected_version`（必选）、`expected_epoch`（可选）和 `save_snapshot`（可选）。清除会保留记录（`cleared: true`）、递增版本号与序号，两份标记指向同一张照片时一起清除 |
 | `GET /files/{id}/edit/snapshots` | 列出该文件的冲突快照（最多 3 份，新的在前）：`{"snapshots": [{"id", "version", "summary", "created_at"}]}` |
 | `POST /files/{id}/edit/snapshots` | 保存一份本地冲突版本作为快照，传 `{"version", "state", "unknown_slices"?, "summary"?}`，返回 201；超过 3 份自动删掉最旧的 |
 | `GET /files/{id}/edit/snapshots/{snapshot_id}` | 读取指定快照完整内容（含 `state`、`unknown_slices`、`summary`） |
-| `GET /edits/changes` | 按递增序号分页查询变化，参数 `after`（默认 `0`）和 `limit`（1 到 500，默认 100）。返回 `{"changes": [...], "next_after", "has_more", "latest_seq"}`，供断线重连后补齐，不漏不重 |
+| `GET /edits/changes` | 按递增序号分页查询变化，参数 `after`（默认 `0`）和 `limit`（1 到 500，默认 100）。返回 `{"epoch", "changes": [...], "next_after", "has_more", "latest_seq"}`，供断线重连后补齐，不漏不重；`epoch` 变化时客户端应从 `after=0` 重新拉取 |
 | `POST /edits/import` | 首次批量导入，传 `{"items": [{"file_id", "state", "unknown_slices"?, "summary"?}]}`（1 到 500 条）。松鸦里已有记录的（含已清除的）一律跳过不覆盖，返回 `{"imported": [...], "skipped": [...]}` |
 | `POST /files/lookup` | 按内容指纹批量查照片和文件编号，传 `{"fingerprints": [...]}`（1 到 1000 个），返回 `{"matches": {"指纹": [{"photo_id", "file_id", "folder_id", "rel_path", "name", "kind", "role", "size"}]}}`。命中的重复照片自动对应到主照片 |
 

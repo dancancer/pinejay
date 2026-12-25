@@ -448,3 +448,125 @@ def test_validation_errors(env):
     assert c.get("/api/v1/edits/changes?limit=0").status_code == 400
     assert c.post("/api/v1/files/lookup", json={"fingerprints": []}).status_code == 400
     assert c.post("/api/v1/edits/import", json={"items": []}).status_code == 400
+    assert c.put(f"/api/v1/files/{fid}/edit", json={"expected_version": 0, "expected_epoch": "", "state": {}}).status_code == 400
+
+
+def test_epoch_rotates_on_restore_and_user_db_recreate(env):
+    c = env.client
+    f1, f2 = file_id(env, "a/one.jpg"), file_id(env, "a/two.jpg")
+    # 改几次 -> 备份
+    r1 = c.put(f"/api/v1/files/{f1}/edit", json={"expected_version": 0, "state": {"step": 1}}).json()
+    e1 = r1["epoch"]
+    r2 = c.put(f"/api/v1/files/{f1}/edit", json={"expected_version": 1, "expected_epoch": e1, "state": {"step": 2}}).json()
+    assert r2["version"] == 2 and r2["seq"] == 2 and r2["epoch"] == e1
+    bak = userdata.backup(env.store.cfg)
+
+    # 备份后再改 3 次：客户端同步游标推进到 after=5、epoch=e1
+    c.put(f"/api/v1/files/{f1}/edit", json={"expected_version": 2, "expected_epoch": e1, "state": {"step": 3}})
+    c.put(f"/api/v1/files/{f1}/edit", json={"expected_version": 3, "expected_epoch": e1, "state": {"step": 4}})
+    c.put(f"/api/v1/files/{f2}/edit", json={"expected_version": 0, "expected_epoch": e1, "state": {"step": 5}})
+    before_restore = c.get("/api/v1/edits/changes?after=0&limit=100").json()
+    client_after, client_epoch = before_restore["next_after"], before_restore["epoch"]
+    assert client_after == 5 and client_epoch == e1
+
+    # 恢复旧备份：edit_seq 和 version 退回到 2，但 epoch 换成了新的
+    env.store.close()
+    userdata.restore(env.store.cfg, bak)
+    env.store = Store(env.store.cfg)
+    env.index()
+    with client_for(env.store) as c2:
+        f1_new = file_id(env, "a/one.jpg")
+        # 恢复后服务端发生一次新修改：seq=3, version=3（仍小于客户端手里的 after=5）
+        post = c2.put(f"/api/v1/files/{f1_new}/edit", json={"expected_version": 2, "state": {"step": "after-restore"}}).json()
+        e2 = post["epoch"]
+        assert e2 != e1 and post["seq"] == 3 and post["version"] == 3
+
+        # 带旧游标 after=5 问服务端：changes 为空，但返回的新 epoch 提醒客户端重拉
+        poll = c2.get(f"/api/v1/edits/changes?after={client_after}").json()
+        assert poll["changes"] == [] and poll["epoch"] == e2 and poll["epoch"] != client_epoch
+        resync = c2.get("/api/v1/edits/changes?after=0").json()
+        assert resync["epoch"] == e2
+        assert [x["state"] for x in resync["changes"]] == [{"step": "after-restore"}]
+
+        # 客户端哪怕版本号碰巧对得上（expected_version=3），带旧 epoch 写或清除都会 409 并说明原因
+        bad_put = c2.put(f"/api/v1/files/{f1_new}/edit", json={
+            "expected_version": 3, "expected_epoch": client_epoch, "state": {"step": "stale-client"},
+        })
+        assert bad_put.status_code == 409
+        d = bad_put.json()["error"]["details"]
+        assert d["reason"] == "epoch_changed" and d["epoch"] == e2 and d["current"]["state"] == {"step": "after-restore"}
+
+        bad_del = c2.delete(f"/api/v1/files/{f1_new}/edit?expected_version=3&expected_epoch={client_epoch}")
+        assert bad_del.status_code == 409 and bad_del.json()["error"]["details"]["reason"] == "epoch_changed"
+
+    # 整个 user.db 丢失重建后，也会产生全新的 epoch
+    env.store.close()
+    for suffix in ("", "-wal", "-shm"):
+        env.store.cfg.user_db.with_name(env.store.cfg.user_db.name + suffix).unlink(missing_ok=True)
+    env.store = Store(env.store.cfg)
+    assert env.store.edits_epoch() not in (e1, e2)
+
+
+def test_edited_sql_matches_python_file_grouping(env):
+    """验证 search.EDITED 的 SQL 判定与 edits.for_photo 在各种多文件/多标记/改名/清除组合下完全一致。"""
+    c = env.client
+    # 1. 多文件照片 A：RAW 清除、JPEG 留着 -> edited=True
+    make_photo(env.root / "m1/mix.jpg", seed=101, taken="2024-08-01T10:00:00")
+    (env.root / "m1/mix.arw").write_bytes(b"RAW-M1" * 100)
+    # 2. 多文件照片 B：RAW 和 JPEG 全部清除 -> edited=False
+    make_photo(env.root / "m2/clean.jpg", seed=102, taken="2024-08-02T10:00:00")
+    (env.root / "m2/clean.arw").write_bytes(b"RAW-M2" * 100)
+    # 3. 两份标记（旧的未清 v1 + 新的已清 v2）-> edited=False
+    (env.root / "m3").mkdir()
+    shutil.copy2(env.root / "a/one.jpg", env.root / "m3/dup_cleared.jpg")
+    # 4. 两份标记（旧的已清 v1 + 新的未清 v2）-> edited=True
+    (env.root / "m4").mkdir()
+    shutil.copy2(env.root / "a/two.jpg", env.root / "m4/dup_active.jpg")
+    env.index()
+
+    # m1: RAW 清、JPEG 留
+    c.put(f"/api/v1/files/{file_id(env, 'm1/mix.arw')}/edit", json={"expected_version": 0, "state": {"a": 1}})
+    c.delete(f"/api/v1/files/{file_id(env, 'm1/mix.arw')}/edit?expected_version=1")
+    c.put(f"/api/v1/files/{file_id(env, 'm1/mix.jpg')}/edit", json={"expected_version": 0, "state": {"b": 2}})
+
+    # m2: 全清
+    c.put(f"/api/v1/files/{file_id(env, 'm2/clean.arw')}/edit", json={"expected_version": 0, "state": {"a": 1}})
+    c.delete(f"/api/v1/files/{file_id(env, 'm2/clean.arw')}/edit?expected_version=1")
+    c.put(f"/api/v1/files/{file_id(env, 'm2/clean.jpg')}/edit", json={"expected_version": 0, "state": {"b": 2}})
+    c.delete(f"/api/v1/files/{file_id(env, 'm2/clean.jpg')}/edit?expected_version=1")
+
+    # a/one.jpg + m3/dup_cleared.jpg: a/one 留 v1，m3 写后清 v2，然后删 m3 让两份标记合到 a/one
+    c.put(f"/api/v1/files/{file_id(env, 'a/one.jpg')}/edit", json={"expected_version": 0, "state": {"old": 1}})
+    c.put(f"/api/v1/files/{file_id(env, 'm3/dup_cleared.jpg')}/edit", json={"expected_version": 0, "state": {"new": 1}})
+    c.delete(f"/api/v1/files/{file_id(env, 'm3/dup_cleared.jpg')}/edit?expected_version=1")
+    (env.root / "m3/dup_cleared.jpg").unlink()
+
+    # a/two.jpg + m4/dup_active.jpg: a/two 清成 v1，m4 写到 v2，然后删 m4 让两份标记合到 a/two
+    c.delete(f"/api/v1/files/{file_id(env, 'a/two.jpg')}/edit?expected_version=0")
+    c.put(f"/api/v1/files/{file_id(env, 'm4/dup_active.jpg')}/edit", json={"expected_version": 0, "state": {"v": 1}})
+    c.put(f"/api/v1/files/{file_id(env, 'm4/dup_active.jpg')}/edit", json={"expected_version": 1, "state": {"v": 2}})
+    (env.root / "m4/dup_active.jpg").unlink()
+
+    # b/three.jpg 保持未动
+    env.index()
+
+    all_photos = c.get("/api/v1/photos?include_copies=true&limit=100").json()["photos"]
+    edited_true = {p["id"] for p in c.get("/api/v1/photos?include_copies=true&edited=true&limit=100").json()["photos"]}
+    edited_false = {p["id"] for p in c.get("/api/v1/photos?include_copies=true&edited=false&limit=100").json()["photos"]}
+
+    expected_by_path = {
+        "m1/mix.jpg": True,
+        "m2/clean.jpg": False,
+        "a/one.jpg": False,
+        "a/two.jpg": True,
+        "b/three.jpg": False,
+    }
+    assert len(all_photos) == len(expected_by_path)
+    for item in all_photos:
+        pid = item["id"]
+        py_edited = bool(edits.for_photo(env.store.conn, pid))
+        detail_edited = c.get(f"/api/v1/photos/{pid}").json()["edited"]
+        assert py_edited == item["edited"] == detail_edited == (pid in edited_true) == (pid not in edited_false)
+    for rel, want in expected_by_path.items():
+        pid = env.id(rel)
+        assert (pid in edited_true) is want, f"{rel} 预期 edited={want}"

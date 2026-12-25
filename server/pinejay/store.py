@@ -67,7 +67,6 @@ CREATE TABLE edits(             -- RawLab 编辑参数，按具体文件记录�
   updated_at TEXT NOT NULL,
   UNIQUE(mark_id, file_name)
 );
-CREATE INDEX edits_mark ON edits(mark_id);
 CREATE INDEX edits_fp ON edits(fingerprint) WHERE fingerprint IS NOT NULL;
 CREATE TABLE edit_snapshots(    -- 冲突时被替换下来的版本快照，每条编辑最多保留 3 份
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -301,8 +300,11 @@ class Store:
     def _bind(self) -> None:
         """links 里存的是 library.db 的照片编号；library.db 换了新的一份时，旧编号全部作废。"""
         with self.tx() as c:
-            # 长期不变的图库编号，重建索引或恢复备份都不改，给 RawLab 识别图库用
+            # library_uuid 是对外（GET /library 的 library_id）的长期图库编号，重建 library.db 或恢复备份都不改；
+            # 下面的 library_id 只是内部核对 library.db 是否换过、用来作废 u.links 的临时标记，两者不是同一个东西。
             c.execute("INSERT OR IGNORE INTO u.kv(key, value) VALUES('library_uuid', ?)", (uuid.uuid4().hex,))
+            # edits_epoch 在首次建库、user.db 重建或恢复备份后更新，提醒 RawLab 序号与版本号已重置
+            c.execute("INSERT OR IGNORE INTO u.kv(key, value) VALUES('edits_epoch', ?)", (uuid.uuid4().hex,))
             c.execute("INSERT OR IGNORE INTO main.state(key, value) VALUES('library_id', ?)", (uuid.uuid4().hex,))
             library_id = c.execute("SELECT value FROM main.state WHERE key='library_id'").fetchone()[0]
             bound = c.execute("SELECT value FROM u.kv WHERE key='library_id'").fetchone()
@@ -312,6 +314,9 @@ class Store:
 
     def library_uuid(self) -> str:
         return self.conn.execute("SELECT value FROM u.kv WHERE key='library_uuid'").fetchone()[0]
+
+    def edits_epoch(self) -> str:
+        return self.conn.execute("SELECT value FROM u.kv WHERE key='edits_epoch'").fetchone()[0]
 
     @property
     def conn(self) -> sqlite3.Connection:
