@@ -1,5 +1,5 @@
 import { Aperture, ChevronDown, ChevronLeft, ChevronRight, Copy, Download, File, Film, Images, Info, ListTodo, MapPin, MessageSquareText, Play, ScanSearch, SlidersHorizontal, Star, UsersRound, X, ZoomIn, ZoomOut } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { ErrorMsg } from "@/components/ErrorMsg";
 import { Badge } from "@/components/ui/badge";
@@ -118,12 +118,16 @@ export function Viewer({ id, source, canFindSimilar, singleFolder, todoAlbumId, 
   // 连拍里没列在外面的那几张，前后翻页从这一叠的封面算起
   const anchor = listed ? id : burst.length && detail?.similar.burst_cover || id;
 
-  useEffect(() => {
+  // 要赶在新照片画出来之前还原，否则会先按上一张的放大倍数闪一下
+  useLayoutEffect(() => {
     setZoom(FIT);
     setViewOriginal(false);
     setPlaying(false);
     setPlayFailed(false);
     setPartIdx(0);
+  }, [id]);
+
+  useEffect(() => {
     const stop = new AbortController();
     setFailed(false);
     api.photo(id, stop.signal).then(setDetail, () => { if (!stop.signal.aborted) setFailed(true); });
