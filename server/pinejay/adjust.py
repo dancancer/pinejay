@@ -53,8 +53,9 @@ def adjust(rawlab: str, path: str, edge: int) -> dict:
             return {"recipe": result["recipe"], "notes": result["notes"], "changed": bool(result["changed"]), "image": im.convert("RGB")}
 
 
-def _encode(cfg, im: Image.Image) -> tuple[tuple[int, int], str, list[tuple[str, str, bytes]]]:
-    return preview.encode_tiers(im, cfg.small_edge, cfg.thumb_edge, cfg.preview_edge, adjusted=True)
+def _encode(cfg, im: Image.Image):
+    size, color, _, blobs = preview.encode_tiers(im, cfg.small_edge, cfg.thumb_edge, cfg.preview_edge, adjusted=True)
+    return size, color, blobs
 
 
 # 参数文件优先选 RAW，所以 meta_file 就是要修的那一个；预览做好的才轮到，界面上先有图可看
@@ -98,7 +99,7 @@ def run(ctx, limit: int) -> int:
                     record_error(c, r["id"], "adjust", out["error"])
                 continue
             if out["blobs"]:
-                ctx.store.put_previews([(r["fingerprint"], kind, mime, data) for kind, mime, data in out["blobs"]])
+                ctx.store.put_previews([(r["fingerprint"], kind, mime, data, sha) for kind, mime, data, sha in out["blobs"]])
             with ctx.store.tx() as c:
                 c.execute("INSERT OR REPLACE INTO adjustments VALUES(?,?,?,?,?,?,?,?,?)",
                           (r["content_id"], name, now(), int(out["changed"]), *out["size"],

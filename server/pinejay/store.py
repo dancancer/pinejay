@@ -27,6 +27,7 @@ CREATE TABLE previews(          -- 三档预览图（原图与自动修图），
   kind TEXT NOT NULL,           -- small / thumb / preview / adjusted-small / adjusted-thumb / adjusted
   mime TEXT NOT NULL,
   data BLOB NOT NULL,
+  sha TEXT,                     -- 仅 preview 大图行记录旧规 1600 JPEG 校验值，供重建 library.db 沿用
   PRIMARY KEY(fingerprint, kind)
 );
 """
@@ -352,6 +353,14 @@ class Store:
             cur.close()
         return (row[0], bytes(row[1])) if row else None
 
+    def get_preview_meta(self, fingerprint: str, kind: str) -> tuple[str, bytes, str | None] | None:
+        cur = self.preview_conn.execute("SELECT mime, data, sha FROM previews WHERE fingerprint=? AND kind=?", (fingerprint, kind))
+        try:
+            row = cur.fetchone()
+        finally:
+            cur.close()
+        return (row[0], bytes(row[1]), row[2]) if row else None
+
     def read_preview(self, fingerprint: str, kind: str) -> tuple[str, bytes] | None:
         """优先从 previews.db 读；后台转换旧 JPEG 期间还没转到的，回退读磁盘上的旧文件。"""
         if found := self.get_preview(fingerprint, kind):
@@ -379,13 +388,14 @@ class Store:
         finally:
             cur.close()
 
-    def put_previews(self, items: list[tuple[str, str, str, bytes]]) -> None:
+    def put_previews(self, items: list[tuple]) -> None:
         if not items:
             return
+        rows = [item if len(item) == 5 else (*item, None) for item in items]
         conn = self.preview_conn
         conn.execute("BEGIN IMMEDIATE")
         try:
-            conn.executemany("INSERT OR REPLACE INTO previews(fingerprint, kind, mime, data) VALUES(?,?,?,?)", items)
+            conn.executemany("INSERT OR REPLACE INTO previews(fingerprint, kind, mime, data, sha) VALUES(?,?,?,?,?)", rows)
         except BaseException:
             conn.execute("ROLLBACK")
             raise

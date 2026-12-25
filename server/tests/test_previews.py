@@ -192,8 +192,7 @@ def test_migration_stops_on_low_disk_space_without_deleting(library, monkeypatch
     finally:
         ctx.close()
 
-    assert indexer.status()["insight"]["preview_problem"]
-    assert "空间不够" in indexer.status()["insight"]["preview_problem"]
+    assert indexer.status()["insight"]["preview_problem"] == preview.LOW_SPACE_MSG
     assert all(t.is_file() and l.is_file() for t, l in legacy), "空间不足时绝不能删掉任何旧图"
 
 
@@ -354,3 +353,120 @@ def test_versioned_covers_map_and_face_immutable_caching(library, client):
     # 人脸不带版本号时不能长期缓存
     plain_face = client.get(f"/api/v1/people/{person_id}/face")
     assert plain_face.status_code == 200 and plain_face.headers["cache-control"] == "private, no-cache"
+
+
+def test_preview_sha_reuses_analysis_after_upgrade_exif_edit_and_rebuild(library, cfg):
+    # 生成一张照片，先按旧版规则（1600 JPEG quality=85）落盘并登记 vision / embeddings
+    photo = library.root / "lightroom.jpg"
+    make_photo(photo, size=(1200, 800), seed=77, model="Cam-A")
+    library.index()
+    row = library.store.conn.execute("SELECT id, fingerprint, preview_sha FROM contents").fetchone()
+    cid, fp, orig_sha = row["id"], row["fingerprint"], row["preview_sha"]
+
+    # 用旧版规则重算原图 1600 JPEG，确认新生成逻辑的 preview_sha 与旧版字节完全一致
+    with Image.open(photo) as im:
+        legacy_im = preview._flatten(im)
+    legacy_im.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
+    buf = io.BytesIO()
+    legacy_im.save(buf, "JPEG", quality=85, optimize=True)
+    legacy_bytes = buf.getvalue()
+    legacy_sha = __import__("hashlib").sha256(legacy_bytes).hexdigest()
+    assert orig_sha == legacy_sha
+
+    vec = np.ones(128, dtype=np.float32).tobytes()
+    with library.store.tx() as c:
+        c.execute("""INSERT INTO vision(content_id, model, prompt_ver, created_at, description, search_text)
+                     VALUES(?, 'test-vision', ?, '2025-01-01', '夕阳下的灯塔', '夕阳下的灯塔')""", (cid, vocab.PROMPT_VER))
+        c.execute("INSERT INTO embeddings(content_id, model, vec) VALUES(?, 'chinese-clip-vit-b16-q8', ?)", (cid, vec))
+
+    # 模拟旧库 v6 + 磁盘旧 JPEG 升级并迁移到 previews.db
+    library.store.delete_previews(fp)
+    thumb_p, large_p = cfg.image_path(fp, "thumb"), cfg.image_path(fp, "preview")
+    thumb_p.parent.mkdir(parents=True, exist_ok=True)
+    large_p.write_bytes(legacy_bytes)
+    legacy_im.thumbnail((480, 480), Image.Resampling.LANCZOS)
+    legacy_im.save(thumb_p, "JPEG", quality=80, optimize=True)
+
+    library.store.close()
+    for suf in ("", "-wal", "-shm"):
+        p = cfg.previews_db.with_name(cfg.previews_db.name + suf)
+        if p.exists():
+            p.unlink()
+    with sqlite3.connect(cfg.library_db) as conn:
+        conn.executescript("ALTER TABLE contents DROP COLUMN color; ALTER TABLE adjustments DROP COLUMN color; PRAGMA user_version=6;")
+    conn.close()
+
+    library.store = Store(cfg)
+    ctx = Context(library.store, threading.Event())
+    try:
+        while preview.migrate(ctx, limit=16):
+            pass
+    finally:
+        ctx.close()
+    meta = library.store.get_preview_meta(fp, "preview")
+    assert meta is not None and meta[2] == legacy_sha
+
+    # 1. 改老照片的拍摄信息（EXIF 变、像素不变，模拟 Lightroom 改评分）：新内容应直接沿用 vision 和 embeddings
+    raw = photo.read_bytes()
+    # JPEG 尾注一段 EXIF/COM 注释：不改变解码后的像素，但文件内容和指纹都变了
+    edited = raw[:-2] + b"\xff\xfe\x00\x09rating5" + raw[-2:]
+    photo.write_bytes(edited)
+    os.utime(photo, (photo.stat().st_atime + 5, photo.stat().st_mtime + 5))
+    library.index()
+    new_row = library.store.conn.execute("""SELECT c.id, c.fingerprint, c.preview_sha FROM photos p
+                                            JOIN contents c ON c.id=p.content_id""").fetchone()
+    assert new_row["fingerprint"] != fp
+    assert new_row["preview_sha"] == legacy_sha
+    assert library.store.conn.execute("SELECT description FROM vision WHERE content_id=?", (new_row["id"],)).fetchone()[0] == "夕阳下的灯塔"
+    assert library.store.conn.execute("SELECT model FROM embeddings WHERE content_id=?", (new_row["id"],)).fetchone()[0] == "chinese-clip-vit-b16-q8"
+
+    # 2. 重建 library.db：previews.db 仍在，应直接沿用库里存的 legacy_sha，且再次改 EXIF 仍能沿用模型结果
+    library.rebuild()
+    library.index()
+    rebuilt = library.store.conn.execute("SELECT id, fingerprint, preview_sha FROM contents").fetchone()
+    assert rebuilt["preview_sha"] == legacy_sha
+    with library.store.tx() as c:
+        c.execute("""INSERT INTO vision(content_id, model, prompt_ver, created_at, description, search_text)
+                     VALUES(?, 'test-vision', ?, '2025-01-01', '重建后的灯塔', '重建后的灯塔')""", (rebuilt["id"], vocab.PROMPT_VER))
+    edited2 = raw[:-2] + b"\xff\xfe\x00\x09rating4" + raw[-2:]
+    photo.write_bytes(edited2)
+    os.utime(photo, (photo.stat().st_atime + 10, photo.stat().st_mtime + 10))
+    library.index()
+    after_edit2 = library.store.conn.execute("""SELECT c.id, c.preview_sha FROM photos p
+                                                JOIN contents c ON c.id=p.content_id""").fetchone()
+    assert after_edit2["preview_sha"] == legacy_sha
+    assert library.store.conn.execute("SELECT description FROM vision WHERE content_id=?", (after_edit2["id"],)).fetchone()[0] == "重建后的灯塔"
+
+
+def test_migrate_scanner_scans_each_bucket_once_per_phase(library, monkeypatch):
+    for i in range(10):
+        make_photo(library.root / f"b{i}.jpg", seed=300 + i)
+    library.index()
+    fps = [r[0] for r in library.store.conn.execute("SELECT fingerprint FROM contents ORDER BY id")]
+    for fp in fps:
+        _write_legacy_jpegs(library.store, fp, (90, 130, 170))
+
+    root = library.store.cfg.data_dir / "previews"
+    scans: list[str] = []
+    real_scandir = os.scandir
+
+    def counting_scandir(path):
+        p = __import__("pathlib").Path(path)
+        if p.parent == root:
+            scans.append(p.name)
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", counting_scandir)
+    buckets = len([p for p in root.iterdir() if p.is_dir()])
+
+    ctx = Context(library.store, threading.Event())
+    try:
+        batches = 0
+        while preview.migrate(ctx, limit=2):
+            batches += 1
+    finally:
+        ctx.close()
+
+    assert batches >= 10
+    # 每个子目录最多被扫 2 次（小图阶段 1 次 + 大图阶段 1 次），不会每批全扫
+    assert len(scans) <= buckets * 2
