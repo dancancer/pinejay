@@ -47,7 +47,7 @@ TEXT = ("q", "exclude", "camera", "lens", "dir", "date_from", "date_to", "month"
 LISTS = ("scene", "lighting", "traits", "color_mood", "people", "time_of_day", "weather", "formats", "place_source")
 INTS = ("person_id", "album_id", "folder_id", "iso_min", "iso_max", "min_aesthetic", "year")
 FLOATS = ("focal_min", "focal_max", "aperture_max", "shutter_min", "shutter_max")
-BOOLS = ("include_copies", "starred", "has_raw", "has_place", "hide_defects", "available")
+BOOLS = ("include_copies", "include_subfolders", "starred", "has_raw", "has_place", "hide_defects", "available")
 FILTERS = {*TEXT, *LISTS, *INTS, *FLOATS, *BOOLS}
 MAX_LIMIT = 500
 
@@ -56,13 +56,29 @@ def bad(name: str, why: str) -> ApiError:
     return ApiError("invalid_parameter", f"{name}：{why}", details={"parameter": name})
 
 
+def norm_dir(raw: str, name: str = "dir") -> str:
+    """统一用 / 分隔相对子目录，兼容 Windows 反斜杠；不允许 .. 跳出目录。"""
+    if "\x00" in raw:
+        raise bad(name, "路径不对")
+    parts = [p for p in raw.replace("\\", "/").split("/") if p and p != "."]
+    if any(p == ".." for p in parts):
+        raise bad(name, "不能包含 ..")
+    return "/".join(parts)
+
+
 def parse_filters(query) -> dict:
     """把网址参数转成筛选条件；不认识的参数直接报错，免得写错了名字还以为筛选生效。"""
     out = {}
     for key in dict.fromkeys(query.keys()):
         if key not in FILTERS:
             raise bad(key, "没有这个参数")
-        values = [v.strip() for v in query.getlist(key) if v.strip()]
+        raw_values = [v.strip() for v in query.getlist(key)]
+        if key == "dir":
+            if not raw_values:
+                continue
+            out[key] = norm_dir(raw_values[-1])
+            continue
+        values = [v for v in raw_values if v]
         if not values:
             continue
         if key in LISTS:
@@ -131,8 +147,18 @@ def build_where(f: dict) -> tuple[str, list]:
     for key, column in (("camera", CAMERA), ("lens", "m.lens")):
         if key in f:
             add(f"{column} = ?", f[key])
+    if "include_subfolders" in f and "folder_id" not in f and "dir" not in f:
+        raise bad("include_subfolders", "需要与 folder_id 或 dir 一起使用")
     if "dir" in f:
-        add("p.dir = ?", f["dir"].strip("/"))
+        d = norm_dir(f["dir"])
+        if f.get("include_subfolders"):
+            if d:
+                # 走 (folder_id, dir, stem) 索引范围查询，避开同前缀兄弟目录（如 2024-01）
+                add("p.dir >= ? AND p.dir < ? AND (p.dir = ? OR p.dir >= ?)", d, d + "0", d, d + "/")
+        else:
+            add("p.dir = ?", d)
+    elif "folder_id" in f and f.get("include_subfolders") is False:
+        add("p.dir = ''")
     if "folder_id" in f:
         add("p.folder_id = ?", f["folder_id"])
     for term in f.get("place", "").split():
@@ -237,6 +263,28 @@ def item(r) -> dict:
 def _fetch(conn, ids: list[int]) -> list[dict]:
     rows = {r["id"]: r for r in conn.execute(f"{ITEM} FROM {FROM}{ADJUSTED} WHERE p.id IN ({','.join('?' * len(ids))})", ids)}
     return [item(rows[i]) for i in ids if i in rows]
+
+
+def thumb_urls(conn, photo_ids: list[int]) -> dict[int, str | None]:
+    """批量取多张照片的缩略图地址；未开启自动修图或库里没有修图结果时跳过相关表，避免大列表拖慢。"""
+    if not photo_ids:
+        return {}
+    use_adjusted = settings.load(conn).auto_adjust and conn.execute(
+        "SELECT 1 FROM adjustments WHERE changed=1 LIMIT 1").fetchone() is not None
+    out: dict[int, str | None] = {}
+    for i in range(0, len(photo_ids), 500):
+        chunk = photo_ids[i:i + 500]
+        marks = ",".join("?" * len(chunk))
+        if use_adjusted:
+            sql = (f"SELECT p.id, c.fingerprint, c.preview_edge, rc.fingerprint AS raw_fp, a.engine, {SHOW_ADJUSTED} AS adjusted "
+                   f"FROM photos p LEFT JOIN contents c ON c.id=p.content_id{ADJUSTED} WHERE p.id IN ({marks})")
+            for r in conn.execute(sql, chunk):
+                out[r["id"]] = image_url(r, "thumb", bool(r["adjusted"])) if r["preview_edge"] is not None else None
+        else:
+            sql = f"SELECT p.id, c.fingerprint, c.preview_edge FROM photos p LEFT JOIN contents c ON c.id=p.content_id WHERE p.id IN ({marks})"
+            for r in conn.execute(sql, chunk):
+                out[r["id"]] = f"/api/v1/photos/{r['id']}/thumb?view=original&v={version(r['fingerprint'])}" if r["preview_edge"] is not None else None
+    return out
 
 
 def refresh_texts(store, photo_id: int | None = None) -> None:
@@ -562,10 +610,18 @@ def _opened(conn, f: dict) -> dict:
     return f if inner is None else {k: v for k, v in f.items() if k != "album_id"} | {"inside": inner}
 
 
+_JOIN_PREFIXES = ("m.", "c.", "v.", "g.", "x.")
+
+
+def _source(where: str, keys=()) -> str:
+    """只用到 photos 表字段时直接查 photos p，省去多余 LEFT JOIN 并允许走覆盖索引。"""
+    text = f"{where} {' '.join(keys)}"
+    return FROM if any(p in text for p in _JOIN_PREFIXES) else "photos p"
+
+
 def count(conn, f: dict) -> int:
     where, args = build_where(_opened(conn, f))
-    source = "photos p" if where in ("1", copies.SHOWN) else FROM
-    return conn.execute(f"SELECT COUNT(*) FROM {source} WHERE {where}", args).fetchone()[0]
+    return conn.execute(f"SELECT COUNT(*) FROM {_source(where)} WHERE {where}", args).fetchone()[0]
 
 
 def page(conn, f: dict, sort: str, cursor: str | None, limit: int) -> dict:
@@ -581,7 +637,7 @@ def page(conn, f: dict, sort: str, cursor: str | None, limit: int) -> dict:
         sort = "newest"  # 自动相册没有手排的顺序
     keys, direction = SORTS[sort]
     where, args = build_where(f)
-    source, first = FROM, []
+    source, first = _source(where, keys), []
     if sort == "album":
         # 两份标记对应同一张照片时只出现一次
         source += """ JOIN (SELECT l.photo_id, MIN(i.position) AS position FROM u.album_items i
@@ -667,9 +723,8 @@ def ranked_page(conn, f: dict, rank, cursor: str | None, limit: int, enough=None
 def timeline(conn, f: dict) -> dict:
     """每个月有多少张，新的在前。界面据此画时间轴、预留滚动高度，再按月取照片。"""
     where, args = build_where(_opened(conn, f))
-    source = "photos p" if where in ("1", copies.SHOWN) else FROM
     months = [{"month": r[0], "count": r[1]} for r in conn.execute(
-        f"SELECT substr(p.taken_at,1,7), COUNT(*) FROM {source} WHERE {where} GROUP BY 1 ORDER BY 1 DESC", args)]
+        f"SELECT substr(p.taken_at,1,7), COUNT(*) FROM {_source(where)} WHERE {where} GROUP BY 1 ORDER BY 1 DESC", args)]
     return {"total": sum(m["count"] for m in months), "months": months}
 
 

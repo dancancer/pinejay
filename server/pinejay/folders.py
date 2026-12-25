@@ -122,3 +122,76 @@ def browse(store, raw: str | None) -> dict:
         raise ApiError("folder_not_found", "打不开这个文件夹", details={"path": str(path)}) from exc
     return {"path": str(path), "parent": str(path.parent) if path.parent != path else None,
             "folders": [{"name": n, "path": str(path / n)} for n in names]}
+
+
+def children(conn, folder_id: int, raw_dir: str = "") -> dict:
+    """按层级列出某个照片文件夹某一层的直接子文件夹、各含照片数和封面；不查磁盘，离线时照常可用。"""
+    from . import search
+
+    row = conn.execute(
+        """SELECT f.id, f.exclude, fs.status FROM u.folders f
+           LEFT JOIN folder_state fs ON fs.folder_id=f.id
+           WHERE f.id=? AND f.removed_at IS NULL""", (folder_id,)).fetchone()
+    if row is None:
+        raise ApiError("not_found", "没有这个照片文件夹", 404)
+    parent = search.norm_dir(raw_dir or "")
+    excluded = json.loads(row["exclude"])
+    if parent:
+        # 分两支走 (folder_id, dir, stem) 覆盖索引，避免扫过同前缀兄弟目录（如 2024-01）
+        prefix = parent + "/"
+        sql = """SELECT dir, COUNT(*), MAX(id) FROM photos WHERE folder_id=? AND dir=? GROUP BY dir
+                 UNION ALL
+                 SELECT dir, COUNT(*), MAX(id) FROM photos WHERE folder_id=? AND dir>=? AND dir<? GROUP BY dir"""
+        grouped = conn.execute(sql, (folder_id, parent, folder_id, prefix, parent + "0")).fetchall()
+    else:
+        prefix = ""
+        grouped = conn.execute("SELECT dir, COUNT(*), MAX(id) FROM photos WHERE folder_id=? GROUP BY dir", (folder_id,)).fetchall()
+
+    direct_photos = total_photos = 0
+    # name -> [total, direct, has_children, cover_photo_id]
+    subs: dict[str, list] = {}
+    plen = len(prefix)
+    for d, cnt, max_id in grouped:
+        if excluded and any(d == ex or d.startswith(ex + "/") for ex in excluded):
+            continue
+        total_photos += cnt
+        if d == parent:
+            direct_photos += cnt
+            continue
+        rest = d[plen:]
+        slash = rest.find("/")
+        if slash < 0:
+            name, deeper = rest, False
+        else:
+            name, deeper = rest[:slash], True
+        entry = subs.get(name)
+        if entry is None:
+            subs[name] = [cnt, 0 if deeper else cnt, deeper, max_id]
+        else:
+            entry[0] += cnt
+            if deeper:
+                entry[2] = True
+            else:
+                entry[1] += cnt
+            if max_id > entry[3]:
+                entry[3] = max_id
+
+    names = sorted(subs, key=lambda s: (s.casefold(), s))
+    thumbs = search.thumb_urls(conn, [subs[n][3] for n in names])
+    items = [{
+        "name": name,
+        "dir": prefix + name,
+        "photos": subs[name][0],
+        "direct_photos": subs[name][1],
+        "has_children": subs[name][2],
+        "cover_photo_id": subs[name][3],
+        "cover_thumb_url": thumbs.get(subs[name][3]),
+    } for name in names]
+    return {
+        "folder_id": folder_id,
+        "dir": parent,
+        "status": row["status"] or "pending",
+        "photos": total_photos,
+        "direct_photos": direct_photos,
+        "children": items,
+    }

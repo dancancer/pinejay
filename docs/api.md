@@ -179,8 +179,9 @@
 | `available` | 布尔值，所在文件夹是否在线 |
 | `hide_defects` | 布尔值，为 `true` 时排除带有缺陷标签的照片 |
 | `album_id` | 相册编号 |
-| `folder_id` | 照片文件夹编号，指定后会包含多余副本 |
-| `dir` | 照片文件夹内的相对子目录，指定后会包含多余副本 |
+| `folder_id` | 照片文件夹编号，指定后会包含多余副本。未传 `dir` 时默认包含全部子目录；传 `include_subfolders=false` 则只看该文件夹根目录的直接照片 |
+| `dir` | 照片文件夹内的相对子目录（支持 `/` 或 Windows `\`，空字符串表示根目录），指定后会包含多余副本。默认只看这一层的直接照片，配合 `include_subfolders=true` 可包含更深层的子目录 |
+| `include_subfolders` | 布尔值，需与 `folder_id` 或 `dir` 一起使用。控制是否包含更深层的子目录 |
 | `person_id` | 人物编号 |
 | `include_copies` | 布尔值，为 `true` 时连内容相同的副本、连拍副张和压缩小图也一起列出 |
 | `camera` | 相机完整名称，取值见 `facets.cameras` |
@@ -368,6 +369,7 @@
 | `PATCH /folders/{id}` | 修改 `path`、`name` 或 `exclude`，并触发扫描 |
 | `DELETE /folders/{id}` | 从松鸦中移除文件夹，不碰磁盘文件，保留星标和相册记录，返回 204 |
 | `GET /folders/browse` | 传查询参数 `path`，列出服务端该目录下的子目录，用于 NAS 版网页选择文件夹。桌面版用 `window.pinejayDesktop.chooseFolder()` |
+| `GET /folders/{id}/children` | 按层级列出已添加的照片文件夹某一层下的直接子文件夹，不查磁盘（离线文件夹照常返回）。可选查询参数 `dir`（相对子目录，兼容 Windows `\`，默认空字符串表示根目录）。返回 `{"folder_id", "dir", "status", "photos", "direct_photos", "children": [{"name", "dir", "photos", "direct_photos", "has_children", "cover_photo_id", "cover_thumb_url"}]}`，张数含该层及更深层的全部照片（按文件夹规则包含重复和连拍副张），不含 `exclude` 排除的子目录 |
 
 ## 扫描进度与失败重试
 

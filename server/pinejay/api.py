@@ -430,6 +430,9 @@ class Views:
     def browse(self, request):
         return folders.browse(self.store, request.query_params.get("path"))
 
+    def folder_children(self, request):
+        return folders.children(self.store.conn, request.path_params["id"], request.query_params.get("dir") or "")
+
     def scan_status(self, request):
         return self.indexer.status()
 
@@ -622,6 +625,7 @@ def routes(store, indexer, checker: auth.Auth) -> list[Route]:
         *table("/folders", GET=read(v.folders), POST=write(v.add_folder)),
         *table("/folders/browse", GET=read(v.browse)),
         *table("/folders/{id:int}", PATCH=write(v.update_folder), DELETE=read(v.remove_folder)),
+        *table("/folders/{id:int}/children", GET=read(v.folder_children)),
         *table("/scan", GET=read(v.scan_status), POST=write(v.start_scan)),
         *table("/scan/stop", POST=write(v.stop_scan)),
         *table("/copies", GET=read(v.copies)),
