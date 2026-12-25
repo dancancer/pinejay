@@ -2,7 +2,7 @@
 import http from "node:http";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -927,7 +927,6 @@ test("改地点输入后立刻回车会等新候选回来再保存，不误存�
   assert.deepEqual(errors, []);
 });
 
-
 test("设置里切换主题立即生效且刷新后保留，挂历下点年份跳到正确日期", async () => {
   await home();
   assert.equal(await page.evaluate(() => document.documentElement.dataset.look), "tabs");
@@ -1037,7 +1036,6 @@ test("两套主题下手机宽度都没有横向滚动条，主题示意图并�
   assert.deepEqual(mobileErrors, []);
   assert.deepEqual(errors, []);
 });
-
 
 test("年份标签点当前年份回到年初，拖动同一年不反复跳，月份框 Esc 不清空已选且还焦点", async () => {
   await home();
@@ -1784,6 +1782,102 @@ test("切换顺序加载期间标题栏右侧控件不左右跳，空相册不�
     }
   } finally {
     await page.evaluate(id => fetch(`/api/v1/albums/${id}`, { method: "DELETE" }), emptyAlbum.id);
+  }
+  assert.deepEqual(errors, []);
+});
+
+test("看大图下载原图：单文件直下中文名、RAW+JPEG 选格式大小、离线文件夹按钮说明原因", async () => {
+  const dlDir = join(dir, "dl-photos");
+  const movedDir = join(dir, "dl-offline");
+  execFileSync("uv", ["run", "python", "-c", `
+import sys
+from pathlib import Path
+from tests.conftest import make_photo
+root = Path(sys.argv[1])
+make_photo(root / "西湖日落.jpg", seed=901, taken="2025-06-01T18:00:00")
+make_photo(root / "西湖晨雾.jpg", seed=902, taken="2025-06-02T07:00:00")
+(root / "西湖晨雾.ARW").write_bytes(bytes(i % 251 for i in range(120_000)))
+`, dlDir], { cwd: SERVER });
+
+  const req = (path, init) => page.evaluate(async ([p, opt]) => {
+    const r = await fetch(p, { headers: { "Content-Type": "application/json" }, ...opt });
+    return { status: r.status, body: r.status === 204 ? null : await r.json().catch(() => null) };
+  }, [path, init]);
+
+  const waitIdle = async () => {
+    for (let i = 0; i < 80; i++) {
+      const s = (await req("/api/v1/scan")).body;
+      if (!s.running && s.last_finished) return;
+      await page.waitForTimeout(100);
+    }
+    throw new Error("扫描超时");
+  };
+
+  let folderId = null;
+  try {
+    const added = await req("/api/v1/folders", { method: "POST", body: JSON.stringify({ path: dlDir, name: "下载测试" }) });
+    assert.equal(added.status, 201);
+    folderId = added.body.id;
+    await waitIdle();
+
+    const list = (await req(`/api/v1/photos?folder_id=${folderId}`)).body.photos;
+    assert.equal(list.length, 2);
+    const details = await Promise.all(list.map(async x => (await req(`/api/v1/photos/${x.id}`)).body));
+    const single = details.find(d => d.files.length === 1);
+    const pair = details.find(d => d.files.length === 2);
+    assert.ok(single && pair);
+
+    // 1）单文件：点击直接下载，中文文件名和字节完全一致
+    await page.goto(`${address.url}/?photo=${single.id}`);
+    await page.locator(".viewer .vbar").waitFor();
+    const singleBtn = page.getByRole("button", { name: "下载原图" });
+    await singleBtn.waitFor();
+    await page.waitForFunction(() => !document.querySelector('button[aria-label="下载原图"]')?.disabled);
+    const singleDl = page.waitForEvent("download");
+    await singleBtn.click();
+    const dl1 = await singleDl;
+    assert.equal(dl1.suggestedFilename(), "西湖日落.jpg");
+    const saved1 = readFileSync(await dl1.path());
+    assert.ok(saved1.equals(readFileSync(join(dlDir, "西湖日落.jpg"))));
+
+    // 2）RAW + JPEG：弹出菜单列出格式和大小，Esc 只关菜单不关大图，点选 RAW 下载原文件
+    await page.goto(`${address.url}/?photo=${pair.id}`);
+    await page.locator(".viewer .vbar").waitFor();
+    const pairBtn = page.getByRole("button", { name: "下载原图" });
+    await page.waitForFunction(() => !document.querySelector('button[aria-label="下载原图"]')?.disabled);
+    await pairBtn.click();
+    const rawItem = page.getByRole("menuitem", { name: /RAW \(ARW\).*120 KB/ });
+    const jpgItem = page.getByRole("menuitem", { name: /JPEG.*\d+ KB/ });
+    await rawItem.waitFor();
+    await jpgItem.waitFor();
+    await page.keyboard.press("Escape");
+    await rawItem.waitFor({ state: "detached" });
+    assert.equal(await page.locator(".viewer").count(), 1);
+
+    await pairBtn.click();
+    await rawItem.waitFor();
+    const rawDl = page.waitForEvent("download");
+    await rawItem.click();
+    const dl2 = await rawDl;
+    assert.equal(dl2.suggestedFilename(), "西湖晨雾.ARW");
+    const saved2 = readFileSync(await dl2.path());
+    assert.ok(saved2.equals(readFileSync(join(dlDir, "西湖晨雾.ARW"))));
+
+    // 3）文件夹断开：按钮说明原因，点击弹出提示不发起下载
+    renameSync(dlDir, movedDir);
+    await req("/api/v1/scan", { method: "POST", body: "{}" });
+    await waitIdle();
+    await page.goto(`${address.url}/?photo=${single.id}`);
+    const offlineBtn = page.getByRole("button", { name: "文件夹没有连上，接回后再下载" });
+    await offlineBtn.waitFor();
+    assert.equal(await offlineBtn.getAttribute("aria-disabled"), "true");
+    assert.equal(await offlineBtn.getAttribute("title"), "文件夹没有连上，接回后再下载");
+    await offlineBtn.click({ force: true });
+    await page.locator("[data-sonner-toast]", { hasText: "文件夹没有连上，接回后再下载" }).waitFor();
+  } finally {
+    if (folderId !== null) await req(`/api/v1/folders/${folderId}`, { method: "DELETE" });
+    rmSync(dlDir, { recursive: true, force: true });
+    rmSync(movedDir, { recursive: true, force: true });
   }
   assert.deepEqual(errors, []);
 });
