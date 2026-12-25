@@ -285,7 +285,7 @@
 - `tags` 在视觉模型看过后返回 `{"inferred": true, "model", "people", "time_of_day", "weather", "aesthetic", "keywords", "subjects", "scene", "lighting", "color_mood", "colors", "traits", "defects"}`，未看过时为 `null`。
 - `folder` 为 `{"id", "path", "dir"}`。
 - `files` 为关联文件列表 `[{"id", "rel_path", "name", "kind", "role", "size", "fingerprint", "download_url"}]`。
-- `edits` 为这张照片上未清除的 RawLab 手动编辑摘要列表 `[{"file_id", "file_name", "version", "seq", "fingerprint", "content_changed", "summary", "updated_at"}]`，按最近修改排序；没有时为空数组。
+- `edits` 为这张照片上未清除的 RawLab 手动编辑摘要列表 `[{"file_id", "file_name", "version", "seq", "fingerprint", "summary", "updated_at"}]`，按最近修改排序；没有时为空数组。
 - `copies` 为内容完全相同的其他照片位置列表，格式同 `/copies`。
 - `similar` 为 `{"burst": [...], "burst_start": 0, "burst_total": 0, "burst_cover": null, "small": [...]}`，其中 `burst` 是这一叠连拍里前后各 100 张以内的照片，按时间排序。`burst_start` 是其中第一张在整叠里的序号，从 0 开始，`burst_total` 是整叠张数，`burst_cover` 是封面照片的编号。`small` 是归在这张下面的压缩小图位置。
 - `album_ids` 为所属相册编号数组。
@@ -318,23 +318,23 @@
 
 ## RawLab 编辑与文件指纹
 
-编辑记录以文件内容指纹为主键保存在 `user.db`，与星标标记、照片编号和文件编号都无关。同一张照片里的 RAW、JPEG、增强 DNG 指纹不同，编辑各自独立；相同内容放在两个位置时共用同一条编辑，两处都会显示为已修。松鸦原样保存 `state` 和 `unknown_slices` 两个 JSON 对象，不解读也不裁剪未知字段；单条编辑的 `state` 加 `unknown_slices` 最多 2 MB，超过返回 413 `request_too_large`。`summary` 为可选只读摘要 `{"look", "monochrome", "hdr", "local_adjustments", "crop_aspect"}`，会写入照片详情和搜索词。
+编辑记录以 32 位小写十六进制文件内容指纹为主键保存在 `user.db`，与星标标记、照片编号和文件编号都无关。同一张照片里的 RAW、JPEG、增强 DNG 指纹不同，编辑各自独立；相同内容放在两个位置时共用同一条编辑，两处都会显示为已修；连拍组里修过的照片会直接显示并在整理时作为连拍封面优先保留。松鸦原样保存 `state` 和 `unknown_slices` 两个 JSON 对象，不解读也不裁剪未知字段；单条编辑的 `state` 加 `unknown_slices` 最多 2 MB，超过返回 413 `request_too_large`。`summary` 为可选只读摘要 `{"look", "monochrome", "hdr", "local_adjustments", "crop_aspect"}`，会写入照片详情和搜索词。
 
-一个文件按两条规则对应编辑：1）先找指纹相同的记录；2）没有时，找位置相同（忽略大小写）且原指纹在库里已没有任何文件的记录（说明文件内容被外部软件原地改动，返回 `content_changed: true`）。文件内容变了、用户决定沿用旧编辑时，客户端直接往**新指纹**写一条（`PUT /edits/{new_fingerprint}`，`expected_version: 0`）；服务端会把该位置归给新记录、清空旧记录的位置（旧记录保留但不显示，日后旧文件拷回仍按规则 1 自动接上）。
+筛选、详情、搜索都只认指纹相同；记录的文件位置只作为提示：当某个文件自己没有编辑记录、内容不是从别处搬来的、且有一条未清除的编辑记着这个位置（忽略大小写）时，`GET /files/{id}/edit` 会通过 `previous` 给出旧编辑内容，由 RawLab 询问用户要不要沿用。用户沿用时直接往返回的当前 `fingerprint` 写 `PUT /edits/{fingerprint}`（`expected_version: 0`）；选不沿用时往当前 `fingerprint` 调 `DELETE /edits/{fingerprint}?expected_version=0`，以后不再提示（旧指纹记录原样保留，万一旧文件拷回仍按指纹自动接上）。
 
 服务端维护一个随机的 `epoch`（存在 `user.db` 中），首次建库、`user.db` 丢失重建以及每次从备份恢复后都会换新的。客户端收到回复或增量列表后应对比 `epoch`：如果 `epoch` 变了，说明服务端的 `seq` 与 `version` 可能已回退，客户端必须把同步游标重置为 `after=0` 重新拉取一遍，本机尚未上传的修改按冲突处理。文件编号和照片编号在搬动、删除或重建 `library.db` 后随时会变，客户端应按指纹保存编辑，需要编号时调用 `POST /files/lookup` 查询。
 
 | 方法与路径 | 说明 |
 | --- | --- |
-| `GET /files/{id}/edit` | 按两条匹配规则读取文件当前编辑，返回 `{"epoch", "file_id", "photo_id", "file_name", "fingerprint", "file_fingerprint", "content_changed", "version", "seq", "cleared", "state", "unknown_slices", "summary", "updated_at", "snapshots"}`。从未修过时 `version` 为 `0`、`cleared` 为 `false`、`state` 为 `null`；文件内容原地改动后 `content_changed` 为 `true`（`fingerprint` 为旧编辑指纹，`file_fingerprint` 为文件现在指纹） |
-| `PUT /edits/{fingerprint}` | 按内容指纹写入编辑，传 `{"expected_version", "expected_epoch"?, "state", "unknown_slices"?, "summary"?, "save_snapshot"?}`。返回 `{"epoch", "fingerprint", "files": [{"file_id", "photo_id"}], "version", "seq", "cleared", "state", "unknown_slices", "summary", "updated_at", "snapshots"}`。库里没有这个指纹也没有这条编辑时返回 404；`expected_epoch` 或 `expected_version` 不符返回 409 `conflict`，并在 `details` 中给出 `reason`（`epoch_changed` 或 `version_mismatch`）、`epoch` 和 `current`；`save_snapshot: true` 时会把被替换的旧版本存成快照（每个指纹最多留 3 份） |
-| `DELETE /edits/{fingerprint}` | 按内容指纹清除编辑，通过查询参数或请求体传 `expected_version`（必选）、`expected_epoch`（可选）和 `save_snapshot`（可选；作为查询参数时支持 `true`/`false`/`1`/`0`，非法或未知查询参数返回 400）。库里既无文件也无编辑返回 404；清除会保留记录（`cleared: true`）并递增版本号与序号 |
-| `GET /edits/{fingerprint}/snapshots` | 列出该指纹的冲突快照（最多 3 份，新的在前）：`{"snapshots": [{"id", "version", "summary", "created_at"}]}`；库里既无文件也无编辑返回 404 |
-| `POST /edits/{fingerprint}/snapshots` | 保存一份本地冲突版本作为快照，传 `{"version", "state", "unknown_slices"?, "summary"?}`，返回 201；超过 3 份自动删掉最旧的 |
+| `GET /files/{id}/edit` | 读取这个文件当前指纹对应的编辑，返回 `{"epoch", "file_id", "photo_id", "file_name", "fingerprint", "version", "seq", "cleared", "state", "unknown_slices", "summary", "updated_at", "snapshots", "previous"}`。从未修过时 `version` 为 `0`、`cleared` 为 `false`、`state` 为 `null`；`previous` 平时为 `null`，同位置有未清除的旧编辑可沿用时返回 `{"fingerprint", "version", "state", "unknown_slices", "summary", "updated_at"}` |
+| `PUT /edits/{fingerprint}` | 按 32 位小写十六进制指纹写入编辑，不要求文件已在库里（`files` 可为空，文件出现后自然对上）；传 `{"expected_version", "expected_epoch"?, "state", "unknown_slices"?, "summary"?, "save_snapshot"?}`。返回 `{"epoch", "fingerprint", "files": [{"file_id", "photo_id"}], "version", "seq", "cleared", "state", "unknown_slices", "summary", "updated_at", "snapshots"}`。指纹格式不对返回 400；`expected_epoch` 或 `expected_version` 不符返回 409 `conflict`，并在 `details` 中给出 `reason`（`epoch_changed` 或 `version_mismatch`）、`epoch` 和 `current`；`save_snapshot: true` 时会把被替换的旧版本存成快照（每个指纹最多留 3 份） |
+| `DELETE /edits/{fingerprint}` | 按 32 位小写十六进制指纹清除编辑，同样不要求文件已在库里；通过查询参数或请求体传 `expected_version`（必选）、`expected_epoch`（可选）和 `save_snapshot`（可选；作为查询参数时支持 `true`/`false`/`1`/`0`，非法或未知查询参数返回 400）。清除会保留记录（`cleared: true`）并递增版本号与序号 |
+| `GET /edits/{fingerprint}/snapshots` | 列出该指纹的冲突快照（最多 3 份，新的在前）：`{"snapshots": [{"id", "version", "summary", "created_at"}]}`；没有时返回空列表 |
+| `POST /edits/{fingerprint}/snapshots` | 保存一份本地冲突版本作为快照，传 `{"version", "state", "unknown_slices"?, "summary"?}`，返回 201；该指纹还没有编辑记录时返回 404；超过 3 份自动删掉最旧的 |
 | `GET /edits/{fingerprint}/snapshots/{snapshot_id}` | 读取指定快照完整内容（含 `fingerprint`、`state`、`unknown_slices`、`summary`） |
 | `GET /edits/changes` | 按递增序号分页查询变化，参数 `after`（默认 `0`）和 `limit`（1 到 500，默认 100）。每个指纹只出现一次，每条带 `files: [{"file_id", "photo_id"}]`（当前库里没有对应文件时为空数组）；返回 `{"epoch", "changes": [...], "next_after", "has_more", "latest_seq"}`。文件改名、换位置、硬盘插拔或重建索引都不发新序号，编号随时会变，要用时拿指纹查 `POST /files/lookup` |
-| `POST /edits/import` | 首次批量导入，传 `{"items": [{"fingerprint", "state", "unknown_slices"?, "summary"?}]}`（1 到 500 条，整批请求体须控制在 4 MB 以内）。松鸦里已有记录的（含已清除的）或库里不存在该指纹的一律跳过不覆盖，返回 `{"imported": [...], "skipped": [...]}` |
-| `POST /files/lookup` | 按内容指纹批量查照片和文件编号，传 `{"fingerprints": [...]}`（1 到 1000 个），返回 `{"matches": {"指纹": [{"photo_id", "file_id", "folder_id", "rel_path", "name", "kind", "role", "size"}]}}`。命中的重复照片自动对应到主照片 |
+| `POST /edits/import` | 首次批量导入，传 `{"items": [{"fingerprint", "state", "unknown_slices"?, "summary"?}]}`（1 到 500 条，整批请求体须控制在 4 MB 以内）。指纹格式正确即写入（不要求文件已在库里），松鸦里已有记录的（含已清除的）一律跳过不覆盖，返回 `{"imported": [...], "skipped": [...]}` |
+| `POST /files/lookup` | 按内容指纹批量查照片和文件编号，传 `{"fingerprints": [...]}`（1 到 1000 个），返回 `{"matches": {"指纹": [{"photo_id", "file_id", "folder_id", "rel_path", "name", "kind", "role", "size"}]}, "pending": 0}`。命中的重复照片自动对应到主照片；`pending` 表示当前还有多少在线文件尚未算出指纹，客户端可据此决定是否稍后再查 |
 
 ## 相机时间校正
 

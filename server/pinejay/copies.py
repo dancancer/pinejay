@@ -5,10 +5,11 @@
 """
 from collections import defaultdict
 
+from . import edits
 from .errors import ApiError
 
-# 平时显示哪些：不是多余的那份、也没被归到别的照片下面（见 similar），或者用户动过它
-SHOWN = "(p.copy_of IS NULL AND p.like_of IS NULL OR EXISTS (SELECT 1 FROM u.links cl WHERE cl.photo_id=p.id))"
+# 平时显示哪些：不是多余的那份、也没被归到别的照片下面（见 similar），或者用户动过它（含手动修过的非多余副本）
+SHOWN = f"(p.copy_of IS NULL AND (p.like_of IS NULL OR p.id IN ({edits.EDITED_PHOTO_IDS_SQL})) OR EXISTS (SELECT 1 FROM u.links cl WHERE cl.photo_id=p.id))"
 
 SHARED = """SELECT f.photo_id, f.content_id FROM files f WHERE f.photo_id IN (
   SELECT photo_id FROM files WHERE content_id IN (SELECT content_id FROM files GROUP BY content_id HAVING COUNT(DISTINCT photo_id)>1))"""

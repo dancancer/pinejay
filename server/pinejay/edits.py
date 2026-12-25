@@ -1,36 +1,25 @@
 """RawLab 编辑参数的存储、冲突快照、增量同步和指纹查找。
 
-编辑以文件内容指纹为主键保存在 user.db，与标记、照片编号和文件编号无关。
-匹配文件只有两条规则：1）指纹相同；2）没有时，同位置（忽略大小写）且原指纹在库里已无任何文件（内容原地改动）。
-筛选、详情、搜索共用 ACTIVE_FILES_SQL，全部从 u.edits 出发。
+编辑以 32 位小写十六进制文件内容指纹为主键保存在 user.db，与标记、照片编号和文件编号无关。
+筛选、详情、搜索、连拍展示只认指纹相同；记录的位置只用于在文件原地改动时通过 previous 提示客户端。
 """
 import json
+import re
 from collections import defaultdict
 from pathlib import Path
 
 from .content import fingerprint as file_fingerprint
 from .errors import ApiError
-from .store import now
+from .store import MAX_ATTEMPTS, now
 
 MAX_SNAPSHOTS, MAX_IMPORT, MAX_LOOKUP, MAX_CHANGES, MAX_EDIT_BYTES = 3, 500, 1000, 500, 2 * 1024 * 1024
 SUMMARY_FIELDS = {"look", "monochrome", "hdr", "local_adjustments", "crop_aspect"}
+FP_RE = re.compile(r"^[0-9a-f]{32}$")
 
-# 唯一一段“未清除编辑 -> 现存文件与照片”的查询：筛选、详情、搜索三处共用，都从 u.edits 出发
-ACTIVE_FILES_SQL = """
-SELECT f.photo_id, f.id AS file_id, f.name AS file_name, c.fingerprint AS file_fingerprint,
-       e.fingerprint, e.version, e.seq, e.summary, e.updated_at, 0 AS content_changed
-FROM u.edits e JOIN contents c ON c.fingerprint = e.fingerprint JOIN files f ON f.content_id = c.id
-WHERE e.cleared = 0
-UNION ALL
-SELECT f.photo_id, f.id AS file_id, f.name AS file_name, fc.fingerprint AS file_fingerprint,
-       e.fingerprint, e.version, e.seq, e.summary, e.updated_at,
-       CASE WHEN fc.fingerprint IS NOT NULL THEN 1 ELSE 0 END AS content_changed
-FROM u.edits e JOIN files f ON f.folder_id = e.folder_id AND f.rel_path = e.rel_path COLLATE NOCASE
-LEFT JOIN contents fc ON fc.id = f.content_id
-WHERE e.cleared = 0 AND e.folder_id IS NOT NULL
-  AND NOT EXISTS (SELECT 1 FROM contents c0 JOIN files f0 ON f0.content_id = c0.id WHERE c0.fingerprint = e.fingerprint)
-  AND NOT EXISTS (SELECT 1 FROM u.edits e1 WHERE e1.fingerprint = fc.fingerprint)
-"""
+# 唯一一段“未清除编辑 -> 现存文件与照片”的查询：筛选、详情、搜索、连拍展示共用，只认指纹相同
+EDITED_PHOTO_IDS_SQL = "SELECT f.photo_id FROM u.edits e JOIN contents c ON c.fingerprint=e.fingerprint JOIN files f ON f.content_id=c.id WHERE e.cleared=0"
+ACTIVE_FILES_SQL = """SELECT f.photo_id, f.id AS file_id, f.name AS file_name, e.fingerprint, e.version, e.seq, e.summary, e.updated_at
+FROM u.edits e JOIN contents c ON c.fingerprint=e.fingerprint JOIN files f ON f.content_id=c.id WHERE e.cleared=0"""
 
 
 def _payload(state, unknown_slices) -> tuple[str, str]:
@@ -67,10 +56,11 @@ def _ver(value, name: str = "expected_version") -> int:
         raise ApiError("invalid_request", f"{name} 应为非负整数", details={"field": name})
     return value
 
+
 def _fp(value, field: str = "fingerprint") -> str:
-    if not isinstance(value, str) or not 1 <= len(value.strip()) <= 128:
-        raise ApiError("invalid_request", f"{field} 应为非空指纹字符串", details={"field": field})
-    return value.strip()
+    if not isinstance(value, str) or not FP_RE.fullmatch(value):
+        raise ApiError("invalid_request", f"{field} 应为 32 位小写十六进制指纹", details={"field": field})
+    return value
 
 
 def _next_seq(c) -> int:
@@ -79,14 +69,20 @@ def _next_seq(c) -> int:
     c.execute("INSERT OR REPLACE INTO u.kv(key, value) VALUES('edit_seq', ?)", (str(seq),))
     return seq
 
+
 def _files_for(conn, fp: str) -> list:
-    return conn.execute("SELECT f.id, f.photo_id, f.folder_id, f.rel_path FROM contents c JOIN files f ON f.content_id=c.id WHERE c.fingerprint=? ORDER BY f.id", (fp,)).fetchall()
+    return conn.execute(
+        """SELECT f.id, f.photo_id, f.folder_id, f.rel_path, COALESCE(fs.status, '')='offline' AS offline
+           FROM contents c JOIN files f ON f.content_id=c.id LEFT JOIN folder_state fs ON fs.folder_id=f.folder_id
+           WHERE c.fingerprint=? ORDER BY f.id""", (fp,)).fetchall()
+
 
 def _save_snapshot(c, fp: str, version: int, state_json: str, unk_json: str, summary_json: str | None) -> int:
     snap_id = c.execute("INSERT INTO u.edit_snapshots(fingerprint, version, state, unknown_slices, summary, created_at) VALUES(?,?,?,?,?,?)",
                         (fp, version, state_json, unk_json, summary_json, now())).lastrowid
     c.execute("DELETE FROM u.edit_snapshots WHERE fingerprint=? AND id NOT IN (SELECT id FROM u.edit_snapshots WHERE fingerprint=? ORDER BY id DESC LIMIT ?)", (fp, fp, MAX_SNAPSHOTS))
     return snap_id
+
 
 def _body(row, snaps: int) -> dict:
     if row is None:
@@ -96,39 +92,38 @@ def _body(row, snaps: int) -> dict:
             "state": None if cleared else json.loads(row["state"]), "unknown_slices": None if cleared else json.loads(row["unknown_slices"]),
             "summary": None if cleared or row["summary"] is None else json.loads(row["summary"]), "updated_at": row["updated_at"], "snapshots": snaps}
 
+
 def _fmt(row, files: list, snaps: int, epoch: str, fp: str | None = None) -> dict:
     return {"epoch": epoch, "fingerprint": row["fingerprint"] if row else fp, "files": [{"file_id": f["id"], "photo_id": f["photo_id"]} for f in files], **_body(row, snaps)}
-
-def _touched(c, files: list, *locs) -> set[int]:
-    pids = {f["photo_id"] for f in files}
-    for fid, rel in locs:
-        if fid is not None and rel is not None:
-            pids.update(r[0] for r in c.execute("SELECT photo_id FROM files WHERE folder_id=? AND rel_path=? COLLATE NOCASE", (fid, rel)))
-    return pids
 
 
 # ---------- 读写、清除与快照 ----------
 
 def get(conn, file_id: int) -> dict:
-    f = conn.execute("SELECT f.id, f.photo_id, f.folder_id, f.rel_path, f.name, c.fingerprint FROM files f LEFT JOIN contents c ON c.id=f.content_id WHERE f.id=?", (file_id,)).fetchone()
+    f = conn.execute(
+        "SELECT f.id, f.photo_id, f.folder_id, f.rel_path, f.name, c.fingerprint, c.gone_at FROM files f LEFT JOIN contents c ON c.id=f.content_id WHERE f.id=?",
+        (file_id,)).fetchone()
     if f is None:
         raise ApiError("not_found", f"没有编号 {file_id} 的文件", 404, {"file_id": file_id})
-    fp = f["fingerprint"]
+    fp, gone = f["fingerprint"], f["gone_at"]
     if fp is None and (folder := conn.execute("SELECT path FROM u.folders WHERE id=?", (f["folder_id"],)).fetchone()):
         try:
             fp = file_fingerprint(Path(folder[0]) / f["rel_path"])
         except OSError:
             pass
+        if fp is not None and (c_row := conn.execute("SELECT gone_at FROM contents WHERE fingerprint=?", (fp,)).fetchone()):
+            gone = c_row[0]
     row = conn.execute("SELECT * FROM u.edits WHERE fingerprint=?", (fp,)).fetchone() if fp is not None else None
-    changed = False
-    if row is None:
-        row = conn.execute("SELECT e.* FROM u.edits e WHERE e.folder_id=? AND e.rel_path=? COLLATE NOCASE AND NOT EXISTS (SELECT 1 FROM contents c JOIN files f2 ON f2.content_id=c.id WHERE c.fingerprint=e.fingerprint)",
-                           (f["folder_id"], f["rel_path"])).fetchone()
-        changed = row is not None and fp is not None
-    snaps = conn.execute("SELECT COUNT(*) FROM u.edit_snapshots WHERE fingerprint=?", (row["fingerprint"],)).fetchone()[0] if row else 0
+    prev = None
+    if row is None and gone is None:
+        if p := conn.execute("SELECT * FROM u.edits WHERE folder_id=? AND rel_path=? COLLATE NOCASE AND cleared=0", (f["folder_id"], f["rel_path"])).fetchone():
+            prev = {"fingerprint": p["fingerprint"], "version": p["version"], "state": json.loads(p["state"]),
+                    "unknown_slices": json.loads(p["unknown_slices"]), "summary": None if p["summary"] is None else json.loads(p["summary"]),
+                    "updated_at": p["updated_at"]}
+    snaps = conn.execute("SELECT COUNT(*) FROM u.edit_snapshots WHERE fingerprint=?", (fp,)).fetchone()[0] if row else 0
     epoch = conn.execute("SELECT value FROM u.kv WHERE key='edits_epoch'").fetchone()[0]
     return {"epoch": epoch, "file_id": f["id"], "photo_id": f["photo_id"], "file_name": f["name"],
-            "fingerprint": row["fingerprint"] if row else fp, "file_fingerprint": fp, "content_changed": changed, **_body(row, snaps)}
+            "fingerprint": fp, "previous": prev, **_body(row, snaps)}
 
 
 def _write(store, fingerprint: str, expected_version, save_snapshot: bool, expected_epoch,
@@ -141,8 +136,6 @@ def _write(store, fingerprint: str, expected_version, save_snapshot: bool, expec
         raise ApiError("invalid_request", "save_snapshot 应为 true 或 false", details={"field": "save_snapshot"})
     with store.tx() as c:
         row, files = c.execute("SELECT * FROM u.edits WHERE fingerprint=?", (fp,)).fetchone(), _files_for(c, fp)
-        if row is None and not files:
-            raise ApiError("not_found", f"库里没有指纹为 {fp} 的文件或编辑记录", 404, {"fingerprint": fp})
         epoch, ver = c.execute("SELECT value FROM u.kv WHERE key='edits_epoch'").fetchone()[0], row["version"] if row else 0
         snaps = c.execute("SELECT COUNT(*) FROM u.edit_snapshots WHERE fingerprint=?", (fp,)).fetchone()[0] if row else 0
         if exp_epoch is not None and exp_epoch != epoch:
@@ -153,7 +146,8 @@ def _write(store, fingerprint: str, expected_version, save_snapshot: bool, expec
             _save_snapshot(c, fp, row["version"], row["state"], row["unknown_slices"], row["summary"])
         prev = (row["folder_id"], row["rel_path"]) if row else (None, None)
         kept = next((f for f in files if prev[0] is not None and f["folder_id"] == prev[0] and f["rel_path"].casefold() == prev[1].casefold()), None)
-        folder_id, rel_path = (kept["folder_id"], kept["rel_path"]) if kept else ((files[0]["folder_id"], files[0]["rel_path"]) if files else prev)
+        online = [f for f in files if not f["offline"]]
+        folder_id, rel_path = (kept["folder_id"], kept["rel_path"]) if kept else ((online[0]["folder_id"], online[0]["rel_path"]) if online else prev)
         if folder_id is not None:
             c.execute("UPDATE u.edits SET folder_id=NULL, rel_path=NULL WHERE folder_id=? AND rel_path=? COLLATE NOCASE AND fingerprint<>?", (folder_id, rel_path, fp))
         c.execute("""INSERT INTO u.edits(fingerprint, folder_id, rel_path, version, seq, cleared, state, unknown_slices, summary, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)
@@ -162,7 +156,7 @@ def _write(store, fingerprint: str, expected_version, save_snapshot: bool, expec
                   (fp, folder_id, rel_path, ver + 1, _next_seq(c), cleared, state_json, unk_json, summary_json, now()))
         saved = c.execute("SELECT * FROM u.edits WHERE fingerprint=?", (fp,)).fetchone()
         snaps = c.execute("SELECT COUNT(*) FROM u.edit_snapshots WHERE fingerprint=?", (fp,)).fetchone()[0]
-        return _fmt(saved, files, snaps, epoch), _touched(c, files, prev, (folder_id, rel_path))
+        return _fmt(saved, files, snaps, epoch), {f["photo_id"] for f in files}
 
 
 def put(store, fingerprint: str, expected_version, state, unknown_slices=None, summary=None, save_snapshot: bool = False, expected_epoch=None) -> tuple[dict, set[int]]:
@@ -176,8 +170,6 @@ def _snap_meta(s) -> dict:
 
 def list_snapshots(conn, fingerprint: str) -> list[dict]:
     fp = _fp(fingerprint)
-    if not conn.execute("SELECT 1 FROM u.edits WHERE fingerprint=?", (fp,)).fetchone() and not _files_for(conn, fp):
-        raise ApiError("not_found", f"库里没有指纹为 {fp} 的文件或编辑记录", 404, {"fingerprint": fp})
     return [_snap_meta(s) for s in conn.execute("SELECT id, version, summary, created_at FROM u.edit_snapshots WHERE fingerprint=? ORDER BY id DESC LIMIT ?", (fp, MAX_SNAPSHOTS))]
 
 def add_snapshot(store, fingerprint: str, version, state, unknown_slices=None, summary=None) -> dict:
@@ -229,16 +221,16 @@ def import_batch(store, items) -> tuple[dict, set[int]]:
             if existing := c.execute("SELECT version, cleared FROM u.edits WHERE fingerprint=?", (fp,)).fetchone():
                 skipped.append({"fingerprint": fp, "reason": "exists", "version": existing["version"], "cleared": bool(existing["cleared"])})
                 continue
-            if not (files := _files_for(c, fp)):
-                skipped.append({"fingerprint": fp, "reason": "not_found"})
-                continue
-            folder_id, rel_path = files[0]["folder_id"], files[0]["rel_path"]
-            c.execute("UPDATE u.edits SET folder_id=NULL, rel_path=NULL WHERE folder_id=? AND rel_path=? COLLATE NOCASE", (folder_id, rel_path))
+            files = _files_for(c, fp)
+            online = [f for f in files if not f["offline"]]
+            folder_id, rel_path = (online[0]["folder_id"], online[0]["rel_path"]) if online else (None, None)
+            if folder_id is not None:
+                c.execute("UPDATE u.edits SET folder_id=NULL, rel_path=NULL WHERE folder_id=? AND rel_path=? COLLATE NOCASE", (folder_id, rel_path))
             seq = _next_seq(c)
             c.execute("INSERT INTO u.edits(fingerprint, folder_id, rel_path, version, seq, cleared, state, unknown_slices, summary, updated_at) VALUES(?,?,?,?,?,0,?,?,?,?)",
                       (fp, folder_id, rel_path, 1, seq, state_json, unk_json, summary_json, t))
             imported.append({"fingerprint": fp, "version": 1, "seq": seq, "files": [{"file_id": f["id"], "photo_id": f["photo_id"]} for f in files]})
-            touched.update(_touched(c, files, (folder_id, rel_path)))
+            touched.update(f["photo_id"] for f in files)
     return {"imported": imported, "skipped": skipped}, touched
 
 
@@ -260,31 +252,37 @@ def lookup_files(conn, fingerprints) -> dict:
         if target["file_id"] not in seen[r["fingerprint"]]:
             seen[r["fingerprint"]].add(target["file_id"])
             matches[r["fingerprint"]].append({k: target[k] for k in ("photo_id", "file_id", "folder_id", "rel_path", "name", "kind", "role", "size")})
-    return {"matches": matches}
+    pending = conn.execute(
+        """SELECT COUNT(*) FROM files f LEFT JOIN folder_state fs ON fs.folder_id=f.folder_id
+           WHERE f.content_id IS NULL AND COALESCE(fs.status, '')<>'offline'
+             AND NOT EXISTS (SELECT 1 FROM errors e WHERE e.photo_id=f.photo_id AND e.stage='identify' AND e.attempts>=?)""",
+        (MAX_ATTEMPTS,)).fetchone()[0]
+    return {"matches": matches, "pending": pending}
 
 
 # ---------- 照片详情、搜索词与位置同步 ----------
 
 def for_photo(conn, photo_id: int) -> list[dict]:
-    rows = conn.execute(f"SELECT * FROM ({ACTIVE_FILES_SQL}) WHERE photo_id=? ORDER BY updated_at DESC, seq DESC", (photo_id,)).fetchall()
+    rows = conn.execute(f"{ACTIVE_FILES_SQL} AND f.photo_id=? ORDER BY e.updated_at DESC, e.seq DESC", (photo_id,)).fetchall()
     return [{"file_id": r["file_id"], "file_name": r["file_name"], "version": r["version"], "seq": r["seq"], "fingerprint": r["fingerprint"],
-             "content_changed": bool(r["content_changed"]), "summary": None if r["summary"] is None else json.loads(r["summary"]), "updated_at": r["updated_at"]} for r in rows]
+             "summary": None if r["summary"] is None else json.loads(r["summary"]), "updated_at": r["updated_at"]} for r in rows]
 
 def summary_texts(conn, photo_id: int | None = None) -> dict[int, str]:
-    where, args = ("WHERE summary IS NOT NULL AND photo_id=?", (photo_id,)) if photo_id is not None else ("WHERE summary IS NOT NULL", ())
+    extra, args = (" AND e.summary IS NOT NULL AND f.photo_id=?", (photo_id,)) if photo_id is not None else (" AND e.summary IS NOT NULL", ())
     by_photo: dict[int, list[str]] = defaultdict(list)
-    for pid, raw in conn.execute(f"SELECT photo_id, summary FROM ({ACTIVE_FILES_SQL}) {where}", args):
-        s = json.loads(raw)
-        by_photo[pid].extend(w for w in (s.get("look"), "黑白 monochrome" if s.get("monochrome") else None, "hdr" if s.get("hdr") else None,
-                                         "局部调整 local" if s.get("local_adjustments") else None, s.get("crop_aspect")) if w)
+    for r in conn.execute(f"{ACTIVE_FILES_SQL}{extra}", args):
+        s = json.loads(r["summary"])
+        by_photo[r["photo_id"]].extend(w for w in (s.get("look"), "黑白 monochrome" if s.get("monochrome") else None, "hdr" if s.get("hdr") else None,
+                                                   "局部调整 local" if s.get("local_adjustments") else None, s.get("crop_aspect")) if w)
     return {pid: " ".join(words) for pid, words in by_photo.items() if words}
 
 def sync_locations(store) -> None:
-    """把指纹仍在库里的编辑同步到现在的位置（记着的还在就不动，否则取最小文件编号）；无变化不写库。"""
+    """只在没断开的文件夹里挑新位置；记着的位置上还是这份内容就不动，一个能用的都没有也不动；无变化不写库。"""
     moves = store.conn.execute(
-        """SELECT e.fingerprint, f.folder_id, f.rel_path FROM u.edits e JOIN contents c ON c.fingerprint = e.fingerprint
-           JOIN files f ON f.id = (SELECT MIN(f2.id) FROM files f2 WHERE f2.content_id = c.id)
-           WHERE e.folder_id IS NULL OR NOT EXISTS (SELECT 1 FROM files f3 WHERE f3.content_id = c.id AND f3.folder_id = e.folder_id AND f3.rel_path = e.rel_path)
+        """SELECT e.fingerprint, f.folder_id, f.rel_path FROM u.edits e JOIN contents c ON c.fingerprint=e.fingerprint
+           JOIN files f ON f.id=(SELECT MIN(f2.id) FROM files f2 LEFT JOIN folder_state fs ON fs.folder_id=f2.folder_id
+                                 WHERE f2.content_id=c.id AND COALESCE(fs.status, '')<>'offline')
+           WHERE e.folder_id IS NULL OR NOT EXISTS (SELECT 1 FROM files f3 WHERE f3.content_id=c.id AND f3.folder_id=e.folder_id AND f3.rel_path=e.rel_path)
            ORDER BY f.id""").fetchall()
     if not moves:
         return
