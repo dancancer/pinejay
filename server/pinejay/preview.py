@@ -258,8 +258,7 @@ PENDING = f"""SELECT p.id, d.path AS root, f.rel_path, f.kind, m.orientation, c.
               LEFT JOIN meta m ON m.photo_id=p.id {ONLINE}
               WHERE c.preview_edge IS NOT :edge AND (m.photo_id IS NOT NULL OR EXISTS (
                       SELECT 1 FROM errors e WHERE e.photo_id=p.id AND e.stage='meta'))
-                AND {retryable('preview')}
-              GROUP BY c.id"""
+                AND {retryable('preview')}"""
 
 
 def _existing(store, fp: str) -> tuple[tuple[int, int], str, str] | None:
@@ -298,7 +297,7 @@ def _run_videos(ctx, limit: int) -> int:
     cfg, store = ctx.cfg, ctx.store
     if not scan.has_ffmpeg(cfg):
         return 0
-    todo = store.conn.execute(PENDING + " AND p.is_video=1 ORDER BY p.taken_at DESC, p.id DESC LIMIT :limit",
+    todo = store.conn.execute(PENDING + " AND p.is_video=1 GROUP BY c.id ORDER BY p.taken_at DESC, p.id DESC LIMIT :limit",
                               {"since": ctx.since, "limit": limit, "edge": cfg.preview_edge}).fetchall()
     if not todo:
         return 0
@@ -389,7 +388,7 @@ def run(ctx, limit: int, media: str | None = None) -> int:
     if media == "video":
         return _run_videos(ctx, limit)
     cfg, store = ctx.cfg, ctx.store
-    todo = store.conn.execute(PENDING + " AND p.is_video=0 ORDER BY p.taken_at DESC, p.id DESC LIMIT :limit",
+    todo = store.conn.execute(PENDING + " AND p.is_video=0 GROUP BY c.id ORDER BY p.taken_at DESC, p.id DESC LIMIT :limit",
                               {"since": ctx.since, "limit": limit, "edge": cfg.preview_edge}).fetchall()
     if not todo:
         return 0 if media == "photo" else _run_videos(ctx, limit)

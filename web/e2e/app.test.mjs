@@ -1982,3 +1982,165 @@ test("三档预览：电脑用 480 WebP、手机竖屏用 320 WebP 与每页 100
   }
   assert.deepEqual(errors, []);
 });
+
+test("视频收进图库：格子有时长、点开按需播放、翻走即停、不可播提示、照片/视频筛选与双主题深浅桌面手机截图", async () => {
+  const vDir = mkdtempSync(join(tmpdir(), "pinejay-video-e2e-"));
+  const req = (path, init) => page.evaluate(async ([p, opt]) => {
+    const r = await fetch(p, { credentials: "same-origin", headers: opt?.body ? { "Content-Type": "application/json" } : {}, ...opt });
+    return { status: r.status, body: r.status === 204 ? null : await r.json().catch(() => null) };
+  }, [path, init]);
+  const waitIdle = async () => {
+    for (let i = 0; i < 120; i++) {
+      const s = (await req("/api/v1/scan")).body;
+      if (!s.running && s.last_finished) return;
+      await page.waitForTimeout(100);
+    }
+    throw new Error("扫描超时");
+  };
+  let folderId = null;
+  try {
+    // 合成：1 张照片 + 1 个可播彩色视频 + 1 个浅白画面可播视频 + 1 个 10bit HEVC 不可直接播视频
+    execFileSync("uv", ["run", "python", "-c", `
+import subprocess, sys
+from pathlib import Path
+from pinejay import video
+from tests.conftest import make_photo
+
+t = video.find_tools()
+assert t.status == "ready", "需要本机 ffmpeg"
+root = Path(sys.argv[1])
+make_photo(root / "2025-05-01_pic.jpg", seed=7, taken="2025-05-01T10:00:00", size=(320, 240))
+def synth(name, color, ts, hdr=False):
+    cmd = [t.ffmpeg, "-y", "-v", "error", "-f", "lavfi", "-i", f"color=c={color}:s=320x180:r=24:d=2.0"]
+    if not hdr:
+        cmd += ["-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono:d=2.0", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest"]
+    else:
+        cmd += ["-c:v", "libx265", "-pix_fmt", "yuv420p10le", "-x265-params", "log-level=error:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc"]
+    cmd += ["-metadata", f"creation_time={ts}", "-metadata", "make=ACME", "-metadata", "model=V1", "-movflags", "use_metadata_tags", str(root / name)]
+    subprocess.run(cmd, check=True)
+synth("20250501_110000.mp4", "orange", "2025-05-01T03:00:00Z")
+synth("20250501_120000.mp4", "white", "2025-05-01T04:00:00Z")
+synth("20250501_130000.mp4", "teal", "2025-05-01T05:00:00Z", hdr=True)
+`, vDir], { cwd: SERVER });
+
+    const added = await req("/api/v1/folders", { method: "POST", body: JSON.stringify({ path: vDir, name: "视频测试" }) });
+    assert.equal(added.status, 201, JSON.stringify(added));
+    folderId = added.body.id;
+    await waitIdle();
+
+    // 1. 筛选“视频”：标题显示“3 项”，只列出 3 条视频，格子右下角有时长角标
+    await home();
+    await page.getByRole("button", { name: /^筛选/ }).click();
+    await page.getByRole("radio", { name: "视频" }).click();
+    await page.locator(".title", { hasText: "3 项" }).waitFor();
+    await page.locator(".tile .many.dur").nth(2).waitFor();
+    assert.equal(await page.locator(".tile").count(), 3);
+    assert.equal(await page.locator(".tile .many.dur").first().innerText(), "0:02");
+
+    // 2. 筛选“照片”：标题显示“张”，无视频时长角标
+    await page.getByRole("radio", { name: "照片" }).click();
+    await page.locator(".title", { hasText: "张" }).waitFor();
+    assert.equal(await page.locator(".tile .many.dur").count(), 0);
+
+    // 3. 切回“视频”，测不可播提示与可播按需加载/空格暂停/翻走即停
+    await page.getByRole("radio", { name: "视频" }).click();
+    await page.locator(".title", { hasText: "3 项" }).waitFor();
+    await page.keyboard.press("Escape"); // 关筛选浮层
+
+    const videoReqs = [];
+    const onReq = r => { if (r.url().includes("/video")) videoReqs.push(r.url()); };
+    page.on("request", onReq);
+    try {
+      // 最新的 13:00 是 10bit HEVC 不可直接播：先看到封面和提示，没有播放按钮，不请求 /video
+      await page.locator(".tile .open").first().click();
+      await page.locator(".vnotice", { hasText: "这个视频太大或格式特殊，浏览器放不了，可以下载原文件" }).waitFor();
+      assert.equal(await page.locator(".vplay").count(), 0);
+      assert.equal(await page.locator("video.vplayer").count(), 0);
+      assert.equal(videoReqs.length, 0);
+
+      // 翻到下一条（12:00 浅色可播视频）：先显示封面和播放按钮，仍不请求 /video
+      await page.keyboard.press("ArrowRight");
+      await page.locator(".vplay").waitFor();
+      assert.equal(await page.locator("video.vplayer").count(), 0);
+      assert.equal(videoReqs.length, 0);
+
+      // 打开信息栏确认显示时长、尺寸、帧率、编码
+      if (await page.locator(".details").count() === 0) await page.keyboard.press("i");
+      await page.locator(".details", { hasText: "320 × 180" }).waitFor();
+      await page.locator(".details", { hasText: "24 fps" }).waitFor();
+      await page.locator(".details", { hasText: "H.264" }).waitFor();
+
+      // 点播放按钮才开始请求并播放
+      await page.locator(".vplay").click();
+      await page.locator("video.vplayer").waitFor();
+      await page.waitForFunction(() => {
+        const v = document.querySelector("video.vplayer");
+        return !!v && v.readyState >= 2;
+      });
+      assert.ok(videoReqs.some(u => u.includes("/video?part=0")), `点播放后应请求 /video?part=0：${videoReqs}`);
+
+      // 空格暂停、再按空格继续
+      const beforePaused = await page.locator("video.vplayer").evaluate(v => v.paused);
+      await page.keyboard.press(" ");
+      await page.waitForFunction(was => document.querySelector("video.vplayer")?.paused === !was, beforePaused);
+
+      // 右键翻到下一条（11:00 彩色可播视频）：立刻停播并卸载 <video>
+      await page.keyboard.press("ArrowRight");
+      await page.locator(".vplay").waitFor();
+      assert.equal(await page.locator("video.vplayer").count(), 0);
+
+      // 关闭大图
+      await page.keyboard.press("Escape");
+      await page.locator(".viewer").waitFor({ state: "detached" });
+    } finally {
+      page.off("request", onReq);
+    }
+
+    // 4. 按需拍双主题 × 深浅 × 电脑和手机宽度截图，并校验手机宽度无横向溢出
+    if (process.env.VIDEO_SHOT) {
+      const shotDir = process.env.VIDEO_SHOT;
+      mkdirSync(shotDir, { recursive: true });
+      const state = await page.context().storageState();
+      for (const look of ["tabs", "calendar"]) {
+        for (const theme of ["light", "dark"]) {
+          for (const [kind, vp] of [["desktop", { width: 1280, height: 800 }], ["mobile", { width: 390, height: 844 }]]) {
+            const ctx = await browser.newContext({ viewport: vp, locale: "zh-CN", storageState: state });
+            const p = await ctx.newPage();
+            try {
+              await p.addInitScript(([l, th]) => { localStorage.setItem("look", l); localStorage.setItem("theme", th); }, [look, theme]);
+              // 混放日（2025-05-01：1 张照片 + 3 条视频）
+              await p.goto(`${address.url}/?from=2025-05-01&to=2025-05-01`);
+              await p.locator(".tile .many.dur").first().waitFor();
+              await p.waitForTimeout(250);
+              const overflow = await p.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+              assert.ok(overflow <= 0, `${look}-${theme}-${kind} 横向溢出 ${overflow}px`);
+              await p.screenshot({ path: join(shotDir, `wall-${look}-${theme}-${kind}.png`) });
+              // 打开视频大图（封面+播放按钮，以及不可播提示）
+              await p.locator(".tile .open").nth(1).click();
+              await p.locator(".vplay").waitFor();
+              await p.waitForTimeout(200);
+              await p.screenshot({ path: join(shotDir, `viewer-play-${look}-${theme}-${kind}.png`) });
+              await p.keyboard.press("ArrowLeft");
+              await p.locator(".vnotice").waitFor();
+              await p.waitForTimeout(200);
+              await p.screenshot({ path: join(shotDir, `viewer-unplayable-${look}-${theme}-${kind}.png`) });
+            } finally {
+              await ctx.close();
+            }
+          }
+        }
+      }
+      // 再拍一张筛选面板展开图
+      await home();
+      await page.getByRole("button", { name: /^筛选/ }).click();
+      await page.getByRole("radio", { name: "视频" }).waitFor();
+      await page.waitForTimeout(150);
+      await page.screenshot({ path: join(shotDir, "filter-panel-tabs-light-desktop.png") });
+      await page.keyboard.press("Escape");
+    }
+  } finally {
+    if (folderId !== null) await req(`/api/v1/folders/${folderId}`, { method: "DELETE" });
+    rmSync(vDir, { recursive: true, force: true });
+  }
+  assert.deepEqual(errors, []);
+});

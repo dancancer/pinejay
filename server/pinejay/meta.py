@@ -264,7 +264,9 @@ def _meta_from_video(info: dict, rel_dir: str, mtime: float) -> tuple[dict, str]
     taken = info.get("taken") or {}
     if taken.get("at"):
         auto_at, auto_src = taken["at"], taken["source"]
-        camera_at, utc_offset = taken["at"], taken.get("utc_offset")
+        camera_at = taken["at"]
+        # 只有相机明确写了时区（非推测）才记 utc_offset，否则 clock 会把它当成已带时区而不让校正
+        utc_offset = None if taken.get("inferred") else taken.get("utc_offset")
         reader = "video_zone" if taken.get("inferred") else "video"
     else:
         auto_at, auto_src = first_guess(rel_dir, mtime)

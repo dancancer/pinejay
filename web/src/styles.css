@@ -148,7 +148,7 @@
   .stage > .vplayer { display: block; max-width: 100%; max-height: calc(100dvh - 76px); width: auto; height: auto; background: #000; outline: 0; touch-action: auto; }
   .vplay { position: absolute; z-index: 2; width: 68px; height: 68px; display: grid; place-items: center; border-radius: 50%; border: 1.5px solid #fff6; background: #0009; color: #fff; box-shadow: 0 6px 24px #0008; transition: transform .15s ease-out, background-color .15s ease-out; }
   .vplay:hover { background: #000c; transform: scale(1.06); }
-  .vnotice { position: absolute; z-index: 2; bottom: 24px; left: 50%; transform: translateX(-50%); max-width: min(520px, calc(100% - 32px)); padding: 8px 16px; border-radius: 999px; border: 1px solid #fff3; background: #000c; color: #fff; font-size: 13px; line-height: 1.45; text-align: center; }
+  .vnotice { position: absolute; z-index: 2; bottom: 24px; left: 50%; transform: translateX(-50%); width: max-content; max-width: min(520px, calc(100% - 32px)); padding: 9px 16px; border-radius: 18px; border: 1px solid #fff3; background: #000c; color: #fff; font-size: 13px; line-height: 1.45; text-align: center; text-wrap: balance; }
   .vpart { align-self: center; margin-left: 6px; padding: 2px 10px; border-radius: 999px; background: #fff2; color: #fff; font-size: 13px; }
   .stage .soft { color: #b4bcc6; }
   .vbar { position: absolute; z-index: 1; inset: 0 0 auto; display: flex; padding: 8px 12px; background: linear-gradient(#0009, #0000); }
