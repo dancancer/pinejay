@@ -1,13 +1,14 @@
 # 外观约定
 
-图标原图是 `design/icon.png`。数值以 `web/src/styles.css` 开头的变量为准。
+图标原图是 `design/icon.png`。控件来自 [shadcn/ui](https://ui.shadcn.com/)（基于 Tailwind CSS 和 Radix UI，代码放在 `web/src/components/ui/`），数值以 `web/src/styles.css` 开头的变量为准。
 
 ## 色彩和主体
 
-- 照片周围只用中性底色，不加边框或阴影，圆角为 4 像素（窄屏为 0）。
-- 界面只使用一种强调色（浅色模式 `--accent: #0a66d4`，深色模式 `--accent: #67adff`），用于当前位置、主要按钮和选中状态。
+- 照片周围只用中性底色（`--background`、`--well`），不加边框或阴影，圆角为 4 像素（窄屏为 0）。
+- 颜色变量以 shadcn/ui 的命名为准（`--background`、`--foreground`、`--primary`、`--accent`、`--muted`、`--border`、`--ring`、`--sidebar` 等），松鸦另加 `--star`、`--guess`、`--well`、`--sea`。其中 `--primary` 是主色，`--accent` 是悬停与选中底色。
+- 同一时间只有一种主色，由用户选的配色决定，用于当前位置、主要按钮和选中状态。提供六套配色（松鸦蓝、松林绿、橡果棕、羽毛粉、暮紫、石墨灰），每套含浅色与深色两版，通过 `data-palette` 切换并按设备保存在 `localStorage`。切换配色只改主色、选中底色、侧栏底色、焦点框和文字选中色；照片周围保持中性色，星标保持黄色，报错保持红色，地图不变。
 - 星标是唯一的黄色（浅色模式 `--star: #ffb61f`，深色模式 `--star: #ffc648`）。
-- 浅色和深色模式默认跟随系统，看大图界面统一使用近黑底（`#0e0f11`）。
+- 浅色和深色模式默认跟随系统，通过 `data-theme` 切换；看大图界面统一使用近黑底（`#0e0f11`）。
 
 ## 布局和排版
 

@@ -4,6 +4,7 @@ import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url";
 import { Minus, Plus, X } from "lucide-react";
 import { paintedAtlas, type Atlas, type Theme } from "painted-atlas";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Button } from "@/components/ui/button";
 import { api } from "../api";
 import { lang, t } from "../i18n";
 import type { MapPoint } from "../types";
@@ -100,10 +101,10 @@ export function MapView({ area, setArea, children, theme, relief }: { area: stri
   const guessed = useMemo(() => points?.points.some(p => p.inferred), [points]);
   return <div className={area ? "mapview split" : "mapview"}>
     <div className="mapbox"><div ref={box} className="canvas" />
-      <div className="zoom"><button aria-label={t.zoomIn} onClick={() => map.current?.zoomIn()}><Plus size={18} /></button><button aria-label={t.zoomOut} onClick={() => map.current?.zoomOut()}><Minus size={18} /></button></div>
+      <div className="zoom"><Button variant="ghost" size="icon" className="size-10 rounded-none" aria-label={t.zoomIn} onClick={() => map.current?.zoomIn()}><Plus className="size-[18px]" /></Button><Button variant="ghost" size="icon" className="size-10 rounded-none" aria-label={t.zoomOut} onClick={() => map.current?.zoomOut()}><Minus className="size-[18px]" /></Button></div>
       {none ? <div className="empty over"><h2>{t.mapEmpty}</h2><p>{t.mapHint}</p></div>
         : points && (points.without_place > 0 || guessed) && <p className="mapnote">{points.without_place > 0 && <span>{t.withoutPlace(points.without_place)}</span>}{guessed && <span>{t.guessedDot}</span>}</p>}
     </div>
-    {area && <div className="here" data-scroll><button className="ib shut" aria-label={t.close} onClick={() => setArea(null)}><X /></button>{children}</div>}
+    {area && <div className="here" data-scroll><Button variant="ghost" size="icon" className="shut size-10 rounded-full" aria-label={t.close} onClick={() => setArea(null)}><X className="size-5" /></Button>{children}</div>}
   </div>;
 }

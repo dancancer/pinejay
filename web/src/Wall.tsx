@@ -1,5 +1,6 @@
 import { Layers, Check, Star } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
+import { Button } from "@/components/ui/button";
 import { t } from "./i18n";
 import { estimateMonth, layoutDays, layoutFlat, ratio, visible, type Block, type Metrics } from "./lib/layout";
 import type { PhotoSource, Section } from "./lib/source";
@@ -137,7 +138,7 @@ function SectionView({ s, top, laid, height, from, to, m, picked, onOpen, onPick
       });
     })}
     {!s.done && (s.failed
-      ? <div className="gap failed" style={{ top: laid.height, height: height - laid.height }}><p>{t.loadFailed}<button className="btn" onClick={retry}>{t.retry}</button></p></div>
+      ? <div className="gap failed" style={{ top: laid.height, height: height - laid.height }}><p>{t.loadFailed}<Button variant="secondary" onClick={retry}>{t.retry}</Button></p></div>
       : <div className="gap" aria-hidden="true" style={{ top: laid.height + (laid.height ? 0 : m.head), height: Math.max(0, height - laid.height - m.head), ["--row" as string]: `${m.row + m.gap}px` }}>{s.key && !laid.height && <span>{t.month(s.key.slice(0, 4), s.key.slice(5))}</span>}</div>)}
   </section>;
 }
