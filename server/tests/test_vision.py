@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import numpy as np
 import pytest
 
-from pinejay import embed, settings, store as st, vision, vocab
+from pinejay import embed, geo, settings, store as st, vision, vocab
 from pinejay.indexer import Context, Indexer
 
 from .conftest import make_photo
@@ -94,6 +94,45 @@ def test_off_by_default_and_without_consent(library, model):
         assert not settings.Settings(vision_base_url=local).vision_remote, local
     for remote in ("https://example.com", "http://8.8.8.8", "http://box.local.evil.com"):
         assert settings.Settings(vision_base_url=remote).vision_remote, remote
+
+
+CHANGES = [{"analysis_paused": True}, {"vision_enabled": False}, {"vision_base_url": "http://127.0.0.1:9/v1"}]
+
+
+@pytest.mark.parametrize("change", CHANGES)
+def test_a_change_of_mind_stops_sending_photos_at_once(lib, model, change):
+    """暂停、关掉或换了服务：已经发出去的收不回来，剩下的一张也不能再发。"""
+    settings.update(lib.store, {"vision_concurrency": 1})
+    model.answer = lambda body: settings.update(lib.store, change) and (200, json.dumps(GOOD, ensure_ascii=False))
+    assert run(lib) == 1 and len(model.requests) == 1
+
+
+def test_withdrawing_consent_stops_sending_photos_at_once(lib, monkeypatch):
+    settings.update(lib.store, {"vision_concurrency": 1, "vision_base_url": "https://api.example.com/v1", "vision_upload_consent": True})
+    sent = []
+
+    def annotate(s, path, meta):
+        sent.append(path)
+        settings.update(lib.store, {"vision_enabled": False, "vision_upload_consent": False})
+        return vocab.normalize(dict(GOOD)), ""
+    monkeypatch.setattr(vision, "annotate", annotate)
+    assert run(lib) == 1 and len(sent) == 1
+
+
+@pytest.mark.parametrize("change", CHANGES)
+def test_a_change_of_mind_stops_guessing_places(lib, model, change):
+    for i in range(4):
+        make_photo(lib.root / f"day/{i}.jpg", seed=10 + i, taken=f"2024-05-01T1{i}:00:00")
+    lib.index()
+    settings.update(lib.store, {"guess_places": True})
+    assert run(lib) == 8  # 当天的都看过了才轮到猜地点
+    model.requests.clear()
+    look = lambda: geo.run(Context(lib.store, threading.Event()), 1)
+    model.answer = lambda body: settings.update(lib.store, change) and (200, '{"country": "中国"}')
+    assert look() == 0 and len(model.requests) == 1  # 一天分两组问，第二组不再发
+    if "vision_base_url" not in change:
+        assert look() == 0 and len(model.requests) == 1
+    assert lib.store.conn.execute("SELECT COUNT(*) FROM geo_days").fetchone()[0] == 0
 
 
 def test_background_worker_indexes_annotates_and_stops(lib, model):

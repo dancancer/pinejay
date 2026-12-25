@@ -67,7 +67,7 @@ CREATE TABLE contents(          -- 一份文件内容；预览、标注和向量
   id INTEGER PRIMARY KEY,
   fingerprint TEXT NOT NULL UNIQUE,
   added_at TEXT NOT NULL,
-  gone_at TEXT,                 -- 最近一次从某个位置消失的时间，见 userdata.relink
+  gone_at TEXT,                 -- 最近一次从某个位置消失，或又出现在别处的时间，见 userdata.relink
   width INTEGER, height INTEGER, preview_edge INTEGER, preview_source TEXT, preview_sha TEXT,
   look BLOB, sharp REAL         -- 画面的样子和清晰度，见 similar；空的是还没算，长度为 0 是算不了
 );

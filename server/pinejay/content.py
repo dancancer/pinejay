@@ -57,6 +57,11 @@ def run(ctx, limit: int) -> int:
                 record_error(c, row["photo_id"], "identify", error)
                 continue
             c.execute("INSERT OR IGNORE INTO contents(fingerprint, added_at) VALUES(?,?)", (fp, now()))
+            # 早就见过的内容出现在这里，是别的照片搬来或复制来的，不是原来那张被编辑。
+            # 不算的有两种：只是文件时间变了；另一个照片文件夹的同一位置就是它，那是备份在同步
+            c.execute("""UPDATE contents SET gone_at=? WHERE fingerprint=? AND id<=? AND id IS NOT (SELECT content_id FROM photos WHERE id=?)
+                         AND NOT EXISTS (SELECT 1 FROM files o JOIN files f ON f.id=? WHERE o.content_id=contents.id AND o.rel_path=f.rel_path AND o.id<>f.id)""",
+                      (now(), fp, ctx.known, row["photo_id"], row["id"]))
             c.execute("UPDATE files SET content_id=(SELECT id FROM contents WHERE fingerprint=?) WHERE id=?", (fp, row["id"]))
             clear_error(c, row["photo_id"], "identify")
             photo_ids.add(row["photo_id"])

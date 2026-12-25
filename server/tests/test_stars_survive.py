@@ -3,10 +3,11 @@ import os
 import shutil
 import sqlite3
 import sys
+import threading
 
 import pytest
 
-from pinejay import folders, userdata
+from pinejay import content, folders, indexer, userdata
 from pinejay.store import Store
 
 from .conftest import make_photo
@@ -93,6 +94,77 @@ def test_star_does_not_jump_to_another_photo_taking_over_the_name(lib):
     os.rename(lib.root / "b/three.jpg", lib.root / "a/one.jpg")
     lib.index()
     assert lib.starred() == set()
+
+
+def test_star_does_not_slide_when_the_rest_are_renumbered(lib):
+    """删掉打星的那张，后面的依次往前改号：每个旧名字都马上被下一张占用，没有哪个名字空出来。"""
+    os.replace(lib.root / "a/two.jpg", lib.root / "a/one.jpg")
+    os.replace(lib.root / "b/three.jpg", lib.root / "a/two.jpg")
+    lib.index()
+    assert lib.starred() == set()
+
+
+def test_another_photo_copied_over_the_starred_one_does_not_take_the_star(lib):
+    original = (lib.root / "a/one.jpg").read_bytes()
+    shutil.copy2(lib.root / "b/three.jpg", lib.root / "a/one.jpg")
+    lib.index()
+    assert lib.starred() == set()
+    (lib.root / "a/one.jpg").write_bytes(original)
+    lib.index()
+    assert lib.starred() == {"a/one.jpg"}
+
+
+def test_stopping_halfway_does_not_move_the_star_to_the_photo_taking_over_the_name(lib, monkeypatch):
+    """改名后又存进一张同名的新照片，指纹只算完新照片那一批就退出。"""
+    os.rename(lib.root / "a/one.jpg", lib.root / "a/moved.jpg")
+    os.utime(lib.root / "a/moved.jpg", (1e9, 1e9))  # 新的先算，让改了名的排在后面
+    make_photo(lib.root / "a/one.jpg", seed=9, taken="2024-06-01T10:00:00")
+    monkeypatch.setattr(indexer, "BATCH", 1)
+    stop = threading.Event()
+    lib.index(stop=stop, report=lambda stage, **_: stage == "meta" and stop.set())
+    assert lib.store.conn.execute("SELECT COUNT(*) FROM files WHERE content_id IS NULL").fetchone()[0] == 1
+    lib.index()
+    assert lib.starred() == {"a/moved.jpg"}
+
+
+def test_a_file_that_can_never_be_read_does_not_hold_up_the_others(lib, monkeypatch):
+    real = content.fingerprint
+
+    def fingerprint(path):
+        if str(path).endswith("bad.jpg"):
+            raise PermissionError(13, "Permission denied")
+        return real(path)
+    monkeypatch.setattr(content, "fingerprint", fingerprint)
+    make_photo(lib.root / "b/bad.jpg", seed=8)
+    edit_metadata(lib.root / "a/one.jpg", 0, "2020-01-01T00:00:00")
+    for _ in range(3):
+        lib.index()
+    os.rename(lib.root / "a/one.jpg", lib.root / "b/one.jpg")
+    lib.index()
+    assert lib.starred() == {"b/one.jpg"}
+
+
+def test_edit_synced_to_a_backup_folder_keeps_the_star(lib, tmp_path):
+    """备份文件夹也加了进来：原片改了画面，过后才同步到备份。"""
+    backup = tmp_path / "backup"
+    shutil.copytree(lib.root, backup)
+    folders.add(lib.store, str(backup))
+    lib.index()
+    make_photo(lib.root / "a/one.jpg", seed=99, taken="2024-05-01T10:00:00")
+    lib.index()
+    shutil.copy2(lib.root / "a/one.jpg", backup / "a/one.jpg")
+    lib.index()
+    assert lib.starred() == {"a/one.jpg"}
+
+
+def test_undoing_an_edit_made_before_the_star(lib):
+    original = (lib.root / "a/two.jpg").read_bytes()
+    edit_metadata(lib.root / "a/two.jpg", 1, "2020-01-01T00:00:00")
+    lib.index()
+    userdata.set_star(lib.store, [lib.id("a/two.jpg")], True)
+    (lib.root / "a/two.jpg").write_bytes(original)
+    lib.index()
+    assert lib.starred() == {"a/one.jpg", "a/two.jpg"}
 
 
 def test_deleted_photo_gets_its_star_back_when_restored(lib, tmp_path):
@@ -190,6 +262,26 @@ def test_backup_rotation_and_restore(lib):
     assert lib.starred() == {"a/one.jpg"}
     if sys.platform != "win32":  # Windows 靠用户目录本身的权限
         assert first.stat().st_mode & 0o077 == 0
+
+
+@pytest.mark.parametrize("damage", ["header", "pages"])
+def test_restore_over_a_damaged_user_db(lib, damage):
+    """最需要恢复的时候，现在的 user.db 往往已经打不开了。"""
+    cfg = lib.store.cfg
+    good = userdata.backup(cfg)
+    lib.store.close()
+    conn = sqlite3.connect(cfg.user_db)
+    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    conn.close()
+    data = bytearray(cfg.user_db.read_bytes())
+    data[slice(0, 100) if damage == "header" else slice(4096, None)] = b"\xff" * (100 if damage == "header" else len(data) - 4096)
+    cfg.user_db.write_bytes(data)
+    userdata.restore(cfg, good)
+    aside, = cfg.data_dir.glob("user.db.damaged-*")
+    assert aside.read_bytes() == data and userdata.backups(cfg) == [good] and not list(cfg.backup_dir.glob("*.tmp"))
+    lib.store = Store(cfg)
+    lib.index()
+    assert lib.starred() == {"a/one.jpg"}
 
 
 def test_old_backups_are_pruned_and_bad_ones_never_replace_good(lib, monkeypatch):

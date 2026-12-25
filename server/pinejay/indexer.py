@@ -33,6 +33,7 @@ class Context:
         self.store, self.cfg, self._stop = store, store.cfg, stop
         self.looker, self.device = None, {} if device is None else device  # 看图用的模型，和它现在跑在哪上面
         self.since = datetime.now().astimezone().isoformat()
+        self.known = store.conn.execute("SELECT COALESCE(MAX(id), 0) FROM contents").fetchone()[0]  # 编号不超过它的内容，这一轮之前就见过
         self.reader = meta.Reader(store.cfg.exiftool)
         self.pool = preview.Pool(store.cfg.workers)
         self._finder = None

@@ -18,7 +18,7 @@ from datetime import datetime
 
 from . import places, settings, userdata, vocab
 from .store import MAX_ATTEMPTS, now, retryable
-from .vision import ModelUnavailable, chat, image_part
+from .vision import ModelUnavailable, chat, image_part, stopped
 
 log = logging.getLogger(__name__)
 
@@ -267,12 +267,13 @@ def run(ctx, limit: int) -> int:
         return 0
     queue = pending_days(conn)[:limit]
     for n, (day, shots) in enumerate(queue):
-        if ctx.stopped():
-            return n
         rng = random.Random(day)  # 固定种子，同样的照片每次挑出同样的几张
-        place = error = None
+        answers, place, error = [], None, None
         try:
-            answers = [ask(ctx, s, pick(shots[i::2], rng)) for i in (0, 1)]
+            for i in (0, 1):
+                if stopped(ctx, s):
+                    return n
+                answers.append(ask(ctx, s, pick(shots[i::2], rng)))
             place = combine(*answers)
         except ModelUnavailable:
             raise

@@ -14,7 +14,7 @@ from pathlib import Path
 
 from .content import fingerprint
 from .errors import ApiError
-from .store import now
+from .store import MAX_ATTEMPTS, ONLINE, now
 
 log = logging.getLogger(__name__)
 
@@ -30,9 +30,9 @@ def relink(store) -> dict:
         if not recorded:
             return {"linked": 0, "unlinked": 0}
         at_place, same_content = defaultdict(list), defaultdict(list)
-        for r in c.execute("""SELECT k.mark_id, f.photo_id, f.content_id, c.gone_at, c.fingerprint IS k.fingerprint AS same
+        for r in c.execute("""SELECT k.mark_id, f.photo_id, f.content_id, c.gone_at, c.fingerprint IS k.fingerprint AS same, c.preview_sha=o.preview_sha AS same_look
                               FROM u.mark_files k JOIN files f ON f.folder_id=k.folder_id AND f.rel_path=k.rel_path
-                              LEFT JOIN contents c ON c.id=f.content_id"""):
+                              LEFT JOIN contents c ON c.id=f.content_id LEFT JOIN contents o ON o.fingerprint=k.fingerprint"""):
             at_place[r["mark_id"]].append(r)
         for r in c.execute("""SELECT k.mark_id, f.photo_id, k.rel_path AS old_path, f.rel_path, k.old FROM
                                 (SELECT mark_id, rel_path, fingerprint, 0 AS old FROM u.mark_files
@@ -42,6 +42,9 @@ def relink(store) -> dict:
         current = dict(c.execute("SELECT mark_id, photo_id FROM u.links").fetchall())
         live = {r[0] for r in c.execute("SELECT id FROM u.folders WHERE removed_at IS NULL")}
         settled = {r[0] for r in c.execute("SELECT folder_id FROM folder_state WHERE status='online'")}
+        # 还有文件没算出指纹时，要找的照片可能就在里面：先不改记录，免得认错了再也改不回来。一直读不出来的不等
+        waiting = c.execute(f"""SELECT 1 FROM files f JOIN photos p ON p.id=f.photo_id {ONLINE} WHERE f.content_id IS NULL AND NOT EXISTS
+                                (SELECT 1 FROM errors e WHERE e.photo_id=p.id AND e.stage='identify' AND e.attempts>=?) LIMIT 1""", (MAX_ATTEMPTS,)).fetchone()
 
         links, taken = {}, set()
         rest = []
@@ -62,17 +65,18 @@ def relink(store) -> dict:
                 links[mark_id] = best["photo_id"]
                 taken.add(best["photo_id"])
                 # 原来的文件夹没连上，或原位置的文件还没算出指纹时，先借用这份内容相同的，不改记录，弄清楚后再对应回去
-                if (all(f["folder_id"] not in live or f["folder_id"] in settled for f in files)
+                if (not waiting and all(f["folder_id"] not in live or f["folder_id"] in settled for f in files)
                         and all(r["content_id"] for r in at_place[mark_id])):
                     _remember(c, mark_id, best["photo_id"])
                 continue
             for r in at_place[mark_id]:
                 if r["content_id"] is None:       # 指纹还没算出来，先沿用位置
                     links[mark_id] = r["photo_id"]
-                elif r["gone_at"] is None:        # 同一位置、内容变了：被别的软件改过拍摄信息
+                elif r["gone_at"] is None or r["same_look"]:  # 同一位置、内容变了：被别的软件改过拍摄信息，或者又改了回去
                     links[mark_id] = r["photo_id"]
-                    _remember(c, mark_id, r["photo_id"])
-                else:                             # 这份内容是从别处改名搬来的，原来那张已经不在了
+                    if not waiting:
+                        _remember(c, mark_id, r["photo_id"])
+                else:                             # 这份内容是从别处搬来或复制来的，原来那张已经不在了
                     continue
                 break
 
@@ -343,7 +347,7 @@ def backup(cfg) -> Path:
     target = cfg.backup_dir / f"user-{datetime.now():%Y%m%d-%H%M%S}.db"
     tmp = target.with_suffix(".tmp")
     tmp.unlink(missing_ok=True)
-    src, dst = sqlite3.connect(cfg.user_db, timeout=30), sqlite3.connect(tmp)
+    src, dst, ok = sqlite3.connect(cfg.user_db, timeout=30), sqlite3.connect(tmp), False
     try:
         src.backup(dst)
         dst.execute("PRAGMA journal_mode=DELETE")  # 备份是单个文件，不带 -wal
@@ -351,9 +355,9 @@ def backup(cfg) -> Path:
     finally:
         src.close()
         dst.close()
+        if not ok:
+            tmp.unlink(missing_ok=True)  # 不能让坏的副本把以前好的挤掉
     if not ok:
-        # 不能让坏的副本把以前好的挤掉
-        tmp.unlink()
         raise RuntimeError("user.db 检查未通过，没有生成备份；以前的备份都还在")
     os.chmod(tmp, 0o600)
     tmp.replace(target)
@@ -383,7 +387,17 @@ def restore(cfg, source: Path) -> None:
     finally:
         src.close()  # 先关掉：Windows 上文件开着就不能删除或覆盖
     if cfg.user_db.exists():
-        backup(cfg)
+        try:
+            backup(cfg)
+        except sqlite3.OperationalError:
+            raise  # 磁盘满了、被占用之类，不是文件坏了
+        except (sqlite3.DatabaseError, RuntimeError):
+            # 现在这份已经坏了，做不成备份：原样挪到一边，不挡着恢复
+            aside = f"{cfg.user_db.name}.damaged-{datetime.now():%Y%m%d-%H%M%S}"
+            for suffix in ("-wal", "-shm", ""):
+                if (part := cfg.user_db.with_name(cfg.user_db.name + suffix)).exists():
+                    part.replace(cfg.user_db.with_name(aside + suffix))
+            log.warning("现在的 user.db 已经损坏，原样留在 %s", aside)
     dst = sqlite3.connect(cfg.user_db, timeout=30)
     try:
         content.backup(dst)

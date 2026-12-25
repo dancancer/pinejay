@@ -143,6 +143,13 @@ def pending_count(conn) -> int:
     return conn.execute(f"SELECT COUNT(DISTINCT c.id) {PENDING_WHERE}", {"since": "9"}).fetchone()[0]
 
 
+def stopped(ctx, s) -> bool:
+    """s 是开始时的设置。中途暂停、关掉、收回同意或换了服务的，剩下的照片不再发出去。"""
+    latest = settings.load(ctx.store.conn)
+    return (ctx.stopped() or latest.analysis_paused or not latest.vision_ready
+            or (latest.vision_base_url, latest.vision_model) != (s.vision_base_url, s.vision_model))
+
+
 def run(ctx, limit: int) -> int:
     """看一批照片。模型连不上时抛 ModelUnavailable，已看完的保留。"""
     conn, s = ctx.store.conn, settings.load(ctx.store.conn)
@@ -155,8 +162,8 @@ def run(ctx, limit: int) -> int:
     unavailable, done, queue = None, 0, list(reversed(todo))
     with ThreadPoolExecutor(s.vision_concurrency) as ex:
         running = {}
-        while running or (queue and not (unavailable or ctx.stopped())):
-            while queue and len(running) < s.vision_concurrency and not (unavailable or ctx.stopped()):
+        while running or (queue and not (unavailable or stopped(ctx, s))):
+            while queue and len(running) < s.vision_concurrency and not (unavailable or stopped(ctx, s)):
                 r = queue.pop()
                 running[ex.submit(annotate, s, ctx.cfg.image_path(r["fingerprint"], "preview"), r)] = r
             finished, _ = wait(running, timeout=5, return_when=FIRST_COMPLETED)
