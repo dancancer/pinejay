@@ -94,7 +94,7 @@ export function Viewer({ id, source, canFindSimilar, onMove, onClose, onStar }: 
     const back = from.current;
     box.current?.focus();
     const key = (e: KeyboardEvent) => {
-      if (e.defaultPrevented) return;
+      if (e.defaultPrevented || e.isComposing) return;
       const target = e.target as Node | null;
       // 浮层挂在 body 下的 Portal 里，事件来源在大图外部控件上时放行
       if (target instanceof HTMLElement && target !== document.body && target !== document.documentElement && !box.current?.contains(target)) return;
@@ -339,6 +339,7 @@ function NoteSection({ p, onChange }: { p: PhotoDetail; onChange(d: PhotoDetail)
   return <section><MessageSquareText size={18} /><div>
     {editing ? <form onSubmit={e => { e.preventDefault(); void save(value.trim() || null); }}>
       <textarea className="w-full rounded-md border border-input bg-transparent px-3 py-2 text-[15px] leading-snug text-foreground placeholder:text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring resize-y" rows={3} maxLength={5000} aria-label={t.writeNote} placeholder={t.noteHint} value={value} autoFocus onFocus={e => e.currentTarget.scrollIntoView({ block: "center" })} onChange={e => setValue(e.target.value)} onKeyDown={e => {
+        if (e.nativeEvent.isComposing) return;
         if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); }
         else if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void save(value.trim() || null); }
       }} />
@@ -373,26 +374,56 @@ function NoteSection({ p, onChange }: { p: PhotoDetail; onChange(d: PhotoDetail)
 }
 
 function PlaceEditor({ p, onChange }: { p: PhotoDetail; onChange(d: PhotoDetail): void }) {
-  const trigger = useRef<HTMLButtonElement>(null);
-  const [editing, setEditing] = useState(false), [q, setQ] = useState(""), [items, setItems] = useState<PlaceCandidate[]>([]);
+  const trigger = useRef<HTMLButtonElement>(null), composing = useRef(false);
+  const timer = useRef<number | null>(null), gen = useRef(0);
+  const inflight = useRef<{ q: string; promise: Promise<PlaceCandidate[]>; stop: AbortController } | null>(null);
+  const [editing, setEditing] = useState(false), [q, setQ] = useState("");
+  const [result, setResult] = useState<{ q: string; items: PlaceCandidate[] } | null>(null);
   const [active, setActive] = useState(0), [saving, setSaving] = useState(false), [error, setError] = useState("");
-  const close = () => { setEditing(false); setQ(""); requestAnimationFrame(() => trigger.current?.focus()); };
+  const typed = q.trim(), fresh = result?.q === typed, items = fresh ? result.items : [];
+  const cancelPending = () => {
+    if (timer.current !== null) { clearTimeout(timer.current); timer.current = null; }
+    inflight.current?.stop.abort();
+    inflight.current = null;
+  };
+  const close = () => {
+    gen.current++;
+    cancelPending();
+    setEditing(false); setQ(""); setResult(null); setSaving(false);
+    requestAnimationFrame(() => trigger.current?.focus());
+  };
   useEffect(() => {
     if (!editing) return;
-    const stop = new AbortController();
-    const timer = window.setTimeout(() => {
-      void api.places(q.trim(), stop.signal).then(list => { setItems(list); setActive(0); }, () => undefined);
-    }, q.trim() ? 120 : 0);
-    return () => { clearTimeout(timer); stop.abort(); };
-  }, [editing, q]);
+    cancelPending();
+    const run = () => {
+      timer.current = null;
+      const stop = new AbortController();
+      const promise = api.places(typed, stop.signal);
+      inflight.current = { q: typed, promise, stop };
+      void promise.then(list => {
+        if (inflight.current?.promise === promise) inflight.current = null;
+        setResult({ q: typed, items: list });
+        setActive(0);
+      }, () => {
+        if (inflight.current?.promise === promise) inflight.current = null;
+      });
+    };
+    if (typed) timer.current = window.setTimeout(run, 120);
+    else run();
+    return cancelPending;
+  }, [editing, typed]);
 
   const save = async (next: { country?: string | null; province?: string | null; city?: string | null } | null) => {
+    const id = gen.current;
     setSaving(true); setError("");
-    try { onChange(await api.edit(p.id, { place: next })); close(); }
-    catch (e) { setError((e as Error).message); }
-    finally { setSaving(false); }
+    try {
+      const updated = await api.edit(p.id, { place: next });
+      if (gen.current !== id) return;
+      onChange(updated); close();
+    } catch (e) {
+      if (gen.current === id) { setError((e as Error).message); setSaving(false); }
+    }
   };
-  const typed = q.trim();
   const options: ({ kind: "pick"; item: PlaceCandidate } | { kind: "typed"; text: string })[] = [
     ...items.map(item => ({ kind: "pick" as const, item })),
     ...(typed ? [{ kind: "typed" as const, text: typed }] : []),
@@ -401,19 +432,53 @@ function PlaceEditor({ p, onChange }: { p: PhotoDetail; onChange(d: PhotoDetail)
     if (opt.kind === "pick") void save({ country: opt.item.country, province: opt.item.province, city: opt.item.city });
     else void save({ city: opt.text });
   };
+  // 按回车时若当前输入的候选还没回来，先等它回来再决定选候选还是按自定义城市保存
+  const submit = async () => {
+    if (saving) return;
+    if (fresh) {
+      const pick = options[active] ?? options[0];
+      if (pick) choose(pick);
+      return;
+    }
+    const id = gen.current;
+    setSaving(true); setError("");
+    try {
+      let list: PlaceCandidate[];
+      if (inflight.current?.q === typed) {
+        list = await inflight.current.promise;
+      } else {
+        cancelPending();
+        const stop = new AbortController();
+        const promise = api.places(typed, stop.signal);
+        inflight.current = { q: typed, promise, stop };
+        list = await promise;
+        if (inflight.current?.promise === promise) inflight.current = null;
+      }
+      if (gen.current !== id) return;
+      setResult({ q: typed, items: list });
+      setActive(0);
+      if (list[0]) await save({ country: list[0].country, province: list[0].province, city: list[0].city });
+      else if (typed) await save({ city: typed });
+      else setSaving(false);
+    } catch (e) {
+      if (gen.current === id) { setError((e as Error).message); setSaving(false); }
+    }
+  };
 
   if (!editing) {
     return <>
       <p className="mt-1">
-        <Button ref={trigger} variant="link" className="h-auto p-0 mr-3.5 text-sm font-normal" onClick={() => { setQ(""); setItems([]); setError(""); setEditing(true); }}>{t.fixPlace}</Button>
+        <Button ref={trigger} variant="link" className="h-auto p-0 mr-3.5 text-sm font-normal" onClick={() => { setQ(""); setResult(null); setError(""); setEditing(true); }}>{t.fixPlace}</Button>
         {p.place?.source === "manual" && <Button variant="link" className="h-auto p-0 text-sm font-normal" disabled={saving} onClick={() => void save(null)}>{t.undoPlace}</Button>}
       </p>
       {error && <p className="err" role="alert">{error}</p>}
     </>;
   }
-  return <form onSubmit={e => { e.preventDefault(); const pick = options[active] ?? options[0]; if (pick) choose(pick); }}>
-    <Input autoFocus aria-label={t.fixPlace} placeholder={t.placeHint} value={q} disabled={saving} onFocus={e => e.currentTarget.scrollIntoView({ block: "center" })} onChange={e => setQ(e.target.value)} onKeyDown={e => {
+  return <form onSubmit={e => { e.preventDefault(); if (!composing.current) void submit(); }}>
+    <Input autoFocus aria-label={t.fixPlace} placeholder={t.placeHint} value={q} disabled={saving} onFocus={e => e.currentTarget.scrollIntoView({ block: "center" })} onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }} onChange={e => setQ(e.target.value)} onKeyDown={e => {
+      if (e.nativeEvent.isComposing) return;
       if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); }
+      else if (e.key === "Enter") { e.preventDefault(); void submit(); }
       else if (e.key === "ArrowDown" && options.length) { e.preventDefault(); setActive(i => (i + 1) % options.length); }
       else if (e.key === "ArrowUp" && options.length) { e.preventDefault(); setActive(i => (i - 1 + options.length) % options.length); }
     }} />
@@ -422,7 +487,7 @@ function PlaceEditor({ p, onChange }: { p: PhotoDetail; onChange(d: PhotoDetail)
         {opt.kind === "pick" ? opt.item.name : t.useTypedPlace(opt.text)}
       </Button>)}
     </div>}
-    <div className="acts"><Button type="button" variant="secondary" disabled={saving} onClick={close}>{t.cancel}</Button></div>
+    <div className="acts"><Button type="button" variant="secondary" onClick={close}>{t.cancel}</Button></div>
     {error && <p className="err" role="alert">{error}</p>}
   </form>;
 }

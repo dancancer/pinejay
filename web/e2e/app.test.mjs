@@ -677,3 +677,72 @@ test("手机宽度下信息页的写一句话和改地点输入框不被遮挡�
   }
   assert.deepEqual(errors, []);
 });
+
+test("输入法组合态下 Esc、上下方向键、回车不关闭编辑框或误选候选", async () => {
+  await home();
+  await page.locator(".tile .open").first().click();
+  await page.locator(".details h2").waitFor();
+
+  const composingKey = (selector, key, extra = {}) => page.evaluate(([sel, k, ex]) => {
+    const el = document.querySelector(sel);
+    el.dispatchEvent(new KeyboardEvent("keydown", { key: k, isComposing: true, bubbles: true, cancelable: true, ...ex }));
+  }, [selector, key, extra]);
+
+  // 写一句话：组合态 Esc 和 Ctrl+Enter 不退出也不提交
+  await page.getByRole("button", { name: "写一句话" }).click();
+  await page.getByLabel("写一句话").fill("ni");
+  await composingKey('.details textarea[aria-label="写一句话"]', "Escape");
+  await composingKey('.details textarea[aria-label="写一句话"]', "Enter", { ctrlKey: true });
+  assert.equal(await page.getByLabel("写一句话").count(), 1);
+  await page.keyboard.press("Escape");
+  assert.equal(await page.getByLabel("写一句话").count(), 0);
+
+  // 改地点：组合态上下方向键、Esc、Enter 不移动候选也不关闭或提交
+  await page.getByRole("button", { name: "改地点" }).click();
+  await page.getByLabel("改地点").fill("京都");
+  const firstOpt = page.getByRole("option", { name: "日本 京都府 京都" });
+  await firstOpt.waitFor();
+  assert.equal(await firstOpt.getAttribute("aria-selected"), "true");
+  await composingKey('.details input[aria-label="改地点"]', "ArrowDown");
+  assert.equal(await firstOpt.getAttribute("aria-selected"), "true");
+  await composingKey('.details input[aria-label="改地点"]', "Escape");
+  await composingKey('.details input[aria-label="改地点"]', "Enter");
+  assert.equal(await page.getByLabel("改地点").count(), 1);
+  await page.keyboard.press("Escape");
+  assert.equal(await page.getByLabel("改地点").count(), 0);
+  await page.keyboard.press("Escape");
+  assert.deepEqual(errors, []);
+});
+
+test("改地点输入后立刻回车会等新候选回来再保存，不误存旧候选或无省市自定义名", async () => {
+  await home();
+  await page.locator(".tile .open").first().click();
+  await page.locator(".details", { hasText: "不知道在哪里拍的" }).waitFor();
+
+  await page.route("**/api/v1/places*", async route => {
+    const q = new URL(route.request().url()).searchParams.get("q") ?? "";
+    if (q === "杭州") await new Promise(r => setTimeout(r, 350));
+    await route.continue();
+  });
+  try {
+    await page.getByRole("button", { name: "改地点" }).click();
+    // 先把旧词“北京”的候选加载出来
+    await page.getByLabel("改地点").fill("北京");
+    await page.getByRole("option", { name: "中国 北京市", exact: true }).waitFor();
+    // 立刻改成“杭州”并马上按回车（落在 120ms 防抖和 350ms 慢响应之前）
+    const saved = page.waitForResponse(r => /\/api\/v1\/photos\/\d+$/.test(r.url()) && r.request().method() === "PATCH");
+    await page.getByLabel("改地点").fill("杭州");
+    await page.keyboard.press("Enter");
+    const detail = await (await saved).json();
+    assert.deepEqual([detail.place.country, detail.place.province, detail.place.city], ["中国", "浙江省", "杭州"]);
+    assert.ok(detail.place.lat !== null && detail.place.lon !== null);
+    await page.locator(".details", { hasText: "中国 浙江省 杭州" }).waitFor();
+    // 恢复原地点，不影响后续状态
+    await page.getByRole("button", { name: "恢复原来的地点" }).click();
+    await page.locator(".details", { hasText: "不知道在哪里拍的" }).waitFor();
+  } finally {
+    await page.unroute("**/api/v1/places*");
+  }
+  await page.keyboard.press("Escape");
+  assert.deepEqual(errors, []);
+});
