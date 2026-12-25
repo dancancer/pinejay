@@ -45,16 +45,17 @@
 | --- | --- |
 | 400 | `invalid_request`、`invalid_parameter`、`invalid_cursor`、`invalid_setting`、`weak_password`、`folder_not_found`、`folder_contains_data` |
 | 401 | `not_authenticated`、`wrong_password` |
-| 403 | `cross_site_request` |
-| 404 | `not_found`、`photo_not_ready` |
+| 403 | `cross_site_request`、`path_not_allowed` |
+| 404 | `not_found`、`photo_not_ready`、`file_missing` |
 | 405 | `method_not_allowed` |
 | 413 | `request_too_large` |
 | 415 | `unsupported_media_type` |
-| 409 | `conflict`、`folder_overlaps`、`semantic_unavailable`、`photo_not_ready`、`upload_consent_required`、`name_taken` |
+| 409 | `conflict`、`folder_overlaps`、`semantic_unavailable`、`photo_not_ready`、`upload_consent_required`、`name_taken`、`file_changed` |
 | 421 | `host_not_allowed` |
 | 429 | `too_many_attempts` |
 | 500 | `internal_error` |
 | 502 | `model_unreachable` |
+| 503 | `folder_offline` |
 
 其中 404 的 `photo_not_ready` 表示缩略图、预览图或人物头像文件尚未准备好，409 的 `photo_not_ready` 表示用 `similar_to` 找相似时目标照片尚未生成图像向量。413 的请求体上限为 4 MB。421 表示使用了未在 `PINEJAY_ALLOWED_HOSTS` 中登记的外部域名访问。
 
@@ -182,8 +183,9 @@
 | `available` | 布尔值，所在文件夹是否在线 |
 | `hide_defects` | 布尔值，为 `true` 时排除带有缺陷标签的照片 |
 | `album_id` | 相册编号 |
-| `folder_id` | 照片文件夹编号，指定后会包含多余副本 |
-| `dir` | 照片文件夹内的相对子目录，指定后会包含多余副本 |
+| `folder_id` | 照片文件夹编号，指定后会包含多余副本。未传 `dir` 时默认包含全部子目录；传 `include_subfolders=false` 则只看该文件夹根目录的直接照片 |
+| `dir` | 照片文件夹内的相对子目录（支持 `/` 或 Windows `\`，空字符串表示根目录），指定后会包含多余副本。默认只看这一层的直接照片，配合 `include_subfolders=true` 可包含更深层的子目录 |
+| `include_subfolders` | 布尔值，需与 `folder_id` 或 `dir` 一起使用。控制是否包含更深层的子目录 |
 | `person_id` | 人物编号 |
 | `include_copies` | 布尔值，为 `true` 时连内容相同的副本、连拍副张和压缩小图也一起列出 |
 | `camera` | 相机完整名称，取值见 `facets.cameras` |
@@ -283,7 +285,7 @@
 - `camera` 包含 `name`、`lens`、`focal_mm`、`focal35_mm`、`fnumber`、`exposure_s`、`iso`、`ev_comp`、`flash`、`white_balance`、`picture_style`、`sensor`、`width`、`height` 和 `altitude_m`。
 - `tags` 在视觉模型看过后返回 `{"inferred": true, "model", "people", "time_of_day", "weather", "aesthetic", "keywords", "subjects", "scene", "lighting", "color_mood", "colors", "traits", "defects"}`，未看过时为 `null`。
 - `folder` 为 `{"id", "path", "dir"}`。
-- `files` 为关联文件列表 `[{"rel_path", "kind", "role", "size"}]`。
+- `files` 为关联文件列表 `[{"id", "rel_path", "kind", "role", "size", "download_url"}]`。
 - `copies` 为内容完全相同的其他照片位置列表，格式同 `/copies`。
 - `similar` 为 `{"burst": [...], "burst_start": 0, "burst_total": 0, "burst_cover": null, "small": [...]}`，其中 `burst` 是这一叠连拍里前后各 100 张以内的照片，按时间排序。`burst_start` 是其中第一张在整叠里的序号，从 0 开始，`burst_total` 是整叠张数，`burst_cover` 是封面照片的编号。`small` 是归在这张下面的压缩小图位置。
 - `album_ids` 为所属相册编号数组。
@@ -311,6 +313,7 @@
 | `GET /photos/{id}/small` | 返回长边 320 像素的 WebP（旧图转换完成前可能临时返回旧版 JPEG）。可传 `view=original` 或 `view=adjusted`，不传时按当前设置返回。传入正确的 `v` 参数时允许长期缓存，支持 `ETag` 和 304 |
 | `GET /photos/{id}/thumb` | 返回长边 480 像素的 WebP，参数和缓存行为同上 |
 | `GET /photos/{id}/preview` | 返回长边 1600 像素的 AVIF；当请求头 `Accept` 不含 `image/avif` 时临时转为 JPEG，响应始终带 `Vary: Accept`，参数和缓存行为同上 |
+| `GET /files/{id}/original` | 流式下载已登记的原文件（支持 `GET` 和 `HEAD`），以 `Content-Disposition: attachment` 返回正确的中英文文件名。支持 `Range`、`If-Range`、`ETag` 与 `If-None-Match`（304）。文件夹断开返回 503 `folder_offline`，文件不存在返回 404 `file_missing`，文件在磁盘上被改动返回 409 `file_changed`，符号链接或越界路径返回 403 `path_not_allowed` |
 
 照片编号在重建 `library.db` 或文件搬动后可能会发生变化，客户端不要长期保存数字编号。
 
@@ -370,8 +373,11 @@
 | `GET /folders` | 返回 `{"folders": [{"id", "path", "name", "exclude", "added_at", "photos", "status", "message", "scanned_at"}]}` |
 | `POST /folders` | 传 `{"path", "name"?, "exclude"?}` 添加文件夹并自动开始扫描，返回 201。`exclude` 是不收录的相对子路径列表 |
 | `PATCH /folders/{id}` | 修改 `path`、`name` 或 `exclude`，并触发扫描 |
+| `POST /folders/{id}/check` | 传 `{"path"}`，核对新位置里有没有原来登记的文件，不修改任何数据。从已有文件均匀抽最多 50 个比对相对路径和大小（不跟随软链接），返回 `{"checked", "found", "missing"}`（`missing` 最多列 5 个）。路径不存在、包含数据目录或与其他文件夹重叠时按添加文件夹的规则报错 |
+| `POST /folders/{id}/exclude` | 传 `{"path"}`（完整路径），服务端解析真实路径并校验在该文件夹之下后加入 `exclude`，触发扫描并返回更新后的文件夹 |
 | `DELETE /folders/{id}` | 从松鸦中移除文件夹，不碰磁盘文件，保留星标和相册记录，返回 204 |
-| `GET /folders/browse` | 传查询参数 `path`，列出服务端该目录下的子目录，用于 NAS 版网页选择文件夹。桌面版用 `window.pinejayDesktop.chooseFolder()` |
+| `GET /folders/browse` | 传查询参数 `path`，列出服务端该目录下的子目录，用于 NAS 版网页选择文件夹；传 `parent=true` 时从 `path` 最近一个还存在的上级目录开始。桌面版用 `window.pinejayDesktop.chooseFolder()` |
+| `GET /folders/{id}/children` | 按层级列出已添加的照片文件夹某一层下的直接子文件夹，不查磁盘（离线文件夹照常返回）。可选查询参数 `dir`（相对子目录，兼容 Windows `\`，默认空字符串表示根目录）。返回 `{"folder_id", "dir", "status", "photos", "direct_photos", "children": [{"name", "dir", "photos", "direct_photos", "has_children", "cover_photo_id", "cover_thumb_url"}]}`，张数含该层及更深层的全部照片（按文件夹规则包含重复和连拍副张），不含 `exclude` 排除的子目录 |
 
 ## 扫描进度与失败重试
 

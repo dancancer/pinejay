@@ -30,11 +30,13 @@ def fill(store: Store, n: int) -> None:
             make, model, lens = rng.choice(CAMERAS)
             words = rng.sample(WORDS, 5)
             text = "，".join(words) + "，光线柔和，画面里还有一些远处的细节和人物。"
+            # 偶数年按日期平铺（数千个顶层子目录），奇数年按年/月/日分三层，同时覆盖两种真实目录结构
+            rel_dir = taken[:10] if int(taken[:4]) % 2 == 0 else f"{taken[:4]}/{taken[:7]}/{taken[:10]}"
             c.execute("INSERT INTO contents(id, fingerprint, added_at, width, height, preview_edge) VALUES(?,?,?,1600,1067,1600)", (i, f"{i:032x}", t))
             c.execute("""INSERT INTO photos(id, folder_id, dir, stem, content_id, formats, has_raw, added_at, taken_at, taken_src)
-                         VALUES(?,1,?,?,?,'arw,jpg',1,?,?,'camera')""", (i, taken[:10], f"dsc{i:06d}", i, t, taken))
+                         VALUES(?,1,?,?,?,'arw,jpg',1,?,?,'camera')""", (i, rel_dir, f"dsc{i:06d}", i, t, taken))
             c.execute("INSERT INTO files(folder_id, rel_path, dir, name, ext, kind, size, mtime, content_id, photo_id, role) VALUES(1,?,?,?,'jpg','jpeg',1,1,?,?,'primary')",
-                      (f"{taken[:10]}/DSC{i:06d}.jpg", taken[:10], f"DSC{i:06d}.jpg", i, i))
+                      (f"{rel_dir}/DSC{i:06d}.jpg", rel_dir, f"DSC{i:06d}.jpg", i, i))
             c.execute("""INSERT INTO meta(photo_id, sig, reader, auto_at, auto_src, camera_at, utc_at, make, model, lens, focal35_mm, fnumber, exposure_s, iso)
                          VALUES(?,'x','basic',?,'camera',?,?,?,?,?,?,?,?,?)""",
                       (i, taken, taken, taken, make, model, lens, rng.choice((24, 35, 50, 85, 200)), rng.choice((1.8, 2.8, 4, 8)), 0.004, rng.choice((100, 400, 1600, 6400))))
@@ -108,6 +110,10 @@ def measure(c: httpx.Client, n: int) -> None:
     get("按美观分排序", "/photos", sort="best")
     get("地图（全世界）", "/photos/map", zoom=2)
     get("筛选项", "/photos/facets")
+    get("子文件夹（根目录）", "/folders/1/children")
+    get("子文件夹（某一年）", "/folders/1/children", dir="2015")
+    get("子文件夹（某一月）", "/folders/1/children", dir="2015/2015-06")
+    get("按子目录筛选（含更深层）", "/photos", folder_id=1, dir="2015", include_subfolders="true")
     get("搜索词识别（混合词）", "/photos/understand", q="省3 2019 A3 日落")
     get("搜索词识别（文件名）", "/photos/understand", q="DSC099999 日落")
     get("扫描进度", "/scan")

@@ -240,7 +240,8 @@ class Reader:
 # 后来装上了 exiftool 时，之前用简单读法读的重读一遍，补全镜头和冷门格式。
 # 内容没变但修改时间变了时重读一次很便宜；反过来，只看内容可能漏掉采样范围之外的小改动
 SIG = "(f.content_id || ':' || CAST(f.mtime AS INTEGER))"
-PENDING = f"""SELECT p.id, d.path AS root, f.rel_path, f.ext, f.dir, f.mtime, {SIG} AS sig
+PENDING = f"""SELECT p.id, d.path AS root, f.rel_path, f.ext, f.dir, f.mtime, f.content_id,
+                     m.sig AS old_sig, m.auto_at AS old_auto_at, m.auto_src AS old_auto_src, {SIG} AS sig
               FROM photos p JOIN files f ON f.id=p.meta_file_id LEFT JOIN meta m ON m.photo_id=p.id {ONLINE}
               WHERE f.content_id IS NOT NULL AND (m.sig IS NULL OR m.sig <> {SIG} OR (m.reader='basic' AND :exiftool))
                 AND {retryable('meta')}"""
@@ -258,6 +259,10 @@ def run(ctx, limit: int) -> int:
                 record_error(c, it["id"], "meta", rec["Error"])
                 continue
             row = extract(rec, it["ext"], it["dir"], it["mtime"])
+            # 拷贝换盘会改掉文件修改时间；文件内容没变且时间原本取自文件时间时，沿用原来的时间
+            old_cid = (it["old_sig"] or "").partition(":")[0]
+            if row["auto_src"] == "file" and it["old_auto_src"] == "file" and it["old_auto_at"] and old_cid == str(it["content_id"]):
+                row["auto_at"] = it["old_auto_at"]
             c.execute(f"INSERT OR REPLACE INTO meta(photo_id, sig, reader, {', '.join(COLUMNS)}) "
                       f"SELECT id, ?, ?, {', '.join('?' * len(COLUMNS))} FROM photos WHERE id=?",
                       [it["sig"], rec.get("Reader", "exiftool"), *(row[k] for k in COLUMNS), it["id"]])

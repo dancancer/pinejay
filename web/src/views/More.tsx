@@ -37,14 +37,12 @@ function AtOnce({ id, value, onSet }: { id: string; value: number; onSet(n: numb
 
 /** 看图模型：先连上服务、挑一个模型，再开始；模型在外面时要先同意把照片发过去。 */
 export function Vision({ settings, reread, changed, library, scan }: Common & { library?: Library; scan: Scan | null }) {
-  const [open, show] = useState(false), [url, setUrl] = useState(""), [key, setKey] = useState(""), [models, found] = useState<string[]>(), [model, choose] = useState(""), [typed, type] = useState(false), [direct, skip] = useState(false), [atOnce, together] = useState(2), [busy, work] = useState(false), [host, ask] = useState("");
+  const [open, show] = useState(false), [url, setUrl] = useState(""), [key, setKey] = useState(""), [models, found] = useState<string[]>(), [model, choose] = useState(""), [typed, type] = useState(false), [busy, work] = useState(false), [host, ask] = useState("");
   const { error, fail, run } = useRun(), on = library?.features.vision === "ready", progress = scan?.progress.vision;
-  // 各管各的：连接时保存了新地址，不能把刚选好的模型和还没保存的选项冲掉
-  const saved = settings && { url: settings.vision_base_url, model: settings.vision_model, direct: noThinking(settings), atOnce: settings.vision_concurrency };
+  // 各管各的：连接时保存了新地址，不能把刚选好的模型冲掉
+  const saved = settings && { url: settings.vision_base_url, model: settings.vision_model };
   useEffect(() => { if (saved) setUrl(saved.url); }, [saved?.url]);
   useEffect(() => { if (saved?.model) choose(saved.model); }, [saved?.model]);
-  useEffect(() => { if (saved) skip(saved.direct); }, [saved?.direct]);
-  useEffect(() => { if (saved) together(saved.atOnce); }, [saved?.atOnce]);
   if (!settings) return null;
   const done = () => { reread(); changed(); };
   const why = (e: ApiError) => fail(e.code === "model_unreachable" ? t.visionWhy[String(e.details.reason)] ?? e.message : e.message);
@@ -63,9 +61,8 @@ export function Vision({ settings, reread, changed, library, scan }: Common & { 
   };
   const begin = async (consent = false) => {
     ask(""); work(true);
-    const { chat_template_kwargs: _, ...rest } = settings.vision_extra_body;
     try {
-      await api.saveSettings({ vision_model: model.trim(), vision_concurrency: atOnce, vision_extra_body: direct ? { ...rest, ...NO_THINKING } : noThinking(settings) ? rest : settings.vision_extra_body });
+      await api.saveSettings({ vision_model: model.trim() });
       await api.testVision(model.trim());
       await api.saveSettings({ vision_enabled: true, ...(consent ? { vision_upload_consent: true } : {}) });
       fail(""); show(false); found(undefined);
@@ -76,7 +73,6 @@ export function Vision({ settings, reread, changed, library, scan }: Common & { 
       <SwitchRow id="sw-guess-places" checked={settings.guess_places} onChange={v => run(api.saveSettings({ guess_places: v }), done)} title={t.guessPlaces}>
         <span className="soft text-sm">{t.guessPlacesHint}</span>
       </SwitchRow>
-      <div className="form"><AtOnce id="vision-at-once-live" value={settings.vision_concurrency} onSet={n => run(api.saveSettings({ vision_concurrency: n }), done)} /></div>
       <div className="acts"><Button variant="secondary" onClick={() => show(true)}>{t.visionChange}</Button><Button variant="secondary" onClick={() => run(api.saveSettings({ vision_enabled: false }), done)}>{t.visionStop}</Button></div></>
       : <><p className="soft">{t.visionHint}</p>{!open ? <div className="acts"><Button variant="secondary" onClick={() => show(true)}>{t.visionSetUp}</Button></div>
         : <form className="form" onSubmit={e => { e.preventDefault(); if (models) void begin(); else void connect(); }}>
@@ -90,13 +86,29 @@ export function Vision({ settings, reread, changed, library, scan }: Common & { 
               </Select>
             : <Input id="vision-model" required={!!models} autoComplete="off" spellCheck={false} value={model} onChange={e => choose(e.target.value)} />}</div>
           {!models && <p className="soft small">{t.visionModelHint}</p>}
-          <AtOnce id="vision-at-once" value={atOnce} onSet={together} />
-          <SwitchRow id="sw-vision-direct" checked={direct} onChange={skip} title={t.visionDirect}>
-            <span className="soft text-sm">{t.visionDirectHint}</span>
-          </SwitchRow>
           <div className="acts"><Button type="submit" disabled={busy}>{busy ? models ? t.visionTrying : t.connecting : models ? t.visionStart : t.connect}</Button><Button type="button" variant="secondary" onClick={() => { show(false); found(undefined); fail(""); }}>{t.cancel}</Button></div></form>}</>}
     <ErrorMsg>{error}</ErrorMsg>
     {host && <Ask title={t.visionOutside} text={t.visionOutsideAsk(host)} yes={t.visionAgree} onNo={() => ask("")} onYes={() => void begin(true)} />}</div>;
+}
+
+/** 看图模型的高级参数，收在设置页最下面的“高级”里，修改后立即保存。 */
+export function VisionAdvanced({ settings, reread, changed }: Common) {
+  const { error, run } = useRun();
+  if (!settings) return null;
+  const done = () => { reread(); changed(); };
+  const toggleDirect = (v: boolean) => {
+    const { chat_template_kwargs: _, ...rest } = settings.vision_extra_body;
+    run(api.saveSettings({ vision_extra_body: v ? { ...rest, ...NO_THINKING } : noThinking(settings) ? rest : settings.vision_extra_body }), done);
+  };
+  return <div className="sub"><h3>{t.visionAdvanced}</h3>
+    <div className="form">
+      <AtOnce id="vision-at-once" value={settings.vision_concurrency} onSet={n => run(api.saveSettings({ vision_concurrency: n }), done)} />
+      <SwitchRow id="sw-vision-direct" checked={noThinking(settings)} onChange={toggleDirect} title={t.visionDirect}>
+        <span className="soft small">{t.visionDirectHint}</span>
+      </SwitchRow>
+    </div>
+    <ErrorMsg>{error}</ErrorMsg>
+  </div>;
 }
 
 const zones = (): string[] => (Intl as unknown as { supportedValuesOf?(k: string): string[] }).supportedValuesOf?.("timeZone") ?? [];
@@ -146,9 +158,9 @@ export function Care({ scan, changed }: { scan: Scan | null; changed(): void }) 
 export function Connections() {
   const { data: tokens, reload } = useAsync(api.tokens, []), [name, set] = useState(""), [fresh, made] = useState<{ name: string; token: string }>(), [copied, copy] = useState(false), { error, fail, run } = useRun();
   const create = () => void api.createToken(name.trim()).then(x => { made(x); copy(false); set(""); fail(""); reload(); }, (e: Error) => fail(e.message));
-  return <section id="set-connections" className="set"><h2>{t.connections}</h2><div className="set-body"><p className="soft">{t.connectionsHint}</p><p className="soft path small">{t.connectionsAddress(`${location.origin}/mcp`)}</p>
+  return <div className="sub"><h3>{t.connections}</h3><p className="soft">{t.connectionsHint}</p><p className="soft path small">{t.connectionsAddress(`${location.origin}/mcp`)}</p>
     {!!tokens?.length && <ul className="lines">{tokens.map(x => <li key={x.id}><div className="grow"><b>{x.name}</b><span className="soft">{t.tokenSeen(t.day(new Date(x.seen_at)))}</span></div><Button variant="secondary" onClick={() => run(api.deleteToken(x.id), reload)}>{t.tokenRevoke}</Button></li>)}</ul>}
     {fresh && <div className="fresh"><p><b>{fresh.name}</b> {t.tokenOnce}</p><code className="path">{fresh.token}</code><div className="acts"><Button variant="outline" className="bg-popover" onClick={() => void navigator.clipboard.writeText(fresh.token).then(() => copy(true), () => fail(t.tokenCopyFailed))}>{copied ? t.copied : t.copy}</Button><Button variant="outline" className="bg-popover" onClick={() => made(undefined)}>{t.done}</Button></div></div>}
     <form className="row" onSubmit={e => { e.preventDefault(); create(); }}><Input required maxLength={100} aria-label={t.tokenName} placeholder={t.tokenName} value={name} onChange={e => set(e.target.value)} /><Button type="submit" variant="secondary" disabled={!name.trim()}>{t.tokenCreate}</Button></form>
-    <ErrorMsg>{error}</ErrorMsg></div></section>;
+    <ErrorMsg>{error}</ErrorMsg></div>;
 }

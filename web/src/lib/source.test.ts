@@ -1,9 +1,9 @@
 import { expect, test } from "vitest";
 import type { Filters, Photo } from "../types";
-import { MOBILE_PAGE, PhotoSource, type Backend } from "./source";
+import { MOBILE_PAGE, parseOrder, PhotoSource, type Backend } from "./source";
 
-const photo = (id: number, month: string): Photo => ({
-  id, taken: { at: `${month}-01T10:00:00`, source: "camera", inferred: false }, width: 3, height: 2, starred: false,
+const photo = (id: number, month: string, at = `${month}-01T10:00:00`): Photo => ({
+  id, taken: { at, source: "camera", inferred: false }, width: 3, height: 2, starred: false,
   available: true, has_raw: false, adjusted: false, burst: 0, description: null, place_name: null, place_inferred: false,
   small_url: `/s/${id}`, thumb_url: `/t/${id}`, preview_url: `/p/${id}`, color: "#667788",
 });
@@ -136,4 +136,116 @@ test("手机端每页取 100 张", async () => {
   expect(calls[0]?.limit).toBe(100);
   expect(s.sections[0]!.photos).toHaveLength(100);
   expect(s.sections[0]!.done).toBe(false);
+});
+
+function fakeOrdered(items: Photo[]) {
+  const timelineCalls: Filters[] = [], photoCalls: Filters[] = [];
+  const backend: Backend = {
+    async timeline(f) {
+      timelineCalls.push(f);
+      if ("sort" in f) throw new Error("timeline 不认 sort");
+      const count = new Map<string, number>();
+      for (const p of items) { const m = p.taken.at.slice(0, 7); count.set(m, (count.get(m) ?? 0) + 1); }
+      return { total: items.length, months: [...count].sort(([a], [b]) => b.localeCompare(a)).map(([month, n]) => ({ month, count: n })) };
+    },
+    async photos(f) {
+      photoCalls.push(f);
+      const list = (f.month ? items.filter(p => p.taken.at.startsWith(String(f.month))) : [...items]).sort((a, b) =>
+        f.sort === "oldest" ? a.taken.at.localeCompare(b.taken.at) || a.id - b.id : b.taken.at.localeCompare(a.taken.at) || b.id - a.id);
+      const from = Number(f.cursor ?? 0), to = from + Number(f.limit);
+      return { photos: list.slice(from, to), next_cursor: to < list.length ? String(to) : null, total: from ? undefined : list.length };
+    },
+  };
+  return { timelineCalls, photoCalls, backend };
+}
+
+function makeTimed(months: Record<string, number>) {
+  let id = 0;
+  return Object.entries(months).flatMap(([m, n]) => Array.from({ length: n }, (_, i) => {
+    const day = String(2 + Math.floor(i / 24)).padStart(2, "0"), hour = String(i % 24).padStart(2, "0");
+    return photo(++id, m, `${m}-${day}T${hour}:00:00`);
+  }));
+}
+
+test("正序跨月翻页：请求时间线去掉 sort，月份倒成正序，前后翻图不漏不重", async () => {
+  const all = makeTimed({ "2024-05": 350, "2024-06": 4, "2024-07": 305 });
+  const { timelineCalls, photoCalls, backend } = fakeOrdered(all);
+  const s = new PhotoSource(backend, { date_from: "2024-05-01", date_to: "2024-07-31", sort: "oldest" }, true);
+  await s.start();
+  expect(timelineCalls).toEqual([{ date_from: "2024-05-01", date_to: "2024-07-31" }]);
+  expect(s.sections.map(x => [x.key, x.count])).toEqual([["2024-05", 350], ["2024-06", 4], ["2024-07", 305]]);
+  expect(s.total).toBe(659);
+
+  await s.more(s.sections[0]!);
+  const seen = [all[0]!.id];
+  for (let p = await s.neighbour(all[0]!.id, 1); p; p = await s.neighbour(p.id, 1)) seen.push(p.id);
+  expect(seen).toEqual(all.map(p => p.id));
+  expect(photoCalls.every(c => c.sort === "oldest" && typeof c.month === "string")).toBe(true);
+
+  const back: number[] = [];
+  for (let p = await s.neighbour(all.at(-1)!.id, -1); p; p = await s.neighbour(p.id, -1)) back.push(p.id);
+  expect(back).toEqual(all.map(p => p.id).reverse().slice(1));
+
+  // 正序下从后面月份往前翻到未打开的大月份，落在那个月的最后一张
+  const s2 = new PhotoSource(backend, { sort: "oldest" }, true);
+  await s2.start();
+  await s2.more(s2.sections[1]!);
+  expect((await s2.neighbour(s2.sections[1]!.photos[0]!.id, -1))?.id).toBe(all[349]!.id);
+});
+
+test("显式传 sort=newest 时请求时间线也去掉 sort，月份保持新的在前", async () => {
+  const all = makeTimed({ "2024-05": 2, "2024-06": 3 });
+  const { timelineCalls, photoCalls, backend } = fakeOrdered(all);
+  const s = new PhotoSource(backend, { album_id: 7, sort: "newest" }, true);
+  await s.start();
+  expect(timelineCalls).toEqual([{ album_id: 7 }]);
+  expect(s.sections.map(x => x.key)).toEqual(["2024-06", "2024-05"]);
+  await s.more(s.sections[0]!);
+  expect(photoCalls[0]).toMatchObject({ album_id: 7, sort: "newest", month: "2024-06" });
+  expect(s.sections[0]!.photos.map(p => p.id)).toEqual([5, 4, 3]);
+});
+
+test("正序下扫描原地刷新：新照片和新月份加入后顺序不乱", async () => {
+  const all = makeTimed({ "2024-05": 400, "2024-06": 5 });
+  const { timelineCalls, backend } = fakeOrdered(all);
+  const s = new PhotoSource(backend, { sort: "oldest" }, true);
+  await s.start();
+  await s.more(s.sections[0]!); await s.more(s.sections[0]!);
+  expect(s.sections[0]).toMatchObject({ key: "2024-05", count: 400, done: true });
+
+  const earliest = photo(9001, "2024-05", "2024-05-01T00:00:00");
+  const latest = photo(9002, "2024-05", "2024-05-31T23:59:59");
+  all.push(latest, earliest, photo(9003, "2024-04", "2024-04-15T10:00:00"), photo(9004, "2024-07", "2024-07-02T10:00:00"));
+  await s.refresh(new Set(["2024-05"]));
+
+  expect(timelineCalls).toHaveLength(2);
+  expect(s.sections.map(x => x.key)).toEqual(["2024-04", "2024-05", "2024-06", "2024-07"]);
+  expect(s.total).toBe(409);
+  const may = s.sections[1]!;
+  expect(may).toMatchObject({ key: "2024-05", count: 402, done: true });
+  expect(may.photos[0]!.id).toBe(9001);
+  expect(may.photos.at(-1)!.id).toBe(9002);
+  expect(may.photos.map(p => p.id)).toEqual([9001, ...all.filter(p => p.id <= 400).map(p => p.id), 9002]);
+});
+
+test("parseOrder 只接受允许的顺序，非法或缺失时按默认处理", () => {
+  const trip = ["oldest", "newest"] as const;
+  expect(parseOrder(null, trip, "oldest")).toBe("oldest");
+  expect(parseOrder("", trip, "oldest")).toBe("oldest");
+  expect(parseOrder("oldest", trip, "oldest")).toBe("oldest");
+  expect(parseOrder("newest", trip, "oldest")).toBe("newest");
+  expect(parseOrder("album", trip, "oldest")).toBe("oldest");
+  expect(parseOrder("invalid", trip, "oldest")).toBe("oldest");
+
+  const manual = ["album", "newest", "oldest"] as const;
+  expect(parseOrder(null, manual, "album")).toBe("album");
+  expect(parseOrder("album", manual, "album")).toBe("album");
+  expect(parseOrder("newest", manual, "album")).toBe("newest");
+  expect(parseOrder("oldest", manual, "album")).toBe("oldest");
+  expect(parseOrder("OLDEST", manual, "album")).toBe("album");
+
+  const auto = ["newest", "oldest"] as const;
+  expect(parseOrder(null, auto, "newest")).toBe("newest");
+  expect(parseOrder("oldest", auto, "newest")).toBe("oldest");
+  expect(parseOrder("album", auto, "newest")).toBe("newest");
 });

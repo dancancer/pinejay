@@ -30,6 +30,8 @@ export interface Place {
 }
 export interface PlaceCandidate { country: string | null; province: string | null; city: string | null; name: string }
 
+export interface PhotoFile { id: number; rel_path: string; kind: string; role: string; size: number; download_url: string }
+
 export interface PhotoDetail extends Omit<Photo, "description" | "taken"> {
   taken: Photo["taken"] & { camera_at: string | null; automatic_at: string | null };
   description: { text: string; source: "model" | "manual"; inferred: boolean; model_text?: string | null } | null;
@@ -39,7 +41,7 @@ export interface PhotoDetail extends Omit<Photo, "description" | "taken"> {
   camera: { name: string | null; lens: string | null; focal_mm: number | null; focal35_mm: number | null; fnumber: number | null; exposure_s: number | null; iso: number | null; width: number | null; height: number | null };
   tags: Record<string, unknown> | null;
   folder: { id: number; path: string; dir: string };
-  files: { rel_path: string; kind: string; role: string; size: number }[];
+  files: PhotoFile[];
   album_ids: number[];
   people: { id: number; name: string | null }[];
   copies: CopyPlace[];

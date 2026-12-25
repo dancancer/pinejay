@@ -1,5 +1,6 @@
 import type { Filters, MonthCount, Photo, PhotoPage } from "../types";
 
+export type Order = "oldest" | "newest" | "album";
 export interface Section { key: string; count: number; photos: Photo[]; cursor: string | null; done: boolean; loading: boolean; failed: boolean }
 export interface Backend {
   timeline(f: Filters, signal?: AbortSignal): Promise<{ total: number; months: MonthCount[] }>;
@@ -8,6 +9,11 @@ export interface Backend {
 export const DESKTOP_PAGE = 300;
 export const MOBILE_PAGE = 100;
 const DEFAULT_PAGE = typeof matchMedia === "function" && matchMedia("(max-width: 760px)").matches ? MOBILE_PAGE : DESKTOP_PAGE;
+
+/** 解析网址里的 order 参数；不在允许的取值里时按默认值处理。 */
+export function parseOrder<T extends Order>(value: string | null | undefined, allowed: readonly T[], fallback: T): T {
+  return value && (allowed as readonly string[]).includes(value) ? value as T : fallback;
+}
 
 /**
  * 照片墙的数据：时间线按月分段、滚到才取；搜索结果和相册只有一段，往下滚继续取。
@@ -48,9 +54,11 @@ export class PhotoSource {
 
   private async outline(): Promise<Section[]> {
     if (this.byMonth) {
-      const { total, months } = await this.backend.timeline(this.filters, this.stop.signal);
+      // 时间线接口只认筛选参数，不认 sort，且月份总是新的在前；正序时把月份倒过来
+      const { sort, ...rest } = this.filters;
+      const { total, months } = await this.backend.timeline(rest, this.stop.signal);
       this.total = total;
-      return months.map(m => section(m.month, m.count));
+      return (sort === "oldest" ? [...months].reverse() : months).map(m => section(m.month, m.count));
     }
     const page = await this.backend.photos({ ...this.filters, ...(this.loose && { loose: true }), limit: this.pageSize }, this.stop.signal);
     this.total = page.total ?? page.photos.length;
