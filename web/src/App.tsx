@@ -1,4 +1,4 @@
-import { Album as AlbumIcon, Image as ImageIcon, Images, ListFilter, Map as MapIcon, Pencil, Search, Settings as Gear, Star, StarOff, Trash2, UserRoundX, UsersRound, X } from "lucide-react";
+import { Album as AlbumIcon, Image as ImageIcon, Images, ListFilter, ListTodo, Map as MapIcon, Pencil, Search, Settings as Gear, Star, StarOff, Trash2, UserRoundX, UsersRound, X } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { ErrorMsg } from "@/components/ErrorMsg";
@@ -79,6 +79,10 @@ function Main({ mode, look, setLook, theme, now, palette, setTheme, setPalette }
   const { data: library, reload: reloadLibrary } = useAsync(api.library, []);
   const { data: folders, reload: reloadFolders } = useAsync(api.folders, []);
   const { albums, error: albumsError, reload: reloadAlbums, put: putAlbum } = useAlbums();
+  const [todoOverride, setTodoOverride] = useState<number | null | undefined>(undefined);
+  useEffect(() => { if (library) setTodoOverride(library.todo_album_id); }, [library]);
+  const todoAlbumId = todoOverride !== undefined ? todoOverride : (library?.todo_album_id ?? null);
+  const onTodoAlbumChange = useCallback((id: number | null) => { setTodoOverride(id); reloadLibrary(); }, [reloadLibrary]);
   const changed = useCallback(() => { reloadFolders(); reloadLibrary(); void poke(); }, [reloadFolders, reloadLibrary, poke]);
   // 首页空闲后提前取好大图模块，第一次点开照片不额外等待
   useEffect(() => {
@@ -124,12 +128,12 @@ function Main({ mode, look, setLook, theme, now, palette, setTheme, setPalette }
     </nav>
     <main tabIndex={-1} className="outline-none">
       <TopBar key={text} text={text} filterable={wall} scopeName={scopeName} />
-      <Guard key={path}><Suspense>{path === "/map" ? <MapView theme={now} relief={scan ? scan.relief.top : lost === null ? undefined : 0} reliefState={scan?.relief ?? null} onReliefChange={changed} area={area} setArea={a => setParams({ area: a, photo: null })}>{area && <PhotoLibrary key={`${area}:${look}`} filters={{ bbox: area }} byMonth={spec.mapByMonth} flat={false} compact hideYears sort={spec.mapByMonth ? undefined : "newest"} {...{ photo, albums, albumsError, reloadAlbums, putAlbum, scan, smart, singleFolder }} title={<h1>{t.here}</h1>} empty={["", ""]} />}</MapView>
+      <Guard key={path}><Suspense>{path === "/map" ? <MapView theme={now} relief={scan ? scan.relief.top : lost === null ? undefined : 0} reliefState={scan?.relief ?? null} onReliefChange={changed} area={area} setArea={a => setParams({ area: a, photo: null })}>{area && <PhotoLibrary key={`${area}:${look}`} filters={{ bbox: area }} byMonth={spec.mapByMonth} flat={false} compact hideYears sort={spec.mapByMonth ? undefined : "newest"} {...{ photo, albums, albumsError, reloadAlbums, putAlbum, todoAlbumId, onTodoAlbumChange, scan, smart, singleFolder }} title={<h1>{t.here}</h1>} empty={["", ""]} />}</MapView>
         : path === "/settings" ? <div className="scroll" data-scroll><Settings {...{ look, setLook, theme, setTheme, palette, setPalette, mode, library, changed, scan }} /></div>
         : path === "/copies" ? <div className="scroll" data-scroll><Copies /></div>
         : path === "/people" ? <div className="scroll" data-scroll><People {...{ library, scan, changed }} /></div>
-        : path === "/albums" ? <div className="scroll" data-scroll><AlbumsPage albums={albums} error={albumsError} reload={reloadAlbums} put={putAlbum} /></div>
-        : <div className="scroll" data-scroll><PhotoPage key={path} {...{ path, q, albumId, personId, similarId, text, smart, singleFolder, scope, scopeName, photo, folders, albums, albumsError, reloadAlbums, putAlbum, scan, onYearChange: setActiveYear, onRailChange: setHasRail }} /></div>}</Suspense></Guard>
+        : path === "/albums" ? <div className="scroll" data-scroll><AlbumsPage albums={albums} todoAlbumId={todoAlbumId} error={albumsError} reload={reloadAlbums} put={putAlbum} /></div>
+        : <div className="scroll" data-scroll><PhotoPage key={path} {...{ path, q, albumId, personId, similarId, text, smart, singleFolder, scope, scopeName, photo, folders, albums, albumsError, reloadAlbums, putAlbum, todoAlbumId, onTodoAlbumChange, scan, onYearChange: setActiveYear, onRailChange: setHasRail }} /></div>}</Suspense></Guard>
     </main>
     {showBoard && <div className="rail-board" aria-hidden="true" />}
   </div>;
@@ -215,7 +219,7 @@ function FilterPanel({ q, n }: { q: URLSearchParams; n: number }) {
   </div>;
 }
 
-interface Shared { photo: number; albums: Album[] | undefined; albumsError?: unknown; reloadAlbums(): void; putAlbum(a: Album): void; scan: Scan | null; smart: boolean; singleFolder?: boolean; onYearChange?(year: string | null): void; onRailChange?(hasRail: boolean): void }
+interface Shared { photo: number; albums: Album[] | undefined; albumsError?: unknown; reloadAlbums(): void; putAlbum(a: Album): void; todoAlbumId: number | null; onTodoAlbumChange(id: number | null): void; scan: Scan | null; smart: boolean; singleFolder?: boolean; onYearChange?(year: string | null): void; onRailChange?(hasRail: boolean): void }
 function PhotoPage({ path, q, albumId, personId, similarId, text, scope, scopeName, folders, ...shared }: Shared & { path: string; q: URLSearchParams; albumId: number; personId: number; similarId: number; text: string; scope: SearchScope | null; scopeName: string | null; folders: Folder[] | undefined }) {
   const narrowed: Filters = { camera: q.get("camera") ?? undefined, lens: q.get("lens") ?? undefined, has_raw: q.get("raw") === "1" || undefined, date_from: q.get("from") ?? undefined, date_to: q.get("to") ?? undefined };
   const any = Object.values(narrowed).some(Boolean), album = shared.albums?.find(a => a.id === albumId);
@@ -234,7 +238,7 @@ function PhotoPage({ path, q, albumId, personId, similarId, text, scope, scopeNa
     const order = isAuto ? parseOrder(q.get("order"), AUTO_ALBUM_ORDERS, "newest") : parseOrder(q.get("order"), MANUAL_ALBUM_ORDERS, "album");
     const showOrder = !!album && (album.photos > 0 || any);
     const orderControl = showOrder ? <OrderSwitch value={order} options={isAuto ? AUTO_ALBUM_ORDERS : MANUAL_ALBUM_ORDERS} onChange={v => setParams({ order: v, photo: null }, true)} /> : null;
-    return <PhotoLibrary {...shared} byMonth={order !== "album"} sort={order} filters={{ ...narrowed, album_id: albumId }} album={isAuto ? undefined : album} title={album ? <AlbumTitle album={album} reload={shared.reloadAlbums} put={shared.putAlbum} /> : null} titleEnd={orderControl} hideTitleEndWhenEmpty={!any} empty={any ? [t.emptySearch, t.emptyFilterHint] : [t.emptyAlbum, t.emptyAlbumHint]} />;
+    return <PhotoLibrary {...shared} byMonth={order !== "album"} sort={order} filters={{ ...narrowed, album_id: albumId }} album={isAuto ? undefined : album} title={album ? <AlbumTitle album={album} todoAlbumId={shared.todoAlbumId} onTodoAlbumChange={shared.onTodoAlbumChange} reload={shared.reloadAlbums} put={shared.putAlbum} /> : null} titleEnd={orderControl} hideTitleEndWhenEmpty={!any} empty={any ? [t.emptySearch, t.emptyFilterHint] : [t.emptyAlbum, t.emptyAlbumHint]} />;
   }
   if (personId) return <PhotoLibrary key={merged} {...shared} byMonth filters={{ ...narrowed, person_id: personId }} person={personId} title={<PersonTitle id={personId} onMerged={() => again(n => n + 1)} />} empty={any ? [t.emptySearch, t.emptyFilterHint] : [t.noPreview, ""]} />;
   if (path === "/search") return <SearchPage {...shared} q={q} text={text} scope={scope} scopeName={scopeName} narrowed={narrowed} any={any} />;
@@ -445,28 +449,29 @@ function KeepAlbum({ title, filters, reload, put }: { title: string; filters: Fi
     {naming && <NameAlbum title={t.keepAlbum} value={title} yes={t.create} onNo={() => name(false)} onYes={value => { name(false); void api.createAutoAlbum(value, filters).then(a => { put(a); reload(); go(`/albums/${a.id}`); }, (e: Error) => fail(e.message)); }} />}</>;
 }
 
-function AlbumTitle({ album, reload, put }: { album: Album; reload(): void; put(a: Album): void }) {
+function AlbumTitle({ album, todoAlbumId, onTodoAlbumChange, reload, put }: { album: Album; todoAlbumId: number | null; onTodoAlbumChange(id: number | null): void; reload(): void; put(a: Album): void }) {
   const [doing, act] = useState<"name" | "delete" | null>(null);
   return <><h1>{album.title}</h1><span className="tools">
     <Button variant="ghost" size="icon" className="size-10 rounded-full" aria-label={t.rename} title={t.rename} onClick={() => act("name")}><Pencil className="size-[18px]" /></Button>
     <Button variant="ghost" size="icon" className="size-10 rounded-full" aria-label={t.deleteAlbum} title={t.deleteAlbum} onClick={() => act("delete")}><Trash2 className="size-[18px]" /></Button>
   </span>
     {doing === "name" && <NameAlbum title={t.rename} value={album.title} yes={t.save} onNo={() => act(null)} onYes={title => { act(null); void api.editAlbum(album.id, { title }).then(a => { put(a); reload(); }); }} />}
-    {doing === "delete" && <Ask title={t.deleteAlbum} text={t.deleteAlbumAsk(album.title)} yes={t.deleteAlbum} onNo={() => act(null)} onYes={() => { act(null); void api.deleteAlbum(album.id).then(() => { reload(); go("/albums", true); document.querySelector<HTMLElement>("main")?.focus({ preventScroll: true }); }); }} />}</>;
+    {doing === "delete" && <Ask title={t.deleteAlbum} text={t.deleteAlbumAsk(album.title)} yes={t.deleteAlbum} onNo={() => act(null)} onYes={() => { act(null); void api.deleteAlbum(album.id).then(() => { if (album.id === todoAlbumId) onTodoAlbumChange(null); reload(); go("/albums", true); document.querySelector<HTMLElement>("main")?.focus({ preventScroll: true }); }); }} />}</>;
 }
 
-function AlbumsPage({ albums, error, reload, put }: { albums: Album[] | undefined; error?: unknown; reload(): void; put(a: Album): void }) {
+function AlbumsPage({ albums, todoAlbumId, error, reload, put }: { albums: Album[] | undefined; todoAlbumId: number | null; error?: unknown; reload(): void; put(a: Album): void }) {
   const [naming, name] = useState(false);
   useEffect(reload, [reload]);
   if (albums === undefined && error) return <div className="page"><div className="empty"><h2>{t.loadFailed}</h2><Button variant="secondary" onClick={reload}>{t.retry}</Button></div></div>;
-  return <><Albums albums={albums} onOpen={id => go(`/albums/${id}`)} onNew={() => name(true)} />{naming && <NameAlbum title={t.newAlbum} yes={t.create} onNo={() => name(false)} onYes={title => { name(false); void api.createAlbum(title).then(a => { put(a); reload(); go(`/albums/${a.id}`); }); }} />}</>;
+  return <><Albums albums={albums} todoAlbumId={todoAlbumId} onOpen={id => go(`/albums/${id}`)} onNew={() => name(true)} />{naming && <NameAlbum title={t.newAlbum} yes={t.create} onNo={() => name(false)} onYes={title => { name(false); void api.createAlbum(title).then(a => { put(a); reload(); go(`/albums/${a.id}`); }); }} />}</>;
 }
 
 interface LibraryProps extends Shared { filters: Filters; byMonth: boolean; flat?: boolean; compact?: boolean; hideYears?: boolean; sort?: string; title: React.ReactNode; titleEnd?: React.ReactNode; hideTitleEndWhenEmpty?: boolean; totalOverride?: number; belowTitle?: React.ReactNode; hideEmpty?: boolean; empty: [string, string]; emptyAction?: React.ReactNode; album?: Album; person?: number; leaveOnUnstar?: boolean }
-function PhotoLibrary({ filters, byMonth, flat, compact, hideYears, sort, title, titleEnd, hideTitleEndWhenEmpty, totalOverride, belowTitle, hideEmpty, empty, emptyAction, album, person, photo, albums, reloadAlbums, putAlbum, scan, smart, singleFolder, leaveOnUnstar, onYearChange, onRailChange }: LibraryProps) {
+function PhotoLibrary({ filters, byMonth, flat, compact, hideYears, sort, title, titleEnd, hideTitleEndWhenEmpty, totalOverride, belowTitle, hideEmpty, empty, emptyAction, album, person, photo, albums, reloadAlbums, putAlbum, todoAlbumId, onTodoAlbumChange, scan, smart, singleFolder, leaveOnUnstar, onYearChange, onRailChange }: LibraryProps) {
   const source = useSource(useMemo(() => ({ ...filters, ...(sort && { sort }) }), [JSON.stringify(filters), sort]), byMonth);
   const [picked, setPicked] = useState<Set<number>>(() => new Set()), last = useRef(0);
   const [doing, act] = useState<"choose" | "new" | null>(null);
+  const [todoBusy, setTodoBusy] = useState(false), todoLock = useRef(false);
   useEffect(() => { setPicked(new Set()); }, [source]);
   const say = useCallback((msg: string) => { if (msg) toast(msg); }, []);
 
@@ -482,6 +487,47 @@ function PhotoLibrary({ filters, byMonth, flat, compact, hideYears, sort, title,
     source.patch(ids, { starred: on });
     try { await api.star(ids, on); if (!on && leaveOnUnstar) source.drop(ids); } catch (e) { source.patch(ids, { starred: !on }); say((e as Error).message); }
   }, [source, leaveOnUnstar, say]);
+  const toggleTodo = useCallback(async (ids: number[], on: boolean): Promise<number | null> => {
+    if (todoLock.current) return null;
+    todoLock.current = true;
+    setTodoBusy(true);
+    try {
+      const createAndBind = async () => {
+        const created = await api.createAlbum(t.todoAlbum, ids);
+        await api.saveSettings({ todo_album_id: created.id });
+        putAlbum(created);
+        onTodoAlbumChange(created.id);
+        reloadAlbums();
+        say(t.addedTo(ids.length, created.title));
+        return created.id;
+      };
+      if (on) {
+        if (!todoAlbumId) return await createAndBind();
+        try {
+          const r = await api.addToAlbum(todoAlbumId, ids);
+          putAlbum(r);
+          reloadAlbums();
+          say(r.added > 0 ? t.addedTo(r.added, r.title) : t.alreadyInTodo);
+          return todoAlbumId;
+        } catch (e) {
+          if (e instanceof ApiError && e.status === 404) return await createAndBind();
+          throw e;
+        }
+      }
+      if (!todoAlbumId) return null;
+      await api.removeFromAlbum(todoAlbumId, ids);
+      if (album?.id === todoAlbumId) source.drop(ids);
+      reloadAlbums();
+      say(t.removedFromTodo);
+      return todoAlbumId;
+    } catch (e) {
+      say((e as Error).message);
+      return null;
+    } finally {
+      todoLock.current = false;
+      setTodoBusy(false);
+    }
+  }, [todoAlbumId, album, source, putAlbum, onTodoAlbumChange, reloadAlbums, say]);
   const pick = useCallback((id: number, range: boolean) => {
     const from = last.current;
     last.current = id;
@@ -505,6 +551,7 @@ function PhotoLibrary({ filters, byMonth, flat, compact, hideYears, sort, title,
   }, [picked.size, photo]);
 
   const ids = [...picked], allStarred = ids.length > 0 && ids.every(id => source.find(id)?.starred);
+  const inTodoAlbum = !!(album && todoAlbumId && album.id === todoAlbumId);
   const put = async (a: Album) => { act(null); try { const r = await api.addToAlbum(a.id, ids); say(t.addedTo(r.added, a.title)); setPicked(new Set()); reloadAlbums(); } catch (e) { say((e as Error).message); } };
   const none = source.state === "ready" && !source.total;
   const hasYears = byMonth && !flat && !hideYears && new Set(source.sections.map(s => s.key.slice(0, 4))).size >= 2;
@@ -525,13 +572,14 @@ function PhotoLibrary({ filters, byMonth, flat, compact, hideYears, sort, title,
     {source.state === "ready" && source.lessSimilar > 0 && <p className="less"><Button variant="secondary" onClick={() => source.showLessSimilar()}>{t.lessSimilar(source.lessSimilar)}</Button></p>}
     {picked.size > 0 && !photo && <div className="bar" role="toolbar" aria-label={t.selected(picked.size)}><b>{t.selected(picked.size)}</b>
       <Button variant="secondary" onClick={() => void star(ids, !allStarred)}>{allStarred ? <StarOff className="size-4" /> : <Star className="size-4" />}{allStarred ? t.unstar : t.star}</Button>
+      <Button variant="secondary" disabled={todoBusy} onClick={() => void toggleTodo(ids, !inTodoAlbum).then(tid => { if (tid) setPicked(new Set()); })}><ListTodo className="size-4" />{inTodoAlbum ? t.removeFromTodo : t.addToTodo}</Button>
       <Button variant="secondary" onClick={() => act("choose")}><AlbumIcon className="size-4" />{t.addToAlbum}</Button>
       {album && picked.size === 1 && <Button variant="secondary" onClick={() => void api.editAlbum(album.id, { cover_photo_id: ids[0]! }).then(a => { putAlbum(a); reloadAlbums(); setPicked(new Set()); say(t.coverSet); }, (e: Error) => say(e.message))}><ImageIcon className="size-4" />{t.setCover}</Button>}
-      {album && <Button variant="secondary" onClick={() => void api.removeFromAlbum(album.id, ids).then(() => { source.drop(ids); setPicked(new Set()); reloadAlbums(); }, (e: Error) => say(e.message))}>{t.removeFromAlbum}</Button>}
+      {album && !inTodoAlbum && <Button variant="secondary" onClick={() => void api.removeFromAlbum(album.id, ids).then(() => { source.drop(ids); setPicked(new Set()); reloadAlbums(); }, (e: Error) => say(e.message))}>{t.removeFromAlbum}</Button>}
       {person && <Button variant="secondary" onClick={() => void api.notPerson(person, ids).then(() => { source.drop(ids); setPicked(new Set()); }, (e: Error) => say(e.message))}><UserRoundX className="size-4" />{t.notThisPerson}</Button>}
       <Button variant="ghost" size="icon" className="size-9 rounded-full" aria-label={t.cancelSelect} title={t.cancelSelect} onClick={() => setPicked(new Set())}><X className="size-[19px]" /></Button></div>}
     {doing === "choose" && <ChooseAlbum albums={(albums ?? []).filter(a => !a.filters)} onNo={() => act(null)} onNew={() => act("new")} onChoose={a => void put(a)} />}
     {doing === "new" && <NameAlbum title={t.newAlbum} yes={t.create} onNo={() => act(null)} onYes={name => { act(null); void api.createAlbum(name, ids).then(a => { putAlbum(a); say(t.addedTo(ids.length, a.title)); setPicked(new Set()); reloadAlbums(); }, (e: Error) => say(e.message)); }} />}
-    {photo > 0 && <Suspense><Viewer id={photo} source={source} canFindSimilar={smart} singleFolder={singleFolder} onMove={id => setParams({ photo: String(id) }, true)} onClose={() => history.state?.inside ? history.back() : setParams({ photo: null }, true)} onStar={p => void star([p.id], !p.starred)} /></Suspense>}
+    {photo > 0 && <Suspense><Viewer id={photo} source={source} canFindSimilar={smart} singleFolder={singleFolder} todoAlbumId={todoAlbumId} onMove={id => setParams({ photo: String(id) }, true)} onClose={() => history.state?.inside ? history.back() : setParams({ photo: null }, true)} onStar={p => void star([p.id], !p.starred)} onTodo={(pid, on) => toggleTodo([pid], on)} /></Suspense>}
   </div>;
 }

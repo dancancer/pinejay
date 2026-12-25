@@ -2506,3 +2506,105 @@ s.close()
   }
   assert.deepEqual(errors, []);
 });
+
+test("待修清单：大图与多选自动建待修相册、相册页置顶标图标、移出改名删除自动清空且手机双主题无溢出（真服务端）", async () => {
+  const req = (path, init) => page.evaluate(async ([p, opt]) => {
+    const r = await fetch(p, { headers: { "Content-Type": "application/json" }, ...opt });
+    return { status: r.status, body: r.status === 204 ? null : await r.json().catch(() => null) };
+  }, [path, init]);
+
+  // 先建一个普通相册，验证待修相册在相册页会排在它前面
+  await home();
+  const earlier = (await req("/api/v1/albums", { method: "POST", body: JSON.stringify({ title: "更早的普通相册" }) })).body;
+  let todoId = null;
+  try {
+    assert.equal((await req("/api/v1/library")).body.todo_album_id, null);
+
+    // 1）看大图点击“加入待修”：第一次用自动建“待修”相册并指定 todo_album_id，不弹窗，星标不受影响
+    await page.locator(".tile .open").first().click();
+    await page.locator(".viewer").waitFor();
+    const addBtn = page.getByRole("button", { name: "加入待修" });
+    await addBtn.waitFor();
+    await addBtn.click();
+    await page.getByRole("button", { name: "移出待修" }).waitFor();
+    assert.equal(await page.getByRole("button", { name: "移出待修" }).getAttribute("aria-pressed"), "true");
+    assert.equal(await page.locator(".viewer").getByRole("button", { name: "加星标" }).getAttribute("aria-pressed"), "false");
+    todoId = (await req("/api/v1/library")).body.todo_album_id;
+    assert.ok(todoId > 0, "首次加入待修应自动创建并指定 todo_album_id");
+
+    // 2）在大图里直接点“移出待修”再关大图
+    await page.getByRole("button", { name: "移出待修" }).click();
+    await page.getByRole("button", { name: "加入待修" }).waitFor();
+    await page.keyboard.press("Escape");
+    await page.locator(".viewer").waitFor({ state: "detached" });
+
+    // 3）多选工具条批量“加入待修”2 张照片
+    await page.locator(".tile .pick").nth(0).click();
+    await page.locator(".tile .pick").nth(1).click();
+    await page.locator(".bar").getByRole("button", { name: "加入待修" }).click();
+    await page.locator(".bar").waitFor({ state: "detached" });
+
+    // 4）相册页：“待修”排在最前（在更早的普通相册之前）并用小图标标出
+    const albumList = page.locator("ul.albums:not(.trips):not(.trip-cards)");
+    await page.locator('nav a[href="/albums"]').click();
+    await albumList.locator("> li").first().waitFor();
+    const firstAlbum = albumList.locator("> li").first();
+    assert.equal(await firstAlbum.getAttribute("data-todo"), "true");
+    assert.ok((await firstAlbum.textContent()).includes("待修"));
+    assert.ok((await firstAlbum.textContent()).includes("2 张"));
+    assert.equal(await firstAlbum.locator("svg").count() >= 1, true);
+
+    // 5）手机宽度（390px）× 两套主题：相册页、待修相册多选工具条、大图顶栏均无横向溢出
+    const storageState = await page.context().storageState();
+    for (const look of ["tabs", "calendar"]) {
+      const mctx = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: "zh-CN", storageState });
+      await mctx.addInitScript(l => localStorage.setItem("look", l), look);
+      const mp = await mctx.newPage();
+      try {
+        await mp.goto(`${address.url}/albums`);
+        await mp.locator('.albums > li[data-todo="true"]').waitFor();
+        assert.ok(await mp.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `${look} 手机相册页横向溢出`);
+        await mp.locator('.albums > li[data-todo="true"] button').click();
+        await mp.locator(".tile .pick").first().waitFor();
+        await mp.locator(".tile .pick").first().click();
+        await mp.locator(".bar").getByRole("button", { name: "移出待修" }).waitFor();
+        assert.ok(await mp.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `${look} 手机多选条横向溢出`);
+        await mp.locator(".bar").getByRole("button", { name: "取消选择" }).click();
+        await mp.locator(".tile .open").first().click();
+        await mp.locator(".viewer").waitFor();
+        await mp.getByRole("button", { name: "移出待修" }).waitFor();
+        assert.ok(await mp.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `${look} 手机大图横向溢出`);
+      } finally {
+        await mctx.close();
+      }
+    }
+
+    // 6）进入待修相册：多选移出 1 张、改名（仍排第一带图标）、删除相册（todo_album_id 自动变 null）
+    await firstAlbum.locator("button").click();
+    await page.locator(".tile .pick").first().waitFor();
+    await page.locator(".tile .pick").first().click();
+    await page.locator(".bar").getByRole("button", { name: "移出待修" }).click();
+    await page.waitForFunction(() => document.querySelectorAll(".tile").length === 1);
+
+    await page.getByRole("button", { name: "改名" }).click();
+    const nameInput = page.getByRole("dialog").locator("input");
+    await nameInput.fill("本周精修");
+    await page.getByRole("dialog").getByRole("button", { name: "保存" }).click();
+    await page.locator("h1", { hasText: "本周精修" }).waitFor();
+
+    await page.locator('nav a[href="/albums"]').click();
+    await albumList.locator('> li[data-todo="true"]').waitFor();
+    assert.ok((await albumList.locator("> li").first().textContent()).includes("本周精修"));
+
+    await albumList.locator('> li[data-todo="true"] button').click();
+    await page.getByRole("button", { name: "删除相册" }).click();
+    await page.getByRole("alertdialog").getByRole("button", { name: "删除相册" }).click();
+    await page.waitForURL(u => u.pathname === "/albums");
+    assert.equal((await req("/api/v1/library")).body.todo_album_id, null);
+    todoId = null;
+  } finally {
+    if (todoId) await req(`/api/v1/albums/${todoId}`, { method: "DELETE" });
+    await req(`/api/v1/albums/${earlier.id}`, { method: "DELETE" });
+  }
+  assert.deepEqual(errors, []);
+});

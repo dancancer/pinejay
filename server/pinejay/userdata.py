@@ -275,6 +275,10 @@ def delete_album(store, album_id: int) -> None:
     with store.tx() as c:
         _require(c, album_id)
         c.execute("DELETE FROM u.albums WHERE id=?", (album_id,))
+        row = c.execute("SELECT value FROM u.kv WHERE key='settings'").fetchone()
+        if row and (stored := json.loads(row[0])).get("todo_album_id") == album_id:
+            stored["todo_album_id"] = None
+            c.execute("INSERT OR REPLACE INTO u.kv(key, value) VALUES('settings', ?)", (json.dumps(stored, ensure_ascii=False),))
 
 
 def order_albums(store, album_ids: list[int]) -> None:
