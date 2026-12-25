@@ -7,7 +7,7 @@ from typing import Literal
 from mcp.server.mcpserver import Image, MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 
-from . import embed, geo, search, settings, vocab
+from . import embed, geo, preview, search, settings, vocab
 from .api import Views
 from .errors import ApiError
 
@@ -42,10 +42,10 @@ def build(store, indexer):
             return [dump({"error": {"code": exc.code, "message": exc.message}})]
         ids = [p["id"] for p in result["photos"]]
         for p in result["photos"]:
-            del p["thumb_url"], p["preview_url"]
+            del p["small_url"], p["thumb_url"], p["preview_url"]
         out = [dump(result)]
         if sheet and ids:
-            out.append(Image(data=search.contact_sheet(store.conn, store.cfg, ids), format="jpeg"))
+            out.append(Image(data=search.contact_sheet(store, ids), format="jpeg"))
         return out
 
     @server.tool(structured_output=False)
@@ -119,12 +119,13 @@ def build(store, indexer):
         """一张照片的完整信息：文件位置、拍摄参数、时间和地点的来源、描述与标签，并附预览大图。"""
         try:
             detail = search.detail(store.conn, photo_id)
-            path = search.image_file(store.conn, store.cfg, photo_id, "preview").path
+            found = search.read_image(store, photo_id, "preview")
         except ApiError as exc:
             return [dump({"error": {"code": exc.code, "message": exc.message}})]
         out = [dump(detail)]
-        if include_image and path is not None and path.is_file():
-            out.append(Image(data=path.read_bytes(), format="jpeg"))
+        if include_image and found is not None:
+            mime, data = found
+            out.append(Image(data=preview.to_jpeg(data) if mime != "image/jpeg" else data, format="jpeg"))
         return out
 
     @server.tool(structured_output=False)

@@ -21,6 +21,7 @@ INSIGHT_BATCH = 32
 EMBED_BATCH = 2000     # 一次取这么多张来排队，实际看多少由 embed.ROUND 限时
 PEOPLE_BATCH = 64
 ADJUST_BATCH = 16      # 一张要一两秒，批小一点，别的步骤不用久等
+MIGRATE_BATCH = 64     # 后台把旧 JPEG 转进 previews.db，每批转这么多张
 DERIVE_EVERY = 60      # 整理期间每隔这么多秒统一校正一次时间和地点
 MODEL_RETRY = 120      # 模型连不上时，过这么多秒再试
 RELIEF_EVERY = 600     # 每隔这么多秒看一次缺不缺地形：上次没下成的再试，被删掉的重新下
@@ -37,6 +38,7 @@ class Context:
         self.reader = meta.Reader(store.cfg.exiftool)
         self.pool = preview.Pool(store.cfg.workers)
         self._finder = None
+        self.need_files = False
 
     def stopped(self) -> bool:
         return self._stop.is_set()
@@ -202,6 +204,7 @@ class Indexer:
             "progress": self._progress(conn, s),
             "insight": {"running": insight["stage"] is not None, "stage": insight["stage"], "paused": s.analysis_paused, "waiting_for_model": waiting,
                         "people_problem": self._problems.get("people"), "semantic_problem": None if looking else self._problems.get("embed"),  # 正在重试或已经好了，就不再说上次的问题
+                        "preview_problem": self._problems.get("preview_migrate"),
                         "semantic_download": embed.downloading(self.store.cfg, model) if looking else None,
                         "semantic_device": device if device.pop("model", None) == model.name else None},
             "relief": {"top": top, "download": relief.progress(self.store.cfg) if wanted and not top and self._relief_busy else None,
@@ -220,7 +223,7 @@ class Indexer:
         failed = dict(conn.execute("SELECT stage, COUNT(*) FROM errors GROUP BY stage").fetchall())
         seen = lambda table, *model: conn.execute(f"SELECT COUNT(*) FROM photos p JOIN {table} t ON t.content_id=p.content_id{' AND t.model=?' * len(model)}", model).fetchone()[0]
         raws, adjusted = conn.execute("""SELECT COUNT(DISTINCT f.content_id), COUNT(DISTINCT a.content_id) FROM photos p JOIN files f ON f.id=p.meta_file_id
-                                         LEFT JOIN adjustments a ON a.content_id=f.content_id WHERE f.kind='raw'""").fetchone() if s.auto_adjust else (0, 0)
+                                         LEFT JOIN adjustments a ON a.content_id=f.content_id AND (a.changed=0 OR a.width IS NOT NULL) WHERE f.kind='raw'""").fetchone() if s.auto_adjust else (0, 0)
         step = lambda name, done, enabled=True: {"done": done, "total": total, "failed": failed.get(name, 0), "enabled": enabled}
         out = {"photos": total, "identify": step("identify", identified), "meta": step("meta", with_meta), "preview": step("preview", ready),
                "embed": step("embed", seen("embeddings", embed.MODELS[s.semantic_model].name), s.semantic_enabled and embed.installed()),
@@ -276,9 +279,12 @@ class Indexer:
         if not s.semantic_enabled:
             ctx.looker = None
         n = local = told = 0
-        for name, step, size in (("adjust", adjust.run, ADJUST_BATCH), ("people", people.run, PEOPLE_BATCH), ("embed", embed.run, EMBED_BATCH), ("vision", vision.run, max(INSIGHT_BATCH, s.vision_concurrency * 8)), ("geo", geo.run, 1)):
+        for name, step, size in (("preview_migrate", lambda c, lim: preview.migrate(c, lim, budget=preview.MIGRATE_ROUND), MIGRATE_BATCH), ("adjust", adjust.run, ADJUST_BATCH), ("people", people.run, PEOPLE_BATCH), ("embed", embed.run, EMBED_BATCH), ("vision", vision.run, max(INSIGHT_BATCH, s.vision_concurrency * 8)), ("geo", geo.run, 1)):
             if ctx.stopped():
                 return 0
+            if name == "preview_migrate" and not preview.migration_pending(self.store):
+                self._problems.pop(name, None)
+                continue
             if (name == "adjust" and not s.auto_adjust) or (name == "people" and not s.people_enabled):
                 continue
             if (name == "embed" and not s.semantic_enabled) or (name in ("vision", "geo") and not s.vision_ready):
@@ -287,7 +293,10 @@ class Indexer:
             try:
                 did = step(ctx, size)
                 n += did
-                if name in ("adjust", "people", "embed"):
+                if name == "preview_migrate" and ctx.need_files:
+                    ctx.need_files = False
+                    self.files.wake.set()
+                if name in ("preview_migrate", "adjust", "people", "embed"):
                     local += did
                 if name in ("people", "vision", "geo"):
                     told += did

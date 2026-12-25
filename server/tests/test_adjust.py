@@ -132,9 +132,11 @@ def test_missing_picture_is_made_again(shots, client):
     run(shots)
     pid = shots.id("dark.arw")
     url = client.get(f"/api/v1/photos/{pid}").json()["preview_url"]
-    shutil.rmtree(shots.store.cfg.data_dir / "previews")
+    shots.store.preview_conn.execute("DELETE FROM previews")
+    shots.store.preview_conn.commit()
     assert client.get(url).status_code == 404
     assert client.get(f"/api/v1/photos/{pid}").json()["adjusted"] is False
+    shots.index()
     run(shots)
     assert color(client, client.get(f"/api/v1/photos/{pid}").json()["preview_url"])[0][0] > 240
 
@@ -170,7 +172,7 @@ def test_databases_from_the_first_version_are_upgraded(library, cfg):
     library.store.close()
     for path, added in ((cfg.library_db, "DROP TABLE adjustments; DROP TABLE faces; DROP TABLE face_scans; DROP INDEX photos_copies; ALTER TABLE photos DROP COLUMN copy_of; "
                          "DROP INDEX photos_like; ALTER TABLE photos DROP COLUMN like_of; ALTER TABLE photos DROP COLUMN like_kind; "
-                         "ALTER TABLE contents DROP COLUMN look; ALTER TABLE contents DROP COLUMN sharp; "
+                         "ALTER TABLE contents DROP COLUMN look; ALTER TABLE contents DROP COLUMN sharp; ALTER TABLE contents DROP COLUMN color; "
                          "DROP TABLE embeddings; CREATE TABLE embeddings(content_id INTEGER PRIMARY KEY, model TEXT NOT NULL, vec BLOB NOT NULL); "
                          "INSERT INTO embeddings SELECT id, 'chinese-clip-vit-b16-q8', x'0000803f' FROM contents"),
                         (cfg.user_db, "ALTER TABLE marks DROP COLUMN keep_original; DROP TABLE person_faces; DROP TABLE people; ALTER TABLE albums DROP COLUMN filters")):

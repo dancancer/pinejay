@@ -23,7 +23,7 @@ PLACE = "COALESCE(g.country,'') || ' ' || COALESCE(g.province,'') || ' ' || COAL
 DESCRIPTION = "COALESCE(p.description, v.description)"
 STARRED = "EXISTS (SELECT 1 FROM u.links l JOIN u.marks k ON k.id=l.mark_id WHERE l.photo_id=p.id AND k.starred_at IS NOT NULL)"
 # 自动修图的结果挂在 RAW 的内容上；开关关掉或用户选了“用原片”时都显示原来的预览
-ADJUSTED = " LEFT JOIN files rf ON rf.id=p.meta_file_id LEFT JOIN contents rc ON rc.id=rf.content_id LEFT JOIN adjustments a ON a.content_id=rc.id AND a.changed=1"
+ADJUSTED = " LEFT JOIN files rf ON rf.id=p.meta_file_id LEFT JOIN contents rc ON rc.id=rf.content_id LEFT JOIN adjustments a ON a.content_id=rc.id AND a.changed=1 AND a.width IS NOT NULL"
 KEEP_ORIGINAL = "EXISTS (SELECT 1 FROM u.links l JOIN u.marks k ON k.id=l.mark_id WHERE l.photo_id=p.id AND k.keep_original=1)"
 AUTO_ADJUST = "COALESCE((SELECT json_extract(value, '$.auto_adjust') FROM u.kv WHERE key='settings'), 0)"
 SHOW_ADJUSTED = f"(a.content_id IS NOT NULL AND {AUTO_ADJUST} AND NOT {KEEP_ORIGINAL})"
@@ -221,7 +221,7 @@ def _decode(cursor: str, sort: str, size: int) -> list:
     raise ApiError("invalid_cursor", "翻页位置无效，请从头加载")
 
 
-ITEM = f"""SELECT p.id, rc.fingerprint AS raw_fp, a.engine, a.width AS aw, a.height AS ah, {SHOW_ADJUSTED} AS adjusted, g.source AS place_source, g.country, g.province, g.city, g.name_inferred, p.taken_at, p.taken_src, p.added_at, p.formats, p.has_raw, c.fingerprint, c.preview_edge,
+ITEM = f"""SELECT p.id, rc.fingerprint AS raw_fp, a.engine, a.width AS aw, a.height AS ah, a.color AS acolor, {SHOW_ADJUSTED} AS adjusted, g.source AS place_source, g.country, g.province, g.city, g.name_inferred, p.taken_at, p.taken_src, p.added_at, p.formats, p.has_raw, c.fingerprint, c.preview_edge, c.color,
   COALESCE(c.width, CASE WHEN m.orientation>=5 THEN m.height ELSE m.width END) AS w,
   COALESCE(c.height, CASE WHEN m.orientation>=5 THEN m.width ELSE m.height END) AS h,
   {STARRED} AS starred, {AVAILABLE} AS available, {DESCRIPTION} AS description, p.description IS NOT NULL AS described,
@@ -254,10 +254,27 @@ def item(r) -> dict:
     return {"id": r["id"], "taken": taken(r), "width": w, "height": h, "adjusted": adjusted, "starred": bool(r["starred"]),
             "available": bool(r["available"]), "has_raw": bool(r["has_raw"]),
             "burst": r["burst"] + 1 if r["burst"] else 0,  # 这一叠连拍共几张
-            "description": r["description"], "thumb_url": url("thumb"), "preview_url": url("preview"),
+            "description": r["description"], "small_url": url("small"), "thumb_url": url("thumb"), "preview_url": url("preview"),
+            "color": r["acolor"] if adjusted else r["color"],
             # 日期标题要显示去了哪里：给最具体的一级，界面不必为此逐张查详情
             "place_name": next(filter(None, reversed(places.shown(r["country"], r["province"], r["city"]))), None),
             "place_inferred": r["place_source"] in ("nearby", "model") or bool(r["name_inferred"])}
+
+
+def cover_urls(conn, photo_ids: list[int], size: str = "small") -> dict[int, str | None]:
+    """批量给相册封面、旅行封面和地图圆圈补上带版本号的小图地址，浏览器就能长期缓存。"""
+    ids = list(dict.fromkeys(i for i in photo_ids if i is not None))
+    if not ids:
+        return {}
+    rows = conn.execute(
+        f"""SELECT p.id, c.fingerprint, c.preview_edge, rc.fingerprint AS raw_fp, a.engine, {SHOW_ADJUSTED} AS adjusted
+            FROM photos p LEFT JOIN contents c ON c.id=p.content_id{ADJUSTED}
+            WHERE p.id IN ({','.join('?' * len(ids))})""", ids)
+    out: dict[int, str | None] = {}
+    for r in rows:
+        ready = r["preview_edge"] is not None
+        out[r["id"]] = image_url(r, size, ready and bool(r["adjusted"])) if ready else None
+    return out
 
 
 def _fetch(conn, ids: list[int]) -> list[dict]:
@@ -265,12 +282,12 @@ def _fetch(conn, ids: list[int]) -> list[dict]:
     return [item(rows[i]) for i in ids if i in rows]
 
 
-def thumb_urls(conn, photo_ids: list[int]) -> dict[int, str | None]:
-    """批量取多张照片的缩略图地址；避免逐行重复查 u.kv/u.links，未开自动修图时跳过修图表。"""
+def thumb_urls(conn, photo_ids: list[int], size: str = "small") -> dict[int, str | None]:
+    """批量取多张照片的封面小图地址；避免逐行重复查 u.kv/u.links，未开自动修图时跳过修图表。"""
     if not photo_ids:
         return {}
     use_adjusted = settings.load(conn).auto_adjust and conn.execute(
-        "SELECT 1 FROM adjustments WHERE changed=1 LIMIT 1").fetchone() is not None
+        "SELECT 1 FROM adjustments WHERE changed=1 AND width IS NOT NULL LIMIT 1").fetchone() is not None
     kept_original = ({r[0] for r in conn.execute(
         "SELECT l.photo_id FROM u.links l JOIN u.marks k ON k.id=l.mark_id WHERE k.keep_original=1")}
         if use_adjusted else set())
@@ -282,20 +299,20 @@ def thumb_urls(conn, photo_ids: list[int]) -> dict[int, str | None]:
             sql = (f"SELECT p.id, c.fingerprint, c.preview_edge, rc.fingerprint, a.engine "
                    f"FROM photos p LEFT JOIN contents c ON c.id=p.content_id "
                    f"LEFT JOIN files rf ON rf.id=p.meta_file_id "
-                   f"LEFT JOIN adjustments a ON a.content_id=rf.content_id AND a.changed=1 "
+                   f"LEFT JOIN adjustments a ON a.content_id=rf.content_id AND a.changed=1 AND a.width IS NOT NULL "
                    f"LEFT JOIN contents rc ON rc.id=a.content_id "
                    f"WHERE p.id IN ({marks})")
             for pid, fp, edge, raw_fp, engine in conn.execute(sql, chunk):
                 if edge is None:
                     out[pid] = None
                 elif engine and pid not in kept_original:
-                    out[pid] = f"/api/v1/photos/{pid}/thumb?view=adjusted&v={version(raw_fp, engine)}"
+                    out[pid] = f"/api/v1/photos/{pid}/{size}?view=adjusted&v={version(raw_fp, engine)}"
                 else:
-                    out[pid] = f"/api/v1/photos/{pid}/thumb?view=original&v={version(fp)}"
+                    out[pid] = f"/api/v1/photos/{pid}/{size}?view=original&v={version(fp)}"
         else:
             sql = f"SELECT p.id, c.fingerprint, c.preview_edge FROM photos p LEFT JOIN contents c ON c.id=p.content_id WHERE p.id IN ({marks})"
             for pid, fp, edge in conn.execute(sql, chunk):
-                out[pid] = f"/api/v1/photos/{pid}/thumb?view=original&v={version(fp)}" if edge is not None else None
+                out[pid] = f"/api/v1/photos/{pid}/{size}?view=original&v={version(fp)}" if edge is not None else None
     return out
 
 
@@ -764,7 +781,9 @@ def map_points(conn, f: dict, zoom: int, view: str | None) -> dict:
         cell[1] += lat
         cell[2] += lon
         cell[3:7] = min(cell[3], lat), min(cell[4], lon), max(cell[5], lat), max(cell[6], lon)
+    covers = cover_urls(conn, [cell[7] for cell in cells.values()])
     points = [{"count": n, "lat": round(a / n, 5), "lon": round(b / n, 5), "inferred": key[0], "photo_id": pid,
+               "thumb_url": covers.get(pid),
                "bbox": ",".join(f"{v:.5f}" for v in (max(-90, s - 1e-5), max(-180, w - 1e-5), min(90, t + 1e-5), min(180, e + 1e-5)))}
               for key, (n, a, b, s, w, t, e, pid) in cells.items()]
     return {"total": total, "in_view": shown, "without_place": total - placed, "points": points}
@@ -851,25 +870,38 @@ def detail(conn, photo_id: int) -> dict:
     return out
 
 
-class ImageFile(NamedTuple):
+class ImageInfo(NamedTuple):
     content_id: int | None
+    fingerprint: str | None   # 还没处理完时为 None
+    kind: str | None
     version: str | None
-    path: Path | None     # 还没处理完时为 None
     adjusted: bool
+    online: bool = True
+    orig_id: int | None = None
+    orig_fingerprint: str | None = None
 
 
-def image_file(conn, cfg, photo_id: int, size: str, view: str | None = None) -> ImageFile:
+_ADJUSTED_KIND = {"small": "adjusted-small", "thumb": "adjusted-thumb", "preview": "adjusted"}
+
+
+def image_info(conn, photo_id: int, size: str, view: str | None = None) -> ImageInfo:
     """view 为 original / adjusted 时指定要哪一张；不指定就给当前应该显示的。"""
-    r = conn.execute(f"""SELECT c.id, c.fingerprint, c.preview_edge, rc.id AS raw_id, rc.fingerprint AS raw_fp, a.engine, {SHOW_ADJUSTED} AS adjusted
+    r = conn.execute(f"""SELECT c.id, c.fingerprint, c.preview_edge, rc.id AS raw_id, rc.fingerprint AS raw_fp, a.engine,
+                                {SHOW_ADJUSTED} AS adjusted, {AVAILABLE} AS available
                          FROM photos p LEFT JOIN contents c ON c.id=p.content_id{ADJUSTED} WHERE p.id=?""", (photo_id,)).fetchone()
     if r is None:
         raise ApiError("not_found", f"没有编号 {photo_id} 的照片", 404, {"photo_id": photo_id})
+    online = bool(r["available"])
     if r["preview_edge"] is None:
-        return ImageFile(r["id"], None, None, False)
+        return ImageInfo(r["id"], None, None, None, False, online, r["id"], r["fingerprint"])
     if r["engine"] and (view == "adjusted" or view is None and r["adjusted"]):
-        name = {"preview": "adjusted", "thumb": "adjusted-thumb"}[size]
-        return ImageFile(r["raw_id"], version(r["raw_fp"], r["engine"]), cfg.image_path(r["raw_fp"], name), True)
-    return ImageFile(r["id"], version(r["fingerprint"]), cfg.image_path(r["fingerprint"], size), False)
+        return ImageInfo(r["raw_id"], r["raw_fp"], _ADJUSTED_KIND[size], version(r["raw_fp"], r["engine"]), True, online, r["id"], r["fingerprint"])
+    return ImageInfo(r["id"], r["fingerprint"], size, version(r["fingerprint"]), False, online, r["id"], r["fingerprint"])
+
+
+def read_image(store, photo_id: int, size: str, view: str | None = None) -> tuple[str, bytes] | None:
+    info = image_info(store.conn, photo_id, size, view)
+    return store.read_preview(info.fingerprint, info.kind) if info.fingerprint and info.kind else None
 
 
 class OriginalFile(NamedTuple):
@@ -930,7 +962,7 @@ def original_file(conn, file_id: int) -> OriginalFile:
     return OriginalFile(resolved, r["name"], st, etag)
 
 
-def contact_sheet(conn, cfg, photo_ids: list[int], cell: int = 256) -> bytes:
+def contact_sheet(store, photo_ids: list[int], cell: int = 256) -> bytes:
     """把多张小图拼成一张带编号的图，编号即照片编号。给 MCP 用。"""
     photo_ids = photo_ids[:30]
     cols = 4 if len(photo_ids) <= 8 else 6
@@ -939,9 +971,9 @@ def contact_sheet(conn, cfg, photo_ids: list[int], cell: int = 256) -> bytes:
     for i, pid in enumerate(photo_ids):
         x, y = (i % cols) * cell, (i // cols) * cell
         try:
-            path = image_file(conn, cfg, pid, "thumb").path
-            if path is not None:
-                with Image.open(path) as im:
+            found = read_image(store, pid, "thumb")
+            if found is not None:
+                with Image.open(io.BytesIO(found[1])) as im:
                     im.thumbnail((cell - 6, cell - 6))
                     sheet.paste(im, (x + (cell - im.width) // 2, y + (cell - im.height) // 2))
         except (ApiError, OSError):

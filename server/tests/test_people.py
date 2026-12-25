@@ -24,14 +24,20 @@ def face(who: int, n: int, x=0.2, like=0.8) -> dict:
 
 
 class Finder:
-    """按画面颜色认出是哪张测试照片。"""
+    """按预览内容认出是哪张测试照片。"""
 
     def __init__(self, store, found: dict):
         self.store, self.found = store, found
+        self.by_data = {
+            bytes(data): store.conn.execute(
+                "SELECT f.name FROM files f JOIN contents c ON c.id=f.content_id WHERE c.fingerprint=?",
+                (fp,),
+            ).fetchone()[0]
+            for fp, data in store.preview_conn.execute("SELECT fingerprint, data FROM previews WHERE kind='preview'")
+        }
 
-    def faces(self, path):
-        fp = path.name.split(".")[0]
-        name = self.store.conn.execute("SELECT f.name FROM files f JOIN contents c ON c.id=f.content_id WHERE c.fingerprint=?", (fp,)).fetchone()[0]
+    def faces(self, source):
+        name = self.by_data[bytes(source)]
         return self.found.get(name.split(".")[0], [])
 
 

@@ -8,6 +8,17 @@ import { useLookSpec, type LookSpec } from "./looks";
 import type { Photo } from "./types";
 
 const day = (s: string) => new Date(`${s.slice(0, 10)}T12:00`);
+// 屏幕尺寸与清晰度档位启动时一次定好，缩放窗口不重新拉整墙图片
+const IS_PHONE = typeof matchMedia === "function" && matchMedia("(max-width: 760px)").matches;
+const USE_SMALL = typeof matchMedia === "function" && matchMedia("(max-width: 760px) and (orientation: portrait)").matches;
+const DWELL_MS = 80;
+const BEHIND_DWELL_MS = 180;
+const FAST_SPEED = 2400; // 仅手机端生效：超过每秒 2400 像素视为飞快掠过，不请求掠过的图片
+const loadedUrls = new Set<string>();
+function rememberLoaded(url: string) {
+  if (loadedUrls.size > 5000) loadedUrls.clear();
+  loadedUrls.add(url);
+}
 
 interface Laid { blocks: Block[]; height: number }
 interface Props {
@@ -22,19 +33,56 @@ export function Wall({ source, picked, label, flat, compact, hideYears, onYearCh
   const spec = useLookSpec();
   const box = useRef<HTMLDivElement>(null), scroller = useRef<HTMLElement | null>(null);
   const [width, setWidth] = useState(0), [view, setView] = useState({ top: 0, height: 900 });
+  const [motion, setMotion] = useState<{ dir: 1 | -1; fast: boolean; idle: boolean }>({ dir: 1, fast: false, idle: true });
+  const scrollRef = useRef({ top: 0, time: 0, speed: 0, dir: 1 as 1 | -1 });
   const isFlat = flat ?? !source.byMonth;
   const { m, useSide } = useMemo(() => spec.metrics(width, isFlat, !!compact), [spec, width, isFlat, compact]);
 
   useLayoutEffect(() => {
     const el = box.current!, sc = scroller.current = el.closest<HTMLElement>("[data-scroll]")!;
-    const measure = () => { setWidth(Math.floor(el.clientWidth)); setView({ top: sc.scrollTop - el.offsetTop, height: sc.clientHeight }); };
-    let frame = 0;
-    const onScroll = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(() => setView({ top: sc.scrollTop - el.offsetTop, height: sc.clientHeight })); };
+    const measure = () => {
+      const top = sc.scrollTop - el.offsetTop;
+      setWidth(Math.floor(el.clientWidth));
+      setView({ top, height: sc.clientHeight });
+      scrollRef.current.top = top;
+    };
+    let frame = 0, settle = 0;
+    const onScroll = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        const nextTop = sc.scrollTop - el.offsetTop;
+        if (IS_PHONE) {
+          const now = performance.now();
+          const prev = scrollRef.current;
+          if (prev.time > 0) {
+            const dt = Math.max(1, now - prev.time);
+            const dy = nextTop - prev.top;
+            if (Math.abs(dy) > 0.5) {
+              const instant = (Math.abs(dy) * 1000) / dt;
+              // 突然高速甩屏立刻拉高速度并暂停预取，减速时平滑回落
+              prev.speed = instant > prev.speed ? instant : prev.speed * 0.5 + instant * 0.5;
+              prev.dir = dy > 0 ? 1 : -1;
+            }
+          }
+          prev.top = nextTop;
+          prev.time = now;
+          const fast = prev.speed > FAST_SPEED;
+          setMotion(cur => (cur.dir === prev.dir && cur.fast === fast && !cur.idle ? cur : { dir: prev.dir, fast, idle: false }));
+          clearTimeout(settle);
+          settle = window.setTimeout(() => {
+            scrollRef.current.speed = 0;
+            scrollRef.current.time = 0;
+            setMotion(cur => (cur.fast || !cur.idle ? { ...cur, fast: false, idle: true } : cur));
+          }, 90);
+        }
+        setView({ top: nextTop, height: sc.clientHeight });
+      });
+    };
     measure();
     const watch = new ResizeObserver(measure);
     watch.observe(el); watch.observe(sc);
     sc.addEventListener("scroll", onScroll, { passive: true });
-    return () => { watch.disconnect(); sc.removeEventListener("scroll", onScroll); cancelAnimationFrame(frame); };
+    return () => { watch.disconnect(); sc.removeEventListener("scroll", onScroll); cancelAnimationFrame(frame); clearTimeout(settle); };
   }, []);
 
   // 按“这批照片 + 这个宽度”缓存排版，滚动时不重算
@@ -97,20 +145,44 @@ export function Wall({ source, picked, label, flat, compact, hideYears, onYearCh
       : { key: p.s.key, photo: -1, offset: top - p.top };
   }, [placed, view, m.head, useSide]);
 
-  // 多画一屏，多取两屏
+  // 电脑保持原本“多画一屏、多取两屏 + 60ms 停顿防抖”；手机只多取前后一屏，停稳即取、中速节流、高速掠过不取
+  const fetchPad = IS_PHONE ? 1 : 2;
   const near = placed.filter(p => p.top + p.height > view.top - view.height && p.top < view.top + view.height * 2);
+  const askMoreRef = useRef<() => void>(() => {});
+  askMoreRef.current = () => {
+    const list = IS_PHONE && motion.dir < 0 ? [...placed].reverse() : placed;
+    for (const p of list) {
+      if (p.s.done || p.s.loading || p.s.failed) continue;
+      const start = p.top + p.yearHead + p.laid.height;
+      if (start < view.top + view.height * (fetchPad + 1) && p.top + p.height > view.top - view.height * fetchPad) void source.more(p.s);
+    }
+  };
+  const phoneMoreTimer = useRef(0);
+  useEffect(() => () => clearTimeout(phoneMoreTimer.current), []);
   useEffect(() => {
-    const ask = () => {
-      for (const p of placed) {
-        if (p.s.done || p.s.loading || p.s.failed) continue;
-        const start = p.top + p.yearHead + p.laid.height;
-        if (start < view.top + view.height * 3 && p.top + p.height > view.top - view.height * 2) void source.more(p.s);
-      }
-    };
-    // 拖着滚动条飞快掠过时不取，停下来再取
-    const timer = setTimeout(ask, 60);
-    return () => clearTimeout(timer);
-  }, [placed, view, source]);
+    if (!IS_PHONE) {
+      // 电脑端沿用原本做法：拖着滚动条飞快掠过时不取，停下来再取
+      const timer = setTimeout(() => askMoreRef.current(), 60);
+      return () => clearTimeout(timer);
+    }
+    if (motion.fast) {
+      clearTimeout(phoneMoreTimer.current);
+      phoneMoreTimer.current = 0;
+      return;
+    }
+    if (motion.idle) {
+      clearTimeout(phoneMoreTimer.current);
+      phoneMoreTimer.current = 0;
+      askMoreRef.current();
+      return;
+    }
+    if (!phoneMoreTimer.current) {
+      phoneMoreTimer.current = window.setTimeout(() => {
+        phoneMoreTimer.current = 0;
+        askMoreRef.current();
+      }, 60);
+    }
+  }, [placed, view, source, fetchPad, motion.fast, motion.idle, motion.dir]);
 
   const oldest = source.filters.sort === "oldest";
   const jump = useCallback((key: string) => {
@@ -120,6 +192,8 @@ export function Wall({ source, picked, label, flat, compact, hideYears, onYearCh
       const offset = -spec.jumpOffset;
       const target = p.top === 0 ? 0 : Math.max(0, Math.round(p.top + el.offsetTop + offset));
       anchor.current = { key: p.s.key, photo: -1, offset: target - el.offsetTop - p.top };
+      scrollRef.current = { top: target - el.offsetTop, time: 0, speed: 0, dir: 1 };
+      setMotion({ dir: 1, fast: false, idle: true });
       sc.scrollTop = target;
       setView(v => ({ ...v, top: sc.scrollTop - el.offsetTop }));
     }
@@ -153,6 +227,8 @@ export function Wall({ source, picked, label, flat, compact, hideYears, onYearCh
     <div ref={box} className={picked.size ? "wall picking" : "wall"} role="group" aria-label={label} style={{ height: total }} onKeyDown={onKey}>
       {near.map(p => <SectionView key={p.s.key} s={p.s} top={p.top} yearHead={p.yearHead} year={p.year} laid={p.laid} height={p.height}
         from={view.top - p.top - view.height} to={view.top - p.top + view.height * 2}
+        visFrom={view.top - p.top} visTo={view.top - p.top + view.height}
+        dir={motion.dir} fast={motion.fast} idle={motion.idle}
         m={m} flat={isFlat} useSide={useSide} spec={spec} picked={picked} onOpen={onOpen} onPick={onPick} onStar={onStar} retry={() => void source.more(p.s)} />)}
     </div>
     {source.byMonth && !isFlat && !hideYears && <Years sections={source.sections} current={current} jump={jump} />}
@@ -160,9 +236,9 @@ export function Wall({ source, picked, label, flat, compact, hideYears, onYearCh
 }
 
 interface SectionProps extends Omit<Props, "source" | "label" | "flat" | "compact" | "hideYears" | "onYearChange"> {
-  s: Section; top: number; yearHead: number; year: string; laid: Laid; height: number; from: number; to: number; m: Metrics; flat: boolean; useSide: boolean; spec: LookSpec; retry(): void;
+  s: Section; top: number; yearHead: number; year: string; laid: Laid; height: number; from: number; to: number; visFrom: number; visTo: number; dir: 1 | -1; fast: boolean; idle: boolean; m: Metrics; flat: boolean; useSide: boolean; spec: LookSpec; retry(): void;
 }
-function SectionView({ s, top, yearHead, year, laid, height, from, to, m, flat, useSide, spec, picked, onOpen, onPick, onStar, retry }: SectionProps) {
+function SectionView({ s, top, yearHead, year, laid, height, from, to, visFrom, visTo, dir, fast, idle, m, flat, useSide, spec, picked, onOpen, onPick, onStar, retry }: SectionProps) {
   const YearSep = spec.YearSep;
   const DayHeader = spec.DayHeader;
   return <section style={{ position: "absolute", top, left: 0, right: 0, height }}>
@@ -173,10 +249,15 @@ function SectionView({ s, top, yearHead, year, laid, height, from, to, m, flat, 
         return <DayHeader key={b.date} block={b} photos={list} sectionKey={s.key} offsetY={yearHead} useSide={useSide} />;
       }
       let left = b.left;
+      const y = b.top + yearHead;
+      // 电脑端不做分区限流（保持常量避免 memo 重绘）；手机端：0 屏幕内最先请求，1 前进方向预取一屏，2 身后一屏
+      const rank: 0 | 1 | 2 = !IS_PHONE ? 0
+        : (y + b.height > visFrom && y < visTo) ? 0
+        : (dir > 0 ? y >= visTo : y + b.height <= visFrom) ? 1 : 2;
       return s.photos.slice(b.start, b.end).map(p => {
         const w = ratio(p) * b.height, x = left;
         left += w + m.gap;
-        return <Tile key={p.id} p={p} x={x} y={b.top + yearHead} w={w} h={b.height} flat={flat} TileMeta={spec.TileMeta} picked={picked.has(p.id)} picking={picked.size > 0} onOpen={onOpen} onPick={onPick} onStar={onStar} />;
+        return <Tile key={p.id} p={p} x={x} y={y} w={w} h={b.height} rank={rank} fast={fast} idle={idle} flat={flat} TileMeta={spec.TileMeta} picked={picked.has(p.id)} picking={picked.size > 0} onOpen={onOpen} onPick={onPick} onStar={onStar} />;
       });
     })}
     {!s.done && (s.failed
@@ -185,12 +266,44 @@ function SectionView({ s, top, yearHead, year, laid, height, from, to, m, flat, 
   </section>;
 }
 
-interface TileProps { p: Photo; x: number; y: number; w: number; h: number; flat: boolean; TileMeta: LookSpec["TileMeta"]; picked: boolean; picking: boolean; onOpen(id: number): void; onPick(id: number, range: boolean): void; onStar(p: Photo): void }
-const Tile = memo(function Tile({ p, x, y, w, h, flat, TileMeta, picked, picking, onOpen, onPick, onStar }: TileProps) {
+interface TileProps { p: Photo; x: number; y: number; w: number; h: number; rank: 0 | 1 | 2; fast: boolean; idle: boolean; flat: boolean; TileMeta: LookSpec["TileMeta"]; picked: boolean; picking: boolean; onOpen(id: number): void; onPick(id: number, range: boolean): void; onStar(p: Photo): void }
+const Tile = memo(function Tile({ p, x, y, w, h, rank, fast, idle, flat, TileMeta, picked, picking, onOpen, onPick, onStar }: TileProps) {
   const click = (e: MouseEvent) => picking || e.metaKey || e.ctrlKey || e.shiftKey ? onPick(p.id, e.shiftKey) : onOpen(p.id);
   const name = [t.day(day(p.taken.at)), p.place_name, p.description, p.burst > 0 && t.burst(p.burst)].filter(Boolean).join("，");
-  return <div data-id={p.id} className={`tile${p.starred ? " starred" : ""}${picked ? " picked" : ""}`} style={{ transform: `translate(${x.toFixed(2)}px,${y.toFixed(2)}px)`, width: w, height: h }}>
-    <button className="open" aria-label={name} onClick={click}>{p.thumb_url ? <img src={h > 260 && p.preview_url ? p.preview_url : p.thumb_url} alt="" decoding="async" draggable={false} /> : null}</button>
+  const src = USE_SMALL
+    ? (p.small_url ?? p.thumb_url)
+    : (h > 260 && p.preview_url ? p.preview_url : p.thumb_url);
+  // 电脑端直接按原本方式加载，不做停留、测速或卸载
+  const [activeSrc, setActiveSrc] = useState<string | null>(() => {
+    if (!src) return null;
+    if (!IS_PHONE) return src;
+    return loadedUrls.has(src) || (!fast && rank === 0) ? src : null;
+  });
+  const prevImg = useRef<HTMLImageElement | null>(null);
+  const bindImg = useCallback((node: HTMLImageElement | null) => {
+    const prev = prevImg.current;
+    if (IS_PHONE && prev && prev !== node && !prev.complete) prev.src = "";
+    prevImg.current = node;
+  }, []);
+
+  useEffect(() => {
+    if (!IS_PHONE) { setActiveSrc(src); return; }
+    if (!src) { setActiveSrc(null); return; }
+    if (loadedUrls.has(src)) { setActiveSrc(src); return; }
+    if (fast) {
+      // 手机上已经在屏幕里开始下载的，不因为一时滚快了就取消
+      if (rank !== 0) setActiveSrc(null);
+      return;
+    }
+    if (rank === 0) { setActiveSrc(src); return; }
+    if (rank === 2 && !idle) { setActiveSrc(null); return; }
+    const timer = window.setTimeout(() => setActiveSrc(src), rank === 1 ? DWELL_MS : BEHIND_DWELL_MS);
+    return () => clearTimeout(timer);
+  }, [src, rank, fast, idle]);
+
+  return <div data-id={p.id} className={`tile${p.starred ? " starred" : ""}${picked ? " picked" : ""}`}
+    style={{ transform: `translate(${x.toFixed(2)}px,${y.toFixed(2)}px)`, width: w, height: h, ...(p.color && !picked && { backgroundColor: p.color }) }}>
+    <button className="open" aria-label={name} onClick={click}>{activeSrc ? <img ref={bindImg} src={activeSrc} alt="" decoding="async" fetchPriority={IS_PHONE ? (rank === 0 ? "high" : "low") : undefined} draggable={false} onLoad={IS_PHONE ? () => rememberLoaded(activeSrc) : undefined} /> : null}</button>
     <button className="pick" aria-label={t.select} aria-pressed={picked} onClick={e => onPick(p.id, e.shiftKey)}><Check size={14} strokeWidth={3} /></button>
     <button className="fav" aria-label={p.starred ? t.unstar : t.star} aria-pressed={p.starred} onClick={() => onStar(p)}><Star size={18} /></button>
     <TileMeta photo={p} flat={flat} />

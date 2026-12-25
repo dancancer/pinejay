@@ -1,4 +1,5 @@
 """把接口、界面和 MCP 组装成一个应用，并在最外层统一把关：校验 Host 和 Origin、检查登录、加安全响应头。"""
+import gzip
 import ipaddress
 import logging
 import mimetypes
@@ -8,6 +9,7 @@ from urllib.parse import urlsplit
 
 from starlette.applications import Starlette
 from starlette.exceptions import HTTPException
+from starlette.middleware import Middleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, RedirectResponse, Response
 from starlette.routing import Mount, Route
@@ -24,8 +26,60 @@ mimetypes.add_type("image/webp", ".webp")  # 精简的系统里没有登记，�
 # 不用登录就能访问的接口；界面本身的静态文件里没有照片数据，也不拦
 PUBLIC = {("GET", "/api/v1/health"), ("GET", "/api/v1/session"), ("POST", "/api/v1/session")}
 PROTECTED_PREFIXES = ("/api", "/mcp")
+NO_COMPRESS = ("/api/v1/session", "/api/v1/password", "/api/v1/tokens", "/open")
+MIN_GZIP = 500
 UNSAFE = {"POST", "PUT", "PATCH", "DELETE"}
 MAX_BODY = 4 * 2 ** 20
+
+
+class JsonGzip:
+    """只压缩足够大的 JSON 列表与接口回复；不压缩图片（已压缩）和登录/令牌接口（防压缩侧信道）。"""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope["path"].startswith(NO_COMPRESS):
+            await self.app(scope, receive, send)
+            return
+        accepted = any(k.lower() == b"accept-encoding" and b"gzip" in v.lower() for k, v in scope.get("headers") or ())
+        if not accepted:
+            await self.app(scope, receive, send)
+            return
+        start, chunks, compress = None, [], False
+
+        async def wrap(message):
+            nonlocal start, compress
+            if message["type"] == "http.response.start":
+                headers = message.get("headers", [])
+                ctype = next((v.lower() for k, v in headers if k.lower() == b"content-type"), b"")
+                encoded = any(k.lower() == b"content-encoding" for k, _ in headers)
+                if message["status"] == 200 and ctype.startswith(b"application/json") and not encoded:
+                    start, compress = message, True
+                    return
+                await send(message)
+                return
+            if not compress:
+                await send(message)
+                return
+            chunks.append(message.get("body", b""))
+            if message.get("more_body"):
+                return
+            body = b"".join(chunks)
+            headers = [(k, v) for k, v in start["headers"] if k.lower() != b"content-length"]
+            if len(body) >= MIN_GZIP:
+                body = gzip.compress(body, compresslevel=5)
+                headers.append((b"content-encoding", b"gzip"))
+                vary = [v for k, v in headers if k.lower() == b"vary"]
+                if not any(b"accept-encoding" in v.lower() for v in vary):
+                    headers = [(k, v) for k, v in headers if k.lower() != b"vary"]
+                    joined = b", ".join([*vary, b"Accept-Encoding"]) if vary else b"Accept-Encoding"
+                    headers.append((b"vary", joined))
+            headers.append((b"content-length", str(len(body)).encode()))
+            await send({**start, "headers": headers})
+            await send({"type": "http.response.body", "body": body, "more_body": False})
+
+        await self.app(scope, receive, wrap)
 
 # 界面若要直接加载在线地图底图，在 img-src / connect-src 里加上底图域名。
 # 默认只许连自己：底图请求会把正在看的地点告诉对方，要有意识地放开
@@ -204,5 +258,5 @@ def build(store, indexer, token: str | None = None, allowed_hosts=(), strict_hos
         Route("/open", open_with_token, methods=["GET"]),
         Mount("/relief", app=Relief(directory=store.cfg.relief_dir, check_dir=False)),
         Mount("/", app=WebApp(directory=web, html=True)),
-    ], exception_handlers={ApiError: api_error, HTTPException: http_error, Exception: unexpected}, lifespan=lifespan)
+    ], middleware=[Middleware(JsonGzip)], exception_handlers={ApiError: api_error, HTTPException: http_error, Exception: unexpected}, lifespan=lifespan)
     return Gate(app, checker, set(allowed_hosts), strict_hosts)
