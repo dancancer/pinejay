@@ -326,6 +326,14 @@ def in_photo(conn, content_id: int | None) -> list[dict]:
            WHERE a.content_id=? AND k.hidden=0 GROUP BY k.id ORDER BY x""", (content_id,))]
 
 
+def face_id(conn, person_id: int) -> int | None:
+    """只查最清楚那张脸的编号，不读预览图也不裁剪，供 304 快速校验。"""
+    _require(conn, person_id)
+    r = conn.execute("""SELECT a.id, MAX(a.w*a.h*a.score) FROM faces a JOIN contents ct ON ct.id=a.content_id
+                        WHERE a.person_id=? AND ct.preview_edge IS NOT NULL""", (person_id,)).fetchone()
+    return r["id"] if r and r["id"] is not None else None
+
+
 def face(store, person_id: int, edge: int = 240) -> tuple[bytes, int]:
     """最清楚的那张脸，四周留一点头发和下巴。返回 (JPEG 字节, 脸部编号)。"""
     conn = store.conn

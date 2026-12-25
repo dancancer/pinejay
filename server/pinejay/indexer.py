@@ -38,6 +38,7 @@ class Context:
         self.reader = meta.Reader(store.cfg.exiftool)
         self.pool = preview.Pool(store.cfg.workers)
         self._finder = None
+        self.need_files = False
 
     def stopped(self) -> bool:
         return self._stop.is_set()
@@ -222,7 +223,7 @@ class Indexer:
         failed = dict(conn.execute("SELECT stage, COUNT(*) FROM errors GROUP BY stage").fetchall())
         seen = lambda table, *model: conn.execute(f"SELECT COUNT(*) FROM photos p JOIN {table} t ON t.content_id=p.content_id{' AND t.model=?' * len(model)}", model).fetchone()[0]
         raws, adjusted = conn.execute("""SELECT COUNT(DISTINCT f.content_id), COUNT(DISTINCT a.content_id) FROM photos p JOIN files f ON f.id=p.meta_file_id
-                                         LEFT JOIN adjustments a ON a.content_id=f.content_id WHERE f.kind='raw'""").fetchone() if s.auto_adjust else (0, 0)
+                                         LEFT JOIN adjustments a ON a.content_id=f.content_id AND (a.changed=0 OR a.width IS NOT NULL) WHERE f.kind='raw'""").fetchone() if s.auto_adjust else (0, 0)
         step = lambda name, done, enabled=True: {"done": done, "total": total, "failed": failed.get(name, 0), "enabled": enabled}
         out = {"photos": total, "identify": step("identify", identified), "meta": step("meta", with_meta), "preview": step("preview", ready),
                "embed": step("embed", seen("embeddings", embed.MODELS[s.semantic_model].name), s.semantic_enabled and embed.installed()),
@@ -278,10 +279,10 @@ class Indexer:
         if not s.semantic_enabled:
             ctx.looker = None
         n = local = told = 0
-        for name, step, size in (("preview_migrate", preview.migrate, MIGRATE_BATCH), ("adjust", adjust.run, ADJUST_BATCH), ("people", people.run, PEOPLE_BATCH), ("embed", embed.run, EMBED_BATCH), ("vision", vision.run, max(INSIGHT_BATCH, s.vision_concurrency * 8)), ("geo", geo.run, 1)):
+        for name, step, size in (("preview_migrate", lambda c, lim: preview.migrate(c, lim, budget=preview.MIGRATE_ROUND), MIGRATE_BATCH), ("adjust", adjust.run, ADJUST_BATCH), ("people", people.run, PEOPLE_BATCH), ("embed", embed.run, EMBED_BATCH), ("vision", vision.run, max(INSIGHT_BATCH, s.vision_concurrency * 8)), ("geo", geo.run, 1)):
             if ctx.stopped():
                 return 0
-            if name == "preview_migrate" and not (self.store.cfg.data_dir / "previews").is_dir():
+            if name == "preview_migrate" and not preview.migration_pending(self.store):
                 self._problems.pop(name, None)
                 continue
             if (name == "adjust" and not s.auto_adjust) or (name == "people" and not s.people_enabled):
@@ -292,6 +293,9 @@ class Indexer:
             try:
                 did = step(ctx, size)
                 n += did
+                if name == "preview_migrate" and ctx.need_files:
+                    ctx.need_files = False
+                    self.files.wake.set()
                 if name in ("preview_migrate", "adjust", "people", "embed"):
                     local += did
                 if name in ("people", "vision", "geo"):

@@ -42,7 +42,7 @@ def build(store, indexer):
             return [dump({"error": {"code": exc.code, "message": exc.message}})]
         ids = [p["id"] for p in result["photos"]]
         for p in result["photos"]:
-            del p["thumb_url"], p["preview_url"]
+            del p["small_url"], p["thumb_url"], p["preview_url"]
         out = [dump(result)]
         if sheet and ids:
             out.append(Image(data=search.contact_sheet(store, ids), format="jpeg"))

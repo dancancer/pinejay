@@ -136,6 +136,7 @@ def test_missing_picture_is_made_again(shots, client):
     shots.store.preview_conn.commit()
     assert client.get(url).status_code == 404
     assert client.get(f"/api/v1/photos/{pid}").json()["adjusted"] is False
+    shots.index()
     run(shots)
     assert color(client, client.get(f"/api/v1/photos/{pid}").json()["preview_url"])[0][0] > 240
 

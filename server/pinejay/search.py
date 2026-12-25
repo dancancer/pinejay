@@ -23,7 +23,7 @@ PLACE = "COALESCE(g.country,'') || ' ' || COALESCE(g.province,'') || ' ' || COAL
 DESCRIPTION = "COALESCE(p.description, v.description)"
 STARRED = "EXISTS (SELECT 1 FROM u.links l JOIN u.marks k ON k.id=l.mark_id WHERE l.photo_id=p.id AND k.starred_at IS NOT NULL)"
 # 自动修图的结果挂在 RAW 的内容上；开关关掉或用户选了“用原片”时都显示原来的预览
-ADJUSTED = " LEFT JOIN files rf ON rf.id=p.meta_file_id LEFT JOIN contents rc ON rc.id=rf.content_id LEFT JOIN adjustments a ON a.content_id=rc.id AND a.changed=1"
+ADJUSTED = " LEFT JOIN files rf ON rf.id=p.meta_file_id LEFT JOIN contents rc ON rc.id=rf.content_id LEFT JOIN adjustments a ON a.content_id=rc.id AND a.changed=1 AND a.width IS NOT NULL"
 KEEP_ORIGINAL = "EXISTS (SELECT 1 FROM u.links l JOIN u.marks k ON k.id=l.mark_id WHERE l.photo_id=p.id AND k.keep_original=1)"
 AUTO_ADJUST = "COALESCE((SELECT json_extract(value, '$.auto_adjust') FROM u.kv WHERE key='settings'), 0)"
 SHOW_ADJUSTED = f"(a.content_id IS NOT NULL AND {AUTO_ADJUST} AND NOT {KEEP_ORIGINAL})"
@@ -287,7 +287,7 @@ def thumb_urls(conn, photo_ids: list[int], size: str = "small") -> dict[int, str
     if not photo_ids:
         return {}
     use_adjusted = settings.load(conn).auto_adjust and conn.execute(
-        "SELECT 1 FROM adjustments WHERE changed=1 LIMIT 1").fetchone() is not None
+        "SELECT 1 FROM adjustments WHERE changed=1 AND width IS NOT NULL LIMIT 1").fetchone() is not None
     kept_original = ({r[0] for r in conn.execute(
         "SELECT l.photo_id FROM u.links l JOIN u.marks k ON k.id=l.mark_id WHERE k.keep_original=1")}
         if use_adjusted else set())
@@ -299,7 +299,7 @@ def thumb_urls(conn, photo_ids: list[int], size: str = "small") -> dict[int, str
             sql = (f"SELECT p.id, c.fingerprint, c.preview_edge, rc.fingerprint, a.engine "
                    f"FROM photos p LEFT JOIN contents c ON c.id=p.content_id "
                    f"LEFT JOIN files rf ON rf.id=p.meta_file_id "
-                   f"LEFT JOIN adjustments a ON a.content_id=rf.content_id AND a.changed=1 "
+                   f"LEFT JOIN adjustments a ON a.content_id=rf.content_id AND a.changed=1 AND a.width IS NOT NULL "
                    f"LEFT JOIN contents rc ON rc.id=a.content_id "
                    f"WHERE p.id IN ({marks})")
             for pid, fp, edge, raw_fp, engine in conn.execute(sql, chunk):
@@ -876,6 +876,9 @@ class ImageInfo(NamedTuple):
     kind: str | None
     version: str | None
     adjusted: bool
+    online: bool = True
+    orig_id: int | None = None
+    orig_fingerprint: str | None = None
 
 
 _ADJUSTED_KIND = {"small": "adjusted-small", "thumb": "adjusted-thumb", "preview": "adjusted"}
@@ -883,15 +886,17 @@ _ADJUSTED_KIND = {"small": "adjusted-small", "thumb": "adjusted-thumb", "preview
 
 def image_info(conn, photo_id: int, size: str, view: str | None = None) -> ImageInfo:
     """view 为 original / adjusted 时指定要哪一张；不指定就给当前应该显示的。"""
-    r = conn.execute(f"""SELECT c.id, c.fingerprint, c.preview_edge, rc.id AS raw_id, rc.fingerprint AS raw_fp, a.engine, {SHOW_ADJUSTED} AS adjusted
+    r = conn.execute(f"""SELECT c.id, c.fingerprint, c.preview_edge, rc.id AS raw_id, rc.fingerprint AS raw_fp, a.engine,
+                                {SHOW_ADJUSTED} AS adjusted, {AVAILABLE} AS available
                          FROM photos p LEFT JOIN contents c ON c.id=p.content_id{ADJUSTED} WHERE p.id=?""", (photo_id,)).fetchone()
     if r is None:
         raise ApiError("not_found", f"没有编号 {photo_id} 的照片", 404, {"photo_id": photo_id})
+    online = bool(r["available"])
     if r["preview_edge"] is None:
-        return ImageInfo(r["id"], None, None, None, False)
+        return ImageInfo(r["id"], None, None, None, False, online, r["id"], r["fingerprint"])
     if r["engine"] and (view == "adjusted" or view is None and r["adjusted"]):
-        return ImageInfo(r["raw_id"], r["raw_fp"], _ADJUSTED_KIND[size], version(r["raw_fp"], r["engine"]), True)
-    return ImageInfo(r["id"], r["fingerprint"], size, version(r["fingerprint"]), False)
+        return ImageInfo(r["raw_id"], r["raw_fp"], _ADJUSTED_KIND[size], version(r["raw_fp"], r["engine"]), True, online, r["id"], r["fingerprint"])
+    return ImageInfo(r["id"], r["fingerprint"], size, version(r["fingerprint"]), False, online, r["id"], r["fingerprint"])
 
 
 def read_image(store, photo_id: int, size: str, view: str | None = None) -> tuple[str, bytes] | None:

@@ -277,43 +277,76 @@ class Views:
                 raise search.bad("view", "应为 original 或 adjusted")
             pid = request.path_params["id"]
             wants_avif = "image/avif" in request.headers.get("accept", "").lower()
+            inm = {t.strip().removeprefix("W/") for t in request.headers.get("if-none-match", "").split(",") if t.strip()}
 
             def load():
                 info = search.image_info(self.store.conn, pid, size, view)
                 if info.fingerprint is None or info.kind is None:
-                    return info, None, None
+                    return info, None, None, False, False
+                # 能回 304 的只查类型拼出 ETag，不读图片内容、不解码也不转码
+                if inm:
+                    mime = self.store.preview_mime(info.fingerprint, info.kind)
+                    if mime is not None:
+                        out_mime = "image/jpeg" if (size == "preview" and mime == "image/avif" and not wants_avif) else mime
+                        etag = f'"{info.version}-{size}-{out_mime.rsplit("/", 1)[-1]}"'
+                        if etag in inm or "*" in inm:
+                            return info, out_mime, None, True, False
                 # 读完一张立刻结束 previews.db 的读取事务，再慢慢发给浏览器
                 found = self.store.read_preview(info.fingerprint, info.kind)
-                if found is None:
-                    return info, None, None
-                mime, data = found
-                if size == "preview" and mime == "image/avif" and not wants_avif:
-                    return info, "image/jpeg", preview.to_jpeg(data)
-                return info, mime, data
+                if found is not None:
+                    mime, data = found
+                    if size == "preview" and mime == "image/avif" and not wants_avif:
+                        return info, "image/jpeg", preview.to_jpeg(data), False, False
+                    return info, mime, data, False, False
+                # 缺图处理：自动修图缺图时不删配方，标成要重做并先回退原图预览；离线盘什么标记都不动
+                if info.adjusted:
+                    self._forget_preview(info, adjusted_only=True)
+                    if info.orig_fingerprint:
+                        orig = self.store.read_preview(info.orig_fingerprint, size)
+                        if orig is not None:
+                            mime, data = orig
+                            if size == "preview" and mime == "image/avif" and not wants_avif:
+                                return info, "image/jpeg", preview.to_jpeg(data), False, True
+                            return info, mime, data, False, True
+                    self._forget_preview(info, adjusted_only=False)
+                    return info, None, None, False, False
+                self._forget_preview(info, adjusted_only=False)
+                return info, None, None, False, False
 
-            info, mime, data = await run_in_threadpool(load)
+            info, mime, data, not_modified, fallback = await run_in_threadpool(load)
             if info.fingerprint is None:
                 raise ApiError("photo_not_ready", "这张照片还没有处理完", 404)
-            if data is None or mime is None:
-                # 预览图被清理掉了：登记作废，下一轮整理时重新生成
-                await run_in_threadpool(self._forget_preview, info)
+            if not not_modified and (data is None or mime is None):
                 raise ApiError("photo_not_ready", "这张照片的预览需要重新生成", 404)
             fmt = mime.rsplit("/", 1)[-1]
             etag = f'"{info.version}-{size}-{fmt}"'
-            # 网址里的 v 就是这张图的版本，对得上才能让浏览器一直用缓存
-            fixed = request.query_params.get("v") == info.version
-            headers = {"ETag": etag, "Cache-Control": "private, max-age=31536000, immutable" if fixed else "private, no-cache"}
+            # 回退原图时不能按自动修图的固定地址长期缓存
+            fixed = not fallback and request.query_params.get("v") == info.version
+            headers = {"Cache-Control": "private, max-age=31536000, immutable" if fixed else "private, no-cache"}
+            if not fallback:
+                headers["ETag"] = etag
             if size == "preview":
                 headers["Vary"] = "Accept"
-            if etag in [t.strip().removeprefix("W/") for t in request.headers.get("if-none-match", "").split(",")]:
+            if not_modified:
                 return Response(status_code=304, headers=headers)
             return Response(data, media_type=mime, headers=headers)
         return view
 
-    def _forget_preview(self, found: search.ImageInfo) -> None:
+    def _forget_preview(self, found: search.ImageInfo, *, adjusted_only: bool) -> None:
+        if not found.online:
+            return
         with self.store.tx() as c:
-            c.execute("DELETE FROM adjustments WHERE content_id=?" if found.adjusted else
-                      "UPDATE contents SET preview_edge=NULL, color=NULL WHERE id=?", (found.content_id,))
+            if adjusted_only:
+                if found.content_id is not None:
+                    c.execute("UPDATE adjustments SET width=NULL, height=NULL, color=NULL WHERE content_id=?", (found.content_id,))
+            else:
+                cid = found.orig_id if found.adjusted else found.content_id
+                if cid is not None:
+                    c.execute("UPDATE contents SET preview_edge=NULL, color=NULL WHERE id=?", (cid,))
+        if adjusted_only:
+            self.indexer.insight.wake.set()
+        else:
+            self.indexer.trigger()
 
     async def file_original(self, request):
         found = await run_in_threadpool(lambda: search.original_file(self.store.conn, request.path_params["id"]))
@@ -425,13 +458,24 @@ class Views:
         return self._person(request.path_params["id"])
 
     async def person_face(self, request):
-        # 连接要在工作线程里取，所以包一层
         pid = request.path_params["id"]
-        data, face_id = await run_in_threadpool(lambda: people.face(self.store, pid))
+        inm = {t.strip().removeprefix("W/") for t in request.headers.get("if-none-match", "").split(",") if t.strip()}
+
+        def load():
+            if inm:
+                fid = people.face_id(self.store.conn, pid)
+                if fid is not None:
+                    etag = f'"face-{pid}-{fid}"'
+                    if etag in inm or "*" in inm:
+                        return None, fid, True
+            data, fid = people.face(self.store, pid)
+            return data, fid, False
+
+        data, face_id, not_modified = await run_in_threadpool(load)
         etag = f'"face-{pid}-{face_id}"'
         fixed = request.query_params.get("v") == str(face_id)
         headers = {"ETag": etag, "Cache-Control": "private, max-age=31536000, immutable" if fixed else "private, no-cache"}
-        if etag in [t.strip().removeprefix("W/") for t in request.headers.get("if-none-match", "").split(",")]:
+        if not_modified:
             return Response(status_code=304, headers=headers)
         return Response(data, media_type="image/jpeg", headers=headers)
 

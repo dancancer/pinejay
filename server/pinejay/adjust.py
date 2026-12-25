@@ -63,7 +63,7 @@ PENDING = f"""SELECT p.id, d.path AS root, f.rel_path, c.id AS content_id, c.fin
               FROM photos p JOIN files f ON f.id=p.meta_file_id JOIN contents c ON c.id=f.content_id
               JOIN contents shown ON shown.id=p.content_id {ONLINE}
               WHERE f.kind='raw' AND shown.preview_edge IS NOT NULL AND {retryable('adjust')}
-                AND NOT EXISTS (SELECT 1 FROM adjustments a WHERE a.content_id=c.id AND a.engine=:engine)
+                AND NOT EXISTS (SELECT 1 FROM adjustments a WHERE a.content_id=c.id AND a.engine=:engine AND (a.changed=0 OR a.width IS NOT NULL))
               GROUP BY c.id ORDER BY p.taken_at DESC, p.id DESC LIMIT :limit"""
 
 
@@ -100,6 +100,7 @@ def run(ctx, limit: int) -> int:
                 continue
             if out["blobs"]:
                 ctx.store.put_previews([(r["fingerprint"], kind, mime, data, sha) for kind, mime, data, sha in out["blobs"]])
+                preview.cleanup_legacy_for(ctx.store, r["fingerprint"], adjusted=True)
             with ctx.store.tx() as c:
                 c.execute("INSERT OR REPLACE INTO adjustments VALUES(?,?,?,?,?,?,?,?,?)",
                           (r["content_id"], name, now(), int(out["changed"]), *out["size"],

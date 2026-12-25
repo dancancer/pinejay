@@ -17,12 +17,21 @@ from pinejay.store import Store
 from .conftest import make_photo
 
 
+def _delete_previews(store, fp: str, *kinds: str) -> None:
+    if kinds:
+        marks = ",".join("?" * len(kinds))
+        store.preview_conn.execute(f"DELETE FROM previews WHERE fingerprint=? AND kind IN ({marks})", (fp, *kinds))
+    else:
+        store.preview_conn.execute("DELETE FROM previews WHERE fingerprint=?", (fp,))
+    store.preview_conn.commit()
+
+
 def _write_legacy_jpegs(store, fp: str, color: tuple[int, int, int], *, adjusted: bool = False) -> tuple[os.PathLike, os.PathLike]:
     """按旧版目录结构写出一套 480 / 1600 JPEG，并删掉 previews.db 里的对应记录。"""
     thumb_kind = "adjusted-thumb" if adjusted else "thumb"
     large_kind = "adjusted" if adjusted else "preview"
     small_kind = "adjusted-small" if adjusted else "small"
-    store.delete_previews(fp, small_kind, thumb_kind, large_kind)
+    _delete_previews(store, fp, small_kind, thumb_kind, large_kind)
     thumb_path = store.cfg.image_path(fp, thumb_kind)
     large_path = store.cfg.image_path(fp, large_kind)
     thumb_path.parent.mkdir(parents=True, exist_ok=True)
@@ -380,7 +389,7 @@ def test_preview_sha_reuses_analysis_after_upgrade_exif_edit_and_rebuild(library
         c.execute("INSERT INTO embeddings(content_id, model, vec) VALUES(?, 'chinese-clip-vit-b16-q8', ?)", (cid, vec))
 
     # 模拟旧库 v6 + 磁盘旧 JPEG 升级并迁移到 previews.db
-    library.store.delete_previews(fp)
+    _delete_previews(library.store, fp)
     thumb_p, large_p = cfg.image_path(fp, "thumb"), cfg.image_path(fp, "preview")
     thumb_p.parent.mkdir(parents=True, exist_ok=True)
     large_p.write_bytes(legacy_bytes)
@@ -470,3 +479,253 @@ def test_migrate_scanner_scans_each_bucket_once_per_phase(library, monkeypatch):
     assert batches >= 10
     # 每个子目录最多被扫 2 次（小图阶段 1 次 + 大图阶段 1 次），不会每批全扫
     assert len(scans) <= buckets * 2
+
+
+def test_deleted_previews_db_recovers_online_and_waits_for_offline(library, cfg, tmp_path, monkeypatch):
+    # 在线文件夹 + 离线文件夹各一张
+    make_photo(library.root / "online.jpg", seed=1)
+    off_dir = tmp_path / "offline_disk"
+    off_dir.mkdir()
+    make_photo(off_dir / "off.jpg", seed=2)
+    off_id = __import__("pinejay.folders", fromlist=["add"]).add(library.store, str(off_dir), "外接盘")
+    library.index()
+
+    # 把第二个文件夹挪走模拟外接盘断开
+    unplugged = tmp_path / "offline_disk_unplugged"
+    off_dir.rename(unplugged)
+    library.store.close()
+
+    # 删除 previews.db（及 wal/shm）模拟预览库丢失
+    for suf in ("", "-wal", "-shm"):
+        p = cfg.previews_db.with_name(cfg.previews_db.name + suf)
+        if p.exists():
+            p.unlink()
+
+    # 重启打开：两边编号对不上，自动把缺失预览标回待生成
+    library.store = Store(cfg)
+    assert library.store.conn.execute("SELECT COUNT(*) FROM contents WHERE preview_edge IS NOT NULL").fetchone()[0] == 0
+    library.index()
+    # 在线照片自动补齐，离线照片跳过不报错
+    assert library.store.conn.execute("SELECT preview_edge FROM contents c JOIN photos p ON p.content_id=c.id WHERE p.folder_id=?", (library.folder_id,)).fetchone()[0] == 1600
+    assert library.store.conn.execute("SELECT preview_edge FROM contents c JOIN photos p ON p.content_id=c.id WHERE p.folder_id=?", (off_id,)).fetchone()[0] is None
+
+    # 离线硬盘重新连上后再扫描，自动补齐离线照片的预览
+    unplugged.rename(off_dir)
+    library.index()
+    assert library.store.conn.execute("SELECT preview_edge FROM contents c JOIN photos p ON p.content_id=c.id WHERE p.folder_id=?", (off_id,)).fetchone()[0] == 1600
+
+    # 正常重启（previews.db 编号一致）：不再做全量核对
+    library.store.close()
+    monkeypatch.setattr(Store, "_reconcile_missing_previews", lambda self: (_ for _ in ()).throw(AssertionError("正常重启不应重查全库")))
+    library.store = Store(cfg)
+
+
+def test_missing_adjusted_preview_keeps_recipe_and_falls_back_to_original(library, client):
+    make_photo(library.root / "shot.jpg", seed=5)
+    (library.root / "shot.arw").write_bytes(b"raw-bytes")
+    library.index()
+    pid = library.id("shot.arw")
+    settings.update(library.store, {"auto_adjust": True})
+    raw_cid, raw_fp = library.store.conn.execute(
+        "SELECT c.id, c.fingerprint FROM photos p JOIN files f ON f.id=p.meta_file_id JOIN contents c ON c.id=f.content_id WHERE p.id=?",
+        (pid,)).fetchone()
+    recipe = '{"schema_version": 24, "edits": {"exposure": {"ev": 0.5}}}'
+    with library.store.tx() as c:
+        c.execute("INSERT INTO adjustments VALUES(?, 'fake-rawlab', '2025-01-01', 1, 300, 200, ?, '[]', '#8899aa')", (raw_cid, recipe))
+    # 故意不往 previews.db 放 adjusted*，模拟自动修图预览丢失
+    url = client.get(f"/api/v1/photos/{pid}").json()["preview_url"]
+    assert "view=adjusted" in url
+
+    # 请求修图预览：不 404，回退原图预览且不长期缓存；配方保留、width 置空等待重做
+    r = client.get(url, headers={"Accept": "image/avif,image/webp,*/*"})
+    assert r.status_code == 200 and r.headers["cache-control"] == "private, no-cache"
+    row = library.store.conn.execute("SELECT width, height, recipe FROM adjustments WHERE content_id=?", (raw_cid,)).fetchone()
+    assert row is not None and row["recipe"] == recipe and row["width"] is None and row["height"] is None
+    assert client.get(f"/api/v1/photos/{pid}").json()["adjusted"] is False
+
+    # 离线文件夹缺原图预览时：不动 contents.preview_edge
+    with library.store.tx() as c:
+        c.execute("INSERT OR REPLACE INTO folder_state(folder_id, status, message, files, scanned_at) VALUES(?, 'offline', '离线', 1, '2025-01-01')", (library.folder_id,))
+    orig_fp = library.store.conn.execute("SELECT c.fingerprint FROM photos p JOIN contents c ON c.id=p.content_id WHERE p.id=?", (pid,)).fetchone()[0]
+    _delete_previews(library.store, orig_fp)
+    assert client.get(f"/api/v1/photos/{pid}/preview").status_code == 404
+    assert library.store.conn.execute("SELECT c.preview_edge FROM photos p JOIN contents c ON c.id=p.content_id WHERE p.id=?", (pid,)).fetchone()[0] == 1600
+
+
+def test_missing_small_falls_back_to_resizing_large_without_404(library, client):
+    make_photo(library.root / "bigonly.jpg", size=(1000, 700), seed=9)
+    library.index()
+    item = client.get("/api/v1/photos").json()["photos"][0]
+    fp = library.store.conn.execute("SELECT fingerprint FROM contents").fetchone()[0]
+    # 删掉 small 和 thumb，只留 preview 大图
+    _delete_previews(library.store, fp, "small", "thumb")
+
+    r_small = client.get(item["small_url"])
+    assert r_small.status_code == 200 and r_small.headers["content-type"] == "image/webp"
+    assert max(Image.open(io.BytesIO(r_small.content)).size) == 320
+
+    r_thumb = client.get(item["thumb_url"])
+    assert r_thumb.status_code == 200 and r_thumb.headers["content-type"] == "image/webp"
+    assert max(Image.open(io.BytesIO(r_thumb.content)).size) == 480
+    # 大图标记原封不动
+    assert library.store.conn.execute("SELECT preview_edge FROM contents").fetchone()[0] == 1600
+
+
+def test_corrupted_legacy_preview_does_not_crash_index_once(library):
+    make_photo(library.root / "bad_old.jpg", seed=11)
+    make_photo(library.root / "good_new.jpg", seed=12)
+    library.index()
+    fps = [r[0] for r in library.store.conn.execute("SELECT fingerprint FROM contents ORDER BY id")]
+    # 把第一张的 previews.db 记录删掉，放一对损坏的旧 JPEG 在磁盘上，再清掉两张的 preview_edge
+    _delete_previews(library.store, fps[0])
+    for kind in ("thumb", "preview"):
+        p = library.store.cfg.image_path(fps[0], kind)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"not-a-valid-jpeg")
+    with library.store.tx() as c:
+        c.execute("UPDATE contents SET preview_edge=NULL, color=NULL")
+
+    # 整轮扫描不崩溃，两张都能正常生成，且损坏旧文件被顺手清理
+    library.index()
+    assert library.store.conn.execute("SELECT COUNT(*) FROM contents WHERE preview_edge=1600").fetchone()[0] == 2
+    assert not library.store.cfg.image_path(fps[0], "thumb").exists()
+    assert not library.store.cfg.image_path(fps[0], "preview").exists()
+
+
+def test_migrate_mid_batch_put_back_bad_file_in_state_and_ignores_junk(library, monkeypatch):
+    # A. 批内中途空间不足把未完成项放回队列，不漏小图也不提前切大图
+    for i in range(6):
+        make_photo(library.root / f"q{i}.jpg", seed=20 + i)
+    library.index()
+    fps = [r[0] for r in library.store.conn.execute("SELECT fingerprint FROM contents ORDER BY id")]
+    legacy = [_write_legacy_jpegs(library.store, fp, (110, 120, 130)) for fp in fps]
+
+    calls = 0
+    real_check = preview._check_room
+
+    def fail_second(folder, need):
+        nonlocal calls
+        calls += 1
+        if calls == 2:  # 批前检查通过，写库前空间不足
+            raise models.ModelMissing(preview.LOW_SPACE_MSG)
+        real_check(folder, need)
+
+    monkeypatch.setattr(preview, "_check_room", fail_second)
+    ctx = Context(library.store, threading.Event())
+    try:
+        with pytest.raises(models.ModelMissing):
+            preview.migrate(ctx, limit=4)
+        # 空间恢复后用同一个 ctx 继续，剩余小图必须全部先补完再转大图
+        monkeypatch.setattr(preview, "_check_room", real_check)
+        assert preview.migrate(ctx, limit=4) == 4
+        assert all(l.exists() for _, l in legacy), "小图未转完前绝不能提前转大图"
+        assert preview.migrate(ctx, limit=4) == 2
+        assert all(not t.exists() for t, _ in legacy)
+        while preview.migrate(ctx, limit=4):
+            pass
+    finally:
+        ctx.close()
+    assert not (library.store.cfg.data_dir / "previews").exists()
+
+    # B. 坏旧图：在线时记入 state 并标回待生成，原片重做后自动清掉坏旧文件
+    bad_fp = fps[0]
+    _delete_previews(library.store, bad_fp)
+    bad_thumb = library.store.cfg.image_path(bad_fp, "thumb")
+    bad_thumb.parent.mkdir(parents=True, exist_ok=True)
+    bad_thumb.write_bytes(b"corrupt")
+    with library.store.tx() as c:
+        c.execute("DELETE FROM state WHERE key='migrate_done'")
+    ctx = Context(library.store, threading.Event())
+    try:
+        preview.migrate(ctx, limit=10)
+        assert ctx.need_files is True
+    finally:
+        ctx.close()
+    assert library.store.conn.execute("SELECT value FROM state WHERE key='migrate_bad'").fetchone() is not None
+    library.index()
+    assert not bad_thumb.exists()
+    assert library.store.has_previews(bad_fp, "small", "thumb", "preview")
+
+    # C. 跳过 .DS_Store / Thumbs.db / @eaDir，只剩这些时标为完成，不再反复扫描
+    root = library.store.cfg.data_dir / "previews"
+    (root / "@eaDir").mkdir(parents=True, exist_ok=True)
+    (root / "@eaDir" / "SYNOFILE_THUMB_M.jpg").write_bytes(b"junk")
+    (root / ".DS_Store").write_bytes(b"junk")
+    (root / "aa").mkdir(exist_ok=True)
+    (root / "aa" / "Thumbs.db").write_bytes(b"junk")
+    with library.store.tx() as c:
+        c.execute("DELETE FROM state WHERE key='migrate_done'")
+    assert preview.migration_pending(library.store) is True
+    indexer = Indexer(library.store)
+    ctx = Context(library.store, threading.Event())
+    try:
+        indexer._insight_round(ctx)
+    finally:
+        ctx.close()
+    assert not (root / "aa").exists()
+    assert preview.migration_pending(library.store) is False
+
+
+def test_migrate_finishes_all_smalls_in_one_go_and_slices_large_by_budget(library):
+    for i in range(6):
+        make_photo(library.root / f"m{i}.jpg", seed=50 + i)
+    library.index()
+    fps = [r[0] for r in library.store.conn.execute("SELECT fingerprint FROM contents ORDER BY id")]
+    legacy = [_write_legacy_jpegs(library.store, fp, (140, 150, 160)) for fp in fps]
+
+    ctx = Context(library.store, threading.Event())
+    try:
+        # budget 非空时：即便每批 limit=2，也会一口气把全库 6 张小图全部转完，不提前动大图
+        assert preview.migrate(ctx, limit=2, budget=8.0) == 6
+        assert all(not t.exists() for t, _ in legacy)
+        assert all(l.exists() for _, l in legacy)
+        # 下一轮大图阶段按极小时间片只跑 1 批（2 张）就让出
+        assert preview.migrate(ctx, limit=2, budget=0.0001) == 2
+        assert sum(1 for _, l in legacy if not l.exists()) == 2
+        while preview.migrate(ctx, limit=2, budget=8.0):
+            pass
+    finally:
+        ctx.close()
+    assert not (library.store.cfg.data_dir / "previews").exists()
+
+
+def test_304_does_not_read_blob_or_decode_image_or_face(library, client, monkeypatch):
+    make_photo(library.root / "etag.jpg", size=(800, 600), seed=88)
+    library.index()
+    item = client.get("/api/v1/photos").json()["photos"][0]
+    cid = library.store.conn.execute("SELECT content_id FROM photos WHERE id=?", (item["id"],)).fetchone()[0]
+    with library.store.tx() as c:
+        person_id = c.execute("INSERT INTO u.people(name, created_at) VALUES('小江', '2025-01-01')").lastrowid
+        c.execute("INSERT INTO faces(content_id, x, y, w, h, score, vec, person_id) VALUES(?, 0.2, 0.2, 0.3, 0.3, 0.9, ?, ?)",
+                  (cid, np.ones(128, dtype=np.float32).tobytes(), person_id))
+    person = client.get("/api/v1/people").json()["people"][0]
+
+    r_img = client.get(item["preview_url"], headers={"Accept": "image/webp,*/*"})
+    r_face = client.get(person["face_url"])
+    assert r_img.status_code == 200 and r_face.status_code == 200
+
+    # 拦截读 BLOB、AVIF 转 JPEG 与人脸裁剪，304 命中时三者都绝不能被调用
+    fail = lambda *a, **k: (_ for _ in ()).throw(AssertionError("304 不应读图或解码"))
+    monkeypatch.setattr(library.store, "get_preview", fail)
+    monkeypatch.setattr(preview, "to_jpeg", fail)
+    monkeypatch.setattr(people, "face", fail)
+
+    assert client.get(item["preview_url"], headers={"Accept": "image/webp,*/*", "If-None-Match": r_img.headers["etag"]}).status_code == 304
+    assert client.get(person["face_url"], headers={"If-None-Match": r_face.headers["etag"]}).status_code == 304
+
+
+def test_journal_size_limit_and_mcp_strips_small_url(library, client):
+    assert library.store.conn.execute("PRAGMA journal_size_limit").fetchone()[0] == 16777216
+    assert library.store.preview_conn.execute("PRAGMA journal_size_limit").fetchone()[0] == 16777216
+
+    make_photo(library.root / "mcp.jpg", seed=99)
+    library.index()
+    import json
+    out = client.post(
+        "/mcp",
+        json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "search_photos", "arguments": {"limit": 5, "contact_sheet": False}}},
+        headers={"Accept": "application/json, text/event-stream"},
+    ).json()["result"]["content"]
+    photos = json.loads(out[0]["text"])["photos"]
+    assert len(photos) == 1
+    assert "small_url" not in photos[0] and "thumb_url" not in photos[0] and "preview_url" not in photos[0]
