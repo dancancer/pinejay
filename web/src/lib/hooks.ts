@@ -59,7 +59,7 @@ export function useScan(): { scan: Scan | null; lost: boolean; poke: () => void 
   const tick = useCallback(async () => {
     clearTimeout(timer.current);
     let busy = false;
-    try { const s = await api.scan(); busy = s.running || s.insight.running; set(s); setLost(false); } catch (e) { setLost((e as { code?: string }).code === "offline"); busy = true; }
+    try { const s = await api.scan(); busy = s.running || s.insight.running || !!s.relief.download; set(s); setLost(false); } catch (e) { setLost((e as { code?: string }).code === "offline"); busy = true; }
     timer.current = window.setTimeout(tick, document.hidden ? 30000 : busy ? 2000 : 20000);
   }, []);
   useEffect(() => {

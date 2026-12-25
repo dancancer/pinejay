@@ -52,7 +52,7 @@ class Config:
 
     @property
     def relief_dir(self) -> Path:
-        """可选的手绘地形图块，light/ 和 dark/ 各一套，由 painted-atlas 画好后放进来；没有时地图上只有平的底图。"""
+        """可选的手绘地形图块，light/ 和 dark/ 各一套，见 relief.py；没有时地图上只有平的底图。"""
         return self.data_dir / "relief"
 
     def relief_top(self) -> int:

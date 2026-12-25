@@ -1,6 +1,5 @@
 import errno
 import hashlib
-import http.server
 import threading
 
 import pytest
@@ -11,30 +10,9 @@ BODY = bytes(range(256)) * 4000
 
 
 @pytest.fixture
-def site():
-    """一个支持续传的下载站；cut 不为 0 时传到一半就断。"""
-    class Handler(http.server.BaseHTTPRequestHandler):
-        cut, asked = 0, []
-
-        def do_GET(self):
-            start = int((self.headers.get("Range") or "bytes=0-")[6:-1])
-            Handler.asked.append(start)
-            if start >= len(BODY):
-                self.send_error(416)
-                return
-            self.send_response(206 if start else 200)
-            self.send_header("Content-Length", str(len(BODY) - start))
-            self.end_headers()
-            self.wfile.write(BODY[start:Handler.cut or None])
-
-        def log_message(self, *_):
-            pass
-
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    Handler.url = f"http://127.0.0.1:{server.server_port}/{{name}}"
-    yield Handler
-    server.shutdown()
+def site(site):
+    site.body = BODY
+    return site
 
 
 FILE = models.ModelFile("r", "v", "p", "m.onnx", hashlib.sha256(BODY).hexdigest())

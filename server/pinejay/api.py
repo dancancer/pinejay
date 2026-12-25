@@ -9,7 +9,7 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route
 
-from . import __version__, adjust, auth, clock, copies, embed, folders, geo, models, people, places, search, settings, trips, userdata, vision
+from . import __version__, adjust, auth, clock, copies, embed, folders, geo, models, people, places, relief, search, settings, trips, userdata, vision
 from .errors import ApiError
 from .indexer import FILE_STEPS
 
@@ -198,7 +198,7 @@ class Views:
     def map(self, request):
         q = request.query_params
         found = search.map_points(self.store.conn, search.parse_filters(_without(q, ("zoom", "view"))), query_int(q, "zoom", 2), q.get("view"))
-        return found | {"relief": self.store.cfg.relief_top()}
+        return found | {"relief": relief.top(self.store.cfg, settings.load(self.store.conn))}
 
     def photo(self, request):
         return search.detail(self.store.conn, request.path_params["id"])

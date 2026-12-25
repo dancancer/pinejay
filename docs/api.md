@@ -239,7 +239,7 @@
 }
 ```
 
-其中 `bbox` 可直接传给 `GET /photos` 查看该点位下的照片。`relief` 是地形图块画到了第几级，没有放地形图块时是 0。图块的地址是 `/relief/{light 或 dark}/{z}/{x}/{y}.webp`，里面没有照片数据，不用登录，海上没有图块的地方返回 404。
+其中 `bbox` 可直接传给 `GET /photos` 查看该点位下的照片。`relief` 是地形图块画到了第几级，没有图块或者设置里关掉了地形时是 0。图块的地址是 `/relief/{light 或 dark}/{z}/{x}/{y}.webp`，里面没有照片数据，不用登录，海上没有图块的地方返回 404。
 
 ### `GET /photos/{id}`
 
@@ -372,12 +372,14 @@
     "semantic_problem": null,
     "semantic_download": null,
     "semantic_device": null
-  }
+  },
+  "relief": {"top": 0, "download": null, "problem": null}
 }
 ```
 
 文件整理线 `stage` 依次为 `scan`、`identify`、`meta`、`preview`、`similar` 和 `finish`。分析线 `insight.stage` 依次为 `adjust`、`people`、`embed`、`vision` 和 `geo`。照片刚扫描到时就会出现在列表里，缩略图随后补上。
 
+- `relief` 是地图的地形：`top` 同 `GET /photos/map` 的 `relief`；`download` 在下载时为 `{"done", "total"}`，单位是字节，其余时候为 `null`；`problem` 是下载不了的原因，10 分钟后自动重试。
 - `progress.embed` 只数当前选用的模型看过的照片，刚换模型时从 0 开始。
 - `insight.semantic_problem` 是找图模型下载不了、存不下或打不开的原因，换模型期间 `features.semantic_search` 为 `ready` 时也可能有。
 - `insight.semantic_download` 在下载找图模型时为 `{"done", "total"}`，单位是字节，其余时候为 `null`。
@@ -412,6 +414,7 @@
 | `people_enabled` | `false` | 在本地识别并分组人物 |
 | `group_similar` | `true` | 收拢连拍照片和聊天压缩图 |
 | `semantic_enabled` | `false` | 开启本地“用一句话找图”和找相似功能。下载期间 `features.semantic_search` 为 `preparing` |
+| `map_relief` | `"auto"` | 地图上的地形。`"auto"` 有图块就画，没有也不下载；`"on"` 没有就下载，约 57 MB；`"off"` 不画，已有的图块留着 |
 | `semantic_model` | `"standard"` | 找图用的模型。`"standard"` 约 191 MB，`"accurate"` 约 1.6 GB，找得更全也更准，显卡版可以用 NVIDIA 显卡。更换后全部照片重新分析一遍，分析过的张数赶上原来之前，搜索仍用原来的结果 |
 | `vision_enabled` | `false` | 开启兼容 OpenAI 接口的视觉模型标注 |
 | `vision_base_url` | `""` | 视觉模型服务地址，以 `http://` 或 `https://` 开头，写到 `/v1` 为止 |

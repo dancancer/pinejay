@@ -31,7 +31,7 @@ for i in range(12):
 `, join(dir, "photos")], { cwd: SERVER });
   execFileSync("uv", ["run", "pinejay", "--data-dir", join(dir, "data"), "add-folder", join(dir, "photos")], { cwd: SERVER });
   execFileSync("uv", ["run", "pinejay", "--data-dir", join(dir, "data"), "scan"], { cwd: SERVER });
-  server = spawn("uv", ["run", "pinejay", "--data-dir", join(dir, "data"), "serve", "--desktop"], { cwd: SERVER, stdio: ["pipe", "pipe", "ignore"] });
+  server = spawn("uv", ["run", "pinejay", "--data-dir", join(dir, "data"), "serve", "--desktop"], { cwd: SERVER, stdio: ["pipe", "pipe", "ignore"], env: { ...process.env, PINEJAY_RELIEF_URL: "http://127.0.0.1:1/" } }); // 地形不真的去下载
   const line = await new Promise(resolve => server.stdout.once("data", d => resolve(JSON.parse(String(d).split("\n")[0]))));
   address = line;
   browser = await chromium.launch({ channel: "chrome" });
@@ -262,5 +262,38 @@ test("换找图用的模型：说清要下多少、下到哪了、用的是不�
   } finally {
     await page.unrouteAll({ behavior: "wait" });
     await save({ semantic_enabled: false, semantic_model: "standard", analysis_paused: false });
+  }
+});
+
+test("打开地形：说清下到哪了；下好以后地图自己重画，关掉就擦掉", async () => {
+  const relief = { top: 0, download: null, problem: null }, asked = [], change = () => page.route("**/api/v1/scan", async route => { const data = await (await route.fetch()).json(); await route.fulfill({ json: { ...data, relief } }); });
+  const saved = () => page.waitForResponse(r => r.url().endsWith("/settings") && r.request().method() === "PATCH").then(r => r.json());
+  try {
+    await change();
+    await page.route("**/relief/**", route => { asked.push(new URL(route.request().url()).pathname); return route.fulfill({ status: 404 }); });
+    await page.goto(`${address.url}/settings`);
+    const land = page.locator(".switch", { hasText: "画出地形" }), box = land.getByRole("checkbox");
+    assert.equal(await box.isChecked(), false);
+    let saving = saved();
+    Object.assign(relief, { download: { done: 2e7, total: 56_940_544 } });
+    await box.click();
+    assert.equal((await saving).map_relief, "on");
+    await land.getByText("正在下载地形 20.0 MB / 56.9 MB").waitFor();
+    await page.locator(".status", { hasText: "正在下载地形" }).waitFor();
+    await page.goto(`${address.url}/map`);
+    await page.locator(".pin").first().waitFor();
+    await page.waitForTimeout(1500);
+    assert.deepEqual(asked, []);
+    Object.assign(relief, { top: 6, download: null });
+    await page.waitForRequest(/\/relief\/light\/[0-6]\/\d+\/\d+\.webp$/); // 没有刷新页面
+    Object.assign(relief, { top: 0, problem: "地形下载不了：连不上" });
+    await page.goto(`${address.url}/settings`);
+    await land.getByText("地形下载不了：连不上").waitFor();
+    saving = saved();
+    await box.click();
+    assert.equal((await saving).map_relief, "off");
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.unrouteAll({ behavior: "wait" });
   }
 });

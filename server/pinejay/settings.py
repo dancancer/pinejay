@@ -30,6 +30,8 @@ class Settings:
     semantic_enabled: bool = False
     # standard：上面那个；accurate：找得更全更准，约 1.6 GB，能用 NVIDIA 显卡，见 embed.MODELS
     semantic_model: str = "standard"
+    # 地图上的手绘地形。auto：没动过开关，有图块就画，没有也不下载；on：没有就下载，见 relief.py；off：不画
+    map_relief: str = "auto"
     # 视觉模型：任何兼容 OpenAI 接口的服务
     vision_enabled: bool = False
     vision_base_url: str = ""
@@ -94,6 +96,8 @@ def _validate(key: str, value):
         raise _bad(key, "应为 local 或 home")
     if key == "semantic_model" and value not in ("standard", "accurate"):
         raise _bad(key, "应为 standard 或 accurate")
+    if key == "map_relief" and value not in ("auto", "on", "off"):
+        raise _bad(key, "应为 auto、on 或 off")
     if key == "home_timezone" and value:
         try:
             ZoneInfo(value)

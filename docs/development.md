@@ -54,6 +54,7 @@ uv run pinejay serve --host 0.0.0.0 --port 8686
 | `PINEJAY_WEB_DIR` | 界面文件目录，默认仓库的 `web/dist`；没有时显示占位页 |
 | `PINEJAY_EXIFTOOL` | `exiftool` 的路径 |
 | `PINEJAY_MODEL_URL` | 人物和找图模型的下载地址模板，可用 `{repo}` `{revision}` `{path}` `{name}`。不设时先连 `huggingface.co`，不行再连镜像 `hf-mirror.com`，下载后都核对校验值；也可把文件直接放进数据目录的 `models/`，文件名和校验值见 `pinejay/people.py`、`pinejay/embed.py`。找图模型第一次用时会拆成看图、读字两个文件，原文件随后删掉 |
+| `PINEJAY_RELIEF_URL` | 地形图块包的完整下载地址，设了就只用它。包的校验值见 `pinejay/relief.py` |
 | `PINEJAY_RAWLAB` | RawLab 命令行程序 `sony2fuji` 的路径，自动修图用；要支持 `--auto-adjust` |
 | `PINEJAY_WORKERS` | 生成预览的进程数 |
 
@@ -66,7 +67,7 @@ uv run pinejay serve --host 0.0.0.0 --port 8686
 | `library.db` | 文件清单、拍摄参数、模型的描述和标签 | 能，会自动重建；但模型看过的要重新看一遍 |
 | `models/` | 下载的人物和找图模型 | 能，找图模型会自动重新下载，下好之前不能按画面找图；人物模型等有新照片时再下载。换找图模型并全部分析完以后，不再用的那个可以删掉：“标准”是 `chinese-clip-vit-b16-q8.*`，“更准确”是 `chinese-clip-vit-l14.*` |
 | `previews/` | 小图和预览图，按内容指纹存放 | 能，会自动重新生成 |
-| `relief/` | 地图的地形图块，要自己画好放进来，见下面“界面”一节 | 能，删掉后地图上没有地形 |
+| `relief/` | 地图的地形图块，开启“画出地形”时下载，也可以自己画好放进来，见下面“界面”一节 | 能，“画出地形”开着时，下次启动会重新下载 |
 
 - 星标和相册按“内容指纹，加上最后见到的位置”认照片，规则见 `pinejay/userdata.py`。
 - 文件既改了内容又换了位置时认不出来。
@@ -95,7 +96,8 @@ npm run dev        # 边改边看，接口转给 127.0.0.1:8686（用 PINEJAY_SE
 - 照片墙只画屏幕附近的行，月份滚到才取（`src/lib/layout.ts`、`src/lib/source.ts`）。
 - 文字全部写在 `src/i18n.ts`，中英文各一份，缺一条编译就会报错。
 - 地图底图来自 [painted-atlas](https://github.com/dancancer/painted-atlas)，海岸线、城市名和插画都打包进界面，不访问任何外部网站。改地名和插画要到那个仓库去改，再在 `web/` 里运行 `npm update painted-atlas`（需要 git）。
-- 地形是可选的。用 painted-atlas 画好图块，放进 `数据目录/relief/light` 和 `数据目录/relief/dark`，刷新地图就会显示。两种主题要画到同一级，文件夹不能是软链接。换掉旧图块后，浏览器最多过一天才会用上新的。
+- 地形是可选的，默认不下载。开启“画出地形”后，`pinejay/relief.py` 下载一包 0～5 级的图块，解开放进 `数据目录/relief`。
+- 想画得更细，可以用 painted-atlas 自己画，放进 `数据目录/relief/light` 和 `数据目录/relief/dark`，刷新地图就会显示，不用打开开关，也不会被下载的盖掉。两种主题要画到同一级，文件夹不能是软链接。换掉旧图块后，浏览器最多过一天才会用上新的。
 - 外观约定见 [`DESIGN.md`](../DESIGN.md)。
 
 ## 桌面版

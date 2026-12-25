@@ -1,7 +1,9 @@
 """测试数据全部现场合成，不含任何真实照片。"""
+import http.server
 import random
 import sqlite3
 import sys
+import threading
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -134,3 +136,31 @@ def client(library):
 
 def with_config(store, **kw):
     store.cfg = replace(store.cfg, **kw)
+
+
+@pytest.fixture
+def site():
+    """一个支持续传的下载站，下什么都给 body；cut 不为 0 时传到一半就断。"""
+    class Handler(http.server.BaseHTTPRequestHandler):
+        body, cut, asked = b"", 0, []
+
+        def do_GET(self):
+            start = int((self.headers.get("Range") or "bytes=0-")[6:-1])
+            Handler.asked.append(start)
+            if start >= len(Handler.body):
+                self.send_error(416)
+                return
+            self.send_response(206 if start else 200)
+            self.send_header("Content-Length", str(len(Handler.body) - start))
+            self.end_headers()
+            self.wfile.write(Handler.body[start:Handler.cut or None])
+
+        def log_message(self, *_):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.handle_error = lambda *_: None  # 对方下到一半不要了很正常
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    Handler.url = f"http://127.0.0.1:{server.server_port}/{{name}}"
+    yield Handler
+    server.shutdown()

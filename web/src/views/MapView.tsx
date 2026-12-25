@@ -12,10 +12,11 @@ maplibregl.setWorkerUrl(workerUrl);
 /** 照片圆圈的直径，照片越多越大。 */
 const pinSize = (count: number) => Math.round(40 + Math.min(26, Math.log10(count) * 9));
 
-export function MapView({ area, setArea, children, theme }: { area: string | null; setArea(a: string | null): void; children: ReactNode; theme: Theme }) {
+/** relief 是地形画到了第几级，0 是没有，还没问到时不给。 */
+export function MapView({ area, setArea, children, theme, relief }: { area: string | null; setArea(a: string | null): void; children: ReactNode; theme: Theme; relief?: number }) {
   const box = useRef<HTMLDivElement>(null), map = useRef<maplibregl.Map | null>(null), marks = useRef(new Map<string, maplibregl.Marker>());
   const [points, setPoints] = useState<{ points: MapPoint[]; total: number; without_place: number } | null>(null);
-  const atlas = useRef<Atlas | null>(null), look = useRef(theme); look.current = theme;
+  const atlas = useRef<Atlas | null>(null), look = useRef(theme), painting = useRef(Promise.resolve()); look.current = theme;
   const seen = useRef<MapPoint[]>([]), choose = useRef(setArea); choose.current = setArea;
   const makeRoom = () => atlas.current?.avoid(seen.current.map(p => ({ lng: p.lon, lat: p.lat, size: pinSize(p.count) })));
 
@@ -35,13 +36,6 @@ export function MapView({ area, setArea, children, theme }: { area: string | nul
       try { const r = await api.map({ zoom: Math.round(m.getZoom()), view }, stop.signal); setPoints(r); } catch { /* 移动地图会再取 */ }
     };
     const world = api.map({ zoom: 3 });
-    // 有没有地形要问服务端。问不到就当没有，底图照画
-    void world.then(r => r.relief, () => 0).then(async top => {
-      if (map.current !== m) return; // 已经离开地图，不用再下载底图
-      const a = await paintedAtlas(m, { lang, theme: look.current, ...(top && { relief: "/relief/{theme}/{z}/{x}/{y}.webp", reliefTop: top }) });
-      if (map.current !== m) return;
-      atlas.current = a; a.setTheme(look.current); makeRoom();
-    }).catch((e: unknown) => console.error(e)); // 底图没下载成功，照片圆圈照样能点
     m.on("moveend", () => void load());
     // 先看全世界有哪些点，再把镜头对准它们
     void world.then(r => {
@@ -56,6 +50,21 @@ export function MapView({ area, setArea, children, theme }: { area: string | nul
     size.observe(box.current!);
     return () => { size.disconnect(); stop.abort(); marks.current.clear(); m.remove(); map.current = atlas.current = null; };
   }, []);
+
+  // 底图。地形下载好了或者关掉了就擦掉重画；一张画完才画下一张，图层不会重名
+  useEffect(() => {
+    if (relief === undefined) return;
+    let wanted = true;
+    const next = (job: () => Promise<void> | void) => { painting.current = painting.current.then(job).catch((e: unknown) => console.error(e)); }; // 底图没下载成功，照片圆圈照样能点
+    next(async () => {
+      const m = map.current;
+      if (!m || !wanted) return; // 已经离开地图，不用再下载底图
+      const a = await paintedAtlas(m, { lang, theme: look.current, ...(relief && { relief: "/relief/{theme}/{z}/{x}/{y}.webp", reliefTop: relief }) });
+      if (map.current !== m) return;
+      atlas.current = a; a.setTheme(look.current); makeRoom();
+    });
+    return () => { wanted = false; next(() => { atlas.current?.remove(); atlas.current = null; }); };
+  }, [relief]);
 
   useEffect(() => atlas.current?.setTheme(theme), [theme]);
 

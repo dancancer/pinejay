@@ -65,7 +65,7 @@ function Main({ mode, theme, now, setTheme }: { mode: string } & ReturnType<type
     </nav>
     <main>
       <TopBar key={text} text={text} filterable={wall} />
-      <Guard key={path}>{path === "/map" ? <Suspense><MapView theme={now} area={area} setArea={a => setParams({ area: a, photo: null })}>{area && <PhotoLibrary key={area} filters={{ bbox: area }} byMonth={false} sort="newest" {...{ photo, albums, reloadAlbums, scan }} title={<h1>{t.here}</h1>} empty={["", ""]} />}</MapView></Suspense>
+      <Guard key={path}>{path === "/map" ? <Suspense><MapView theme={now} relief={scan ? scan.relief.top : lost ? 0 : undefined} area={area} setArea={a => setParams({ area: a, photo: null })}>{area && <PhotoLibrary key={area} filters={{ bbox: area }} byMonth={false} sort="newest" {...{ photo, albums, reloadAlbums, scan }} title={<h1>{t.here}</h1>} empty={["", ""]} />}</MapView></Suspense>
         : path === "/settings" ? <div className="scroll" data-scroll><Settings {...{ theme, setTheme, mode, library, changed, scan }} /></div>
         : path === "/copies" ? <div className="scroll" data-scroll><Copies /></div>
         : path === "/people" ? <div className="scroll" data-scroll><People {...{ library, scan, changed }} /></div>
@@ -78,10 +78,10 @@ function Main({ mode, theme, now, setTheme }: { mode: string } & ReturnType<type
 function Status({ scan, lost }: { scan: Scan | null; lost: boolean }) {
   if (lost) return <p className="status" role="status">{t.offline}</p>;
   if (!scan) return null;
-  const stage = scan.running ? scan.stage : scan.insight.running ? scan.insight.stage : null;
+  const stage = scan.running ? scan.stage : scan.insight.running ? scan.insight.stage : scan.relief.download ? "relief" : null;
   if (!stage) return null;
-  const got = stage === "embed" ? scan.insight.semantic_download : null;
-  const label = t[`working_${got ? "download" : stage}` as "working"] ?? t.working, p = got ?? scan.progress[stage as "meta"] as { done?: number; total?: number } | undefined, say = (n: number) => got ? size(n) : n.toLocaleString();
+  const got = stage === "embed" ? scan.insight.semantic_download : stage === "relief" ? scan.relief.download : null;
+  const label = t[`working_${got && stage === "embed" ? "download" : stage}` as "working"] ?? t.working, p = got ?? scan.progress[stage as "meta"] as { done?: number; total?: number } | undefined, say = (n: number) => got ? size(n) : n.toLocaleString();
   return <div className="status" role="status"><b>{label}</b>{!!p?.total && <><progress max={p.total} value={p.done ?? 0} aria-label={label} /><span className="num">{say(p.done ?? 0)} / {say(p.total)}</span></>}<span>{t.usable}</span></div>;
 }
 

@@ -64,7 +64,7 @@ export function Settings({ theme, setTheme, mode, library, changed, scan }: { th
   const { start, error: addError, dialog } = useAddFolder(again);
   const run = async (job: Promise<unknown>) => { try { await job; fail(""); again(); } catch (e) { fail((e as Error).message); } };
   useEffect(() => { reload(); }, [scanning, reload]);
-  const seen = scan?.progress.embed, sem = library?.features.semantic_search, got = scan?.insight.semantic_download, device = scan?.insight.semantic_device, auto = library?.features.auto_adjust, faces = library?.features.people;
+  const seen = scan?.progress.embed, sem = library?.features.semantic_search, got = scan?.insight.semantic_download, device = scan?.insight.semantic_device, auto = library?.features.auto_adjust, faces = library?.features.people, land = scan?.relief;
   return <div className="page narrow"><header className="title"><h1>{t.settings}</h1></header>
     <section className="set"><h2>{t.folders}</h2><p className="soft">{t.foldersHint}</p>
       <ul className="folders">{folders?.map(f => <li key={f.id}><HardDrive size={20} /><div className="grow"><b>{f.name || f.path}</b><span className="soft path">{f.path}</span>
@@ -91,6 +91,9 @@ export function Settings({ theme, setTheme, mode, library, changed, scan }: { th
     <section className="set"><h2>{t.similar}</h2>
       <label className="switch"><input type="checkbox" checked={!!settings?.group_similar} disabled={!settings} onChange={e => void run(api.saveSettings({ group_similar: e.target.checked }).then(reread))} /><span><b>{t.similarOn}</b><span className="soft">{t.similarHint}</span></span></label>
       {!!library?.copies && <p className="soft after">{t.copiesAre(library.copies)} <button className="link" onClick={() => go("/copies")}>{t.copiesSee}</button></p>}</section>
+    <section className="set"><h2>{t.map}</h2>
+      <label className="switch"><input type="checkbox" checked={settings?.map_relief === "on" || settings?.map_relief === "auto" && !!land?.top} disabled={!settings || !land} onChange={e => void run(api.saveSettings({ map_relief: e.target.checked ? "on" : "off" }).then(reread))} /><span><b>{t.relief}</b><span className="soft">{t.reliefHint}</span>
+        {land?.download && <span className="soft">{`${t.working_relief} ${size(land.download.done)} / ${size(land.download.total)}`}</span>}{land?.problem && <span className="note">{land.problem}<br />{t.reliefRetry}</span>}</span></label></section>
     <section className="set"><h2>{t.lookAndFeel}</h2><div className="seg" role="group" aria-label={t.lookAndFeel}>{(["auto", "light", "dark"] as const).map(v => <button key={v} aria-pressed={theme === v} onClick={() => setTheme(v)}>{t[`theme_${v}`]}</button>)}</div></section>
     <Care {...{ scan, changed }} />
     <Connections />
