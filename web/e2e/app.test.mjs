@@ -1001,9 +1001,17 @@ test("两套主题下手机宽度都没有横向滚动条，主题示意图并�
           const doc = document.documentElement.scrollWidth - document.documentElement.clientWidth;
           const sc = document.querySelector(".scroll");
           const inner = sc ? sc.scrollWidth - sc.clientWidth : 0;
-          return { doc, inner };
+          const cur = document.querySelector('.side > a[aria-current]');
+          const curBg = cur ? getComputedStyle(cur).backgroundColor : null;
+          const firstSet = document.querySelector('.set:first-of-type');
+          const firstSetPadTop = firstSet ? parseFloat(getComputedStyle(firstSet).paddingTop) : null;
+          return { doc, inner, curBg, firstSetPadTop };
         });
         assert.ok(overflow.doc <= 0 && overflow.inner <= 0, `${look} ${route} 出现横向滚动条：${JSON.stringify(overflow)}`);
+        assert.equal(overflow.curBg, "rgba(0, 0, 0, 0)", `${look} ${route} 手机底栏选中项背景应透明：${overflow.curBg}`);
+        if (route === "/settings") {
+          assert.equal(overflow.firstSetPadTop, look === "calendar" ? 8 : 2, `${look} 手机设置页首节 padding-top 异常：${overflow.firstSetPadTop}`);
+        }
       }
     }
   } finally {

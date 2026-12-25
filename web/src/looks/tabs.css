@@ -113,9 +113,9 @@
     .side { gap: 5px; padding: 16px 12px 14px; border-right: 1px solid var(--sidebar-border); }
     .side > a:not(.brand) { gap: 11px; height: 40px; font-size: 15px; }
     .side > a:not(.brand) svg { flex: none; color: var(--sidebar-foreground); transition: color .2s ease-out; }
-    .side > a:not(.brand):hover { background: color-mix(in srgb, var(--foreground) 5%, transparent); }
-    .side > a:not(.brand):hover svg { color: var(--sidebar-foreground); }
-    .side > a[aria-current] { background: var(--nav-active) !important; color: var(--sidebar-foreground); font-weight: 600; }
+    .side > a:not(.brand):not([aria-current]):hover { background: color-mix(in srgb, var(--foreground) 5%, transparent); }
+    .side > a:not(.brand):not([aria-current]):hover svg { color: var(--sidebar-foreground); }
+    .side > a[aria-current] { background: var(--nav-active); color: var(--sidebar-foreground); font-weight: 600; }
     .side > a[aria-current] svg { color: var(--primary); }
     .app[data-hue] .side > a[aria-current] svg { color: var(--y-accent); }
     .brand { gap: 10px; padding: 2px 10px 18px; }
@@ -262,9 +262,9 @@
       .app.with-rail main { border-right: 0; }
       .rail-board { display: none; }
       .side { border-right: 0; border-top: 1px solid var(--sidebar-border); }
-      .side > a[aria-current] { background: none !important; color: var(--sidebar-foreground); }
+      .side > a:not(.brand):hover { background: none; }
+      .side > a[aria-current] { background: none; color: var(--sidebar-foreground); }
       .side > a[aria-current] svg { color: var(--primary); }
-      .app[data-hue] .side > a[aria-current] { background: none !important; color: var(--sidebar-foreground); }
       .app[data-hue] .side > a[aria-current] svg { color: var(--y-ink); }
       .top { height: 56px; padding: 0 12px; }
       .top .search { height: 40px; }
