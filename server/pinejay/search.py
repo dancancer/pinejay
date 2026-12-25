@@ -616,9 +616,19 @@ def _user_text_matches(conn, where: str, args: list, text: str) -> list[int]:
         f"SELECT p.id FROM {FROM} WHERE {where} AND {extra} ORDER BY p.taken_at DESC, p.id DESC", [*args, *terms])]
 
 
-def ranked_page(conn, f: dict, rank, cursor: str | None, limit: int, enough=None, pin: str | None = None) -> dict:
+def _text_matches(conn, where: str, args: list, text: str) -> list[int]:
+    """texts.text（含模型描述、标签、地点、人名等）包含全部搜索词的照片，作按画面找图时的末尾兜底。"""
+    terms = text.casefold().split()
+    if not terms:
+        return []
+    extra = " AND ".join("instr(x.text, ?) > 0" for _ in terms)
+    return [r[0] for r in conn.execute(
+        f"SELECT p.id FROM {FROM} WHERE {where} AND {extra} ORDER BY p.taken_at DESC, p.id DESC", [*args, *terms])]
+
+
+def ranked_page(conn, f: dict, rank, cursor: str | None, limit: int, enough=None, pin: str | None = None, loose: bool = False) -> dict:
     """按相似程度排序。rank([(photo_id, content_id)]) -> [(photo_id, 分数)]；enough(结果) 返回前多少张算相关，其余不列出、只报张数。
-    传了 pin 时，用户自己写过的内容包含全部词的照片排在最前面，即使画面不像或还没算向量也会列出。"""
+    传了 pin 时分三段排：用户自己写过的内容排最前，画面过线的在中间，texts.text 包含全部词但画面未过线的兜底在最后。"""
     if not 1 <= limit <= MAX_LIMIT:
         raise bad("limit", f"应在 1~{MAX_LIMIT} 之间")
     offset = _decode(cursor, "relevance", 1)[0] if cursor else 0
@@ -626,18 +636,19 @@ def ranked_page(conn, f: dict, rank, cursor: str | None, limit: int, enough=None
         raise ApiError("invalid_cursor", "翻页位置无效，请从头加载")
     where, args = build_where(_opened(conn, f))
     pinned = _user_text_matches(conn, where, args, pin) if pin else []
-    pinned_set = set(pinned)
+    fallback = _text_matches(conn, where, args, pin) if pin else []
     candidates = [tuple(r) for r in conn.execute(f"SELECT p.id, p.content_id FROM {FROM} WHERE {where} AND p.content_id IS NOT NULL", args)]
     visual = rank(candidates)
     visual_scores = dict(visual)
-    rest = 0
-    if enough:
-        n = enough(visual)
-        close = [pid for pid, _ in visual[:n] if pid not in pinned_set]
-        rest = sum(1 for pid, _ in visual[n:] if pid not in pinned_set)
-        ordered = pinned + close
-    else:
-        ordered = pinned + [pid for pid, _ in visual if pid not in pinned_set]
+    n = enough(visual) if enough else len(visual)
+    seen = set(pinned)
+    close = [pid for pid, _ in visual[:n] if pid not in seen]
+    seen.update(close)
+    extra = [pid for pid in fallback if pid not in seen]
+    seen.update(extra)
+    tail = [pid for pid, _ in visual[n:] if pid not in seen]
+    strict = pinned + close + extra
+    ordered = strict + tail if loose or not enough else strict
     photos = _fetch(conn, ordered[offset:offset + limit])
     for p in photos:
         if p["id"] in visual_scores:
@@ -646,9 +657,9 @@ def ranked_page(conn, f: dict, rank, cursor: str | None, limit: int, enough=None
     out = {"photos": photos, "next_cursor": _encode(["relevance", end]) if end < len(ordered) else None}
     if not cursor:
         out["total"] = len(ordered)
-        if enough:
-            out["less_similar"] = rest
-            out["less_similar_cursor"] = _encode(["relevance", len(ordered)]) if rest else None
+        if enough and not loose:
+            out["less_similar"] = len(tail)
+            out["less_similar_cursor"] = _encode(["relevance", len(strict)]) if tail else None
     return out
 
 

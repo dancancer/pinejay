@@ -157,7 +157,7 @@
 | `limit` | 每页张数，范围 1 到 500，默认 100 |
 | `cursor` | 上一页返回的 `next_cursor` |
 | `sort` | 排序方式，可取默认 `newest`，以及 `oldest`、`added`、`best` 或 `album`。选 `album` 时必须同时传 `album_id` |
-| `semantic` | 一句话描述画面，按相似程度排序并忽略 `sort`。用户自己写过的内容（手动描述、文件夹名、文件名）包含全部搜索词的照片排在最前面，即使画面不够像或尚未算完向量也会列出；然后才是按画面找到的。有向量的结果附加 `score`。其余按画面找到的结果只列出足够像的照片，第一页附加 `less_similar` 表示其余张数，`less_similar_cursor` 是其余照片的开头位置，配合 `loose` 使用。不能与 `similar_to` 同时使用 |
+| `semantic` | 一句话描述画面，按相似程度排序并忽略 `sort`。结果分三段：用户自己写过的内容（手动描述、文件夹名、文件名）包含全部搜索词的照片排在最前面；其次是画面足够像的照片；最后是模型描述、标签等文字包含全部搜索词但画面未过线的照片。有向量的结果附加 `score`。其余不够像的照片不直接列出，第一页附加 `less_similar` 表示其余张数，`less_similar_cursor` 是其余照片的开头位置，配合 `loose` 使用。不能与 `similar_to` 同时使用 |
 | `loose` | 设为 `true` 时与 `semantic` 配合使用，把不太像的照片也一起列出。同时传入 `less_similar_cursor` 的值作为 `cursor`，就只取其余的照片 |
 | `similar_to` | 照片编号，返回画面相似的照片。不能与 `semantic` 同时使用 |
 

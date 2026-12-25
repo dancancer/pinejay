@@ -250,47 +250,52 @@ def test_semantic_pins_user_text_ahead_and_pages_cleanly(library, client, ort):
     make_photo(library.root / "2024/d.jpg", seed=4, taken="2024-02-09T17:00:00")
     make_photo(library.root / "2024/e.jpg", seed=5, taken="2024-02-09T16:00:00")
     make_photo(library.root / "2024/f.jpg", seed=6, taken="2024-02-09T15:00:00")
+    make_photo(library.root / "2024/g.jpg", seed=7, taken="2024-02-09T14:00:00")
     library.index()
     _prepare_semantic(library)
     look(library)
 
-    a, b, c, d, e, f = (library.id(p) for p in ("2024/a.jpg", "2024/b.jpg", "年夜饭/c.jpg", "2024/d.jpg", "2024/e.jpg", "2024/f.jpg"))
-    # a：手写说明包含全部词，且画面得分极低；b：手写说明包含全部词，且没有图像向量；c：文件夹名匹配，画面得分高
+    a, b, c, d, e, f, g = (library.id(p) for p in ("2024/a.jpg", "2024/b.jpg", "年夜饭/c.jpg", "2024/d.jpg", "2024/e.jpg", "2024/f.jpg", "2024/g.jpg"))
+    # a：手写说明包含全部词，且画面得分极低；b：手写说明包含全部词，且没有图像向量；c：文件夹名含“年夜饭”，画面得分高
     client.patch(f"/api/v1/photos/{a}", json={"description": "全家最后一顿年夜饭"})
     client.patch(f"/api/v1/photos/{b}", json={"description": "最后一顿年夜饭合影"})
-    # f：只有模型写的描述，不是用户手写的，不应被置顶
+    # f、g：模型描述/标签包含全部词，不是用户手写，不置顶，但画面未过线或未算向量时在末尾兜底不漏掉
     with library.store.tx() as tx:
-        cid_f = tx.execute("SELECT content_id FROM photos WHERE id=?", (f,)).fetchone()[0]
-        tx.execute("INSERT INTO vision(content_id, model, prompt_ver, created_at, description, search_text) VALUES(?,?,?,?,?,?)",
-                   (cid_f, "m", vocab.PROMPT_VER, now(), "最后一顿年夜饭", "最后一顿年夜饭"))
+        for pid, desc, text in ((f, "最后一顿年夜饭", "最后一顿年夜饭"), (g, "餐桌上的晚饭", "餐桌上的晚饭 最后一顿 年夜饭")):
+            cid = tx.execute("SELECT content_id FROM photos WHERE id=?", (pid,)).fetchone()[0]
+            tx.execute("INSERT INTO vision(content_id, model, prompt_ver, created_at, description, search_text) VALUES(?,?,?,?,?,?)",
+                       (cid, "m", vocab.PROMPT_VER, now(), desc, text))
+    from pinejay import search
+    search.refresh_texts(library.store)
 
-    _set_score(library.store, a, 0.01)   # 画面不像，但手写说明对得上
-    _set_score(library.store, b, None)   # 还没算向量，但手写说明对得上
-    _set_score(library.store, c, 0.90)   # 文件夹名对得上，画面也像（只出现一次）
-    _set_score(library.store, d, 0.80)   # 画面像（高于 0.9 * 0.7 = 0.63）
-    _set_score(library.store, e, 0.30)   # 不太像
-    _set_score(library.store, f, 0.20)   # 模型描述，画面也不太像
+    _set_score(library.store, a, 0.01)   # 画面不像，但手写说明对得上 -> 第一段
+    _set_score(library.store, b, None)   # 还没算向量，但手写说明对得上 -> 第一段
+    _set_score(library.store, c, 0.90)   # 画面过线 -> 第二段（搜“年夜饭”时进第一段且不重复）
+    _set_score(library.store, d, 0.80)   # 画面过线（高于 0.9 * 0.7 = 0.63）-> 第二段
+    _set_score(library.store, e, 0.30)   # 不太像且文字不对 -> 较不相似
+    _set_score(library.store, f, 0.20)   # 模型描述命中但画面未过线 -> 第三段兜底（不排在 c/d 前面，也不丢进较不相似）
+    _set_score(library.store, g, None)   # 模型标签命中且还没算向量 -> 第三段兜底
 
-    # 搜“最后一顿 年夜饭”：a、b 置顶，c 只有“年夜饭”没含“最后一顿”不置顶，按画面排在后面
+    # 搜“最后一顿 年夜饭”：三段顺序 [a, b] -> [c, d] -> [f, g]，e 落在较不相似
     strict_ids, first = _walk_semantic(client, semantic="最后一顿 年夜饭", limit=1)
-    assert strict_ids == [a, b, c, d]
-    assert first["total"] == 4 and first["less_similar"] == 2
+    assert strict_ids == [a, b, c, d, f, g]
+    assert first["total"] == 6 and first["less_similar"] == 1
     assert "score" not in client.get("/api/v1/photos", params={"semantic": "最后一顿 年夜饭", "limit": 2}).json()["photos"][1]
 
     # 接着从 less_similar_cursor 取不太像的，不重不漏
     tail_ids, _ = _walk_semantic(client, semantic="最后一顿 年夜饭", loose="true", cursor=first["less_similar_cursor"], limit=1)
-    assert tail_ids == [e, f]
-    assert len(strict_ids + tail_ids) == len(set(strict_ids + tail_ids)) == 6
+    assert tail_ids == [e]
+    assert len(strict_ids + tail_ids) == len(set(strict_ids + tail_ids)) == 7
 
-    # 直接 loose=true 从头翻页，与 strict + tail 完全一致
+    # 直接 loose=true 从头翻页，与 strict + tail 顺序完全一致
     all_ids, all_first = _walk_semantic(client, semantic="最后一顿 年夜饭", loose="true", limit=2)
-    assert all_ids == [a, b, c, d, e, f] and all_first["total"] == 6
+    assert all_ids == [a, b, c, d, f, g, e] and all_first["total"] == 7 and "less_similar" not in all_first
 
-    # 搜“年夜饭”：a、b、c 都匹配（含文件夹名），c 不在视觉结果里重复出现
+    # 搜“年夜饭”：a、b、c 进第一段，d 进第二段，f、g 进第三段，e 进较不相似，全库不重不漏
     ids2, first2 = _walk_semantic(client, semantic="年夜饭", limit=2)
-    assert ids2 == [a, b, c, d] and first2["total"] == 4 and first2["less_similar"] == 2
+    assert ids2 == [a, b, c, d, f, g] and first2["total"] == 6 and first2["less_similar"] == 1
     tail2, _ = _walk_semantic(client, semantic="年夜饭", loose="true", cursor=first2["less_similar_cursor"], limit=2)
-    assert tail2 == [e, f]
+    assert tail2 == [e]
 
 
 def test_semantic_shows_text_matches_even_when_visual_finds_none(library, client, ort):

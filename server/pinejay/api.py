@@ -160,7 +160,7 @@ class Views:
                 raise search.bad("similar_to", "不能与 semantic 同时使用")
             similar = query_int(q, "similar_to", 0) if q.get("similar_to") else None
             rank, enough = self.ranker(conn, q.get("semantic"), similar)
-            return search.ranked_page(conn, f, rank, cursor, limit, None if q.get("loose") == "true" else enough, pin=q.get("semantic"))
+            return search.ranked_page(conn, f, rank, cursor, limit, enough, pin=q.get("semantic"), loose=q.get("loose") == "true")
         return search.page(conn, f, q.get("sort") or "newest", cursor, limit)
 
     def copies(self, request):
