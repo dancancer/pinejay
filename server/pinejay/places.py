@@ -94,25 +94,46 @@ class Builtin:
             reach = next(km for least, km in self.REACH if people >= least)
             self.cities.setdefault(n, []).append((x / 1000, y / 1000, reach, name, people))
         self.lookup = lru_cache(maxsize=20000)(self._lookup)
-        # 多边形解码、英文映射、搜索清单和中心点按需构建，避免首次调用候选接口时做无关计算
-        self._areas: list | None = None
+        # 英文映射、搜索清单、几何数据（多边形+中心点）各自独立按需构建，互不嵌套拿锁
         self._english_map: dict | None = None
         self._catalog_entries: list | None = None
-        self._centers_map: tuple[dict, dict] | None = None
+        self._geo_data: tuple[list, dict, dict] | None = None
 
     @property
-    def areas(self) -> list:
-        if self._areas is None:
+    def _geo(self) -> tuple[list, dict, dict]:
+        if self._geo_data is None:
             with self._lock:
-                if self._areas is None:
+                if self._geo_data is None:
                     areas = []
+                    area_box: dict[int, tuple[int, float, float]] = {}
                     for n, (_, _, _, polygons) in enumerate(self._raw_areas):
                         for rings in polygons:
                             outer, *holes = [_points(r) for r in rings]
                             xs, ys = [p[0] for p in outer], [p[1] for p in outer]
-                            areas.append((min(xs), min(ys), max(xs), max(ys), outer, holes, n))
-                    self._areas = areas
-        return self._areas
+                            x0, y0, x1, y1 = min(xs), min(ys), max(xs), max(ys)
+                            areas.append((x0, y0, x1, y1, outer, holes, n))
+                            span = (x1 - x0) * (y1 - y0)
+                            if n not in area_box or span > area_box[n][0]:
+                                area_box[n] = (span, round((y0 + y1) / 2000, 4), round((x0 + x1) / 2000, 4))
+                    centers: dict[tuple, tuple[float, float]] = {}
+                    by_country_city: dict[tuple[str, str], tuple[float, float]] = {}
+                    for key, _idx, _pop, spot, area_n in self._iter_places():
+                        if spot is None and area_n in area_box:
+                            spot = area_box[area_n][1:]
+                        if spot is not None:
+                            centers.setdefault(key, spot)
+                            if key[0] and (key[2] or key[1]):
+                                by_country_city.setdefault((key[0], key[2] or key[1]), spot)
+                    # 只细分到市、没有单独省级多边形的省（如台湾省），用省内已有中心点兜底
+                    for key, spot in list(centers.items()):
+                        if key[1] and key[2]:
+                            centers.setdefault((key[0], key[1], None), spot)
+                    self._geo_data = (areas, centers, by_country_city)
+        return self._geo_data
+
+    @property
+    def areas(self) -> list:
+        return self._geo[0]
 
     @property
     def english(self) -> dict:
@@ -209,34 +230,8 @@ class Builtin:
                     self._catalog_entries = entries
         return self._catalog_entries
 
-    @property
-    def _centers(self) -> tuple[dict, dict]:
-        if self._centers_map is None:
-            with self._lock:
-                if self._centers_map is None:
-                    area_box: dict[int, tuple[int, float, float]] = {}
-                    for x0, y0, x1, y1, _outer, _holes, n in self.areas:
-                        span = (x1 - x0) * (y1 - y0)
-                        if n not in area_box or span > area_box[n][0]:
-                            area_box[n] = (span, round((y0 + y1) / 2000, 4), round((x0 + x1) / 2000, 4))
-                    centers: dict[tuple, tuple[float, float]] = {}
-                    by_country_city: dict[tuple[str, str], tuple[float, float]] = {}
-                    for key, _idx, _pop, spot, area_n in self._iter_places():
-                        if spot is None and area_n in area_box:
-                            spot = area_box[area_n][1:]
-                        if spot is not None:
-                            centers.setdefault(key, spot)
-                            if key[0] and (key[2] or key[1]):
-                                by_country_city.setdefault((key[0], key[2] or key[1]), spot)
-                    # 只细分到市、没有单独省级多边形的省（如台湾省），用省内已有中心点兜底
-                    for key, spot in list(centers.items()):
-                        if key[1] and key[2]:
-                            centers.setdefault((key[0], key[1], None), spot)
-                    self._centers_map = (centers, by_country_city)
-        return self._centers_map
-
     def center(self, country: str | None, province: str | None, city: str | None) -> tuple[float, float] | None:
-        centers, by_country_city = self._centers
+        _, centers, by_country_city = self._geo
         key = _place_key(country, province, city)
         if key in centers:
             return centers[key]

@@ -261,6 +261,20 @@ def test_place_warmup_makes_first_suggestion_fast(library, client):
     assert elapsed_ms < 100
 
 
+@pytest.mark.parametrize("expr", [
+    "places.builtin().center('中国', '浙江省', '杭州市') == (30.252, 120.168)",
+    "places.builtin().lookup(30.25, 120.17) == ('中国', '浙江省', '杭州')",
+    "bool(places.builtin().english)",
+    "bool(places.builtin().catalog)",
+])
+def test_builtin_cold_entry_points_do_not_deadlock(expr):
+    import subprocess
+    import sys
+    code = f"from pinejay import places; assert {expr}"
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=15)
+    assert r.returncode == 0, r.stderr
+
+
 def test_manual_place_by_name_uses_approx_center_on_map_and_restores(library, client):
     make_photo(library.root / "gps.jpg", seed=1, taken="2024-05-01T10:00:00", gps=(30.25, 120.17))
     make_photo(library.root / "no_gps.jpg", seed=2, taken="2024-05-02T10:00:00")
