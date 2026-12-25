@@ -11,7 +11,7 @@ import re
 import unicodedata
 from collections import defaultdict
 from contextvars import ContextVar
-from functools import lru_cache
+from functools import cached_property, lru_cache
 from importlib import resources
 from pathlib import Path
 
@@ -52,6 +52,23 @@ class Places:
                 return names
         return builtin().lookup(lat, lon)
 
+    def center(self, country: str | None, province: str | None, city: str | None) -> tuple[float, float] | None:
+        key = _place_key(country, province, city)
+        best = None
+        for x0, y0, x1, y1, _polygon, names in self.areas:
+            if _place_key(*names) == key:
+                span = (x1 - x0) * (y1 - y0)
+                if best is None or span > best[0]:
+                    best = (span, round((y0 + y1) / 2, 4), round((x0 + x1) / 2, 4))
+        return best[1:] if best else builtin().center(country, province, city)
+
+    @cached_property
+    def catalog(self) -> list[tuple]:
+        seen = {}
+        for _x0, _y0, _x1, _y1, _polygon, names in self.areas:
+            seen.setdefault(_place_key(*names), names)
+        return [_entry(key, named, 0) for key, named in seen.items()]
+
 
 class Builtin:
     """随软件附带的数据，由 tools/places/build.py 从 Natural Earth 生成：省界加上城市的位置，城市取附近最近的一个。"""
@@ -73,7 +90,7 @@ class Builtin:
         self.cities: dict[int, list] = {}
         for x, y, n, people, name in data["cities"]:
             reach = next(km for least, km in self.REACH if people >= least)
-            self.cities.setdefault(n, []).append((x / 1000, y / 1000, reach, name))
+            self.cities.setdefault(n, []).append((x / 1000, y / 1000, reach, name, people))
         self.lookup = lru_cache(maxsize=20000)(self._lookup)
         self.english = self._english(data)
 
@@ -103,7 +120,7 @@ class Builtin:
         country, province, city = self.keys[n]
         if city < 0:
             squeeze = math.cos(math.radians(lat))
-            away = [(math.hypot((x - lon) * squeeze, y - lat) * 111.2 / reach, name) for x, y, reach, name in self.cities.get(n, ())]
+            away = [(math.hypot((x - lon) * squeeze, y - lat) * 111.2 / reach, name) for x, y, reach, name, _ in self.cities.get(n, ())]
             best = min(away, default=(2, -1))
             city = best[1] if best[0] <= 1 else -1
         named = tuple(self.names[i] if i >= 0 else None for i in (country, province, city))
@@ -123,6 +140,60 @@ class Builtin:
         squeeze = math.cos(math.radians(y / 1000))
         best = min(((_away(x, y, outer, squeeze), n) for outer, n in near), default=(self.NEAR + 1, None))
         return best[1] if best[0] <= self.NEAR else at_sea
+
+    @cached_property
+    def _index(self) -> tuple[dict, dict, list]:
+        """整理出地名到大致中心点的映射，以及供中英文搜索的候选清单。"""
+        area_box: dict[int, tuple[int, float, float]] = {}
+        for x0, y0, x1, y1, _outer, _holes, n in self.areas:
+            span = (x1 - x0) * (y1 - y0)
+            if n not in area_box or span > area_box[n][0]:
+                area_box[n] = (span, round((y0 + y1) / 2000, 4), round((x0 + x1) / 2000, 4))
+        centers: dict[tuple, tuple[float, float]] = {}
+        by_country_city: dict[tuple[str, str], tuple[float, float]] = {}
+        found: dict[tuple, tuple[tuple, int]] = {}
+        cities = sorted(((people, x, y, n, name) for n, group in self.cities.items() for x, y, _reach, name, people in group), key=lambda c: -c[0])
+        for people, lon, lat, n, name in cities:
+            country, province, _ = self.keys[n]
+            named = tuple(self.names[i] if i >= 0 else None for i in (country, province, name))
+            if named[2] and named[1] in (named[2], named[2] + "市"):
+                named = (*named[:2], None)
+            key = _place_key(*named)
+            spot = (round(lat, 4), round(lon, 4))
+            centers.setdefault(key, spot)
+            if key[0] and (key[2] or key[1]):
+                by_country_city.setdefault((key[0], key[2] or key[1]), spot)
+            found.setdefault(key, (named, people))
+        for n in [i for i in range(len(self.keys)) if i != self.sea] + [self.sea]:
+            named = tuple(self.names[i] if i >= 0 else None for i in self.keys[n])
+            if not any(named):
+                continue
+            key = _place_key(*named)
+            if n in area_box:
+                spot = area_box[n][1:]
+                centers.setdefault(key, spot)
+                if key[0] and (key[2] or key[1]):
+                    by_country_city.setdefault((key[0], key[2] or key[1]), spot)
+            found.setdefault(key, (named, 0))
+        # 只细分到市、没有单独省级多边形的省（如台湾省），用省内已有中心点兜底
+        for key, spot in list(centers.items()):
+            if key[1] and key[2]:
+                centers.setdefault((key[0], key[1], None), spot)
+        entries = [_entry(key, named, pop) for key, (named, pop) in found.items()]
+        return centers, by_country_city, entries
+
+    def center(self, country: str | None, province: str | None, city: str | None) -> tuple[float, float] | None:
+        centers, by_country_city, _ = self._index
+        key = _place_key(country, province, city)
+        if key in centers:
+            return centers[key]
+        if key[0] and not key[1] and key[2]:
+            return by_country_city.get((key[0], key[2]))
+        return None
+
+    @property
+    def catalog(self) -> list[tuple]:
+        return self._index[2]
 
 
 def _points(flat: list[int]) -> list[tuple[int, int]]:
@@ -157,6 +228,24 @@ def _key(*names) -> tuple:
     return tuple(n and short(n) for n in names)
 
 
+def _place_key(country: str | None, province: str | None, city: str | None) -> tuple:
+    """去重和查中心点用的规范键：直辖市等省市同名时省去市这一级。"""
+    c, p, t = _key(country, province, city)
+    return (c, p, None) if p and t == p else (c, p, t)
+
+
+def _plain(text: str) -> str:
+    return "".join(c for c in unicodedata.normalize("NFD", text) if not unicodedata.combining(c)).casefold()
+
+
+def _entry(key: tuple, named: tuple, pop: int) -> tuple:
+    en = english(*named)
+    leaf_zh = next(filter(None, reversed(named)), "")
+    leaf_en = next(filter(None, reversed(en)), "")
+    return (key, named, pop, _plain(leaf_zh), _plain(short(leaf_zh)) if leaf_zh else "", _plain(leaf_en),
+            _plain(" ".join(filter(None, (*named, *en)))))
+
+
 @lru_cache(maxsize=20000)
 def english(country: str | None, province: str | None, city: str | None) -> tuple:
     """中文地名换成英文，认不出的（多半是用户自己写的）原样留着。"""
@@ -178,6 +267,66 @@ language: ContextVar[str] = ContextVar("language", default="zh")
 
 def shown(country: str | None, province: str | None, city: str | None) -> tuple:
     return english(country, province, city) if language.get() == "en" else (country, province, city)
+
+
+def display_name(country: str | None, province: str | None, city: str | None) -> str:
+    """按当前语言拼出界面展示用的地名。"""
+    parts = list(dict.fromkeys(filter(None, shown(country, province, city))))
+    return ", ".join(reversed(parts)) if language.get() == "en" else " ".join(parts)
+
+
+def suggest(conn, q: str, names: Places | Builtin | None = None, limit: int = 8) -> list[dict]:
+    """根据输入给出地点候选：优先照片库里已有的，再从附带地名数据补全，最多 limit 条。"""
+    from . import copies
+    library = [(tuple(r[:3]), r[3]) for r in conn.execute(
+        f"""SELECT g.country, g.province, g.city, COUNT(*) FROM places g JOIN photos p ON p.id=g.photo_id
+            WHERE (g.country IS NOT NULL OR g.province IS NOT NULL OR g.city IS NOT NULL) AND {copies.SHOWN}
+            GROUP BY 1, 2, 3 ORDER BY 4 DESC""")]
+    text = _plain(q.strip())
+    terms = text.split()
+    as_item = lambda named: {"country": named[0], "province": named[1], "city": named[2], "name": display_name(*named)}
+    if not terms:
+        seen, out = set(), []
+        for named, _ in library:
+            key = _place_key(*named)
+            if key not in seen:
+                seen.add(key)
+                out.append(as_item(named))
+                if len(out) >= limit:
+                    break
+        return out
+
+    last = terms[-1]
+    hits: dict[tuple, tuple] = {}
+
+    def consider(entry: tuple, count: int) -> None:
+        key, named, pop, lzh, lshort, len_, full = entry
+        if not all(t in full for t in terms):
+            return
+        exact = text in (lzh, lshort, len_) or last in (lzh, lshort, len_)
+        prefix = not exact and any(x.startswith(t) for t in (text, last) for x in (lzh, len_) if x)
+        # 精确命中末级地名最靠前，其次前缀命中；同一档里优先库里已有的，再按人口排序
+        score = (0 if exact else 1 if prefix else 2, 0 if count else 1, -count, 0 if pop else 1, -pop, 0 if named[2] else 1, len(lzh))
+        prev = hits.get(key)
+        if prev is None or score < prev[0]:
+            hits[key] = (score, named)
+
+    lib_counts: dict[tuple, int] = defaultdict(int)
+    lib_named: dict[tuple, tuple] = {}
+    for named, n in library:
+        key = _place_key(*named)
+        lib_counts[key] += n
+        lib_named.setdefault(key, named)
+    for key, named in lib_named.items():
+        consider(_entry(key, named, 0), lib_counts[key])
+    if isinstance(names, Places):
+        for entry in names.catalog:
+            if entry[0] not in lib_counts:
+                consider(entry, 0)
+    for entry in builtin().catalog:
+        consider(entry, lib_counts.get(entry[0], 0))
+
+    return [as_item(named) for _, named in sorted(hits.values(), key=lambda x: x[0])[:limit]]
 
 
 _CHINA_PARTS = {"台湾": "台湾省", "香港": "香港特别行政区", "澳门": "澳门特别行政区", "Taiwan": "台湾省", "Hong Kong": "香港特别行政区",

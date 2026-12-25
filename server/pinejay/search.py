@@ -345,13 +345,14 @@ def map_points(conn, f: dict, zoom: int, view: str | None) -> dict:
     scale = 256 * 2 ** max(0, min(zoom, 19)) / CLUSTER_PX
     cells: dict[tuple, list] = {}
     placed = shown = 0
-    for pid, lat, lon, source in conn.execute(f"SELECT p.id, g.lat, g.lon, g.source FROM {FROM} WHERE {where} AND g.lat IS NOT NULL", args):
+    for pid, lat, lon, source, ref in conn.execute(f"SELECT p.id, g.lat, g.lon, g.source, g.ref FROM {FROM} WHERE {where} AND g.lat IS NOT NULL", args):
         placed += 1
         if not (south <= lat <= north and (west <= lon <= east if west <= east else lon >= west or lon <= east)):
             continue
         shown += 1
         y = math.asinh(math.tan(math.radians(max(-85.0, min(85.0, lat)))))
-        key = (source == "model", int((lon + 180) / 360 * scale), int((1 - y / math.pi) / 2 * scale))
+        approx = source == "model" or (source == "manual" and ref == "approx")
+        key = (approx, int((lon + 180) / 360 * scale), int((1 - y / math.pi) / 2 * scale))
         cell = cells.setdefault(key, [0, 0.0, 0.0, lat, lon, lat, lon, pid])
         cell[0] += 1
         cell[1] += lat

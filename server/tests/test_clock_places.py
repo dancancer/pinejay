@@ -190,3 +190,88 @@ def test_bad_clock_requests(reset_camera, client):
                                 (phone, {"taken_at": "2024-06-10", "scope": "day"}, 409)):
         assert client.post(f"/api/v1/photos/{photo}/clock", json=body).status_code == status
     assert client.get("/api/v1/clock-rules").json()["rules"] == []
+
+
+def test_place_suggestions_search_library_and_builtin_in_zh_and_en(library, client):
+    # 库里先放一张杭州、一张外婆家（自定义地名）
+    make_photo(library.root / "hz.jpg", seed=1, taken="2024-05-01T10:00:00", gps=(30.25, 120.17))
+    make_photo(library.root / "home.jpg", seed=2, taken="2024-05-02T10:00:00")
+    library.index()
+    client.patch(f"/api/v1/photos/{library.id('home.jpg')}", json={"place": {"city": "外婆家"}})
+
+    # 不填关键词时给出库里已有的地点
+    recent = client.get("/api/v1/places").json()["places"]
+    assert len(recent) == 2 and {p["city"] for p in recent} == {"杭州", "外婆家"}
+
+    # 中英文、变音符号、自定义地名都能搜，最多 8 条
+    for q in ("杭州", "hangzhou", "京都", "kyoto", "北京", "zurich", "日本 京都"):
+        found = client.get("/api/v1/places", params={"q": q}).json()["places"]
+        assert 1 <= len(found) <= 8, q
+    assert client.get("/api/v1/places", params={"q": "杭州"}).json()["places"][0] == {
+        "country": "中国", "province": "浙江省", "city": "杭州", "name": "中国 浙江省 杭州"}
+    assert client.get("/api/v1/places", params={"q": "外婆"}).json()["places"][0] == {
+        "country": None, "province": None, "city": "外婆家", "name": "外婆家"}
+    assert client.get("/api/v1/places", params={"q": "zurich"}).json()["places"][0]["city"] == "苏黎世"
+
+    # 英文界面给出英文展示名，country/province/city 仍可直接传给 PATCH
+    en = {"Accept-Language": "en-US,en;q=0.9"}
+    kyoto = client.get("/api/v1/places", params={"q": "kyoto"}, headers=en).json()["places"][0]
+    assert kyoto == {"country": "日本", "province": "京都府", "city": "京都", "name": "Kyoto, Japan"}
+    hk = client.get("/api/v1/places", params={"q": "hong kong"}, headers=en).json()["places"][0]
+    assert hk == {"country": "中国", "province": "香港特别行政区", "city": None, "name": "Hong Kong, China"}
+
+    # 归属沿用现有数据口径
+    taipei = client.get("/api/v1/places", params={"q": "台北"}).json()["places"][0]
+    assert (taipei["country"], taipei["province"], taipei["city"]) == ("中国", "台湾省", "台北市")
+    crimea = client.get("/api/v1/places", params={"q": "克里米亚"}).json()["places"][0]
+    assert crimea["country"] is None and "克里米亚" in crimea["province"]
+
+
+def test_manual_place_by_name_uses_approx_center_on_map_and_restores(library, client):
+    make_photo(library.root / "gps.jpg", seed=1, taken="2024-05-01T10:00:00", gps=(30.25, 120.17))
+    make_photo(library.root / "no_gps.jpg", seed=2, taken="2024-05-02T10:00:00")
+    make_photo(library.root / "custom.jpg", seed=3, taken="2024-05-03T10:00:00")
+    library.index()
+    gps_id, no_gps_id, custom_id = library.id("gps.jpg"), library.id("no_gps.jpg"), library.id("custom.jpg")
+
+    # 选一个候选只传地名（不传经纬度）：自动落到城市大致中心，且在地图上按推测位置（虚线圈）单成一点
+    picked = client.get("/api/v1/places", params={"q": "杭州"}).json()["places"][0]
+    r = client.patch(f"/api/v1/photos/{no_gps_id}", json={"place": {k: picked[k] for k in geo.LEVELS}}).json()
+    assert (r["place"]["source"], r["place"]["inferred"], r["place"]["city"]) == ("manual", False, "杭州")
+    assert r["place"]["lat"] == pytest.approx(30.25, abs=0.2) and r["place"]["lon"] == pytest.approx(120.17, abs=0.2)
+    assert r["place"]["from_photo_id"] is None
+
+    # 中英文都能搜到改后的地点
+    for params in ({"q": "杭州"}, {"q": "hangzhou"}, {"place": "杭州"}, {"place": "Hangzhou"}):
+        assert {p["id"] for p in client.get("/api/v1/photos", params=params).json()["photos"]} == {gps_id, no_gps_id}
+
+    # 地图上精确 GPS 点与只填地名的大致位置分开聚合，后者 inferred=True
+    pts = client.get("/api/v1/photos/map", params={"zoom": 8}).json()
+    assert pts["in_view"] == 2 and pts["without_place"] == 1
+    by_inferred = {p["inferred"]: p for p in pts["points"]}
+    assert set(by_inferred) == {False, True}
+    assert by_inferred[False]["photo_id"] == gps_id and by_inferred[True]["photo_id"] == no_gps_id
+
+    # 直辖市和特别行政区只填省一级也能落到地图上
+    hk = client.get("/api/v1/places", params={"q": "香港"}).json()["places"][0]
+    r_hk = client.patch(f"/api/v1/photos/{no_gps_id}", json={"place": {k: hk[k] for k in geo.LEVELS}}).json()
+    assert r_hk["place"]["lat"] == pytest.approx(22.3, abs=0.3) and r_hk["place"]["lon"] == pytest.approx(114.15, abs=0.3)
+
+    # 候选里没有的自定义地名只存城市名，不编造坐标，但照常能搜到
+    r_custom = client.patch(f"/api/v1/photos/{custom_id}", json={"place": {"city": "外婆家"}}).json()
+    assert (r_custom["place"]["source"], r_custom["place"]["city"], r_custom["place"]["lat"]) == ("manual", "外婆家", None)
+    assert [p["id"] for p in client.get("/api/v1/photos", params={"q": "外婆家"}).json()["photos"]] == [custom_id]
+
+    # 手动传了精确坐标时地图按精确位置画（inferred=False）
+    client.patch(f"/api/v1/photos/{custom_id}", json={"place": {"lat": 35.01, "lon": 135.77}})
+    kyoto_pt = [p for p in client.get("/api/v1/photos/map", params={"zoom": 8}).json()["points"] if p["photo_id"] == custom_id][0]
+    assert kyoto_pt["inferred"] is False
+
+    # 恢复原来的地点：原无定位的回到空，原有 GPS 的回到 GPS，旧手改地名不再搜到
+    assert client.patch(f"/api/v1/photos/{no_gps_id}", json={"place": None}).json()["place"] is None
+    assert client.get("/api/v1/photos", params={"q": "香港"}).json()["photos"] == []
+    client.patch(f"/api/v1/photos/{gps_id}", json={"place": {"country": "日本", "province": "京都府", "city": "京都"}})
+    assert client.get("/api/v1/photos", params={"q": "京都"}).json()["total"] == 2
+    restored = client.patch(f"/api/v1/photos/{gps_id}", json={"place": None}).json()
+    assert (restored["place"]["source"], restored["place"]["city"]) == ("gps", "杭州")
+    assert [p["id"] for p in client.get("/api/v1/photos", params={"q": "杭州"}).json()["photos"]] == [gps_id]
