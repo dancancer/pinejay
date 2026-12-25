@@ -10,7 +10,7 @@ import threading
 import time
 from datetime import datetime, timedelta
 
-from . import adjust, clock, content, copies, embed, folders, geo, meta, models, people, preview, relief, scan, search, similar, settings, trips, userdata, vision
+from . import adjust, clock, content, copies, embed, folders, geo, meta, models, people, places, preview, relief, scan, search, similar, settings, trips, userdata, vision
 from .store import now
 from .vision import ModelUnavailable
 
@@ -140,6 +140,8 @@ class Indexer:
         self.files.thread.start()
         self.insight.thread.start()
         self.relief.thread.start()
+        threading.Thread(target=self._guard, args=(lambda: places.warmup(self.store.cfg.places_file),),
+                         name="pinejay-places", daemon=True).start()
 
     def close(self, timeout: float = 5) -> bool:
         """返回是否都停干净了；等模型回复的请求可能还卡着，由调用方决定是否强行退出。"""

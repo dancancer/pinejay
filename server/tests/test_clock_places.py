@@ -227,6 +227,40 @@ def test_place_suggestions_search_library_and_builtin_in_zh_and_en(library, clie
     assert crimea["country"] is None and "克里米亚" in crimea["province"]
 
 
+@pytest.mark.parametrize("query, expected", [
+    ("杭州市", ("中国", "浙江省", "杭州")),
+    ("青岛市", ("中国", "山东省", "青岛")),
+    ("成都市", ("中国", "四川省", "成都")),
+    ("京都市", ("日本", "京都府", "京都")),
+    ("浙江杭州", ("中国", "浙江省", "杭州")),
+    ("浙江省杭州", ("中国", "浙江省", "杭州")),
+    ("云南大理", ("中国", "云南省", "大理")),
+    ("日本京都", ("日本", "京都府", "京都")),
+    ("中国杭州", ("中国", "浙江省", "杭州")),
+    ("Kyoto, Japan", ("日本", "京都府", "京都")),
+    ("Hangzhou, Zhejiang, China", ("中国", "浙江省", "杭州")),
+    ("Hong Kong, China", ("中国", "香港特别行政区", None)),
+    ("Taipei City, Taiwan, China", ("中国", "台湾省", "台北市")),
+    ("浙江/杭州", ("中国", "浙江省", "杭州")),
+    ("云南、大理", ("中国", "云南省", "大理")),
+])
+def test_place_suggestions_accept_common_formats(library, client, query, expected):
+    found = client.get("/api/v1/places", params={"q": query}).json()["places"]
+    assert found, query
+    top = found[0]
+    assert (top["country"], top["province"], top["city"]) == expected
+
+
+def test_place_warmup_makes_first_suggestion_fast(library, client):
+    import time
+    places.warmup(library.store.cfg.places_file)
+    start = time.perf_counter()
+    res = client.get("/api/v1/places", params={"q": "杭州市"})
+    elapsed_ms = (time.perf_counter() - start) * 1000
+    assert res.status_code == 200 and res.json()["places"][0]["city"] == "杭州"
+    assert elapsed_ms < 100
+
+
 def test_manual_place_by_name_uses_approx_center_on_map_and_restores(library, client):
     make_photo(library.root / "gps.jpg", seed=1, taken="2024-05-01T10:00:00", gps=(30.25, 120.17))
     make_photo(library.root / "no_gps.jpg", seed=2, taken="2024-05-02T10:00:00")
