@@ -23,15 +23,15 @@ def paths(conn) -> dict[int, Path]:
 def listing(conn) -> list[dict]:
     from . import search
 
-    stats = {r[0]: (r[1], r[2]) for r in conn.execute("SELECT folder_id, COUNT(*), MAX(id) FROM photos GROUP BY 1")}
-    thumbs = search.thumb_urls(conn, [cover for _, cover in stats.values() if cover])
+    stats = {r[0]: (r[1], r[2], bool(r[3])) for r in conn.execute("SELECT folder_id, COUNT(*), MAX(id), MAX(is_video) FROM photos GROUP BY 1")}
+    thumbs = search.thumb_urls(conn, [cover for _, cover, _ in stats.values() if cover])
     states = {r["folder_id"]: r for r in conn.execute("SELECT * FROM folder_state")}
     out = []
     for f in rows(conn):
         s = states.get(f["id"])
-        count, cover = stats.get(f["id"], (0, None))
+        count, cover, has_videos = stats.get(f["id"], (0, None, False))
         out.append({"id": f["id"], "path": f["path"], "name": f["name"], "exclude": f["exclude"],
-                    "added_at": f["added_at"], "photos": count,
+                    "added_at": f["added_at"], "photos": count, "has_videos": has_videos,
                     "cover_photo_id": cover, "cover_thumb_url": thumbs.get(cover) if cover else None,
                     "status": s["status"] if s else "pending", "message": s["message"] if s else None,
                     "scanned_at": s["scanned_at"] if s else None})
@@ -208,10 +208,13 @@ def browse(store, raw: str | None, parent: bool = False) -> dict:
             "folders": [{"name": n, "path": str(path / n)} for n in names]}
 
 
-def children(conn, folder_id: int, raw_dir: str = "") -> dict:
+def children(conn, folder_id: int, raw_dir: str = "", media: str | None = None) -> dict:
     """按层级列出某个照片文件夹某一层的直接子文件夹、各含照片数和封面；不查磁盘，离线时照常可用。"""
     from . import search
 
+    if media not in (None, "", "photo", "video"):
+        raise search.bad("media", "应为 photo 或 video")
+    media_sql = " AND is_video=0" if media == "photo" else " AND is_video=1" if media == "video" else ""
     row = conn.execute(
         """SELECT f.id, f.exclude, fs.status FROM u.folders f
            LEFT JOIN folder_state fs ON fs.folder_id=f.id
@@ -223,22 +226,25 @@ def children(conn, folder_id: int, raw_dir: str = "") -> dict:
     if parent:
         # 分两支走 (folder_id, dir, stem) 覆盖索引，避免扫过同前缀兄弟目录（如 2024-01）
         prefix = parent + "/"
-        sql = """SELECT dir, COUNT(*), MAX(id) FROM photos WHERE folder_id=? AND dir=? GROUP BY dir
+        sql = f"""SELECT dir, COUNT(*), MAX(id), MAX(is_video) FROM photos WHERE folder_id=? AND dir=?{media_sql} GROUP BY dir
                  UNION ALL
-                 SELECT dir, COUNT(*), MAX(id) FROM photos WHERE folder_id=? AND dir>=? AND dir<? GROUP BY dir"""
+                 SELECT dir, COUNT(*), MAX(id), MAX(is_video) FROM photos WHERE folder_id=? AND dir>=? AND dir<?{media_sql} GROUP BY dir"""
         grouped = conn.execute(sql, (folder_id, parent, folder_id, prefix, parent + "0")).fetchall()
     else:
         prefix = ""
-        grouped = conn.execute("SELECT dir, COUNT(*), MAX(id) FROM photos WHERE folder_id=? GROUP BY dir", (folder_id,)).fetchall()
+        grouped = conn.execute(f"SELECT dir, COUNT(*), MAX(id), MAX(is_video) FROM photos WHERE folder_id=?{media_sql} GROUP BY dir", (folder_id,)).fetchall()
 
     direct_photos = total_photos = 0
-    # name -> [total, direct, has_children, cover_photo_id]
+    has_videos = False
+    # name -> [total, direct, has_children, cover_photo_id, has_videos]
     subs: dict[str, list] = {}
     plen = len(prefix)
-    for d, cnt, max_id in grouped:
+    for d, cnt, max_id, row_has_video in grouped:
         if excluded and any(d == ex or d.startswith(ex + "/") for ex in excluded):
             continue
+        row_vid = bool(row_has_video)
         total_photos += cnt
+        has_videos = has_videos or row_vid
         if d == parent:
             direct_photos += cnt
             continue
@@ -250,7 +256,7 @@ def children(conn, folder_id: int, raw_dir: str = "") -> dict:
             name, deeper = rest[:slash], True
         entry = subs.get(name)
         if entry is None:
-            subs[name] = [cnt, 0 if deeper else cnt, deeper, max_id]
+            subs[name] = [cnt, 0 if deeper else cnt, deeper, max_id, row_vid]
         else:
             entry[0] += cnt
             if deeper:
@@ -259,19 +265,22 @@ def children(conn, folder_id: int, raw_dir: str = "") -> dict:
                 entry[1] += cnt
             if max_id > entry[3]:
                 entry[3] = max_id
+            if row_vid:
+                entry[4] = True
 
     # GROUP BY dir 已按二进制有序输出，Python 稳定排序按不区分大小写排即可保留确定顺序且更快
     names = sorted(subs, key=str.casefold)
     thumbs = search.thumb_urls(conn, [subs[n][3] for n in names])
     items = []
     for name in names:
-        total, direct, has_children, cover_id = subs[name]
+        total, direct, has_children, cover_id, sub_has_videos = subs[name]
         items.append({
             "name": name,
             "dir": prefix + name,
             "photos": total,
             "direct_photos": direct,
             "has_children": has_children,
+            "has_videos": sub_has_videos,
             "cover_photo_id": cover_id,
             "cover_thumb_url": thumbs.get(cover_id),
         })
@@ -281,5 +290,6 @@ def children(conn, folder_id: int, raw_dir: str = "") -> dict:
         "status": row["status"] or "pending",
         "photos": total_photos,
         "direct_photos": direct_photos,
+        "has_videos": has_videos,
         "children": items,
     }

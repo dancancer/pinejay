@@ -10,7 +10,7 @@ from datetime import datetime
 import numpy as np
 from PIL import Image
 
-from . import copies, edits, settings
+from . import copies, edits, settings, video
 
 BURST_GAP = 3        # 秒；相机记的时间只到秒
 BURST_MIN = 3        # 两张太常见（多按一次保险），不收
@@ -42,8 +42,14 @@ def examine(task: dict) -> dict:
         return {"look": b"", "sharp": 0.0}  # 小图坏了：不参与比较，也不反复重试
 
 
-def run(ctx, limit: int) -> int:
-    todo = ctx.store.conn.execute("SELECT id, fingerprint FROM contents WHERE look IS NULL AND preview_edge IS NOT NULL LIMIT ?", (limit,)).fetchall()
+def run(ctx, limit: int, media: str | None = None) -> int:
+    if media == "video":
+        return 0
+    todo = ctx.store.conn.execute(
+        """SELECT c.id, c.fingerprint FROM contents c
+           WHERE c.look IS NULL AND c.preview_edge IS NOT NULL
+             AND EXISTS (SELECT 1 FROM photos p WHERE p.content_id=c.id AND p.is_video=0)
+           LIMIT ?""", (limit,)).fetchall()
     tasks, found = [], []
     for r in todo:
         img = ctx.store.read_preview(r["fingerprint"], "thumb")
@@ -100,18 +106,62 @@ def _small_ones(rows) -> dict[int, int]:
     return out
 
 
+def _epoch(text: str | None) -> float | None:
+    if not text:
+        return None
+    try:
+        return datetime.fromisoformat(text[:19]).timestamp()
+    except ValueError:
+        return None
+
+
+def _live_photos(conn, before: dict[int, tuple[int, str]]) -> dict[int, int]:
+    """确认同目录同名 HEIC/JPG 与 MOV 是不是实况照片：只查数据库，绝不打开原文件。"""
+    pairs = conn.execute(
+        """SELECT COALESCE(p.copy_of, p.id) AS target_id, v.id AS mov_id, pm.apple_id AS photo_cid,
+                  COALESCE(pm.camera_at, p.taken_at) AS p_time, COALESCE(vm.camera_at, v.taken_at) AS v_time,
+                  vd.content_id AS video_probed, vd.duration_s, vd.apple_id AS video_cid
+           FROM photos v
+           JOIN photos p ON p.folder_id=v.folder_id AND p.dir=v.dir AND p.is_video=0
+                        AND lower(v.stem) = p.stem || '.mov'
+           LEFT JOIN meta pm ON pm.photo_id=p.id
+           LEFT JOIN meta vm ON vm.photo_id=v.id
+           LEFT JOIN videos vd ON vd.content_id=v.content_id
+           WHERE v.is_video=1 AND v.copy_of IS NULL
+             AND EXISTS (SELECT 1 FROM files f WHERE f.photo_id=p.id AND f.ext IN ('heic','heif','hif','jpg','jpeg'))""").fetchall()
+    out: dict[int, int] = {}
+    for r in pairs:
+        mov_id, target_id = r["mov_id"], r["target_id"]
+        # 照片已读出苹果实况编号而 MOV 还没完成视频探测时，先按实况收起来；读出来不是一对再自动放出来
+        if r["photo_cid"] and r["video_probed"] is None:
+            out[mov_id] = target_id
+            continue
+        # 旧库照片还没补读苹果编号前，不乱猜，已有记录保持不变
+        if r["photo_cid"] is None and r["video_cid"]:
+            if before.get(mov_id) == (target_id, "live"):
+                out[mov_id] = target_id
+            continue
+        if video.is_live_photo_pair(
+            photo_cid=r["photo_cid"] or None, video_cid=r["video_cid"] or None, video_duration=r["duration_s"],
+            photo_time=_epoch(r["p_time"]), video_time=_epoch(r["v_time"]),
+        ):
+            out[mov_id] = target_id
+    return out
+
+
 def refresh(store) -> None:
     """重新归拢，只写有变化的。要在 copies.refresh 之后。"""
     conn, found = store.conn, {}
+    before = {r[0]: (r[1], r[2]) for r in conn.execute("SELECT id, like_of, like_kind FROM photos WHERE like_of IS NOT NULL")}
     rows = conn.execute(
         f"""SELECT p.id, p.folder_id, p.dir, p.stem, m.camera_at, COALESCE(m.make,'')||COALESCE(m.model,'') AS model, c.look, c.sharp, c.width, c.height,
                   COALESCE(m.width*m.height, c.width*c.height) AS pixels,
                   (EXISTS(SELECT 1 FROM u.links l WHERE l.photo_id=p.id) OR p.id IN ({edits.EDITED_PHOTO_IDS_SQL})) AS marked
            FROM photos p JOIN contents c ON c.id=p.content_id LEFT JOIN meta m ON m.photo_id=p.id
-           WHERE p.copy_of IS NULL AND length(c.look)=16""").fetchall()
+           WHERE p.copy_of IS NULL AND p.is_video=0 AND length(c.look)=16""").fetchall()
     if settings.load(conn).group_similar:
         found = {i: (main, "burst") for i, main in _bursts(rows).items()} | {i: (main, "small") for i, main in _small_ones(rows).items()}
-    before = {r[0]: (r[1], r[2]) for r in conn.execute("SELECT id, like_of, like_kind FROM photos WHERE like_of IS NOT NULL")}
+    found |= {mov_id: (photo_id, "live") for mov_id, photo_id in _live_photos(conn, before).items()}
     changed = [(*found.get(i, (None, None)), i) for i in found.keys() | before.keys() if found.get(i) != before.get(i)]
     if changed:
         with store.tx() as c:

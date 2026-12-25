@@ -20,7 +20,7 @@ from . import places
 
 log = logging.getLogger(__name__)
 
-LIBRARY_VERSION = 7
+LIBRARY_VERSION = 8
 USER_VERSION = 6
 PREVIEWS_VERSION = 1
 
@@ -117,12 +117,22 @@ CREATE TABLE IF NOT EXISTS renders(  -- RawLab 渲染好的修图结果，按文
 # 从旧版本升上来要补的语句：键是升到的版本
 COPIES = "CREATE INDEX photos_copies ON photos(copy_of) WHERE copy_of IS NOT NULL;\n"
 SIMILAR = "CREATE INDEX photos_like ON photos(like_of) WHERE like_of IS NOT NULL;\n"
+VIDEOS = """CREATE TABLE videos(            -- 视频技术参数，挂在内容上（原片和小副本都记），移动改名后不用重读
+  content_id INTEGER PRIMARY KEY,
+  duration_s REAL, width INTEGER, height INTEGER, fps REAL,
+  codec TEXT, audio TEXT, hdr TEXT, log TEXT, bitrate INTEGER,
+  playable INTEGER NOT NULL DEFAULT 0,
+  apple_id TEXT
+);
+CREATE INDEX photos_video ON photos(taken_at, id) WHERE is_video=1;
+"""
 LIBRARY_UPGRADES = {2: ADJUSTMENTS_V2, 3: FACES, 4: "ALTER TABLE photos ADD COLUMN copy_of INTEGER;\n" + COPIES,
                     5: "".join(f"ALTER TABLE {x};\n" for x in ("contents ADD COLUMN look BLOB", "contents ADD COLUMN sharp REAL",
                                                                  "photos ADD COLUMN like_of INTEGER", "photos ADD COLUMN like_kind TEXT")) + SIMILAR,
                     6: "ALTER TABLE embeddings RENAME TO embeddings_5;" + EMBEDDINGS + "INSERT INTO embeddings SELECT content_id, model, vec FROM embeddings_5;\n"
                        "INSERT INTO state(key, value) SELECT 'embed_model', model FROM embeddings_5 LIMIT 1;\nDROP TABLE embeddings_5;\n",
-                    7: "ALTER TABLE contents ADD COLUMN color TEXT;\nALTER TABLE adjustments ADD COLUMN color TEXT;\n"}
+                    7: "ALTER TABLE contents ADD COLUMN color TEXT;\nALTER TABLE adjustments ADD COLUMN color TEXT;\n",
+                    8: "ALTER TABLE photos ADD COLUMN is_video INTEGER NOT NULL DEFAULT 0;\nALTER TABLE meta ADD COLUMN apple_id TEXT;\n" + VIDEOS}
 USER_UPGRADES = {2: "ALTER TABLE marks ADD COLUMN keep_original INTEGER;", 3: PEOPLE, 4: "ALTER TABLE albums ADD COLUMN filters TEXT;", 5: EDITS, 6: RENDERS}
 
 LIBRARY_SCHEMA = """
@@ -143,6 +153,7 @@ CREATE TABLE photos(            -- 一张照片 = 同一目录下同名主干的
   meta_file_id INTEGER, preview_file_id INTEGER,
   content_id INTEGER,           -- 预览所用文件的内容
   formats TEXT NOT NULL DEFAULT '', has_raw INTEGER NOT NULL DEFAULT 0,
+  is_video INTEGER NOT NULL DEFAULT 0,
   added_at TEXT NOT NULL,
   taken_at TEXT NOT NULL,       -- 展示和排序用的时间；读到拍摄参数前先用文件日期
   taken_src TEXT NOT NULL,      -- camera / clock / zone / folder / file / manual
@@ -175,7 +186,8 @@ CREATE TABLE meta(
   focal_mm REAL, focal35_mm REAL, fnumber REAL, exposure_s REAL, iso INTEGER, ev_comp REAL,
   width INTEGER, height INTEGER, orientation INTEGER,
   gps_lat REAL, gps_lon REAL, gps_alt REAL,
-  sensor TEXT, picture_style TEXT, flash TEXT, white_balance TEXT, rating INTEGER
+  sensor TEXT, picture_style TEXT, flash TEXT, white_balance TEXT, rating INTEGER,
+  apple_id TEXT                 -- 实况照片的苹果编号：NULL 未读，空串表示没有
 );
 
 CREATE TABLE vision(
@@ -216,7 +228,7 @@ CREATE TABLE folder_state(      -- online / offline / suspicious（少了一大�
 );
 
 CREATE TABLE state(key TEXT PRIMARY KEY, value TEXT);
-""" + EMBEDDINGS + ADJUSTMENTS + FACES + COPIES + SIMILAR
+""" + EMBEDDINGS + ADJUSTMENTS + FACES + COPIES + SIMILAR + VIDEOS
 
 USER_SCHEMA = """
 CREATE TABLE folders(

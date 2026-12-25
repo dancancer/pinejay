@@ -25,6 +25,8 @@ class Config:
     data_dir: Path
     web_dir: Path | None = None
     exiftool: str | None = None
+    ffmpeg: str | None = None
+    ffprobe: str | None = None
     # RawLab 的命令行程序，自动修图用；没有时界面上不提供这个功能
     rawlab: str | None = None
     # 生成预览用的进程数；0 表示不开子进程，在当前线程里做（测试用）
@@ -82,9 +84,15 @@ def load(data_dir: str | None = None, web_dir: str | None = None) -> Config:
     # 从源码运行时默认用仓库里构建好的界面
     web_path = Path(web) if web else Path(__file__).resolve().parents[2] / "web" / "dist"
     extra = {"workers": int(env["PINEJAY_WORKERS"])} if env.get("PINEJAY_WORKERS") else {}
+    exiftool = shutil.which(env.get("PINEJAY_EXIFTOOL") or "exiftool")
+    from . import video
+    tools = video.find_tools(ffmpeg=env.get("PINEJAY_FFMPEG"), ffprobe=env.get("PINEJAY_FFPROBE"),
+                             exiftool=exiftool, web_dir=web_path if (web_path / "index.html").is_file() else None)
     return Config(
         data_dir=Path(data_dir or env.get("PINEJAY_DATA_DIR") or default_data_dir()).expanduser().resolve(),
         web_dir=web_path if (web_path / "index.html").is_file() else None,
-        exiftool=shutil.which(env.get("PINEJAY_EXIFTOOL") or "exiftool"),
+        exiftool=exiftool,
+        ffmpeg=tools.ffmpeg,
+        ffprobe=tools.ffprobe,
         rawlab=shutil.which(env.get("PINEJAY_RAWLAB") or "sony2fuji"),
         **extra)

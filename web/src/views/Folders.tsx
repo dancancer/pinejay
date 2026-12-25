@@ -6,7 +6,7 @@ import { readHistoryView, saveHistoryView } from "../lib/hooks";
 import { useLookSpec } from "../looks";
 import type { Folder, FolderChild } from "../types";
 
-const FILTER_KEYS = ["camera", "lens", "raw", "edited", "from", "to"] as const;
+const FILTER_KEYS = ["media", "camera", "lens", "raw", "edited", "from", "to"] as const;
 const BATCH = 80;
 
 /** 生成文件夹视图网址，保留筛选条件；dir 走 URLSearchParams 编码，兼容空格、中文与 %。 */
@@ -69,7 +69,7 @@ export function FolderRoots({ folders, onOpen }: { folders: Folder[]; onOpen(fol
             <FolderCover url={f.cover_thumb_url ?? null} name={f.name} />
             <b title={f.name}>{f.name}</b>
             <span className="meta soft num inline-flex items-center gap-2">
-              <span>{t.count(f.photos)}</span>
+              <span>{f.has_videos ? t.items(f.photos) : t.count(f.photos)}</span>
               {f.status === "offline" && <Badge variant="outline" className="border-dashed border-guess text-guess bg-transparent font-normal">{t.st_offline}</Badge>}
             </span>
           </button>
@@ -116,7 +116,7 @@ export function SubfolderGrid({ items, onOpen }: { items: FolderChild[]; onOpen(
           <button type="button" onClick={() => onOpen(c.dir)}>
             <FolderCover url={c.cover_thumb_url} name={c.name} />
             <b title={c.name}>{c.name}</b>
-            <span className="meta soft num">{t.count(c.photos)}</span>
+            <span className="meta soft num">{c.has_videos ? t.items(c.photos) : t.count(c.photos)}</span>
           </button>
         </li>
       ))}

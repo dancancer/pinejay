@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
 import type { Filters, Photo } from "../types";
+import { duration } from "./size";
 import { MOBILE_PAGE, parseOrder, PhotoSource, type Backend } from "./source";
 
 const photo = (id: number, month: string, at = `${month}-01T10:00:00`): Photo => ({
@@ -248,4 +249,19 @@ test("parseOrder 只接受允许的顺序，非法或缺失时按默认处理", 
   expect(parseOrder(null, auto, "newest")).toBe("newest");
   expect(parseOrder("oldest", auto, "newest")).toBe("oldest");
   expect(parseOrder("album", auto, "newest")).toBe("newest");
+});
+
+test("视频时长格式化与 hasVideos 标记", async () => {
+  expect(duration(null)).toBe("");
+  expect(duration(0.4)).toBe("0:01");
+  expect(duration(12)).toBe("0:12");
+  expect(duration(75)).toBe("1:15");
+  expect(duration(3665)).toBe("1:01:05");
+
+  const s = new PhotoSource({
+    async timeline() { return { total: 2, has_videos: true, months: [{ month: "2025-05", count: 2 }] }; },
+    async photos() { return { photos: [], next_cursor: null, total: 2, has_videos: true }; },
+  }, {}, true);
+  await s.start();
+  expect(s.hasVideos).toBe(true);
 });

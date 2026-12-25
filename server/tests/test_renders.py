@@ -662,3 +662,74 @@ def test_70k_photos_500_edits_home_and_timeline_overhead_under_5ms(cfg):
     assert after_fetch_100 - base_fetch_100 <= 5.0, f"首页 100 张多花了 {after_fetch_100 - base_fetch_100:.2f}ms（前 {base_fetch_100:.2f}ms，后 {after_fetch_100:.2f}ms）"
     assert after_fetch_300 - base_fetch_300 <= 5.0, f"首页 300 张多花了 {after_fetch_300 - base_fetch_300:.2f}ms（前 {base_fetch_300:.2f}ms，后 {after_fetch_300:.2f}ms）"
     assert render_300 <= 5.0, f"_photo_renders(300) 耗时 {render_300:.2f}ms"
+
+
+def test_indexer_video_batch_yields_for_similar_and_scan_then_resumes(library, monkeypatch):
+    """正在补视频时，连拍重算和手动扫描都能及时插进来；连拍重算不触发整盘扫描，也不让视频停在一半不再继续。"""
+    from pinejay import indexer as idx_mod
+
+    settings.update(library.store, {"scan_interval_minutes": 0})
+    events: list[str] = []
+    remaining_videos = [3]
+    in_video_1 = threading.Event()
+    allow_video_1 = threading.Event()
+    in_video_2 = threading.Event()
+    allow_video_2 = threading.Event()
+    all_done = threading.Event()
+    scan_count = {"n": 0}
+
+    def fake_index_once(store, accept_missing=(), stop=None, report=lambda **kw: None, *, include_videos=True):
+        scan_count["n"] += 1
+        events.append(f"scan#{scan_count['n']}")
+        return {"folders": {}, "stopped": False}
+
+    def fake_video_batch(store, stop, report=lambda **kw: None, *, budget=None, yield_check=None, since=None):
+        if remaining_videos[0] <= 0:
+            return 0
+        if remaining_videos[0] == 3:
+            events.append("video#1-start")
+            in_video_1.set()
+            assert allow_video_1.wait(timeout=5)
+            assert yield_check and yield_check(), "连拍重算应立刻让当前视频批感知并让出"
+            remaining_videos[0] -= 1
+            return 1
+        if remaining_videos[0] == 2:
+            events.append("video#2-start")
+            in_video_2.set()
+            assert allow_video_2.wait(timeout=5)
+            assert yield_check and yield_check(), "手动扫描应立刻让当前视频批感知并让出"
+            remaining_videos[0] -= 1
+            return 1
+        events.append("video#3-done")
+        remaining_videos[0] -= 1
+        all_done.set()
+        return 1
+
+    def fake_similar_refresh(store):
+        events.append("similar")
+
+    monkeypatch.setattr(idx_mod, "index_once", fake_index_once)
+    monkeypatch.setattr(idx_mod, "index_video_batch", fake_video_batch)
+    monkeypatch.setattr(similar, "refresh", fake_similar_refresh)
+
+    idx = Indexer(library.store)
+    idx._scan_due.set()
+    idx.files.wake.set()
+    idx.files.thread.start()
+    try:
+        # 1) 正在跑第 1 批视频时插进连拍重算：必须不引起整盘扫描，做完连拍重算后继续跑第 2 批视频
+        assert in_video_1.wait(timeout=5)
+        idx.refresh_similar()
+        allow_video_1.set()
+        assert in_video_2.wait(timeout=5), f"连拍重算后视频未继续，事件序列：{events}"
+        assert scan_count["n"] == 1, f"连拍重算不应引起整盘扫描：{events}"
+        assert "similar" in events
+
+        # 2) 正在跑第 2 批视频时插进手动扫描：必须跳出跑第 2 次扫描，然后继续把第 3 批视频补完
+        idx.trigger()
+        allow_video_2.set()
+        assert all_done.wait(timeout=5), f"手动扫描后剩余视频未继续，事件序列：{events}"
+        assert scan_count["n"] == 2
+        assert events == ["scan#1", "video#1-start", "similar", "video#2-start", "scan#2", "video#3-done"]
+    finally:
+        idx.close()
