@@ -105,6 +105,7 @@
   /* 照片墙共用 */
   .title { display: flex; align-items: center; gap: 14px; }
   .title > .soft { margin-right: auto; font-size: 13px; font-variant-numeric: tabular-nums; }
+  .title-end { margin-left: auto; display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
   .tools { display: flex; margin-left: -6px; }
   .search-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 14px; }
   .similar-ref { display: grid; place-items: center; flex: none; width: 44px; height: 44px; overflow: hidden; border-radius: 6px; background: var(--well); color: var(--muted-foreground); }
@@ -134,8 +135,9 @@
 
   .empty { display: grid; justify-items: center; gap: 8px; text-align: center; color: var(--muted-foreground); }
   .empty h2 { color: var(--foreground); }
-  .bar { position: fixed; z-index: 20; bottom: 26px; transform: translateX(-50%); display: flex; align-items: center; gap: 8px; border-radius: 12px; border: 1px solid var(--border); background: var(--popover); box-shadow: var(--shade); }
+  .bar { position: fixed; z-index: 20; bottom: 26px; transform: translateX(-50%); display: flex; flex-wrap: wrap; align-items: center; gap: 8px; width: max-content; max-width: calc(100vw - 236px); border-radius: 12px; border: 1px solid var(--border); background: var(--popover); box-shadow: var(--shade); }
   .bar b { font-weight: 600; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .bar > button:last-child { margin-left: auto; }
   .less { margin: 26px 0 0; text-align: center; }
 
   /* 看大图（共用黑底舞台与缩放） */
@@ -289,6 +291,7 @@
   @container (max-width: 700px) { .mapnote { bottom: 52px; max-width: calc(100% - 88px); } }
   .empty.over { position: absolute; inset: 0; align-content: center; padding: 0; background: color-mix(in srgb, var(--background) 74%, transparent); }
 
+  .library > .title { flex-wrap: wrap; row-gap: 8px; }
   .library > .title > .soft + .soft { margin-left: -6px; }
   .library > .title > .soft:not(:last-child) { margin-right: 0; }
 }
@@ -297,6 +300,7 @@
 @layer phone {
   @media (max-width: 720px) {
     .library > .title { flex-wrap: wrap; gap: 6px 12px; padding-bottom: 8px; }
+    .title-end { margin-left: 0; }
   }
 
   @media (max-width: 760px) {
@@ -308,7 +312,7 @@
     .top { grid-template-columns: minmax(0, 1fr) auto; }
     .top .search { grid-column: 1; }
     .tile { border-radius: 0; }
-    .bar { left: 8px; right: 8px; bottom: calc(70px + env(safe-area-inset-bottom)); transform: none; overflow-x: auto; padding-left: 14px; }
+    .bar { left: 8px; right: 8px; bottom: calc(70px + env(safe-area-inset-bottom)); transform: none; width: auto; max-width: none; flex-wrap: wrap; gap: 6px; padding: 8px 10px 8px 12px; }
     .viewer.with-info { grid-template: minmax(0, 56fr) minmax(0, 44fr) / minmax(0, 1fr); }
     .viewer.with-info:has(.details input:focus, .details textarea:focus) { grid-template: minmax(0, 32fr) minmax(0, 68fr) / minmax(0, 1fr); }
     .viewer.with-info:has(.details input:focus, .details textarea:focus) .stage > img { max-height: calc(32dvh - 70px); }
