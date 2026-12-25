@@ -2,7 +2,7 @@
 import http from "node:http";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -132,6 +132,8 @@ test("改一张的时间，同一台相机的一起改；在设置里能撤销",
 });
 
 test("令牌只显示一次，可以收回；备份能手动做", async () => {
+  assert.equal(await page.locator("#set-backup h2").innerText(), "备份相册和标记");
+  await page.locator("#set-advanced summary").click();
   await page.getByPlaceholder(/给谁用/).fill("测试助手");
   await page.getByRole("button", { name: "发一个令牌" }).click();
   const token = await page.locator(".fresh code").innerText();
@@ -215,20 +217,28 @@ test("第一次接看图模型：选好的模型、同时看几张和跳过思�
   try {
     await save({ analysis_paused: true });
     await page.goto(`${address.url}/settings`);
+    const adv = page.locator("#set-advanced details");
+    assert.equal(await adv.evaluate(el => el.open), false);
+    await page.locator("#set-advanced summary").click();
+    let saved = page.waitForResponse(r => r.url().endsWith("/settings") && r.request().method() === "PATCH");
+    await adv.getByRole("switch", { name: /跳过思考/ }).click();
+    await saved;
+    saved = page.waitForResponse(r => r.url().endsWith("/settings") && r.request().method() === "PATCH");
+    await adv.getByLabel("同时看几张").fill("8");
+    await adv.getByLabel("同时看几张").press("Enter");
+    await saved;
     await page.getByRole("button", { name: "接上模型" }).click();
-    const form = page.locator("form.form");
-    await form.getByLabel("跳过思考").check();
+    const form = page.locator("#set-smart form.form");
     await form.getByLabel("服务地址").fill(`http://127.0.0.1:${model.address().port}/v1`);
     await form.getByRole("button", { name: "连接" }).click();
     await form.getByRole("combobox", { name: "用哪个模型" }).waitFor();
-    await form.getByLabel("同时看几张").fill("8");
     await form.getByRole("button", { name: "开始看照片" }).click();
     await page.getByText("正在使用 see-1").waitFor();
     const s = await save({});
     assert.deepEqual([s.vision_model, s.vision_concurrency, s.vision_extra_body], ["see-1", 8, { chat_template_kwargs: { enable_thinking: false } }]);
     assert.equal(asked.length, 1); // 暂停时只有试用的那一次
   } finally {
-    await save({ vision_enabled: false, analysis_paused: false });
+    await save({ vision_enabled: false, vision_concurrency: 2, vision_extra_body: {}, analysis_paused: false });
     model.close();
   }
 });
@@ -243,6 +253,7 @@ test("换找图用的模型：说清要下多少、下到哪了、用的是不�
     await change("**/api/v1/scan", d => { Object.assign(d.insight, insight); Object.assign(d.progress.embed, embed); });
     const shows = async text => { await page.goto(`${address.url}/settings`); await page.locator(".switch-row", { hasText: "用一句话找图" }).getByText(text).waitFor(); };
     await shows("已看 5 / 20 张");
+    await page.locator("#set-advanced summary").click();
     const choice = page.getByRole("combobox", { name: "找图用的模型" });
     await choice.click();
     assert.deepEqual(await page.getByRole("option").allTextContents(), ["标准（约 191 MB）", "更准确（约 1.6 GB）"]);
@@ -266,36 +277,42 @@ test("换找图用的模型：说清要下多少、下到哪了、用的是不�
   }
 });
 
-test("打开地形：说清下到哪了；下好以后地图自己重画，关掉就擦掉", async () => {
+test("打开地形：在地图上说明大小并显示进度与出错，下好以后地图自己重画，关掉就擦掉", async () => {
   const relief = { top: 0, download: null, problem: null }, asked = [], change = () => page.route("**/api/v1/scan", async route => { const data = await (await route.fetch()).json(); await route.fulfill({ json: { ...data, relief } }); });
   const saved = () => page.waitForResponse(r => r.url().endsWith("/settings") && r.request().method() === "PATCH").then(r => r.json());
   try {
     await change();
     await page.route("**/relief/**", route => { asked.push(new URL(route.request().url()).pathname); return route.fulfill({ status: 404 }); });
     await page.goto(`${address.url}/settings`);
-    const land = page.locator(".switch-row", { hasText: "画出地形" }), box = land.getByRole("switch");
-    assert.equal(await box.isChecked(), false);
-    let saving = saved();
-    Object.assign(relief, { download: { done: 2e7, total: 56_940_544 } });
-    await box.click();
-    assert.equal((await saving).map_relief, "on");
-    await land.getByText("正在下载地形 20.0 MB / 56.9 MB").waitFor();
-    await page.locator(".status", { hasText: "正在下载地形" }).waitFor();
+    assert.equal(await page.locator("#set-map").count(), 0);
     await page.goto(`${address.url}/map`);
     await page.locator(".pin").first().waitFor();
-    await page.waitForTimeout(1500);
+    const btn = page.locator(".map-btn");
+    assert.equal(await btn.getAttribute("aria-pressed"), "false");
+    await btn.click();
+    const dlg = page.getByRole("dialog");
+    await dlg.getByText(/57 MB/).waitFor();
+    let saving = saved();
+    Object.assign(relief, { download: { done: 2e7, total: 56_940_544 } });
+    await dlg.getByRole("button", { name: "开启并下载" }).click();
+    assert.equal((await saving).map_relief, "on");
+    await page.locator(".map-status", { hasText: "正在下载地形 20.0 MB / 56.9 MB" }).waitFor();
+    await page.locator(".status", { hasText: "正在下载地形" }).waitFor();
+    await page.waitForTimeout(1200);
     assert.deepEqual(asked, []);
     Object.assign(relief, { top: 6, download: null });
     await page.waitForRequest(/\/relief\/light\/[0-6]\/\d+\/\d+\.webp$/); // 没有刷新页面
     Object.assign(relief, { top: 0, problem: "地形下载不了：连不上" });
-    await page.goto(`${address.url}/settings`);
-    await land.getByText("地形下载不了：连不上").waitFor();
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await page.locator(".map-status", { hasText: "地形下载不了：连不上" }).waitFor();
     saving = saved();
-    await box.click();
+    await btn.click();
     assert.equal((await saving).map_relief, "off");
+    await page.waitForFunction(() => document.querySelector(".map-btn")?.getAttribute("aria-pressed") === "false");
     assert.deepEqual(errors, []);
   } finally {
     await page.unrouteAll({ behavior: "wait" });
+    await page.evaluate(() => fetch("/api/v1/settings", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ map_relief: "auto" }) }));
   }
 });
 
@@ -1184,6 +1201,135 @@ test("localStorage 抛错时首屏仍有默认主题和系统深浅，手机地�
     }
   } finally {
     await mobile.close();
+  }
+  assert.deepEqual(errors, []);
+});
+
+test("文件夹改名、不收录子文件夹、换位置核对与目录展开高级（真服务端）", async () => {
+  const extra = join(dir, "extra"), moved = join(dir, "extra-moved"), partial = join(dir, "extra-partial"), wrong = join(dir, "extra-wrong");
+  mkdirSync(wrong, { recursive: true });
+  execFileSync("uv", ["run", "python", "-c", `
+import sys
+from pathlib import Path
+from tests.conftest import make_photo
+root = Path(sys.argv[1])
+make_photo(root / "keep/a.jpg", seed=501, taken="2024-06-01T10:00:00", size=(120, 90))
+make_photo(root / "keep/b.jpg", seed=502, taken="2024-06-02T10:00:00", size=(120, 90))
+make_photo(root / "skip/c.jpg", seed=503, taken="2024-06-03T10:00:00", size=(120, 90))
+`, extra], { cwd: SERVER });
+  cpSync(extra, moved, { recursive: true });
+  cpSync(extra, partial, { recursive: true });
+  rmSync(join(partial, "skip/c.jpg"));
+
+  const added = await page.evaluate(p => fetch("/api/v1/folders", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path: p, name: "临时硬盘" }) }).then(r => r.json()), extra);
+  for (let i = 0; i < 60; i++) {
+    const list = await page.evaluate(() => fetch("/api/v1/folders").then(r => r.json()).then(d => d.folders));
+    if (list.find(f => f.id === added.id)?.photos === 3) break;
+    await page.waitForTimeout(100);
+  }
+
+  try {
+    await page.goto(`${address.url}/settings`);
+    // 目录里有“高级”，点了自动展开；没有“地图”节
+    assert.equal(await page.locator("#set-map").count(), 0);
+    assert.equal(await page.locator("#set-advanced details").evaluate(el => el.open), false);
+    await page.locator(".settings-toc button", { hasText: "高级" }).click();
+    assert.equal(await page.locator("#set-advanced details").evaluate(el => el.open), true);
+
+    // 1. 文件夹改名
+    const row = () => page.locator(".folders li", { hasText: /临时硬盘|旅游硬盘/ });
+    await row().getByRole("button", { name: /更多操作/ }).click();
+    await page.getByRole("menuitem", { name: "改名" }).click();
+    const dlg = page.getByRole("dialog");
+    await dlg.getByLabel("文件夹名称").fill("旅游硬盘");
+    await dlg.getByRole("button", { name: "保存" }).click();
+    await page.locator(".folders li b", { hasText: "旅游硬盘" }).waitFor();
+
+    // 2. 不收录子文件夹：只能选里面的子目录，排除后可从文件夹下方直接恢复
+    await row().getByRole("button", { name: /更多操作/ }).click();
+    await page.getByRole("menuitem", { name: "不收录的子文件夹" }).click();
+    await page.getByRole("dialog").getByText(/原文件不动/).waitFor();
+    await page.getByRole("dialog").getByRole("button", { name: "添加子文件夹" }).click();
+    assert.equal(await page.getByRole("dialog").getByRole("button", { name: "上一级" }).count(), 0);
+    assert.equal(await page.getByRole("dialog").getByRole("button", { name: "不收录这个子文件夹" }).isDisabled(), true);
+    await page.getByRole("dialog").getByRole("button", { name: "skip", exact: true }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "不收录这个子文件夹" }).click();
+    await page.getByRole("dialog").getByText("skip", { exact: true }).waitFor();
+    await page.getByRole("dialog").getByRole("button", { name: "完成" }).click();
+    await row().locator(".excluded-chip", { hasText: "skip" }).waitFor();
+    await row().getByRole("button", { name: "恢复收录 skip" }).click();
+    await row().locator(".excluded-chip", { hasText: "skip" }).waitFor({ state: "detached" });
+
+    // 3. 换位置：零匹配默认不继续 -> 部分匹配列出缺失 -> 全部匹配确认换位置
+    await row().getByRole("button", { name: /更多操作/ }).click();
+    await page.getByRole("menuitem", { name: "换了位置" }).click();
+    const pick = async name => {
+      await page.getByRole("dialog").getByRole("button", { name: "上一级" }).click();
+      await page.getByRole("dialog").getByRole("button", { name, exact: true }).click();
+      await page.getByRole("dialog").getByRole("button", { name: "就用这个文件夹" }).click();
+    };
+    await pick("extra-wrong");
+    await page.getByRole("dialog").getByText(/看起来不是同一个文件夹/).waitFor();
+    assert.equal(await page.getByRole("dialog").getByRole("button", { name: "仍然换到这里" }).count(), 0);
+    await page.getByRole("dialog").getByRole("button", { name: "重新选择" }).click();
+
+    await pick("extra-partial");
+    await page.getByRole("dialog").getByText(/对上了 2 个/).waitFor();
+    await page.getByRole("dialog").getByText("skip/c.jpg").waitFor();
+    await page.getByRole("dialog").getByRole("button", { name: "重新选择" }).click();
+
+    await pick("extra-moved");
+    await page.getByRole("dialog").getByText(/全部对得上/).waitFor();
+    await page.getByRole("dialog").getByRole("button", { name: "确认换到这里" }).click();
+    await page.locator(".folders li", { hasText: "extra-moved" }).waitFor();
+  } finally {
+    await page.evaluate(id => fetch(`/api/v1/folders/${id}`, { method: "DELETE" }), added.id);
+    rmSync(extra, { recursive: true, force: true });
+    rmSync(moved, { recursive: true, force: true });
+    rmSync(partial, { recursive: true, force: true });
+    rmSync(wrong, { recursive: true, force: true });
+  }
+  assert.deepEqual(errors, []);
+});
+
+test("两套主题下地图地形按钮与放大缩小对齐，手机抽屉打开时不被挡住", async () => {
+  const mobile = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: "zh-CN", storageState: await page.context().storageState() });
+  const mp = await mobile.newPage();
+  try {
+    for (const look of ["tabs", "calendar"]) {
+      await page.goto(`${address.url}/settings`);
+      await page.getByRole("button", { name: look === "tabs" ? "年份标签" : "挂历" }).click();
+      await page.waitForFunction(v => document.documentElement.dataset.look === v, look);
+      await page.goto(`${address.url}/map`);
+      await page.locator(".map-btn").waitFor();
+      const desk = await page.evaluate(() => {
+        const b = document.querySelector(".map-btn").getBoundingClientRect();
+        const z = document.querySelector(".zoom").getBoundingClientRect();
+        return { dx: Math.abs(b.right - z.right), dw: Math.abs(b.width - z.width), gap: z.top - b.bottom };
+      });
+      assert.ok(desk.dx <= 1 && desk.dw <= 2 && desk.gap >= 6, `${look} 桌面地形按钮未对齐：${JSON.stringify(desk)}`);
+
+      await mp.goto(`${address.url}/settings`);
+      await mp.getByRole("button", { name: look === "tabs" ? "年份标签" : "挂历" }).click();
+      await mp.waitForFunction(v => document.documentElement.dataset.look === v, look);
+      await mp.goto(`${address.url}/map`);
+      await mp.locator(".pin").first().waitFor();
+      await mp.locator(".pin").first().click();
+      await mp.locator(".here .tile").first().waitFor();
+      const mob = await mp.evaluate(() => {
+        const b = document.querySelector(".map-btn").getBoundingClientRect();
+        const z = document.querySelector(".zoom").getBoundingClientRect();
+        const h = document.querySelector(".here").getBoundingClientRect();
+        const box = document.querySelector(".mapbox").getBoundingClientRect();
+        return { dx: Math.abs(b.right - z.right), bTop: b.top, boxTop: box.top, zBottom: z.bottom, hTop: h.top };
+      });
+      assert.ok(mob.dx <= 1 && mob.bTop >= mob.boxTop && mob.zBottom <= mob.hTop + 1, `${look} 手机抽屉遮挡了地图按钮：${JSON.stringify(mob)}`);
+    }
+  } finally {
+    await mobile.close();
+    await page.goto(`${address.url}/settings`);
+    await page.getByRole("button", { name: "年份标签" }).click();
+    await page.waitForFunction(() => document.documentElement.dataset.look === "tabs");
   }
   assert.deepEqual(errors, []);
 });

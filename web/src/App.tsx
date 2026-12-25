@@ -115,7 +115,7 @@ function Main({ mode, look, setLook, theme, now, palette, setTheme, setPalette }
     </nav>
     <main tabIndex={-1} className="outline-none">
       <TopBar key={text} text={text} filterable={wall} scopeName={scopeName} />
-      <Guard key={path}><Suspense>{path === "/map" ? <MapView theme={now} relief={scan ? scan.relief.top : lost === null ? undefined : 0} area={area} setArea={a => setParams({ area: a, photo: null })}>{area && <PhotoLibrary key={`${area}:${look}`} filters={{ bbox: area }} byMonth={spec.mapByMonth} flat={false} compact hideYears sort={spec.mapByMonth ? undefined : "newest"} {...{ photo, albums, reloadAlbums, scan, smart }} title={<h1>{t.here}</h1>} empty={["", ""]} />}</MapView>
+      <Guard key={path}><Suspense>{path === "/map" ? <MapView theme={now} relief={scan ? scan.relief.top : lost === null ? undefined : 0} reliefState={scan?.relief ?? null} onReliefChange={changed} area={area} setArea={a => setParams({ area: a, photo: null })}>{area && <PhotoLibrary key={`${area}:${look}`} filters={{ bbox: area }} byMonth={spec.mapByMonth} flat={false} compact hideYears sort={spec.mapByMonth ? undefined : "newest"} {...{ photo, albums, reloadAlbums, scan, smart }} title={<h1>{t.here}</h1>} empty={["", ""]} />}</MapView>
         : path === "/settings" ? <div className="scroll" data-scroll><Settings {...{ look, setLook, theme, setTheme, palette, setPalette, mode, library, changed, scan }} /></div>
         : path === "/copies" ? <div className="scroll" data-scroll><Copies /></div>
         : path === "/people" ? <div className="scroll" data-scroll><People {...{ library, scan, changed }} /></div>

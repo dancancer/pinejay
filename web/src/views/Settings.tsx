@@ -1,8 +1,10 @@
-import { Check, Folder as FolderIcon, FolderPlus, HardDrive } from "lucide-react";
+import { Check, ChevronRight, Folder as FolderIcon, FolderPlus, HardDrive, MoreHorizontal, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ErrorMsg } from "@/components/ErrorMsg";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { DialogFooter } from "@/components/ui/dialog";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -10,13 +12,14 @@ import { Separator } from "@/components/ui/separator";
 import { Switch } from "@/components/ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { api, ApiError } from "../api";
-import { Ask, Dialog } from "../Dialog";
+import { Ask, Dialog, NameAlbum } from "../Dialog";
 import { t } from "../i18n";
+import { isInsideOrSame, moveVerdict, subpathOf, type FolderCheck } from "../lib/folders";
 import { go, useAsync } from "../lib/hooks";
 import { size } from "../lib/size";
 import { LOOKS, PALETTES, type Look, type Palette, type Theme } from "../lib/theme";
 import type { Folder, Library, Scan } from "../types";
-import { Care, Clock, Connections, Vision } from "./More";
+import { Care, Clock, Connections, Vision, VisionAdvanced } from "./More";
 
 declare global { interface Window { pinejayDesktop?: { chooseFolder(): Promise<string | null> } } }
 
@@ -30,9 +33,18 @@ export function SwitchRow({ id, checked, disabled, onChange, title, children }: 
   </label>;
 }
 
+function folderError(e: unknown): string {
+  if (e instanceof ApiError) {
+    if (e.code === "folder_overlaps") return t.folderOverlaps(String(e.details.name || e.details.path || ""));
+    if (e.code === "folder_contains_data") return t.folderContainsData;
+    if (e.code === "folder_not_found") return t.folderNotFound;
+  }
+  return (e as Error).message;
+}
+
 export function useAddFolder(done: () => void) {
   const [browsing, browse] = useState(false), [error, fail] = useState("");
-  const add = async (path: string) => { try { await api.addFolder(path); fail(""); browse(false); done(); } catch (e) { fail((e as Error).message); } };
+  const add = async (path: string) => { try { await api.addFolder(path); fail(""); browse(false); done(); } catch (e) { fail(folderError(e)); } };
   const start = async () => {
     fail("");
     if (!window.pinejayDesktop) { browse(true); return; }
@@ -42,16 +54,126 @@ export function useAddFolder(done: () => void) {
   return { start, error, dialog: browsing ? <Browse onChoose={add} onClose={() => browse(false)} error={error} /> : null };
 }
 
-function Browse({ onChoose, onClose, error }: { onChoose(path: string): void; onClose(): void; error: string }) {
-  const [path, set] = useState<string>();
+function Browse({ title = t.addFolder, initialPath, root, onChoose, onClose, error, chooseLabel = t.chooseHere, busy = false }: {
+  title?: string; initialPath?: string; root?: string; onChoose(path: string): void; onClose(): void; error: string; chooseLabel?: string; busy?: boolean;
+}) {
+  const [path, set] = useState<string | undefined>(initialPath);
   const { data, error: failed } = useAsync(() => api.browse(path), [path]);
-  return <Dialog title={t.addFolder} onClose={onClose} wide>
-    <p className="path here-path">{data?.path}</p>
-    <ul className="browse">{data?.parent && <li><Button variant="ghost" className="w-full min-w-0 justify-start gap-2.5 min-h-[42px] px-3 font-normal" onClick={() => set(data.parent!)}><FolderIcon className="size-[18px] shrink-0 text-primary" />{t.up}</Button></li>}
+  // 换位置时原目录可能已经不存在，打不开就自动退回默认位置浏览
+  useEffect(() => { if (failed && !root && path !== undefined) set(undefined); }, [failed, root, path]);
+  const canUp = !!data?.parent && (!root || isInsideOrSame(root, data.parent));
+  const canChoose = !!data && !busy && (!root || subpathOf(root, data.path) !== null);
+  return <Dialog title={title} onClose={onClose} wide>
+    <p className="path here-path">{data?.path ?? path}</p>
+    <ul className="browse">{canUp && <li><Button variant="ghost" className="w-full min-w-0 justify-start gap-2.5 min-h-[42px] px-3 font-normal" onClick={() => set(data!.parent!)}><FolderIcon className="size-[18px] shrink-0 text-primary" />{t.up}</Button></li>}
       {data?.folders.map(f => <li key={f.path}><Button variant="ghost" className="w-full min-w-0 justify-start gap-2.5 min-h-[42px] px-3 font-normal" title={f.name} onClick={() => set(f.path)}><FolderIcon className="size-[18px] shrink-0 text-primary" /><span className="min-w-0 flex-1 truncate text-left">{f.name}</span></Button></li>)}
       {data && !data.folders.length && <li className="soft px-3 py-2.5">{t.noSubfolders}</li>}</ul>
-    <ErrorMsg>{error || (failed as Error | undefined)?.message}</ErrorMsg>
-    <DialogFooter className="mt-4"><Button variant="secondary" onClick={onClose}>{t.cancel}</Button><Button disabled={!data} onClick={() => onChoose(data!.path)}>{t.chooseHere}</Button></DialogFooter>
+    <ErrorMsg>{error || (failed && (root || path === undefined) ? folderError(failed) : "")}</ErrorMsg>
+    <DialogFooter className="mt-4"><Button variant="secondary" onClick={onClose}>{t.cancel}</Button><Button disabled={!canChoose} onClick={() => onChoose(data!.path)}>{busy ? t.moveChecking : chooseLabel}</Button></DialogFooter>
+  </Dialog>;
+}
+
+function MoveFolder({ folder, onDone, onClose }: { folder: Folder; onDone(): void; onClose(): void }) {
+  const [checked, setChecked] = useState<{ path: string; result: FolderCheck } | null>(null);
+  const [checking, setChecking] = useState(false), [saving, setSaving] = useState(false);
+  const [forced, setForced] = useState(false), [error, fail] = useState("");
+  const desktop = !!window.pinejayDesktop;
+
+  const verify = async (path: string) => {
+    setChecking(true); fail("");
+    try {
+      const result = await api.checkFolder(folder.id, path);
+      setChecked({ path, result }); setForced(false);
+    } catch (e) { fail(folderError(e)); } finally { setChecking(false); }
+  };
+  const pickDesktop = async () => {
+    fail("");
+    const path = await window.pinejayDesktop?.chooseFolder();
+    if (!path) { if (!checked && !error) onClose(); return; }
+    await verify(path);
+  };
+  useEffect(() => { if (desktop) void pickDesktop(); }, []);
+
+  const repick = () => {
+    setChecked(null); setForced(false); fail("");
+    if (desktop) void pickDesktop();
+  };
+  const apply = async () => {
+    if (!checked) return;
+    setSaving(true); fail("");
+    try {
+      await api.editFolder(folder.id, { path: checked.path });
+      onDone(); onClose();
+    } catch (e) { fail(folderError(e)); } finally { setSaving(false); }
+  };
+
+  if (checked) {
+    const verdict = moveVerdict(checked.result);
+    return <Dialog title={t.moveFolder} onClose={onClose} wide>
+      <p className="path here-path">{checked.path}</p>
+      {verdict === "all" && <p className="mt-3">{t.moveAllMatched(checked.result.checked)}</p>}
+      {verdict === "empty" && <p className="mt-3">{t.moveEmpty}</p>}
+      {verdict === "partial" && <>
+        <p className="mt-3">{t.movePartial(checked.result.found, checked.result.checked)}</p>
+        <ul className="missing-list">{checked.result.missing.map(m => <li key={m} className="path">{m}</li>)}</ul>
+        <p className="soft small mt-2">{t.movePartialHint}</p>
+      </>}
+      {verdict === "none" && <>
+        <p className="mt-3 note">{t.moveNone(checked.result.checked)}</p>
+        {!!checked.result.missing.length && <ul className="missing-list">{checked.result.missing.map(m => <li key={m} className="path">{m}</li>)}</ul>}
+        <label htmlFor="move-force" className="flex items-start gap-2.5 mt-3 text-sm cursor-pointer">
+          <Checkbox id="move-force" className="mt-0.5" checked={forced} onCheckedChange={v => setForced(v === true)} />
+          <span>{t.moveForceCheck}</span>
+        </label>
+      </>}
+      <ErrorMsg>{error}</ErrorMsg>
+      <DialogFooter className="mt-5">
+        {verdict === "none" ? <>
+          <Button variant="secondary" onClick={onClose}>{t.cancel}</Button>
+          <Button variant={forced ? "secondary" : "default"} autoFocus onClick={repick}>{t.moveRepick}</Button>
+          {forced && <Button variant="destructive" disabled={saving} onClick={() => void apply()}>{t.moveContinue}</Button>}
+        </> : <>
+          <Button variant="secondary" onClick={repick}>{t.moveRepick}</Button>
+          <Button disabled={saving} onClick={() => void apply()}>{verdict === "partial" ? t.moveContinue : t.moveConfirm}</Button>
+        </>}
+      </DialogFooter>
+    </Dialog>;
+  }
+  if (desktop) {
+    if (!error && !checking) return null;
+    return <Dialog title={t.moveFolder} onClose={onClose}>
+      {checking ? <p className="soft">{t.moveChecking}</p> : <ErrorMsg>{error}</ErrorMsg>}
+      <DialogFooter className="mt-4"><Button variant="secondary" onClick={onClose}>{t.cancel}</Button><Button disabled={checking} onClick={() => void pickDesktop()}>{t.moveRepick}</Button></DialogFooter>
+    </Dialog>;
+  }
+  return <Browse title={t.moveFolderChoose} initialPath={folder.status === "offline" ? undefined : folder.path} onChoose={p => void verify(p)} onClose={onClose} error={error} busy={checking} />;
+}
+
+function ExcludeDialog({ folder, onDone, onClose }: { folder: Folder; onDone(): void; onClose(): void }) {
+  const [picking, setPicking] = useState(false), [error, fail] = useState("");
+  const save = async (next: string[]) => {
+    try { await api.editFolder(folder.id, { exclude: next }); fail(""); setPicking(false); onDone(); } catch (e) { fail(folderError(e)); }
+  };
+  const choose = async (path: string) => {
+    const rel = subpathOf(folder.path, path);
+    if (!rel) { fail(t.excludeMustInside); return; }
+    if (folder.exclude.includes(rel)) { fail(""); setPicking(false); return; }
+    await save([...folder.exclude, rel]);
+  };
+  const add = async () => {
+    fail("");
+    if (!window.pinejayDesktop) { setPicking(true); return; }
+    const path = await window.pinejayDesktop.chooseFolder();
+    if (path) await choose(path);
+  };
+  if (picking) return <Browse title={t.excludeChoose} initialPath={folder.path} root={folder.path} chooseLabel={t.excludeHere} onChoose={p => void choose(p)} onClose={() => { setPicking(false); fail(""); }} error={error} />;
+  return <Dialog title={t.excludeSubfolders} onClose={onClose} wide>
+    <p className="soft">{t.excludeHint}</p>
+    {folder.exclude.length ? <ul className="lines">
+      {folder.exclude.map(rel => <li key={rel}><div className="grow"><span className="path">{rel}</span></div><Button variant="secondary" size="sm" onClick={() => void save(folder.exclude.filter(x => x !== rel))}>{t.restoreInclude}</Button></li>)}
+    </ul> : <p className="soft small mt-3">{t.excludeEmpty}</p>}
+    <ErrorMsg>{error}</ErrorMsg>
+    <DialogFooter className="mt-5"><Button variant="secondary" onClick={() => void add()}><FolderPlus className="size-4" />{t.excludeAdd}</Button><Button onClick={onClose}>{t.done}</Button></DialogFooter>
   </Dialog>;
 }
 
@@ -82,19 +204,20 @@ const SETTINGS_SECTIONS = [
   ["set-adjust", () => t.autoAdjust],
   ["set-clock", () => t.clock],
   ["set-similar", () => t.tocSimilar],
-  ["set-map", () => t.map],
   ["set-look", () => t.lookAndFeel],
   ["set-backup", () => t.backup],
-  ["set-connections", () => t.tocConnections],
+  ["set-advanced", () => t.advanced],
 ] as const;
 
 export function Settings({ look, setLook, theme, setTheme, palette, setPalette, mode, library, changed, scan }: { look: Look; setLook(v: Look): void; theme: Theme; setTheme(v: Theme): void; palette: Palette; setPalette(v: Palette): void; mode: string; library?: Library; changed(): void; scan: Scan | null }) {
   const { data: folders, reload } = useAsync(api.folders, []);
   const { data: settings, reload: reread } = useAsync(api.settings, []);
-  const [removing, remove] = useState<Folder | null>(null), [error, fail] = useState(""), scanning = !!scan?.running;
+  const [removing, remove] = useState<Folder | null>(null), [moving, setMoving] = useState<Folder | null>(null), [renaming, setRenaming] = useState<Folder | null>(null), [excludingId, setExcludingId] = useState<number | null>(null);
+  const [error, fail] = useState(""), scanning = !!scan?.running;
   const [activeSection, setActiveSection] = useState<string>("set-folders");
-  const pageRef = useRef<HTMLDivElement>(null), lookSecRef = useRef<HTMLElement>(null), keepLookY = useRef<number | null>(null);
+  const pageRef = useRef<HTMLDivElement>(null), lookSecRef = useRef<HTMLElement>(null), keepLookY = useRef<number | null>(null), advancedRef = useRef<HTMLDetailsElement>(null);
   const again = () => { reload(); changed(); };
+  const excluding = folders?.find(f => f.id === excludingId) ?? null;
   const switchLook = (next: Look) => {
     if (next === look) return;
     if (lookSecRef.current) keepLookY.current = lookSecRef.current.getBoundingClientRect().top;
@@ -138,6 +261,7 @@ export function Settings({ look, setLook, theme, setTheme, palette, setPalette, 
   }, []);
 
   const jumpSection = (id: string) => {
+    if (id === "set-advanced" && advancedRef.current) advancedRef.current.open = true;
     const el = document.getElementById(id);
     if (!el) return;
     setActiveSection(id);
@@ -145,7 +269,7 @@ export function Settings({ look, setLook, theme, setTheme, palette, setPalette, 
     el.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "start" });
   };
 
-  const seen = scan?.progress.embed, sem = library?.features.semantic_search, got = scan?.insight.semantic_download, device = scan?.insight.semantic_device, auto = library?.features.auto_adjust, faces = library?.features.people, land = scan?.relief;
+  const seen = scan?.progress.embed, sem = library?.features.semantic_search, got = scan?.insight.semantic_download, device = scan?.insight.semantic_device, auto = library?.features.auto_adjust, faces = library?.features.people;
   return <div ref={pageRef} className="page settings-page"><header className="title"><h1>{t.settings}</h1></header>
     <div className="settings-layout">
       <nav className="settings-toc" aria-label={t.tocNav}>
@@ -157,8 +281,24 @@ export function Settings({ look, setLook, theme, setTheme, palette, setPalette, 
         <section id="set-folders" className="set"><h2>{t.folders}</h2><div className="set-body"><p className="soft">{t.foldersHint}</p>
           <ul className="folders">{folders?.map(f => <li key={f.id}><HardDrive size={20} /><div className="grow"><b>{f.name || f.path}</b><span className="soft path">{f.path}</span>
             <span className={`soft st num ${f.status}`}>{t[`st_${f.status}`]}{f.status !== "pending" && `，${t.count(f.photos)}`}</span>{f.message && <span className="note">{f.message}</span>}
-            {f.status === "suspicious" && <Button variant="link" className="h-auto p-0 font-normal" onClick={() => void run(api.startScan([f.id]))}>{t.acceptMissing}</Button>}</div>
-            <Button variant="secondary" className="self-center" onClick={() => remove(f)}>{t.removeFolder}</Button></li>)}</ul>
+            {f.status === "suspicious" && <Button variant="link" className="h-auto p-0 font-normal" onClick={() => void run(api.startScan([f.id]))}>{t.acceptMissing}</Button>}
+            {!!f.exclude.length && <div className="excluded-tags"><span className="soft small">{t.excludedLabel}</span>
+              {f.exclude.map(rel => <span key={rel} className="excluded-chip"><span className="path">{rel}</span><button type="button" aria-label={t.removeExclude(rel)} title={t.restoreInclude} onClick={() => void run(api.editFolder(f.id, { exclude: f.exclude.filter(x => x !== rel) }))}><X className="size-3.5" aria-hidden="true" /></button></span>)}
+            </div>}</div>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="ghost" size="icon" className="self-start size-9 shrink-0" aria-label={t.folderActions(f.name || f.path)} title={t.moreActions}>
+                  <MoreHorizontal className="size-4" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem onSelect={() => setMoving(f)}>{t.moveFolder}</DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => setRenaming(f)}>{t.rename}</DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => setExcludingId(f.id)}>{t.excludeSubfolders}</DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem variant="destructive" onSelect={() => remove(f)}>{t.removeFolder}</DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu></li>)}</ul>
           <div className="acts"><Button onClick={() => void start()}><FolderPlus className="size-4" />{t.addFolder}</Button><Button variant="secondary" disabled={scanning || !folders?.length} onClick={() => void run(api.startScan())}>{t.scanNow}</Button></div>
           <div className="form"><div className="grid gap-1.5"><Label htmlFor="scan-every">{t.scanEvery}</Label>
             <Select disabled={!settings} value={String(settings?.scan_interval_minutes ?? 30)} onValueChange={v => void run(api.saveSettings({ scan_interval_minutes: +v }).then(reread))}>
@@ -179,14 +319,6 @@ export function Settings({ look, setLook, theme, setTheme, palette, setPalette, 
               {scan?.insight.semantic_problem && <span className="note">{scan.insight.semantic_problem}</span>}
             </>}
           </SwitchRow>
-          {settings?.semantic_enabled && sem !== "not_installed" && <div className="form"><div className="grid gap-1.5"><Label htmlFor="semantic-model">{t.semanticModel}</Label>
-            <Select value={settings.semantic_model} onValueChange={v => void run(api.saveSettings({ semantic_model: v }).then(reread))}>
-              <SelectTrigger id="semantic-model" className="w-full"><SelectValue /></SelectTrigger>
-              <SelectContent>
-                {(["standard", "accurate"] as const).map(m => <SelectItem key={m} value={m}>{t[`model_${m}`]}</SelectItem>)}
-              </SelectContent>
-            </Select>
-            <span className="soft small">{t.semanticModelHint}</span></div></div>}
           <Vision {...{ settings, reread, changed, library, scan }} />
           <SwitchRow id="sw-pause" checked={!!settings?.analysis_paused} disabled={!settings} onChange={v => void run(api.saveSettings({ analysis_paused: v }).then(reread))} title={t.pause}>
             <span className="soft small">{t.pauseHint}</span>
@@ -209,13 +341,6 @@ export function Settings({ look, setLook, theme, setTheme, palette, setPalette, 
             <span className="soft small">{t.similarHint}</span>
           </SwitchRow>
           {!!library?.copies && <p className="soft after">{t.copiesAre(library.copies)} <Button variant="link" className="h-auto p-0 font-normal" onClick={() => go("/copies")}>{t.copiesSee}</Button></p>}</div></section>
-        <Separator />
-        <section id="set-map" className="set"><h2>{t.map}</h2><div className="set-body">
-          <SwitchRow id="sw-relief" checked={settings?.map_relief === "on" || settings?.map_relief === "auto" && !!land?.top} disabled={!settings || !land} onChange={v => void run(api.saveSettings({ map_relief: v ? "on" : "off" }).then(reread))} title={t.relief}>
-            <span className="soft small">{t.reliefHint}</span>
-            {land?.download && <span className="soft small num">{`${t.working_relief} ${size(land.download.done)} / ${size(land.download.total)}`}</span>}
-            {land?.problem && <span className="note">{land.problem}<br />{t.reliefRetry}</span>}
-          </SwitchRow></div></section>
         <Separator />
         <section id="set-look" ref={lookSecRef} className="set"><h2>{t.lookAndFeel}</h2><div className="set-body">
           <div className="looks" role="group" aria-label={t.look}>
@@ -252,11 +377,30 @@ export function Settings({ look, setLook, theme, setTheme, palette, setPalette, 
         </div></section>
         <Care {...{ scan, changed }} />
         <Separator />
-        <Connections />
+        <section id="set-advanced" className="set"><h2>{t.advanced}</h2><div className="set-body">
+          <details ref={advancedRef} className="advanced">
+            <summary className="advanced-sum"><ChevronRight className="size-4 shrink-0 advanced-arrow" aria-hidden="true" /><span>{t.advancedSummary}</span></summary>
+            <div className="advanced-body">
+              {sem !== "not_installed" && <div className="form mt-0"><div className="grid gap-1.5"><Label htmlFor="semantic-model">{t.semanticModel}</Label>
+                <Select disabled={!settings} value={settings?.semantic_model ?? "standard"} onValueChange={v => void run(api.saveSettings({ semantic_model: v }).then(reread))}>
+                  <SelectTrigger id="semantic-model" className="w-full"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {(["standard", "accurate"] as const).map(m => <SelectItem key={m} value={m}>{t[`model_${m}`]}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+                <span className="soft small">{t.semanticModelHint}</span></div></div>}
+              <VisionAdvanced {...{ settings, reread, changed }} />
+              <Connections />
+            </div>
+          </details>
+        </div></section>
         {mode === "password" && <><Separator /><section className="set"><span className="set-spacer" aria-hidden="true" /><div className="set-body"><Button variant="secondary" onClick={() => void api.signOut().finally(() => location.assign("/"))}>{t.signOut}</Button></div></section></>}
       </div>
     </div>
     {dialog}
+    {moving && <MoveFolder folder={moving} onDone={again} onClose={() => setMoving(null)} />}
+    {renaming && <NameAlbum title={t.renameFolder} value={renaming.name || renaming.path} label={t.folderName} yes={t.save} onNo={() => setRenaming(null)} onYes={name => { setRenaming(null); void run(api.editFolder(renaming.id, { name })); }} />}
+    {excluding && <ExcludeDialog folder={excluding} onDone={again} onClose={() => setExcludingId(null)} />}
     {removing && <Ask title={t.removeFolder} text={t.removeFolderAsk(removing.name || removing.path)} yes={t.removeFolder} onNo={() => remove(null)} onYes={() => { void run(api.removeFolder(removing.id)); remove(null); }} />}
   </div>;
 }

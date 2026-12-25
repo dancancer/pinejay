@@ -1,22 +1,34 @@
 import * as maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url";
-import { Minus, Plus, X } from "lucide-react";
+import { Minus, Mountain, Plus, X } from "lucide-react";
 import { paintedAtlas, type Atlas, type Theme } from "painted-atlas";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { ErrorMsg } from "@/components/ErrorMsg";
 import { Button } from "@/components/ui/button";
+import { DialogFooter } from "@/components/ui/dialog";
+import { Progress } from "@/components/ui/progress";
 import { api } from "../api";
+import { Dialog } from "../Dialog";
 import { lang, t } from "../i18n";
-import type { MapPoint } from "../types";
+import { useAsync } from "../lib/hooks";
+import { size } from "../lib/size";
+import type { MapPoint, Scan, SettingsData } from "../types";
 
 maplibregl.setWorkerUrl(workerUrl);
 /** 照片圆圈的直径，照片越多越大。 */
 const pinSize = (count: number) => Math.round(40 + Math.min(26, Math.log10(count) * 9));
 
 /** relief 是地形画到了第几级，0 是没有，还没问到时不给。 */
-export function MapView({ area, setArea, children, theme, relief }: { area: string | null; setArea(a: string | null): void; children: ReactNode; theme: Theme; relief?: number }) {
+export function MapView({ area, setArea, children, theme, relief, reliefState, onReliefChange }: {
+  area: string | null; setArea(a: string | null): void; children: ReactNode; theme: Theme; relief?: number; reliefState?: Scan["relief"] | null; onReliefChange?(): void;
+}) {
   const box = useRef<HTMLDivElement>(null), map = useRef<maplibregl.Map | null>(null), marks = useRef(new Map<string, maplibregl.Marker>());
   const [points, setPoints] = useState<{ points: MapPoint[]; total: number; without_place: number } | null>(null);
+  const { data: loaded } = useAsync(api.settings, []);
+  const [savedSettings, setSavedSettings] = useState<SettingsData | null>(null);
+  const settings = savedSettings ?? loaded;
+  const [asking, setAsking] = useState(false), [busy, setBusy] = useState(false), [error, fail] = useState("");
   const atlas = useRef<Atlas | null>(null), look = useRef(theme), painting = useRef(Promise.resolve()); look.current = theme;
   const seen = useRef<MapPoint[]>([]), choose = useRef(setArea); choose.current = setArea;
   const makeRoom = () => atlas.current?.avoid(seen.current.map(p => ({ lng: p.lon, lat: p.lat, size: pinSize(p.count) })));
@@ -99,12 +111,38 @@ export function MapView({ area, setArea, children, theme, relief }: { area: stri
 
   const none = points && !points.points.length && points.total === points.without_place;
   const guessed = useMemo(() => points?.points.some(p => p.inferred), [points]);
+  const reliefOn = settings?.map_relief === "on" || settings?.map_relief === "auto" && !!(reliefState?.top || relief);
+  const setRelief = async (on: boolean) => {
+    setBusy(true); fail("");
+    try { const next = await api.saveSettings({ map_relief: on ? "on" : "off" }); setSavedSettings(next); onReliefChange?.(); } catch (e) { fail((e as Error).message); } finally { setBusy(false); }
+  };
+  const toggleRelief = () => {
+    if (!settings || busy) return;
+    if (reliefOn) { void setRelief(false); return; }
+    // 第一次开启下载前先说明要下载约 57 MB
+    if (settings.map_relief === "auto" && !reliefState?.top && !relief) { setAsking(true); return; }
+    void setRelief(true);
+  };
+  const dl = reliefState?.download, problem = reliefState?.problem;
+  const dlPct = dl?.total ? Math.min(100, Math.round((dl.done / dl.total) * 100)) : 0;
   return <div className={area ? "mapview split" : "mapview"}>
     <div className="mapbox"><div ref={box} className="canvas" />
-      <div className="zoom"><Button variant="ghost" size="icon" className="size-10 rounded-none" aria-label={t.zoomIn} onClick={() => map.current?.zoomIn()}><Plus className="size-[18px]" /></Button><Button variant="ghost" size="icon" className="size-10 rounded-none" aria-label={t.zoomOut} onClick={() => map.current?.zoomOut()}><Minus className="size-[18px]" /></Button></div>
+      {(dl || problem || error) && <div className="map-status" role="status">
+        {dl && <><span className="num">{`${t.working_relief} ${size(dl.done)} / ${size(dl.total)}`}</span><Progress value={dlPct} aria-label={t.working_relief} className="h-1" /></>}
+        {problem && <><ErrorMsg>{problem}</ErrorMsg><span className="soft small">{t.reliefRetry}</span></>}
+        {error && <ErrorMsg>{error}</ErrorMsg>}
+      </div>}
+      <div className="map-controls">
+        <Button variant="ghost" size="icon" className="map-btn size-10" disabled={!settings || busy} aria-label={reliefOn ? t.reliefOn : t.reliefOff} aria-pressed={reliefOn} title={t.relief} onClick={toggleRelief}><Mountain className="size-[18px]" /></Button>
+        <div className="zoom"><Button variant="ghost" size="icon" className="size-10 rounded-none" aria-label={t.zoomIn} onClick={() => map.current?.zoomIn()}><Plus className="size-[18px]" /></Button><Button variant="ghost" size="icon" className="size-10 rounded-none" aria-label={t.zoomOut} onClick={() => map.current?.zoomOut()}><Minus className="size-[18px]" /></Button></div>
+      </div>
       {none ? <div className="empty over"><h2>{t.mapEmpty}</h2><p>{t.mapHint}</p></div>
         : points && (points.without_place > 0 || guessed) && <p className="mapnote">{points.without_place > 0 && <span>{t.withoutPlace(points.without_place)}</span>}{guessed && <span>{t.guessedDot}</span>}</p>}
     </div>
     {area && <div className="here" data-scroll><Button variant="ghost" size="icon" className="shut size-10 rounded-full" aria-label={t.close} onClick={() => setArea(null)}><X className="size-5" /></Button>{children}</div>}
+    {asking && <Dialog title={t.relief} onClose={() => setAsking(false)}>
+      <p className="soft">{t.reliefHint}</p>
+      <DialogFooter className="mt-5"><Button variant="secondary" onClick={() => setAsking(false)}>{t.cancel}</Button><Button disabled={busy} onClick={() => { setAsking(false); void setRelief(true); }}>{t.reliefConfirm}</Button></DialogFooter>
+    </Dialog>}
   </div>;
 }

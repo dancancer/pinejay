@@ -78,6 +78,8 @@ export const api = {
 
   folders: () => get<{ folders: Folder[] }>("/folders").then(r => r.folders),
   addFolder: (path: string) => call<Folder>("POST", "/folders", { path }),
+  editFolder: (id: number, change: { path?: string; name?: string; exclude?: string[] }) => call<Folder>("PATCH", `/folders/${id}`, change),
+  checkFolder: (id: number, path: string) => call<{ checked: number; found: number; missing: string[] }>("POST", `/folders/${id}/check`, { path }),
   removeFolder: (id: number) => call<unknown>("DELETE", `/folders/${id}`),
   browse: (path?: string) => get<{ path: string; parent: string | null; folders: { name: string; path: string }[] }>(`/folders/browse${query({ path })}`),
 

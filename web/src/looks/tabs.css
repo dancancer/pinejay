@@ -244,7 +244,7 @@
     .here .shut { top: 10px; right: 12px; }
     .pin span { font-family: var(--font-digits); font-size: 13px; font-weight: 700; line-height: 20px; }
     .pin.on { outline: 3px solid var(--ring); }
-    .zoom { border-radius: 10px; }
+    .zoom, .map-btn { border-radius: 10px; }
 
     @media (max-width: 900px) {
       .settings-layout { grid-template-columns: minmax(0, 1fr); }
