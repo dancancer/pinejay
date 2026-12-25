@@ -218,8 +218,16 @@ class WebApp(StaticFiles):
         except Exception as exc:
             if getattr(exc, "status_code", None) != 404 or "." in path.rsplit("/", 1)[-1]:
                 raise
-            path = "index.html"
-            response = await super().get_response(path, scope)
+            if scope.get("path", "").startswith("/s/"):
+                try:
+                    path = "share.html"
+                    response = await super().get_response(path, scope)
+                except Exception:
+                    path = "index.html"
+                    response = await super().get_response(path, scope)
+            else:
+                path = "index.html"
+                response = await super().get_response(path, scope)
         # 构建出来的 assets 文件名带内容摘要，可以一直缓存；其余每次都要核对
         fixed = path.replace("\\", "/").startswith("assets/")
         response.headers["Cache-Control"] = "public, max-age=31536000, immutable" if fixed else "no-cache"

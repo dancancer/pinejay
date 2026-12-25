@@ -3050,7 +3050,8 @@ for i in range(3):
         assert.equal(await guestPage.locator(".tile").count(), 2);
         assert.equal(await guestPage.locator('meta[name="robots"]').getAttribute("content"), "noindex, nofollow");
         assert.equal(await guestPage.locator('meta[name="referrer"]').getAttribute("content"), "no-referrer");
-        assert.ok(!guestScripts.some(u => /\/App-[^/]+\.js/.test(u)), `分享页不应加载主界面模块：${guestScripts}`);
+        assert.ok(!guestScripts.some(u => /\/(main|App)-[^/]+\.js/.test(u)), `分享页不应加载主界面模块：${guestScripts}`);
+        assert.ok(guestScripts.some(u => /\/share-[^/]+\.js/.test(u)), `分享页应走独立入口包：${guestScripts}`);
         if (shotDir) await guestPage.screenshot({ path: join(shotDir, "shared-album-tabs-light-desktop.png") });
 
         await guestPage.locator(".tile .open").first().click();
