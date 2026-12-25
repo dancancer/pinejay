@@ -14,6 +14,8 @@ from .errors import ApiError
 from .indexer import FILE_STEPS
 
 MAX_IDS = 10_000
+# 找相似只先列最像的这么多张，其余靠“看看不太像的”展开。不同照片、不同模型、图库大小差别都很大，按分数划线不合适。
+SIMILAR_TOP = 100
 
 
 def set_cookie(response: Response, token: str, secure: bool) -> None:
@@ -185,7 +187,8 @@ class Views:
             query = self.vectors.vector(conn, model.name, row[0])
             if query is None:
                 raise ApiError("photo_not_ready", "这张照片还没有处理完，请稍后再试", 409)
-            return lambda found: self.vectors.rank(conn, model.name, query, [x for x in found if x[0] != similar_to]), None
+            return (lambda found: self.vectors.rank(conn, model.name, query, [x for x in found if x[0] != similar_to]),
+                    lambda ranked: min(len(ranked), SIMILAR_TOP))
         query = reader.query(text)
         return lambda found: self.vectors.rank(conn, model.name, query, found), lambda ranked: embed.close_enough(model, ranked)
 
