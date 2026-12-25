@@ -28,9 +28,8 @@ SHOW_ADJUSTED = f"(a.content_id IS NOT NULL AND {AUTO_ADJUST} AND NOT {KEEP_ORIG
 AVAILABLE = "NOT EXISTS (SELECT 1 FROM folder_state fs WHERE fs.folder_id=p.folder_id AND fs.status='offline')"
 NAMES = """COALESCE((SELECT GROUP_CONCAT(k.name, ' ') FROM faces fa JOIN u.people k ON k.id=fa.person_id
   WHERE fa.content_id=p.content_id AND k.name IS NOT NULL AND k.hidden=0), '')"""
-# 用户改写过描述后，模型原来那句不再参与搜索，标签仍然参与
-SEARCHABLE = (f"(COALESCE(p.description,'') || ' ' || CASE WHEN p.description IS NULL THEN COALESCE(v.search_text,'') ELSE "
-            f"REPLACE(COALESCE(v.search_text,''), COALESCE(v.description,''), '') END || ' ' || p.dir || ' ' || p.stem || ' ' || "
+# 手写描述和模型原来的描述都参与搜索
+SEARCHABLE = (f"(COALESCE(p.description,'') || ' ' || COALESCE(v.search_text, v.description, '') || ' ' || p.dir || ' ' || p.stem || ' ' || "
             f"{CAMERA} || ' ' || COALESCE(m.lens,'') || ' ' || {PLACE} || ' ' || {NAMES})")
 
 # 排序键都以照片编号收尾，同一秒的连拍也有固定次序，翻页不会重复或漏掉
@@ -683,13 +682,14 @@ def map_points(conn, f: dict, zoom: int, view: str | None) -> dict:
     scale = 256 * 2 ** max(0, min(zoom, 19)) / CLUSTER_PX
     cells: dict[tuple, list] = {}
     placed = shown = 0
-    for pid, lat, lon, source in conn.execute(f"SELECT p.id, g.lat, g.lon, g.source FROM {FROM} WHERE {where} AND g.lat IS NOT NULL", args):
+    for pid, lat, lon, source, ref in conn.execute(f"SELECT p.id, g.lat, g.lon, g.source, g.ref FROM {FROM} WHERE {where} AND g.lat IS NOT NULL", args):
         placed += 1
         if not (south <= lat <= north and (west <= lon <= east if west <= east else lon >= west or lon <= east)):
             continue
         shown += 1
         y = math.asinh(math.tan(math.radians(max(-85.0, min(85.0, lat)))))
-        key = (source == "model", int((lon + 180) / 360 * scale), int((1 - y / math.pi) / 2 * scale))
+        approx = source == "model" or (source == "manual" and ref == "approx")
+        key = (approx, int((lon + 180) / 360 * scale), int((1 - y / math.pi) / 2 * scale))
         cell = cells.setdefault(key, [0, 0.0, 0.0, lat, lon, lat, lon, pid])
         cell[0] += 1
         cell[1] += lat
@@ -742,7 +742,7 @@ def detail(conn, photo_id: int) -> dict:
     r = conn.execute(f"""{ITEM}, p.dir, p.folder_id, m.camera_at, m.auto_at, m.auto_src, m.make, m.model, m.lens, m.focal_mm, m.focal35_mm, m.fnumber,
         m.exposure_s, m.iso, m.ev_comp, m.flash, m.white_balance, m.picture_style, m.sensor, m.gps_alt, m.width AS mw, m.height AS mh,
         g.lat, g.lon, g.ref, g.gap_s,
-        v.model AS vision_model, v.keywords, v.subjects, v.scene, v.people, v.time_of_day, v.weather, v.lighting,
+        v.model AS vision_model, v.description AS model_description, v.keywords, v.subjects, v.scene, v.people, v.time_of_day, v.weather, v.lighting,
         v.color_mood, v.colors, v.traits, v.defects, v.aesthetic, f.path AS folder_path,
         p.content_id, a.recipe, {AUTO_ADJUST} AS auto_adjust, {KEEP_ORIGINAL} AS keep_original
         FROM {FROM}{ADJUSTED} JOIN u.folders f ON f.id=p.folder_id WHERE p.id=?""", (photo_id,)).fetchone()
@@ -759,7 +759,8 @@ def detail(conn, photo_id: int) -> dict:
         "from_photo_id": int(r["ref"]) if r["place_source"] == "nearby" else None,
         "minutes_apart": round(r["gap_s"] / 60) if r["gap_s"] is not None else None}
     out["description"] = None if r["description"] is None else {
-        "text": r["description"], "source": "manual" if r["described"] else "model", "inferred": not r["described"]}
+        "text": r["description"], "source": "manual" if r["described"] else "model",
+        "inferred": not r["described"], "model_text": r["model_description"]}
     out["camera"] = {"name": " ".join(x for x in (r["make"], r["model"]) if x) or None, "lens": r["lens"],
                      **{k: r[k] for k in ("focal_mm", "focal35_mm", "fnumber", "exposure_s", "iso", "ev_comp", "flash",
                                           "white_balance", "picture_style", "sensor")},

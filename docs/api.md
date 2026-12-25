@@ -264,7 +264,7 @@
 }
 ```
 
-其中 `bbox` 可直接传给 `GET /photos` 查看该点位下的照片。`relief` 是地形图块画到了第几级，没有图块或者设置里关掉了地形时是 0。图块的地址是 `/relief/{light 或 dark}/{z}/{x}/{y}.webp`，里面没有照片数据，不用登录，海上没有图块的地方返回 404。
+其中 `bbox` 可直接传给 `GET /photos` 查看该点位下的照片。`inferred: true` 表示只有大致位置（视觉模型推测，或用户只填了地名未填坐标时按城市或地区中心点标出）。`relief` 是地形图块画到了第几级，没有图块或者设置里关掉了地形时是 0。图块的地址是 `/relief/{light 或 dark}/{z}/{x}/{y}.webp`，里面没有照片数据，不用登录，海上没有图块的地方返回 404。
 
 ### `GET /photos/{id}`
 
@@ -274,7 +274,7 @@
 - `added_at` 为入库时间，带时区。
 - `adjustment` 为 `{"keep_original": bool, "changes": [{"field", "value"}]}`。没有修图、无需调整或开关关闭时为 `null`。
 - `place` 为包含 `source`、`inferred`、`name_inferred`、`lat`、`lon`、`country`、`province`、`city`、`from_photo_id` 和 `minutes_apart` 的对象，无地点时为 `null`。后两项只在 `source` 为 `nearby` 时有值。
-- `description` 为 `{"text", "source", "inferred"}` 或 `null`。
+- `description` 为 `{"text", "source", "inferred", "model_text"}` 或 `null`。`model_text` 是视觉模型给出的原始描述（未看过时为 `null`）；用户手写描述后 `text` 为手写内容，模型原话仍可通过 `q` 搜到。
 - `camera` 包含 `name`、`lens`、`focal_mm`、`focal35_mm`、`fnumber`、`exposure_s`、`iso`、`ev_comp`、`flash`、`white_balance`、`picture_style`、`sensor`、`width`、`height` 和 `altitude_m`。
 - `tags` 在视觉模型看过后返回 `{"inferred": true, "model", "people", "time_of_day", "weather", "aesthetic", "keywords", "subjects", "scene", "lighting", "color_mood", "colors", "traits", "defects"}`，未看过时为 `null`。
 - `folder` 为 `{"id", "path", "dir"}`。
@@ -293,7 +293,7 @@
 | --- | --- |
 | `starred` | 布尔值，设置或取消星标 |
 | `taken_at` | 当地时间 `YYYY-MM-DDTHH:MM[:SS]` 或 `YYYY-MM-DD`，传 `null` 撤销手动修改 |
-| `place` | `{"lat", "lon"}` 或 `{"country", "province", "city"}`，两者也可同时提供。传 `null` 撤销手动修改 |
+| `place` | `{"lat", "lon"}` 或 `{"country", "province", "city"}`，两者也可同时提供。只提供地名且能匹配到内置或自定义地名数据时，会自动填入城市或地区的大致中心点并在地图上按推测位置标出。传 `null` 撤销手动修改 |
 | `description` | 5000 字以内的文字，传 `null` 或空字符串撤销手动修改 |
 | `keep_original` | 布尔值，`true` 表示这张照片显示原片，`false` 表示使用自动修图结果 |
 
@@ -301,6 +301,7 @@
 
 | 方法与路径 | 说明 |
 | --- | --- |
+| `GET /places` | 查询参数 `q` 为地名关键词，中英文均可；为空时返回库里最常用的地点。返回 `{"places": [{"country", "province", "city", "name"}]}`，最多 8 条。结合照片库已有地点与附带地名数据；`country`、`province`、`city` 可直接传给 `PATCH /photos/{id}` 的 `place`，`name` 按 `Accept-Language` 返回展示用的地名 |
 | `POST /photos/star` | 传 `{"photo_ids": […], "starred": bool}`，最多 10000 张，全部成功或全部回滚 |
 | `GET /photos/{id}/thumb` | 返回长边 480 像素的 JPEG。可传 `view=original` 或 `view=adjusted`，不传时按当前设置返回。传入正确的 `v` 参数时允许长期缓存，支持 `ETag` 和 304 |
 | `GET /photos/{id}/preview` | 返回长边 1600 像素的 JPEG，参数和缓存行为同上 |

@@ -26,10 +26,11 @@ export interface Place {
   country: string | null; province: string | null; city: string | null;
   source: PlaceSource; inferred: boolean; name_inferred?: boolean;
 }
+export interface PlaceCandidate { country: string | null; province: string | null; city: string | null; name: string }
 
 export interface PhotoDetail extends Omit<Photo, "description" | "taken"> {
   taken: Photo["taken"] & { camera_at: string | null; automatic_at: string | null };
-  description: { text: string; source: "model" | "manual"; inferred: boolean } | null;
+  description: { text: string; source: "model" | "manual"; inferred: boolean; model_text?: string | null } | null;
   added_at: string;
   adjustment: { keep_original: boolean; changes: { field: AdjustField; value: number }[] } | null;
   place: Place | null;

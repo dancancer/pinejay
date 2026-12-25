@@ -204,6 +204,10 @@ class Views:
         found = search.map_points(self.store.conn, search.parse_filters(_without(q, ("zoom", "view"))), query_int(q, "zoom", 2), q.get("view"))
         return found | {"relief": relief.top(self.store.cfg, settings.load(self.store.conn))}
 
+    def places(self, request):
+        q = (request.query_params.get("q") or "").strip()
+        return {"places": places.suggest(self.store.conn, q, places.load(self.store.cfg.places_file))}
+
     def photo(self, request):
         return search.detail(self.store.conn, request.path_params["id"])
 
@@ -568,6 +572,7 @@ def routes(store, indexer, checker: auth.Auth) -> list[Route]:
         *table("/photos/facets", GET=read(v.facets)),
         *table("/photos/understand", GET=read(v.understand)),
         *table("/photos/map", GET=read(v.map)),
+        *table("/places", GET=read(v.places)),
         *table("/photos/star", POST=write(v.star)),
         *table("/photos/{id:int}", GET=read(v.photo), PATCH=write(v.update_photo)),
         *table("/photos/{id:int}/clock", GET=read(v.clock_scopes), POST=write(v.fix_clock)),
