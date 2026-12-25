@@ -21,7 +21,7 @@ from . import places
 log = logging.getLogger(__name__)
 
 LIBRARY_VERSION = 7
-USER_VERSION = 4
+USER_VERSION = 5
 PREVIEWS_VERSION = 1
 
 PREVIEWS_SCHEMA = """
@@ -76,6 +76,31 @@ CREATE TABLE embeddings(        -- 换看图模型期间新旧两份都在；搜
   content_id INTEGER NOT NULL, model TEXT NOT NULL, vec BLOB NOT NULL, PRIMARY KEY(content_id, model)
 );
 """
+EDITS = """
+CREATE TABLE edits(             -- RawLab 编辑参数，按文件内容指纹保存；folder_id/rel_path 只用于内容原地改动时找回，可为空
+  fingerprint TEXT PRIMARY KEY,
+  folder_id INTEGER,
+  rel_path TEXT,
+  version INTEGER NOT NULL DEFAULT 1,
+  seq INTEGER NOT NULL UNIQUE,
+  cleared INTEGER NOT NULL DEFAULT 0,
+  state TEXT,
+  unknown_slices TEXT,
+  summary TEXT,
+  updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX edits_place ON edits(folder_id, rel_path COLLATE NOCASE) WHERE folder_id IS NOT NULL;
+CREATE TABLE edit_snapshots(    -- 冲突时被替换下来的版本快照，每个指纹最多保留 3 份
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  fingerprint TEXT NOT NULL REFERENCES edits(fingerprint) ON DELETE CASCADE,
+  version INTEGER NOT NULL,
+  state TEXT NOT NULL,
+  unknown_slices TEXT NOT NULL,
+  summary TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX edit_snapshots_fp ON edit_snapshots(fingerprint, id DESC);
+"""
 # 从旧版本升上来要补的语句：键是升到的版本
 COPIES = "CREATE INDEX photos_copies ON photos(copy_of) WHERE copy_of IS NOT NULL;\n"
 SIMILAR = "CREATE INDEX photos_like ON photos(like_of) WHERE like_of IS NOT NULL;\n"
@@ -85,7 +110,7 @@ LIBRARY_UPGRADES = {2: ADJUSTMENTS_V2, 3: FACES, 4: "ALTER TABLE photos ADD COLU
                     6: "ALTER TABLE embeddings RENAME TO embeddings_5;" + EMBEDDINGS + "INSERT INTO embeddings SELECT content_id, model, vec FROM embeddings_5;\n"
                        "INSERT INTO state(key, value) SELECT 'embed_model', model FROM embeddings_5 LIMIT 1;\nDROP TABLE embeddings_5;\n",
                     7: "ALTER TABLE contents ADD COLUMN color TEXT;\nALTER TABLE adjustments ADD COLUMN color TEXT;\n"}
-USER_UPGRADES = {2: "ALTER TABLE marks ADD COLUMN keep_original INTEGER;", 3: PEOPLE, 4: "ALTER TABLE albums ADD COLUMN filters TEXT;"}
+USER_UPGRADES = {2: "ALTER TABLE marks ADD COLUMN keep_original INTEGER;", 3: PEOPLE, 4: "ALTER TABLE albums ADD COLUMN filters TEXT;", 5: EDITS}
 
 LIBRARY_SCHEMA = """
 CREATE TABLE contents(          -- 一份文件内容；预览、标注和向量都挂在内容上，与文件放在哪、叫什么无关
@@ -229,7 +254,7 @@ CREATE TABLE sessions(          -- 只存令牌的摘要；name 非空的是给�
   created_at TEXT NOT NULL, seen_at TEXT NOT NULL, expires_at TEXT
 );
 CREATE TABLE kv(key TEXT PRIMARY KEY, value TEXT);
-""" + PEOPLE
+""" + PEOPLE + EDITS
 
 # 某一步失败达到这个次数后不再自动重试，要用户在界面上点重试
 MAX_ATTEMPTS = 3
@@ -301,12 +326,23 @@ class Store:
     def _bind(self) -> None:
         """links 里存的是 library.db 的照片编号；library.db 换了新的一份时，旧编号全部作废。"""
         with self.tx() as c:
+            # library_uuid 是对外（GET /library 的 library_id）的长期图库编号，重建 library.db 或恢复备份都不改；
+            # 下面的 library_id 只是内部核对 library.db 是否换过、用来作废 u.links 的临时标记，两者不是同一个东西。
+            c.execute("INSERT OR IGNORE INTO u.kv(key, value) VALUES('library_uuid', ?)", (uuid.uuid4().hex,))
+            # edits_epoch 在首次建库、user.db 重建或恢复备份后更新，提醒 RawLab 序号与版本号已重置
+            c.execute("INSERT OR IGNORE INTO u.kv(key, value) VALUES('edits_epoch', ?)", (uuid.uuid4().hex,))
             c.execute("INSERT OR IGNORE INTO main.state(key, value) VALUES('library_id', ?)", (uuid.uuid4().hex,))
             library_id = c.execute("SELECT value FROM main.state WHERE key='library_id'").fetchone()[0]
             bound = c.execute("SELECT value FROM u.kv WHERE key='library_id'").fetchone()
             if bound is None or bound[0] != library_id:
                 c.execute("DELETE FROM u.links")
                 c.execute("INSERT OR REPLACE INTO u.kv(key, value) VALUES('library_id', ?)", (library_id,))
+
+    def library_uuid(self) -> str:
+        return self.conn.execute("SELECT value FROM u.kv WHERE key='library_uuid'").fetchone()[0]
+
+    def edits_epoch(self) -> str:
+        return self.conn.execute("SELECT value FROM u.kv WHERE key='edits_epoch'").fetchone()[0]
 
     def _bind_previews(self) -> None:
         """previews.db 换新时两边编号对不上：核对缺失的 1600 预览，并在同一事务里重置 migrate_done。"""

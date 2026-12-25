@@ -12,6 +12,10 @@ describe("readScope", () => {
     expect(readScope("/search", new URLSearchParams("q=海边&starred=1"))).toEqual({ kind: "starred" });
     expect(readScope("/search", new URLSearchParams("q=海边&trip=2022-07-10..2022-07-12"))).toEqual({ kind: "trip", from: "2022-07-10", to: "2022-07-12" });
     expect(readScope("/", new URLSearchParams())).toBeNull();
+    expect(readScope("/", new URLSearchParams("view=folders"))).toBeNull();
+    expect(readScope("/", new URLSearchParams("view=folders&folder=2"))).toEqual({ kind: "folder", id: 2, dir: "" });
+    expect(readScope("/", new URLSearchParams("view=folders&folder=2&dir=2024%2F100%25%20%E6%97%85%E8%A1%8C%20"))).toEqual({ kind: "folder", id: 2, dir: "2024/100% 旅行 " });
+    expect(readScope("/search", new URLSearchParams("q=海边&folder=2&dir=2024%2F%E6%97%85%E8%A1%8C"))).toEqual({ kind: "folder", id: 2, dir: "2024/旅行" });
     expect(readScope("/search", new URLSearchParams("q=海边"))).toBeNull();
   });
 });
@@ -30,6 +34,23 @@ describe("searchUrl / exitSearchUrl / withoutScopeUrl / withPlainUrl", () => {
     const u3 = searchUrl("猫", "/albums/9", new URLSearchParams());
     expect(exitSearchUrl("/search", new URLSearchParams(u3.split("?")[1]))).toBe("/albums/9");
     expect(exitSearchUrl("/search", new URLSearchParams("q=猫"))).toBe("/");
+
+    const u4 = searchUrl("日落", "/", new URLSearchParams("view=folders&folder=2&dir=2024%2F100%25%20%E6%97%85%E8%A1%8C%20&raw=1"));
+    const q4 = new URLSearchParams(u4.split("?")[1]);
+    expect(q4.get("folder")).toBe("2");
+    expect(q4.get("dir")).toBe("2024/100% 旅行 ");
+    expect(q4.get("raw")).toBe("1");
+    expect(withoutScopeUrl(q4)).toBe(`/search?q=${encodeURIComponent("日落")}&raw=1`);
+    const back4 = new URLSearchParams(exitSearchUrl("/search", q4).split("?")[1]);
+    expect(back4.get("view")).toBe("folders");
+    expect(back4.get("folder")).toBe("2");
+    expect(back4.get("dir")).toBe("2024/100% 旅行 ");
+    expect(back4.get("raw")).toBe("1");
+
+    // 从文件夹顶层（无 folder 范围）搜索后清空，回到 /?view=folders 而非时间线
+    const u5 = searchUrl("猫", "/", new URLSearchParams("view=folders&raw=1"));
+    expect(u5).toBe(`/search?q=${encodeURIComponent("猫")}&view=folders&raw=1`);
+    expect(exitSearchUrl("/search", new URLSearchParams(u5.split("?")[1]))).toBe("/?raw=1&view=folders");
   });
 
   it("resets plain on new search and appends plain without duplicates", () => {
@@ -84,6 +105,13 @@ describe("buildSearch", () => {
     const inAlbum = buildSearch({ parts: [], rest: "海边" }, { kind: "album", id: 2 }, {}, false);
     expect(inAlbum.filters).toEqual({ album_id: 2, q: "海边" });
     expect(inAlbum.canKeepAlbum).toBe(false);
+
+    const inSubfolder = buildSearch({ parts: [], rest: "日落" }, { kind: "folder", id: 2, dir: "2024/100% 旅行 " }, {}, false);
+    expect(inSubfolder.filters).toEqual({ folder_id: 2, dir: "2024/100% 旅行 ", include_subfolders: true, q: "日落" });
+    expect(inSubfolder.byMonth).toBe(true);
+
+    const inRootFolder = buildSearch({ parts: [], rest: "日落" }, { kind: "folder", id: 2, dir: "" }, {}, false);
+    expect(inRootFolder.filters).toEqual({ folder_id: 2, q: "日落" });
   });
 
   it("keeps person scope when searching another person name", () => {

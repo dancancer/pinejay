@@ -1,4 +1,4 @@
-import { Images } from "lucide-react";
+import { Folder as FolderIcon, Images } from "lucide-react";
 import { useMemo, useRef } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -7,7 +7,7 @@ import { calendarDay } from "../lib/calendar";
 import { go } from "../lib/hooks";
 import type { Metrics } from "../lib/layout";
 import type { Trip } from "../types";
-import { pickDayPlace, type AlbumCoverProps, type DayHeaderProps, type LookSpec, type TileMetaProps, type TripsListProps, type ViewerDateProps, type YearsProps } from "./index";
+import { pickDayPlace, type AlbumCoverProps, type DayHeaderProps, type FolderCoverProps, type LookSpec, type TileMetaProps, type TripsListProps, type ViewerDateProps, type YearsProps } from "./index";
 
 const FIRST_TRIPS = 6;
 const day = (s: string) => new Date(`${s.slice(0, 10)}T12:00`);
@@ -133,6 +133,14 @@ function CalendarCover({ id, url }: AlbumCoverProps) {
   );
 }
 
+function CalendarFolderCover({ url }: FolderCoverProps) {
+  return (
+    <span className="cover">
+      {url ? <img src={url} alt="" loading="lazy" decoding="async" onError={e => { e.currentTarget.style.visibility = "hidden"; }} /> : <FolderIcon size={30} strokeWidth={1.4} />}
+    </span>
+  );
+}
+
 function CalendarTripsList({ trips, all, onToggleAll }: TripsListProps) {
   const tripGroups = useMemo(() => {
     const list = trips.slice(0, all ? undefined : FIRST_TRIPS);
@@ -204,4 +212,5 @@ export const calendarLook: LookSpec = {
   ViewerDate: CalendarViewerDate,
   TripsList: CalendarTripsList,
   AlbumCover: CalendarCover,
+  FolderCover: CalendarFolderCover,
 };

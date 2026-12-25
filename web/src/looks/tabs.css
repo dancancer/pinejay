@@ -276,6 +276,8 @@
       .here .library { padding: 12px 0 44px; }
       .here .title { padding-left: 12px; padding-right: 48px; }
       .search-chips { padding: 0 12px; }
+      .folder-path, .folder-note { padding-left: 12px; padding-right: 12px; }
+      .folder-grid { padding: 0 12px; }
       .day { padding-bottom: 8px; gap: 7px; }
       .day-main { font-size: 15px; }
       .day-year { height: 19px; padding: 0 6px; font-size: 12px; }
@@ -294,7 +296,7 @@
 
       .bar { left: 8px; right: 16px; max-width: none; }
       .app.with-rail .bar { left: 8px; max-width: none; }
-      .albums { grid-template-columns: 1fr 1fr; gap: 22px 12px; }
+      .albums { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px 12px; }
       .albums b { font-size: 15px; }
       .people { grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 20px 14px; }
       .people .face { width: 96px; }

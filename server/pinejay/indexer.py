@@ -10,7 +10,7 @@ import threading
 import time
 from datetime import datetime, timedelta
 
-from . import adjust, clock, content, copies, embed, folders, geo, meta, models, people, places, preview, relief, scan, search, similar, settings, trips, userdata, vision
+from . import adjust, clock, content, copies, edits, embed, folders, geo, meta, models, people, places, preview, relief, scan, search, similar, settings, trips, userdata, vision
 from .store import now
 from .vision import ModelUnavailable
 
@@ -55,6 +55,7 @@ class Context:
 
 def derive(store) -> None:
     """重新校正时间、确定地点、更新搜索文字。手动修正撤销后也用它恢复自动结果。"""
+    edits.sync_locations(store)
     copies.refresh(store)
     similar.refresh(store)
     clock.run(store)

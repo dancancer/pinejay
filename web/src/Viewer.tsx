@@ -20,6 +20,7 @@ import { readStorage, writeStorage } from "./lib/theme";
 import { clamp, FIT, MIN_SCALE, pan, pinch, toggleZoom, zoomAt, type Bounds, type Point, type Zoom } from "./lib/zoom";
 import { useLookSpec } from "./looks";
 import type { AdjustField, ClockScope, Photo, PhotoDetail, PhotoFile, PlaceCandidate } from "./types";
+import { folderUrl } from "./views/Folders";
 
 const USE_SMALL = typeof matchMedia === "function" && matchMedia("(max-width: 760px) and (orientation: portrait)").matches;
 const place = (p: PhotoDetail["place"]) => { if (!p) return ""; const names = [...new Set([p.country, p.province, p.city].filter(Boolean))]; return lang === "en" ? names.reverse().join(", ") : names.join(" "); };
@@ -71,9 +72,9 @@ async function downloadFile(f: PhotoFile) {
   }
 }
 
-interface Props { id: number; source: PhotoSource; canFindSimilar?: boolean; onMove(id: number): void; onClose(): void; onStar(p: { id: number; starred: boolean }): void }
+interface Props { id: number; source: PhotoSource; canFindSimilar?: boolean; singleFolder?: boolean; onMove(id: number): void; onClose(): void; onStar(p: { id: number; starred: boolean }): void }
 
-export function Viewer({ id, source, canFindSimilar, onMove, onClose, onStar }: Props) {
+export function Viewer({ id, source, canFindSimilar, singleFolder, onMove, onClose, onStar }: Props) {
   const box = useRef<HTMLDivElement>(null), stage = useRef<HTMLDivElement>(null), pic = useRef<HTMLImageElement>(null);
   const from = useRef(document.activeElement as HTMLElement | null);
   const [detail, setDetail] = useState<PhotoDetail | null>(null), [failed, setFailed] = useState(false);
@@ -309,7 +310,7 @@ export function Viewer({ id, source, canFindSimilar, onMove, onClose, onStar }: 
       <Button variant="ghost" size="icon" className="turn right size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15 disabled:opacity-0 max-[760px]:hidden" aria-label={t.next} disabled={!ends.next} onClick={() => void move(1)}><ChevronRight className="size-[30px]" /></Button>
       {burst.length > 0 && <Strip burst={burst} start={detail!.similar.burst_start} total={detail!.similar.burst_total} id={id} onMove={onMove} />}
     </div>
-    {showInfo && <aside className="details" aria-label={t.info}>{p && <Details key={p.id} p={p} onChange={d => { setDetail(d); source.patch([d.id], { taken: d.taken, adjusted: d.adjusted, small_url: d.small_url, thumb_url: d.thumb_url, preview_url: d.preview_url, color: d.color, width: d.width, height: d.height, place_name: d.place_name, place_inferred: d.place_inferred, description: d.description?.text ?? null }); }} />}</aside>}
+    {showInfo && <aside className="details" aria-label={t.info}>{p && <Details key={p.id} p={p} singleFolder={singleFolder} onChange={d => { setDetail(d); source.patch([d.id], { taken: d.taken, adjusted: d.adjusted, small_url: d.small_url, thumb_url: d.thumb_url, preview_url: d.preview_url, color: d.color, width: d.width, height: d.height, place_name: d.place_name, place_inferred: d.place_inferred, description: d.description?.text ?? null }); }} />}</aside>}
   </div>;
 }
 
@@ -344,7 +345,7 @@ function Strip({ burst, start, total, id, onMove }: { burst: Photo[]; start: num
     {(x.small_url ?? x.thumb_url) && <img src={(x.small_url ?? x.thumb_url)!} alt="" loading="lazy" draggable={false} />}{x.starred && <Star size={12} />}</button>)}</div>;
 }
 
-function Details({ p, onChange }: { p: PhotoDetail; onChange(d: PhotoDetail): void }) {
+function Details({ p, singleFolder, onChange }: { p: PhotoDetail; singleFolder?: boolean; onChange(d: PhotoDetail): void }) {
   const spec = useLookSpec();
   const [editing, edit] = useState(false), [value, set] = useState(""), [error, fail] = useState(""), [adjustError, failAdjust] = useState("");
   const c = p.camera, where = place(p.place);
@@ -379,7 +380,8 @@ function Details({ p, onChange }: { p: PhotoDetail; onChange(d: PhotoDetail): vo
     <NoteSection p={p} onChange={onChange} />
     {p.people.length > 0 && <section><UsersRound size={18} /><div><p className="chips">{p.people.map(x => <Button key={x.id} variant="link" className="h-auto p-0 text-sm font-normal" onClick={() => go(`/people/${x.id}`)}>{x.name ?? t.whoIsThis}</Button>)}</p></div></section>}
     {c?.name && <section><Aperture size={18} /><div><p>{c.name}</p>{c.lens && <p className="soft">{c.lens}</p>}{shot && <p className="soft num shot">{shot}</p>}</div></section>}
-    {main && <section><File size={18} /><div><p className="path">{main.rel_path.split("/").at(-1)}</p><p className="soft path">{asPath([p.folder.path, p.folder.dir].filter(Boolean).join("/"))}</p>
+    {main && <section><File size={18} /><div><p className="path">{main.rel_path.split("/").at(-1)}</p>
+      <p><Button variant="link" className="h-auto p-0 text-left text-sm font-normal whitespace-normal path" title={t.openFolder} onClick={() => go(folderUrl(singleFolder && !p.folder.dir ? null : p.folder.id, p.folder.dir))}>{asPath([p.folder.path, p.folder.dir].filter(Boolean).join("/"))}</Button></p>
       <p className="soft num">{[c?.width && c.height && `${c.width} × ${c.height}`, size(main.size)].filter(Boolean).join("，")}</p></div></section>}
     {p.copies.length > 0 && <section><Copy size={18} /><div><p>{t.copiesAlso(p.copies.length)}</p>{p.copies.slice(0, 5).map(c => <p key={c.photo_id} className="soft path">{asPath(`${c.path}/${c.name}`)}</p>)}</div></section>}
     {p.similar.small.length > 0 && <section><Images size={18} /><div><p>{t.smallAlso(p.similar.small.length)}</p>{p.similar.small.slice(0, 5).map(c => <p key={c.photo_id} className="soft path">{asPath(`${c.path}/${c.name}`)}</p>)}</div></section>}

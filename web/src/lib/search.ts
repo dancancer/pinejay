@@ -4,7 +4,8 @@ export type SearchScope =
   | { kind: "person"; id: number }
   | { kind: "album"; id: number }
   | { kind: "starred" }
-  | { kind: "trip"; from: string; to: string };
+  | { kind: "trip"; from: string; to: string }
+  | { kind: "folder"; id: number; dir: string };
 
 const FILTER_KEYS = ["camera", "lens", "raw", "from", "to"] as const;
 const TRIP_RE = /^(\d{4}-\d{2}-\d{2})\.\.(\d{4}-\d{2}-\d{2})$/;
@@ -15,7 +16,7 @@ function positiveInt(raw: string | null): number {
   return Number.isSafeInteger(n) && n > 0 ? n : 0;
 }
 
-/** 从当前路径和参数读出搜索范围（人物、相册、星标、旅行）。 */
+/** 从当前路径和参数读出搜索范围（人物、相册、星标、旅行、文件夹）。 */
 export function readScope(path: string, q: URLSearchParams): SearchScope | null {
   const person = /^\/people\/(\d+)$/.exec(path);
   if (person) return { kind: "person", id: Number(person[1]) };
@@ -27,6 +28,11 @@ export function readScope(path: string, q: URLSearchParams): SearchScope | null 
     if (from && to) return { kind: "trip", from, to };
     return null;
   }
+  if (path === "/" && q.get("view") === "folders") {
+    const fid = positiveInt(q.get("folder"));
+    if (fid) return { kind: "folder", id: fid, dir: q.get("dir") ?? "" };
+    return null;
+  }
   if (path !== "/search") return null;
   const pid = positiveInt(q.get("person"));
   if (pid) return { kind: "person", id: pid };
@@ -35,6 +41,8 @@ export function readScope(path: string, q: URLSearchParams): SearchScope | null 
   if (q.get("starred") === "1") return { kind: "starred" };
   const trip = TRIP_RE.exec(q.get("trip") ?? "");
   if (trip) return { kind: "trip", from: trip[1]!, to: trip[2]! };
+  const fid = positiveInt(q.get("folder"));
+  if (fid) return { kind: "folder", id: fid, dir: q.get("dir") ?? "" };
   return null;
 }
 
@@ -52,6 +60,10 @@ function appendScope(target: URLSearchParams, scope: SearchScope | null) {
   else if (scope.kind === "album") target.set("album", String(scope.id));
   else if (scope.kind === "starred") target.set("starred", "1");
   else if (scope.kind === "trip") target.set("trip", `${scope.from}..${scope.to}`);
+  else if (scope.kind === "folder") {
+    target.set("folder", String(scope.id));
+    if (scope.dir) target.set("dir", scope.dir);
+  }
 }
 
 /** 清空搜索后回到原来的范围页（保留筛选条件）。 */
@@ -67,6 +79,12 @@ export function exitSearchUrl(path: string, q: URLSearchParams): string {
     base = "/trip";
     next.set("from", scope.from);
     next.set("to", scope.to);
+  } else if (scope?.kind === "folder") {
+    next.set("view", "folders");
+    next.set("folder", String(scope.id));
+    if (scope.dir) next.set("dir", scope.dir);
+  } else if (q.get("view") === "folders") {
+    next.set("view", "folders");
   }
   return next.size ? `${base}?${next}` : base;
 }
@@ -79,6 +97,8 @@ export function searchUrl(text: string, path: string, q: URLSearchParams): strin
   const next = new URLSearchParams();
   next.set("q", trimmed);
   appendScope(next, scope);
+  // 从文件夹视图顶层进入搜索时记下 view=folders，清空搜索后回到文件夹视图而非时间线
+  if (!scope && q.get("view") === "folders") next.set("view", "folders");
   // 旅行页的 from/to 写进 trip 范围，这样点掉旅行范围后不会残留旅行日期
   appendFilters(next, q, path === "/trip");
   return `/search?${next}`;
@@ -87,7 +107,7 @@ export function searchUrl(text: string, path: string, q: URLSearchParams): strin
 /** 去掉搜索范围，改成在全部照片里找。 */
 export function withoutScopeUrl(q: URLSearchParams): string {
   const next = new URLSearchParams(q);
-  for (const key of ["person", "album", "starred", "trip", "photo"]) next.delete(key);
+  for (const key of ["person", "album", "starred", "trip", "folder", "dir", "photo"]) next.delete(key);
   return next.size ? `/search?${next}` : "/";
 }
 
@@ -129,6 +149,13 @@ export function buildSearch(understood: UnderstandResult, scope: SearchScope | n
   else if (scope?.kind === "album") filters.album_id = scope.id;
   else if (scope?.kind === "starred") filters.starred = true;
   else if (scope?.kind === "trip") intersectDate(scope.from, scope.to);
+  else if (scope?.kind === "folder") {
+    filters.folder_id = scope.id;
+    if (scope.dir) {
+      filters.dir = scope.dir;
+      filters.include_subfolders = true;
+    }
+  }
 
   for (const part of understood.parts) {
     for (const [k, v] of Object.entries(part.filters)) {

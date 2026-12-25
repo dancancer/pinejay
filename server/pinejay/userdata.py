@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import sqlite3
+import uuid
 from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
@@ -81,9 +82,9 @@ def relink(store) -> dict:
                 break
 
         gone = [(m,) for m in current if m not in links]
+        moved = [(m, p) for m, p in links.items() if current.get(m) != p]
         c.executemany("DELETE FROM u.links WHERE mark_id=?", gone)
-        c.executemany("INSERT OR REPLACE INTO u.links(mark_id, photo_id) VALUES(?,?)",
-                      [(m, p) for m, p in links.items() if current.get(m) != p])
+        c.executemany("INSERT OR REPLACE INTO u.links(mark_id, photo_id) VALUES(?,?)", moved)
         _apply_descriptions(c)
         return {"linked": len(links), "unlinked": len(recorded) - len(links)}
 
@@ -390,7 +391,17 @@ def restore(cfg, source: Path) -> None:
         src.backup(content)
     finally:
         src.close()  # 先关掉：Windows 上文件开着就不能删除或覆盖
+    current_uuid = None
     if cfg.user_db.exists():
+        try:
+            cur = sqlite3.connect(f"{cfg.user_db.resolve().as_uri()}?mode=ro", uri=True)
+            try:
+                row = cur.execute("SELECT value FROM kv WHERE key='library_uuid'").fetchone()
+                current_uuid = row[0] if row else None
+            finally:
+                cur.close()
+        except sqlite3.DatabaseError:
+            pass
         try:
             backup(cfg)
         except sqlite3.OperationalError:
@@ -405,8 +416,12 @@ def restore(cfg, source: Path) -> None:
     dst = sqlite3.connect(cfg.user_db, timeout=30)
     try:
         content.backup(dst)
-        # 备份里的对应关系已经过时，强制重新对应
+        # 备份里的对应关系已经过时，强制重新对应；恢复没有 library_uuid 的旧版备份时沿用原图库编号；
+        # 每次恢复都换新的 edits_epoch，避免 edit_seq/version 回退后让 RawLab 漏掉新变化
         dst.execute("DELETE FROM kv WHERE key='library_id'")
+        dst.execute("INSERT OR REPLACE INTO kv(key, value) VALUES('edits_epoch', ?)", (uuid.uuid4().hex,))
+        if current_uuid:
+            dst.execute("INSERT OR IGNORE INTO kv(key, value) VALUES('library_uuid', ?)", (current_uuid,))
         dst.commit()
     finally:
         dst.close()

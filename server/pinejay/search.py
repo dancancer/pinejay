@@ -12,7 +12,7 @@ from typing import NamedTuple
 
 from PIL import Image, ImageDraw, ImageFont
 
-from . import copies, geo, people, places, scan, settings, similar, vocab
+from . import copies, edits, geo, people, places, scan, settings, similar, vocab
 from .errors import ApiError
 from .store import split_tags
 
@@ -22,6 +22,9 @@ CAMERA = "TRIM(COALESCE(m.make,'') || ' ' || COALESCE(m.model,''))"
 PLACE = "COALESCE(g.country,'') || ' ' || COALESCE(g.province,'') || ' ' || COALESCE(g.city,'')"
 DESCRIPTION = "COALESCE(p.description, v.description)"
 STARRED = "EXISTS (SELECT 1 FROM u.links l JOIN u.marks k ON k.id=l.mark_id WHERE l.photo_id=p.id AND k.starred_at IS NOT NULL)"
+# 手动修过：筛选、详情、搜索共用 edits.EDITED_PHOTO_IDS_SQL，只认指纹相同
+EDITED = f"p.id IN ({edits.EDITED_PHOTO_IDS_SQL})"
+EDITED_ONE = f"EXISTS ({edits.EDITED_PHOTO_IDS_SQL} AND f.photo_id=p.id)"
 # 自动修图的结果挂在 RAW 的内容上；开关关掉或用户选了“用原片”时都显示原来的预览
 ADJUSTED = " LEFT JOIN files rf ON rf.id=p.meta_file_id LEFT JOIN contents rc ON rc.id=rf.content_id LEFT JOIN adjustments a ON a.content_id=rc.id AND a.changed=1 AND a.width IS NOT NULL"
 KEEP_ORIGINAL = "EXISTS (SELECT 1 FROM u.links l JOIN u.marks k ON k.id=l.mark_id WHERE l.photo_id=p.id AND k.keep_original=1)"
@@ -40,6 +43,7 @@ SORTS = {
     "oldest": (("p.taken_at", "p.id"), "ASC"),
     "added": (("p.added_at", "p.id"), "DESC"),
     "best": (("COALESCE(v.aesthetic,0)", "p.taken_at", "p.id"), "DESC"),
+    "name": (("p.dir", "p.stem", "p.id"), "ASC"),
     "album": (("a.position", "p.id"), "ASC"),
 }
 
@@ -47,7 +51,7 @@ TEXT = ("q", "exclude", "camera", "lens", "dir", "date_from", "date_to", "month"
 LISTS = ("scene", "lighting", "traits", "color_mood", "people", "time_of_day", "weather", "formats", "place_source")
 INTS = ("person_id", "album_id", "folder_id", "iso_min", "iso_max", "min_aesthetic", "year")
 FLOATS = ("focal_min", "focal_max", "aperture_max", "shutter_min", "shutter_max")
-BOOLS = ("include_copies", "include_subfolders", "starred", "has_raw", "has_place", "hide_defects", "available")
+BOOLS = ("include_copies", "include_subfolders", "starred", "edited", "has_raw", "has_place", "hide_defects", "available")
 FILTERS = {*TEXT, *LISTS, *INTS, *FLOATS, *BOOLS}
 MAX_LIMIT = 500
 
@@ -179,6 +183,8 @@ def build_where(f: dict) -> tuple[str, list]:
         add("p.has_raw = ?", int(f["has_raw"]))
     if "starred" in f:
         add(STARRED if f["starred"] else f"NOT {STARRED}")
+    if "edited" in f:
+        add(EDITED if f["edited"] else f"NOT {EDITED}")
     if "available" in f:
         add(AVAILABLE if f["available"] else f"NOT {AVAILABLE}")
     if "inside" in f:
@@ -224,7 +230,7 @@ def _decode(cursor: str, sort: str, size: int) -> list:
 ITEM = f"""SELECT p.id, rc.fingerprint AS raw_fp, a.engine, a.width AS aw, a.height AS ah, a.color AS acolor, {SHOW_ADJUSTED} AS adjusted, g.source AS place_source, g.country, g.province, g.city, g.name_inferred, p.taken_at, p.taken_src, p.added_at, p.formats, p.has_raw, c.fingerprint, c.preview_edge, c.color,
   COALESCE(c.width, CASE WHEN m.orientation>=5 THEN m.height ELSE m.width END) AS w,
   COALESCE(c.height, CASE WHEN m.orientation>=5 THEN m.width ELSE m.height END) AS h,
-  {STARRED} AS starred, {AVAILABLE} AS available, {DESCRIPTION} AS description, p.description IS NOT NULL AS described,
+  {STARRED} AS starred, {EDITED_ONE} AS edited, {AVAILABLE} AS available, {DESCRIPTION} AS description, p.description IS NOT NULL AS described,
   (SELECT COUNT(*) FROM photos b WHERE b.like_of=p.id AND b.like_kind='burst') AS burst"""
 
 INFERRED_TIME = ("clock", "zone", "folder", "file")
@@ -253,7 +259,7 @@ def item(r) -> dict:
     url = lambda size: image_url(r, size, adjusted) if (full if size == "preview" else has_small) else None
     # RAW 调出来的画面可能比相机 JPEG 宽一点或窄一点，排版按实际显示的那张算
     w, h = (r["aw"], r["ah"]) if adjusted else (r["w"], r["h"])
-    return {"id": r["id"], "taken": taken(r), "width": w, "height": h, "adjusted": adjusted, "starred": bool(r["starred"]),
+    return {"id": r["id"], "taken": taken(r), "width": w, "height": h, "adjusted": adjusted, "edited": bool(r["edited"]), "starred": bool(r["starred"]),
             "available": bool(r["available"]), "has_raw": bool(r["has_raw"]),
             "burst": r["burst"] + 1 if r["burst"] else 0,  # 这一叠连拍共几张
             "description": r["description"], "small_url": url("small"), "thumb_url": url("thumb"), "preview_url": url("preview"),
@@ -321,8 +327,9 @@ def thumb_urls(conn, photo_ids: list[int], size: str = "small") -> dict[int, str
 def refresh_texts(store, photo_id: int | None = None) -> None:
     """更新供关键词搜索的文字，只写有变化的。现查现拼十万张要近半秒，提前拼好只要几十毫秒。"""
     where, args = ("WHERE p.id=?", (photo_id,)) if photo_id is not None else ("", ())
+    edit_words = edits.summary_texts(store.conn, photo_id)
     changed = [(r[0], text) for r in store.conn.execute(f"SELECT p.id, {SEARCHABLE} || ' ' || english_place(g.country, g.province, g.city), x.text FROM {FROM} {where}", args)
-               if (text := r[1].casefold()) != r[2]]
+               if (text := f"{r[1]} {edit_words.get(r[0], '')}".casefold()) != r[2]]
     if changed:
         with store.tx() as c:
             c.executemany("INSERT OR REPLACE INTO texts(photo_id, text) SELECT id, ? FROM photos WHERE id=?",
@@ -861,8 +868,10 @@ def detail(conn, photo_id: int) -> dict:
                                                                      "colors", "traits", "defects")}}
     out["folder"] = {"id": r["folder_id"], "path": r["folder_path"], "dir": r["dir"]}
     out["files"] = [dict(x, download_url=f"/api/v1/files/{x['id']}/original") for x in conn.execute(
-        """SELECT id, rel_path, kind, role, size FROM files WHERE photo_id=?
-           ORDER BY role='derivative', kind<>'raw', rel_path""", (photo_id,))]
+        """SELECT f.id, f.rel_path, f.name, f.kind, f.role, f.size, c.fingerprint FROM files f
+           LEFT JOIN contents c ON c.id=f.content_id WHERE f.photo_id=?
+           ORDER BY f.role='derivative', f.kind<>'raw', f.rel_path""", (photo_id,))]
+    out["edits"] = edits.for_photo(conn, photo_id)
     out["copies"] = copies.of(conn, photo_id)
     out["similar"] = similar.of(conn, photo_id, _fetch)
     out["album_ids"] = [x[0] for x in conn.execute(

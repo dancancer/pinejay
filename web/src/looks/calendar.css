@@ -256,6 +256,8 @@
       .library.has-years > .title { padding-right: 58px; }
       .here .title { padding-left: 14px; padding-right: 48px; }
       .search-chips { padding: 0 14px; margin-bottom: 14px; }
+      .folder-path, .folder-note { padding-left: 14px; padding-right: 14px; }
+      .folder-grid { padding: 0 14px; }
       .title h1 { font-size: 26px; }
       .year-sep { padding: 4px 14px 0; font-size: 14px; }
       .day-bar { padding-left: 14px; padding-right: 14px; }
@@ -268,7 +270,7 @@
       .trips-groups { display: grid; gap: 24px; }
       .trip-year-group { display: grid; gap: 10px; }
       .trip-year { position: static; width: auto; font-size: 32px; margin-top: 0; }
-      .albums, .albums.trip-cards { display: grid; grid-template-columns: 1fr 1fr; gap: 18px 12px; }
+      .albums, .albums.trip-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px 12px; }
       .albums.trip-cards > li { width: auto; }
       .people { grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 20px 12px; }
       .people .face { width: 104px; }

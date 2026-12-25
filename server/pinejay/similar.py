@@ -10,7 +10,7 @@ from datetime import datetime
 import numpy as np
 from PIL import Image
 
-from . import copies, settings
+from . import copies, edits, settings
 
 BURST_GAP = 3        # 秒；相机记的时间只到秒
 BURST_MIN = 3        # 两张太常见（多按一次保险），不收
@@ -104,8 +104,9 @@ def refresh(store) -> None:
     """重新归拢，只写有变化的。要在 copies.refresh 之后。"""
     conn, found = store.conn, {}
     rows = conn.execute(
-        """SELECT p.id, p.folder_id, p.dir, p.stem, m.camera_at, COALESCE(m.make,'')||COALESCE(m.model,'') AS model, c.look, c.sharp, c.width, c.height,
-                  COALESCE(m.width*m.height, c.width*c.height) AS pixels, EXISTS(SELECT 1 FROM u.links l WHERE l.photo_id=p.id) AS marked
+        f"""SELECT p.id, p.folder_id, p.dir, p.stem, m.camera_at, COALESCE(m.make,'')||COALESCE(m.model,'') AS model, c.look, c.sharp, c.width, c.height,
+                  COALESCE(m.width*m.height, c.width*c.height) AS pixels,
+                  (EXISTS(SELECT 1 FROM u.links l WHERE l.photo_id=p.id) OR p.id IN ({edits.EDITED_PHOTO_IDS_SQL})) AS marked
            FROM photos p JOIN contents c ON c.id=p.content_id LEFT JOIN meta m ON m.photo_id=p.id
            WHERE p.copy_of IS NULL AND length(c.look)=16""").fetchall()
     if settings.load(conn).group_similar:
