@@ -1,7 +1,6 @@
 """为每份内容生成三档预览图（320 WebP、480 WebP、1600 AVIF），装进 previews.db。只读原片，子进程编码、主进程写库。"""
 import hashlib
 import io
-import json
 import logging
 import multiprocessing
 import os
@@ -122,44 +121,25 @@ def avg_color(im: Image.Image) -> str:
     return f"#{r:02x}{g:02x}{b:02x}"
 
 
-def _encode_webp(im: Image.Image) -> bytes:
+def _encode(im: Image.Image, fmt: str, **kw) -> bytes:
     buf = io.BytesIO()
-    im.save(buf, "WEBP", quality=WEBP_QUALITY, method=4)
-    return buf.getvalue()
-
-
-def _encode_avif(im: Image.Image) -> bytes:
-    buf = io.BytesIO()
-    im.save(buf, "AVIF", quality=AVIF_QUALITY, speed=AVIF_SPEED)
+    im.save(buf, fmt, **kw)
     return buf.getvalue()
 
 
 def to_jpeg(data: bytes, quality: int = 88) -> bytes:
     """遇到不认 AVIF 的旧浏览器或 MCP 时，临时转成 JPEG。"""
     with Image.open(io.BytesIO(data)) as im:
-        buf = io.BytesIO()
-        im.convert("RGB").save(buf, "JPEG", quality=quality, optimize=True)
-        return buf.getvalue()
+        return _encode(im.convert("RGB"), "JPEG", quality=quality, optimize=True)
 
 
 def _legacy_jpeg_sha(im: Image.Image) -> str:
     """按旧版 1600 JPEG（quality=85, optimize=True）在内存里算校验值，只为与老库对齐以沿用模型结果。"""
-    buf = io.BytesIO()
-    im.save(buf, "JPEG", quality=LEGACY_JPEG_QUALITY, optimize=True)
-    return hashlib.sha256(buf.getvalue()).hexdigest()
+    return hashlib.sha256(_encode(im, "JPEG", quality=LEGACY_JPEG_QUALITY, optimize=True)).hexdigest()
 
 
-def encode_tiers(
-    im: Image.Image,
-    small_edge: int,
-    thumb_edge: int,
-    preview_edge: int,
-    *,
-    adjusted: bool = False,
-    include_large: bool = True,
-    include_smalls: bool = True,
-    want_sha: bool = False,
-) -> tuple[tuple[int, int], str | None, str | None, list[tuple[str, str, bytes, str | None]]]:
+def encode_tiers(im: Image.Image, small_edge: int, thumb_edge: int, preview_edge: int, *,
+                 adjusted: bool = False, include_large: bool = True, include_smalls: bool = True, want_sha: bool = False):
     """统一缩图与编码：按需产出 1600 AVIF、480 WebP、320 WebP、平均色与旧规 JPEG 校验值。"""
     im = _flatten(im)
     blobs: list[tuple[str, str, bytes, str | None]] = []
@@ -169,12 +149,12 @@ def encode_tiers(
         size = im.size
         if want_sha and not adjusted:
             sha = _legacy_jpeg_sha(im)
-        blobs.append(("adjusted" if adjusted else "preview", "image/avif", _encode_avif(im), sha))
+        blobs.append(("adjusted" if adjusted else "preview", "image/avif", _encode(im, "AVIF", quality=AVIF_QUALITY, speed=AVIF_SPEED), sha))
     if include_smalls:
         im.thumbnail((thumb_edge, thumb_edge), Image.Resampling.LANCZOS)
-        thumb = _encode_webp(im)
+        thumb = _encode(im, "WEBP", quality=WEBP_QUALITY, method=4)
         im.thumbnail((small_edge, small_edge), Image.Resampling.LANCZOS)
-        small = _encode_webp(im)
+        small = _encode(im, "WEBP", quality=WEBP_QUALITY, method=4)
         color = avg_color(im)
         kinds = ("adjusted-thumb", "adjusted-small") if adjusted else ("thumb", "small")
         blobs.extend([(kinds[0], "image/webp", thumb, None), (kinds[1], "image/webp", small, None)])
@@ -439,39 +419,55 @@ SMALL_SUFFIXES = (".thumb.jpg", ".adjusted-thumb.jpg")
 LARGE_SUFFIXES = (".preview.jpg", ".adjusted.jpg")
 
 
+def _try_encode(raw: bytes, task: dict, *, include_large: bool, include_smalls: bool) -> dict:
+    with Image.open(io.BytesIO(raw)) as im:
+        _, color, _, blobs = encode_tiers(
+            im, task["small_edge"], task["thumb_edge"], task["edge"],
+            adjusted=task["adjusted"], include_large=include_large, include_smalls=include_smalls, want_sha=False)
+        if not color and task.get("need_color"):
+            small_im = _flatten(im)
+            small_im.thumbnail((task["small_edge"], task["small_edge"]), Image.Resampling.LANCZOS)
+            color = avg_color(small_im)
+    if include_large and not task["adjusted"]:
+        kind, mime, data, _ = blobs[0]
+        blobs[0] = (kind, mime, data, hashlib.sha256(raw).hexdigest())
+    return {"ok": True, "color": color, "blobs": blobs}
+
+
 def _convert_legacy(task: dict) -> dict:
-    """子进程：统一用 encode_tiers 从旧 JPEG 生成目标档位，不重读原片；旧大图记录原文件的校验值。"""
+    """子进程：先读字节再解码，两种错分开。读失败（IO 错）留文件；解不出画面即损坏。1600 坏而 480 好时回退用 480。"""
+    source, fallback = Path(task["source"]), Path(task["fallback"]) if task.get("fallback") else None
+    large_corrupt = False
     try:
-        raw = Path(task["source"]).read_bytes()
-        with Image.open(io.BytesIO(raw)) as im:
-            _, color, _, blobs = encode_tiers(
-                im,
-                task["small_edge"],
-                task["thumb_edge"],
-                task["edge"],
-                adjusted=task["adjusted"],
-                include_large=task["include_large"],
-                include_smalls=task["include_smalls"],
-                want_sha=False,
-            )
-            if not color and task.get("need_color"):
-                small_im = _flatten(im)
-                small_im.thumbnail((task["small_edge"], task["small_edge"]), Image.Resampling.LANCZOS)
-                color = avg_color(small_im)
-        if task["include_large"] and not task["adjusted"]:
-            old_sha = hashlib.sha256(raw).hexdigest()
-            kind, mime, data, _ = blobs[0]
-            blobs[0] = (kind, mime, data, old_sha)
-        return {"ok": True, "color": color, "blobs": blobs}
+        raw = source.read_bytes()
+    except OSError as exc:
+        if fallback is None:
+            return {"ok": False, "io_error": True, "error": f"{type(exc).__name__}: {exc}"}
+        raw = None
+    if raw is not None:
+        try:
+            return _try_encode(raw, task, include_large=task["include_large"], include_smalls=task["include_smalls"])
+        except Exception as exc:
+            if fallback is None:
+                return {"ok": False, "corrupt": True, "error": f"{type(exc).__name__}: {exc}"}
+            large_corrupt = True
+    # 阶段一 1600 大图读不到或已损坏：回退读 480 旧小图
+    try:
+        fb_raw = fallback.read_bytes()
+    except OSError as exc:
+        return {"ok": False, "io_error": True, "large_corrupt": large_corrupt, "error": f"{type(exc).__name__}: {exc}"}
+    try:
+        out = _try_encode(fb_raw, task, include_large=False, include_smalls=True)
+        out["large_corrupt"] = large_corrupt
+        return out
     except Exception as exc:
-        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+        return {"ok": False, "corrupt": True, "large_corrupt": large_corrupt, "error": f"{type(exc).__name__}: {exc}"}
 
 
 def verify_stored(store, fp: str, expected: list[tuple[str, str, bytes, str | None]]) -> bool:
     """写进 previews.db 后必须读回来核对字节与校验值并能解开，核对不过绝不删旧 JPEG。"""
     for item in expected:
-        kind, mime, data = item[0], item[1], item[2]
-        sha = item[3] if len(item) > 3 else None
+        kind, mime, data, sha = item[0], item[1], item[2], (item[3] if len(item) > 3 else None)
         got = store.get_preview_meta(fp, kind)
         if got is None or got[0] != mime or got[1] != data or (sha is not None and got[2] != sha):
             return False
@@ -501,8 +497,6 @@ def _verify_existing(store, fp: str, kinds: tuple[str, ...]) -> tuple[bool, str 
 
 def _save_colors(store, updates: list[tuple[str, bool, str]]) -> None:
     """按批补平均色，绝不动 contents.preview_sha，避免模型重看或人脸重认。"""
-    if not updates:
-        return
     orig = [(color, fp) for fp, adj, color in updates if not adj and color]
     adj_rows = [(color, fp) for fp, adj, color in updates if adj and color]
     if not orig and not adj_rows:
@@ -525,83 +519,30 @@ def _ignored_name(name: str) -> bool:
     return name.startswith((".", "@")) or name.lower() == "thumbs.db"
 
 
-def _load_bad(conn) -> dict[str, float]:
-    row = conn.execute("SELECT value FROM state WHERE key='migrate_bad'").fetchone()
-    if not row or not row[0]:
-        return {}
+def _rmdir_quiet(path: Path) -> None:
     try:
-        data = json.loads(row[0])
-        return data if isinstance(data, dict) else {}
-    except ValueError:
-        return {}
-
-
-def _save_bad(store, bad: dict[str, float]) -> None:
-    with store.tx() as c:
-        if bad:
-            c.execute("INSERT OR REPLACE INTO state(key, value) VALUES('migrate_bad', ?)", (json.dumps(bad, ensure_ascii=False),))
-        else:
-            c.execute("DELETE FROM state WHERE key='migrate_bad'")
-
-
-def _rel_key(root: Path, path: Path) -> str:
-    try:
-        return path.relative_to(root).as_posix()
-    except ValueError:
-        return str(path)
-
-
-def _mark_online_for_regen(store, fp: str, adjusted: bool) -> bool:
-    """坏旧图的原片在线时，标回待生成让 files/adjust 从原片重做；离线不动标记。返回是否标记了在线照片。"""
-    with store.tx() as c:
-        if adjusted:
-            row = c.execute(
-                f"""SELECT a.content_id FROM adjustments a JOIN contents c ON c.id=a.content_id
-                    JOIN files f ON f.content_id=c.id JOIN photos p ON p.meta_file_id=f.id {ONLINE}
-                    WHERE c.fingerprint=? AND a.changed=1 LIMIT 1""", (fp,)).fetchone()
-            if row is None:
-                return False
-            c.execute("UPDATE adjustments SET width=NULL, height=NULL, color=NULL WHERE content_id=?", (row[0],))
-            return True
-        row = c.execute(
-            f"""SELECT c.id FROM contents c JOIN photos p ON p.content_id=c.id {ONLINE}
-                WHERE c.fingerprint=? LIMIT 1""", (fp,)).fetchone()
-        if row is None:
-            return False
-        c.execute("UPDATE contents SET preview_edge=NULL, color=NULL WHERE id=?", (row[0],))
-        return True
+        path.rmdir()
+    except OSError:
+        pass
 
 
 def cleanup_legacy_for(store, fp: str, *, adjusted: bool = False) -> None:
-    """从原片重新生成好预览后，清掉该指纹残留的坏旧 JPEG 并移出 migrate_bad，让旧目录能清空。"""
+    """从原片重做好预览后，清掉该指纹残留的旧 JPEG，让旧目录能清空。"""
     root = store.cfg.data_dir / "previews"
     if not root.is_dir():
         return
-    kinds = ("adjusted-thumb", "adjusted") if adjusted else ("thumb", "preview")
-    removed_keys = []
-    for kind in kinds:
+    removed = False
+    for kind in (("adjusted-thumb", "adjusted") if adjusted else ("thumb", "preview")):
         p = store.cfg.image_path(fp, kind)
         if p.exists():
             p.unlink(missing_ok=True)
-            removed_keys.append(_rel_key(root, p))
-            try:
-                p.parent.rmdir()
-            except OSError:
-                pass
-    if removed_keys:
-        bad = _load_bad(store.conn)
-        changed = False
-        for key in removed_keys:
-            if key in bad:
-                del bad[key]
-                changed = True
-        if changed:
-            _save_bad(store, bad)
+            removed = True
+            _rmdir_quiet(p.parent)
+    if removed:
         _prune_empty(root)
 
 
 def _remove_junk_files(folder: Path) -> None:
-    """清理空目录里残留的 .DS_Store / Thumbs.db 等系统杂项文件，不碰 @eaDir 等非空子目录。"""
     try:
         with os.scandir(folder) as it:
             entries = list(it)
@@ -611,10 +552,7 @@ def _remove_junk_files(folder: Path) -> None:
         return
     for e in entries:
         if e.is_file() and (e.name == ".DS_Store" or e.name.lower() == "thumbs.db"):
-            try:
-                os.unlink(e.path)
-            except OSError:
-                pass
+            Path(e.path).unlink(missing_ok=True)
 
 
 def _prune_empty(root: Path) -> None:
@@ -625,21 +563,14 @@ def _prune_empty(root: Path) -> None:
             if entry.is_dir() and not _ignored_name(entry.name):
                 sub = Path(entry.path)
                 _remove_junk_files(sub)
-                try:
-                    os.rmdir(entry.path)
-                except OSError:
-                    pass
+                _rmdir_quiet(sub)
     _remove_junk_files(root)
-    try:
-        root.rmdir()
-    except OSError:
-        pass
+    _rmdir_quiet(root)
 
 
 def migration_pending(store) -> bool:
-    """后台循环用：旧 previews/ 目录不存在，或已标为转换完成（仅剩系统杂项/已知坏图）时直接跳过。"""
-    root = store.cfg.data_dir / "previews"
-    if not root.is_dir():
+    """旧 previews/ 目录不存在，或已标为转换完成（仅剩系统杂项）时直接跳过。"""
+    if not (store.cfg.data_dir / "previews").is_dir():
         return False
     row = store.conn.execute("SELECT value FROM state WHERE key='migrate_done'").fetchone()
     return not (row and row[0] == "1")
@@ -651,16 +582,15 @@ def _mark_migrate_done(store) -> None:
 
 
 class _MigrateScanner:
-    """按 256 个子目录逐个扫描旧预览图：每个阶段每个子目录只列一遍，跳过系统杂项和已知坏图。"""
+    """按 256 个子目录逐个扫描旧预览图：每个阶段每个子目录只列一遍，跳过系统杂项与本轮 IO 出错的文件。"""
 
-    def __init__(self, root: Path, bad: dict[str, float] | None = None):
+    def __init__(self, root: Path):
         self.root = root
         self.phase = "small"
         self.subs = self._list_subs()
         self.idx = 0
         self.queue: deque[tuple[Path, str, bool]] = deque()
         self.skipped: set[Path] = set()
-        self.bad: dict[str, float] = dict(bad or {})
 
     def _list_subs(self) -> list[Path]:
         if not self.root.is_dir():
@@ -668,31 +598,20 @@ class _MigrateScanner:
         with os.scandir(self.root) as it:
             return sorted((Path(e.path) for e in it if e.is_dir() and not _ignored_name(e.name)), key=lambda p: p.name)
 
-    def _is_known_bad(self, entry: os.DirEntry) -> bool:
-        rel = _rel_key(self.root, Path(entry.path))
-        recorded = self.bad.get(rel)
-        if recorded is None:
-            return False
-        try:
-            return abs(entry.stat().st_mtime - recorded) < 1e-3
-        except OSError:
-            return True
-
     def _scan_one(self, sub: Path, suffixes: tuple[str, ...]) -> list[tuple[Path, str, bool]]:
         found = []
         try:
             with os.scandir(sub) as it:
                 for e in it:
-                    name = e.name
-                    if _ignored_name(name):
+                    if _ignored_name(e.name):
                         continue
                     for suf in suffixes:
-                        if name.endswith(suf):
+                        if e.name.endswith(suf):
                             p = Path(e.path)
-                            if p not in self.skipped and not self._is_known_bad(e):
-                                found.append((p, name[:-len(suf)], suf.startswith(".adjusted")))
+                            if p not in self.skipped:
+                                found.append((p, e.name[:-len(suf)], suf.startswith(".adjusted")))
                             break
-        except FileNotFoundError:
+        except OSError:
             return []
         found.sort(key=lambda x: x[0].name)
         return found
@@ -712,10 +631,7 @@ class _MigrateScanner:
                             self.queue.extend(items)
                             break
                         if self.phase == "large":
-                            try:
-                                sub.rmdir()
-                            except OSError:
-                                pass
+                            _rmdir_quiet(sub)
                     if not self.queue:
                         break
                 batch.append(self.queue.popleft())
@@ -737,15 +653,12 @@ class _MigrateScanner:
             self.queue.appendleft(item)
 
 
-def _record_bad(store, scanner: _MigrateScanner, path: Path) -> None:
-    scanner.skipped.add(path)
-    try:
-        mtime = path.stat().st_mtime
-    except OSError:
-        mtime = 0.0
-    rel = _rel_key(scanner.root, path)
-    scanner.bad[rel] = mtime
-    _save_bad(store, scanner.bad)
+def _unlink_and_sync(ctx, path: Path, fp: str, adjusted: bool) -> None:
+    """删掉已确认损坏的旧图，并按唯一 1600 判断同步数据库标记。"""
+    path.unlink(missing_ok=True)
+    _rmdir_quiet(path.parent)
+    if ctx.store.sync_preview_state(fp, adjusted=adjusted) and not adjusted:
+        ctx.need_files = True
 
 
 def _migrate_one_batch(ctx, scanner: _MigrateScanner, limit: int, *, stop_after_small: bool = False) -> tuple[int, bool]:
@@ -753,13 +666,12 @@ def _migrate_one_batch(ctx, scanner: _MigrateScanner, limit: int, *, stop_after_
     cfg, store = ctx.cfg, ctx.store
     phase_small, batch = scanner.next_batch(limit, stop_after_small=stop_after_small)
     if not batch:
-        if scanner.phase == "done":
+        if scanner.phase == "done" and not scanner.skipped:
             _mark_migrate_done(store)
         return 0, False
 
     remaining = {old_path for old_path, _, _ in batch}
-    tasks, done = [], 0
-    color_updates: list[tuple[str, bool, str]] = []
+    tasks, done, color_updates = [], 0, []
     try:
         need = sum(p.stat().st_size for p, _, _ in batch if p.is_file())
         _check_room(cfg.data_dir, need)
@@ -774,34 +686,31 @@ def _migrate_one_batch(ctx, scanner: _MigrateScanner, limit: int, *, stop_after_
                     if not phase_small and not adjusted:
                         meta = store.get_preview_meta(fp, "preview")
                         if meta and meta[2] is None and old_path.is_file():
-                            old_sha = hashlib.sha256(old_path.read_bytes()).hexdigest()
-                            store.put_previews([(fp, "preview", meta[0], meta[1], old_sha)])
+                            store.put_previews([(fp, "preview", meta[0], meta[1], hashlib.sha256(old_path.read_bytes()).hexdigest())])
                     if color:
                         color_updates.append((fp, adjusted, color))
                     old_path.unlink(missing_ok=True)
                     remaining.discard(old_path)
                     if not phase_small:
-                        try:
-                            old_path.parent.rmdir()
-                        except OSError:
-                            pass
+                        _rmdir_quiet(old_path.parent)
                     done += 1
                     continue
             if phase_small:
                 large_old = cfg.image_path(fp, "adjusted" if adjusted else "preview")
-                source = str(large_old if large_old.is_file() else old_path)
-                tasks.append({"old": old_path, "fp": fp, "adjusted": adjusted, "source": source,
+                use_large = large_old.is_file()
+                tasks.append({"old": old_path, "fp": fp, "adjusted": adjusted,
+                              "source": str(large_old if use_large else old_path), "fallback": str(old_path) if use_large else None,
+                              "large_path": large_old if use_large else None,
                               "edge": cfg.preview_edge, "thumb_edge": cfg.thumb_edge, "small_edge": cfg.small_edge,
                               "include_large": False, "include_smalls": True, "need_color": False})
             else:
                 small_kinds = ("adjusted-thumb", "adjusted-small") if adjusted else ("thumb", "small")
-                need_smalls = not store.has_previews(fp, *small_kinds)
                 need_color = store.conn.execute(
                     "SELECT 1 FROM adjustments a JOIN contents c ON c.id=a.content_id WHERE c.fingerprint=? AND a.color IS NULL" if adjusted
                     else "SELECT 1 FROM contents WHERE fingerprint=? AND color IS NULL", (fp,)).fetchone() is not None
-                tasks.append({"old": old_path, "fp": fp, "adjusted": adjusted, "source": str(old_path),
+                tasks.append({"old": old_path, "fp": fp, "adjusted": adjusted, "source": str(old_path), "fallback": None, "large_path": None,
                               "edge": cfg.preview_edge, "thumb_edge": cfg.thumb_edge, "small_edge": cfg.small_edge,
-                              "include_large": True, "include_smalls": need_smalls, "need_color": need_color})
+                              "include_large": True, "include_smalls": not store.has_previews(fp, *small_kinds), "need_color": need_color})
 
         if color_updates:
             _save_colors(store, color_updates)
@@ -810,17 +719,20 @@ def _migrate_one_batch(ctx, scanner: _MigrateScanner, limit: int, *, stop_after_
         ready: list[tuple[dict, dict]] = []
         for task, r in ctx.pool.map(_convert_legacy, tasks, stop=ctx.stopped):
             if not r["ok"]:
-                log.warning("转换旧预览图 %s 失败，记入 state 并保留原文件：%s", task["old"], r["error"])
-                _record_bad(store, scanner, task["old"])
                 remaining.discard(task["old"])
-                if _mark_online_for_regen(store, task["fp"], task["adjusted"]):
-                    ctx.need_files = True
+                if r.get("large_corrupt") and task["large_path"]:
+                    _unlink_and_sync(ctx, task["large_path"], task["fp"], task["adjusted"])
+                if r.get("corrupt"):
+                    log.warning("旧预览图 %s 已损坏，直接删除并交由原片重做：%s", task["old"], r["error"])
+                    _unlink_and_sync(ctx, task["old"], task["fp"], task["adjusted"])
+                else:
+                    log.warning("读取旧预览图 %s 出错，本轮跳过下次再试：%s", task["old"], r["error"])
+                    scanner.skipped.add(task["old"])
                 continue
             ready.append((task, r))
 
         if ready:
-            total_bytes = sum(len(d) for _, r in ready for _, _, d, _ in r["blobs"])
-            _check_room(cfg.data_dir, total_bytes)
+            _check_room(cfg.data_dir, sum(len(d) for _, r in ready for _, _, d, _ in r["blobs"]))
             all_rows = [(task["fp"], kind, mime, data, sha) for task, r in ready for kind, mime, data, sha in r["blobs"]]
             try:
                 store.put_previews(all_rows)
@@ -831,7 +743,7 @@ def _migrate_one_batch(ctx, scanner: _MigrateScanner, limit: int, *, stop_after_
             for task, r in ready:
                 if not verify_stored(store, task["fp"], r["blobs"]):
                     log.warning("预览图 %s 写库后核对未通过，保留旧文件", task["old"])
-                    _record_bad(store, scanner, task["old"])
+                    scanner.skipped.add(task["old"])
                     remaining.discard(task["old"])
                     continue
                 verified.append((task, r))
@@ -839,14 +751,13 @@ def _migrate_one_batch(ctx, scanner: _MigrateScanner, limit: int, *, stop_after_
                     color_updates.append((task["fp"], task["adjusted"], r["color"]))
 
             _save_colors(store, color_updates)
-            for task, _ in verified:
+            for task, r in verified:
                 task["old"].unlink(missing_ok=True)
                 remaining.discard(task["old"])
+                if r.get("large_corrupt") and task["large_path"]:
+                    _unlink_and_sync(ctx, task["large_path"], task["fp"], task["adjusted"])
                 if not phase_small:
-                    try:
-                        task["old"].parent.rmdir()
-                    except OSError:
-                        pass
+                    _rmdir_quiet(task["old"].parent)
                 done += 1
     finally:
         if remaining:
@@ -854,44 +765,38 @@ def _migrate_one_batch(ctx, scanner: _MigrateScanner, limit: int, *, stop_after_
             if put_back:
                 scanner.put_back(put_back)
 
-    if not phase_small and not scanner.queue and scanner.idx >= len(scanner.subs):
+    if not phase_small and not scanner.queue and scanner.idx >= len(scanner.subs) and not scanner.skipped:
         _prune_empty(scanner.root)
         _mark_migrate_done(store)
     return done, phase_small
 
 
 def migrate(ctx, limit: int = 64, budget: float | None = None) -> int:
-    """把旧的 previews/**.jpg 转换进 previews.db：按 256 个子目录逐个处理，先补齐全部小图，再转大图。
-
-    - budget 为 None 时每次处理一批（limit 张），方便测试逐步推进；
-    - budget > 0（后台循环）时：小图阶段一口气转完全库再返回，大图阶段每轮连续转约 budget 秒后让给其他步骤。
-    """
+    """把旧的 previews/**.jpg 转换进 previews.db：按 256 个子目录逐个处理，先补齐全部小图，再转大图。"""
     root = ctx.cfg.data_dir / "previews"
     if not root.is_dir():
         return 0
 
     scanner: _MigrateScanner | None = getattr(ctx, "_migrate_scanner", None)
     if scanner is None or scanner.root != root:
-        scanner = ctx._migrate_scanner = _MigrateScanner(root, _load_bad(ctx.store.conn))
+        scanner = ctx._migrate_scanner = _MigrateScanner(root)
 
     if budget is None:
         done, _ = _migrate_one_batch(ctx, scanner, limit)
         return done
 
     started = time.monotonic()
-    total = 0
-    started_in_small = scanner.phase == "small"
+    total, did_small = 0, False
     while not ctx.stopped():
-        # 从小图阶段开始的这一轮，一口气把全库小图都转完再让给 AI 步骤（不顺带转大图）
-        if started_in_small and scanner.phase != "small":
-            break
-        done, phase_small = _migrate_one_batch(ctx, scanner, limit, stop_after_small=started_in_small and total > 0)
+        done, phase_small = _migrate_one_batch(ctx, scanner, limit, stop_after_small=did_small)
         total += done
-        if scanner.phase == "done" or (done == 0 and not scanner.queue):
-            break
         if phase_small:
-            started_in_small = True
+            did_small = True
             continue
+        if did_small or scanner.phase == "done":
+            break
+        if done == 0 and not scanner.queue and scanner.idx >= len(scanner.subs):
+            break
         if time.monotonic() - started >= budget:
             break
     return total

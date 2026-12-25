@@ -1,5 +1,5 @@
 import { lang } from "./i18n";
-import type { Trip, Album, Backups, ClockRule, ClockScope, Problems, SettingsData, Token, Facets, Filters, Folder, Library, MapPoint, MonthCount, CopyGroups, Person, PhotoDetail, PhotoPage, PlaceCandidate, Scan, UnderstandResult } from "./types";
+import type { Trip, Album, Backups, ClockRule, ClockScope, Problems, SettingsData, Token, Facets, Filters, Folder, FolderChildren, Library, MapPoint, MonthCount, CopyGroups, Person, PhotoDetail, PhotoPage, PlaceCandidate, Scan, UnderstandResult } from "./types";
 
 export class ApiError extends Error {
   constructor(readonly code: string, message: string, readonly status: number, readonly details: Record<string, unknown> = {}) {
@@ -79,6 +79,7 @@ export const api = {
   notPerson: (id: number, photo_ids: number[]) => call<Person>("POST", `/people/${id}/remove`, { photo_ids }),
 
   folders: () => get<{ folders: Folder[] }>("/folders").then(r => r.folders),
+  folderChildren: (id: number, dir = "", signal?: AbortSignal) => get<FolderChildren>(`/folders/${id}/children${dir ? query({ dir }) : ""}`, signal),
   addFolder: (path: string) => call<Folder>("POST", "/folders", { path }),
   editFolder: (id: number, change: { path?: string; name?: string; exclude?: string[] }) => call<Folder>("PATCH", `/folders/${id}`, change),
   checkFolder: (id: number, path: string) => call<{ checked: number; found: number; missing: string[] }>("POST", `/folders/${id}/check`, { path }),

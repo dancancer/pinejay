@@ -88,6 +88,7 @@
 {
   "version": "0.1.0",
   "platform": "darwin",
+  "library_id": "3f9a…",
   "photos": 1234,
   "videos": 120,
   "first_taken_at": "2020-01-01T10:00:00",
@@ -108,6 +109,7 @@
 
 字段说明如下：
 
+- `library_id` 是保存在 `user.db` 里的长期图库编号，重建 `library.db` 或从备份恢复后都保持不变，供 RawLab 识别图库。
 - `photos` 不计入被折叠的重复照片、连拍副张和实况照片的附属视频，`videos` 是其中的视频数量，`copies` 是内容完全相同的多余副本数。
 - `features.semantic_search` 可取 `ready`、`preparing`、`off` 或 `not_installed`。
 - `features.vision` 可取 `ready` 或 `off`。
@@ -129,6 +131,7 @@
     "width": 1600,
     "height": 1067,
     "adjusted": false,
+    "edited": false,
     "starred": false,
     "available": true,
     "has_raw": true,
@@ -151,7 +154,7 @@
 返回字段说明如下：
 
 - `width` 和 `height` 已按照片方向转正，用于在加载图片前计算排版比例。生成预览后给出预览图宽高，之前给出原片宽高，未知时为 `null`。请不要把它们当作原片分辨率，原片分辨率在详情接口的 `camera` 对象里。
-- `small_url`、`thumb_url` 和 `preview_url` 包含内容指纹 `v` 和视图标记 `view`，应当原样请求而不要自行拼接。预览尚未生成时三者为 `null`。`color` 是照片的平均色（`#rrggbb`），图片未加载完前可用作格子底色，未算好时为 `null`。
+- `small_url`、`thumb_url` 和 `preview_url` 包含内容指纹 `v` 和视图标记 `view`，应当原样请求而不要自行拼接。预览尚未生成时三者为 `null`；离线硬盘仅保留小图档位时 `small_url`/`thumb_url` 仍有效而 `preview_url` 为 `null`。`color` 是照片的平均色（`#rrggbb`），图片未加载完前可用作格子底色，未算好时为 `null`。
 - `video` 对照片为 `null`；对视频为 `{"duration", "width", "height", "fps", "codec", "hdr", "playable", "parts", "original"}`，其中 `parts` 按播放顺序给出可直接自动播放的 `[{"url", "duration"}]`，不可自动播放时 `playable` 为 `false` 且 `parts` 为空数组；原片全部为 `.mp4`/`.mov` 时 `original` 为 `{"size", "parts": [{"url", "duration"}]}`（`url` 带 `source=original`），否则为 `null`。
 - `burst` 在一叠连拍的封面照片上等于整叠张数，其余照片为 `0`。
 - `place_name` 是最具体的一级地名，可能是市、省或国家，未知时为 `null`。`place_inferred` 为 `true` 表示地点或地名是推测的。
@@ -165,7 +168,7 @@
 | --- | --- |
 | `limit` | 每页张数，范围 1 到 500，默认 100 |
 | `cursor` | 上一页返回的 `next_cursor` |
-| `sort` | 排序方式，可取默认 `newest`，以及 `oldest`、`added`、`best` 或 `album`。选 `album` 时必须同时传 `album_id` |
+| `sort` | 排序方式，可取默认 `newest`，以及 `oldest`、`added`、`best`、`name` 或 `album`。`name` 按子目录与文件名升序排列（同一层内即按文件名排序，不区分大小写）；选 `album` 时必须同时传 `album_id` |
 | `semantic` | 一句话描述画面，按相似程度排序并忽略 `sort`。结果分三段：用户自己写过的内容（手动描述、文件夹名、文件名）包含全部搜索词的照片排在最前面；其次是画面足够像的照片；最后是模型描述、标签等文字包含全部搜索词但画面未过线的照片。有向量的结果附加 `score`。其余不够像的照片不直接列出，第一页附加 `less_similar` 表示其余张数，`less_similar_cursor` 是其余照片的开头位置，配合 `loose` 使用。不能与 `similar_to` 同时使用 |
 | `loose` | 设为 `true` 时与 `semantic` 或 `similar_to` 配合使用，把不太像的照片也一起列出。同时传入 `less_similar_cursor` 的值作为 `cursor`，就只取其余的照片 |
 | `similar_to` | 照片编号，返回画面相似的照片（不含目标照片本身）并忽略 `sort`，结果附加 `score`。默认先列最像的前 100 张，其余不直接列出；第一页附加 `less_similar` 表示其余张数，`less_similar_cursor` 是其余照片的开头位置，配合 `loose` 使用。不足或等于 100 张时全部列出且 `less_similar` 为 `0`、`less_similar_cursor` 为 `null`。不能与 `semantic` 同时使用 |
@@ -182,6 +185,7 @@
 | `date_to` | 截止日期，格式 `YYYY-MM-DD`，含当天 |
 | `added_since` | 入库日期下限，格式 `YYYY-MM-DD` |
 | `starred` | 布尔值，是否只看星标或未加星标的照片 |
+| `edited` | 布尔值，是否只看用 RawLab 手动修过或未修过的照片 |
 | `has_raw` | 布尔值，是否包含 RAW 文件 |
 | `media` | 媒体类型，可取 `photo` 或 `video`，只看照片或只看视频 |
 | `has_place` | 布尔值，是否有地点记录 |
@@ -290,7 +294,8 @@
 - `camera` 包含 `name`、`lens`、`focal_mm`、`focal35_mm`、`fnumber`、`exposure_s`、`iso`、`ev_comp`、`flash`、`white_balance`、`picture_style`、`sensor`、`width`、`height` 和 `altitude_m`。
 - `tags` 在视觉模型看过后返回 `{"inferred": true, "model", "people", "time_of_day", "weather", "aesthetic", "keywords", "subjects", "scene", "lighting", "color_mood", "colors", "traits", "defects"}`，未看过时为 `null`。
 - `folder` 为 `{"id", "path", "dir"}`。
-- `files` 为关联文件列表 `[{"id", "rel_path", "kind", "role", "size", "download_url"}]`。
+- `files` 为关联文件列表 `[{"id", "rel_path", "name", "kind", "role", "size", "fingerprint", "download_url"}]`。
+- `edits` 为这张照片上未清除的 RawLab 手动编辑摘要列表 `[{"file_id", "file_name", "version", "seq", "fingerprint", "summary", "updated_at"}]`，按最近修改排序；没有时为空数组。
 - `copies` 为内容完全相同的其他照片位置列表，格式同 `/copies`。
 - `similar` 为 `{"burst": [...], "burst_start": 0, "burst_total": 0, "burst_cover": null, "small": [...]}`，其中 `burst` 是这一叠连拍里前后各 100 张以内的照片，按时间排序。`burst_start` 是其中第一张在整叠里的序号，从 0 开始，`burst_total` 是整叠张数，`burst_cover` 是封面照片的编号。`small` 是归在这张下面的压缩小图位置。
 - `album_ids` 为所属相册编号数组。
@@ -323,6 +328,26 @@
 
 照片编号在重建 `library.db` 或文件搬动后可能会发生变化，客户端不要长期保存数字编号。
 
+## RawLab 编辑与文件指纹
+
+编辑记录以 32 位小写十六进制文件内容指纹为主键保存在 `user.db`，与星标标记、照片编号和文件编号都无关。同一张照片里的 RAW、JPEG、增强 DNG 指纹不同，编辑各自独立；相同内容放在两个位置时共用同一条编辑，两处都会显示为已修；连拍组里修过的照片会直接显示并在整理时作为连拍封面优先保留。松鸦原样保存 `state` 和 `unknown_slices` 两个 JSON 对象，不解读也不裁剪未知字段；单条编辑的 `state` 加 `unknown_slices` 最多 2 MB，超过返回 413 `request_too_large`。`summary` 为可选只读摘要 `{"look", "monochrome", "hdr", "local_adjustments", "crop_aspect"}`，会写入照片详情和搜索词。
+
+筛选、详情、搜索都只认指纹相同；记录的文件位置只作为提示：当某个文件自己没有编辑记录、内容不是从别处搬来的、且有一条未清除的编辑记着这个位置（忽略大小写）时，`GET /files/{id}/edit` 会通过 `previous` 给出旧编辑内容，由 RawLab 询问用户要不要沿用。用户沿用时直接往返回的当前 `fingerprint` 写 `PUT /edits/{fingerprint}`（`expected_version: 0`）；选不沿用时往当前 `fingerprint` 调 `DELETE /edits/{fingerprint}?expected_version=0`，以后不再提示（旧指纹记录原样保留，万一旧文件拷回仍按指纹自动接上）。
+
+服务端维护一个随机的 `epoch`（存在 `user.db` 中），首次建库、`user.db` 丢失重建以及每次从备份恢复后都会换新的。客户端收到回复或增量列表后应对比 `epoch`：如果 `epoch` 变了，说明服务端的 `seq` 与 `version` 可能已回退，客户端必须把同步游标重置为 `after=0` 重新拉取一遍，本机尚未上传的修改按冲突处理。文件编号和照片编号在搬动、删除或重建 `library.db` 后随时会变，客户端应按指纹保存编辑，需要编号时调用 `POST /files/lookup` 查询。
+
+| 方法与路径 | 说明 |
+| --- | --- |
+| `GET /files/{id}/edit` | 读取这个文件当前指纹对应的编辑，返回 `{"epoch", "file_id", "photo_id", "file_name", "fingerprint", "version", "seq", "cleared", "state", "unknown_slices", "summary", "updated_at", "snapshots", "previous"}`。从未修过时 `version` 为 `0`、`cleared` 为 `false`、`state` 为 `null`；`previous` 平时为 `null`，同位置有未清除的旧编辑可沿用时返回 `{"fingerprint", "version", "state", "unknown_slices", "summary", "updated_at"}` |
+| `PUT /edits/{fingerprint}` | 按 32 位小写十六进制指纹写入编辑，不要求文件已在库里（`files` 可为空，文件出现后自然对上）；传 `{"expected_version", "expected_epoch"?, "state", "unknown_slices"?, "summary"?, "save_snapshot"?}`。返回 `{"epoch", "fingerprint", "files": [{"file_id", "photo_id"}], "version", "seq", "cleared", "state", "unknown_slices", "summary", "updated_at", "snapshots"}`。指纹格式不对返回 400；`expected_epoch` 或 `expected_version` 不符返回 409 `conflict`，并在 `details` 中给出 `reason`（`epoch_changed` 或 `version_mismatch`）、`epoch` 和 `current`；`save_snapshot: true` 时会把被替换的旧版本存成快照（每个指纹最多留 3 份） |
+| `DELETE /edits/{fingerprint}` | 按 32 位小写十六进制指纹清除编辑，同样不要求文件已在库里；通过查询参数或请求体传 `expected_version`（必选）、`expected_epoch`（可选）和 `save_snapshot`（可选；作为查询参数时支持 `true`/`false`/`1`/`0`，非法或未知查询参数返回 400）。清除会保留记录（`cleared: true`）并递增版本号与序号 |
+| `GET /edits/{fingerprint}/snapshots` | 列出该指纹的冲突快照（最多 3 份，新的在前）：`{"snapshots": [{"id", "version", "summary", "created_at"}]}`；没有时返回空列表 |
+| `POST /edits/{fingerprint}/snapshots` | 保存一份本地冲突版本作为快照，传 `{"version", "state", "unknown_slices"?, "summary"?}`，返回 201；该指纹还没有编辑记录时返回 404；超过 3 份自动删掉最旧的 |
+| `GET /edits/{fingerprint}/snapshots/{snapshot_id}` | 读取指定快照完整内容（含 `fingerprint`、`state`、`unknown_slices`、`summary`） |
+| `GET /edits/changes` | 按递增序号分页查询变化，参数 `after`（默认 `0`）和 `limit`（1 到 500，默认 100）。每个指纹只出现一次，每条带 `files: [{"file_id", "photo_id"}]`（当前库里没有对应文件时为空数组）；返回 `{"epoch", "changes": [...], "next_after", "has_more", "latest_seq"}`。文件改名、换位置、硬盘插拔或重建索引都不发新序号，编号随时会变，要用时拿指纹查 `POST /files/lookup` |
+| `POST /edits/import` | 首次批量导入，传 `{"items": [{"fingerprint", "state", "unknown_slices"?, "summary"?}]}`（1 到 500 条，整批请求体须控制在 4 MB 以内）。指纹格式正确即写入（不要求文件已在库里），松鸦里已有记录的（含已清除的）一律跳过不覆盖，返回 `{"imported": [...], "skipped": [...]}` |
+| `POST /files/lookup` | 按内容指纹批量查照片和文件编号，传 `{"fingerprints": [...]}`（1 到 1000 个），返回 `{"matches": {"指纹": [{"photo_id", "file_id", "folder_id", "rel_path", "name", "kind", "role", "size"}]}, "pending": 0}`。命中的重复照片自动对应到主照片；`pending` 表示当前还有多少在线文件尚未算出指纹，客户端可据此决定是否稍后再查 |
+
 ## 相机时间校正
 
 | 方法与路径 | 说明 |
@@ -346,7 +371,7 @@
 
 | 方法与路径 | 说明 |
 | --- | --- |
-| `GET /people` | 可传 `hidden=true` 看隐藏人物。返回 `{"people": [{"id", "name", "hidden", "photos", "face_url"}]}`，起过名字的在前，其余按张数降序 |
+| `GET /people` | 可传 `hidden=true` 看隐藏人物。返回 `{"people": [{"id", "name", "hidden", "photos", "face_url"}]}`，起过名字的在前，其余按张数降序；头像只从已有预览图的照片里挑选，暂无可用预览时 `face_url` 为 `null` |
 | `GET /people/{id}` | 返回单个人物对象 |
 | `GET /people/{id}/face` | 返回 240 像素见方的 JPEG 头像。传入正确的 `v` 参数时允许长期缓存（`immutable`），支持 `ETag` 和 304，否则不缓存 |
 | `PATCH /people/{id}` | 可改 `name` 和 `hidden`。`name` 最多 80 字，传 `null` 清除。如果与其他人物重名，返回 409 `name_taken` 并在 `details.person_id` 给出对方编号 |
@@ -376,14 +401,14 @@
 
 | 方法与路径 | 说明 |
 | --- | --- |
-| `GET /folders` | 返回 `{"folders": [{"id", "path", "name", "exclude", "added_at", "photos", "status", "message", "scanned_at"}]}` |
+| `GET /folders` | 返回 `{"folders": [{"id", "path", "name", "exclude", "added_at", "photos", "cover_photo_id", "cover_thumb_url", "status", "message", "scanned_at"}]}` |
 | `POST /folders` | 传 `{"path", "name"?, "exclude"?}` 添加文件夹并自动开始扫描，返回 201。`exclude` 是不收录的相对子路径列表 |
 | `PATCH /folders/{id}` | 修改 `path`、`name` 或 `exclude`，并触发扫描 |
 | `POST /folders/{id}/check` | 传 `{"path"}`，核对新位置里有没有原来登记的文件，不修改任何数据。从已有文件均匀抽最多 50 个比对相对路径和大小（不跟随软链接），返回 `{"checked", "found", "missing"}`（`missing` 最多列 5 个）。路径不存在、包含数据目录或与其他文件夹重叠时按添加文件夹的规则报错 |
 | `POST /folders/{id}/exclude` | 传 `{"path"}`（完整路径），服务端解析真实路径并校验在该文件夹之下后加入 `exclude`，触发扫描并返回更新后的文件夹 |
 | `DELETE /folders/{id}` | 从松鸦中移除文件夹，不碰磁盘文件，保留星标和相册记录，返回 204 |
 | `GET /folders/browse` | 传查询参数 `path`，列出服务端该目录下的子目录，用于 NAS 版网页选择文件夹；传 `parent=true` 时从 `path` 最近一个还存在的上级目录开始。桌面版用 `window.pinejayDesktop.chooseFolder()` |
-| `GET /folders/{id}/children` | 按层级列出已添加的照片文件夹某一层下的直接子文件夹，不查磁盘（离线文件夹照常返回）。可选查询参数 `dir`（相对子目录，兼容 Windows `\`，默认空字符串表示根目录）和 `media`（`photo` 或 `video`）。返回 `{"folder_id", "dir", "status", "photos", "direct_photos", "children": [{"name", "dir", "photos", "direct_photos", "has_children", "cover_photo_id", "cover_thumb_url"}]}`，张数含该层及更深层的全部条目（按文件夹规则包含重复和连拍副张），不含 `exclude` 排除的子目录 |
+| `GET /folders/{id}/children` | 按层级列出已添加的照片文件夹某一层下的直接子文件夹，不查磁盘（离线文件夹照常返回）。可选查询参数 `dir`（相对子目录，兼容 Windows `\`，默认空字符串表示根目录）和 `media`（`photo` 或 `video`）。返回 `{"folder_id", "dir", "status", "photos", "direct_photos", "has_videos", "children": [{"name", "dir", "photos", "direct_photos", "has_children", "has_videos", "cover_photo_id", "cover_thumb_url"}]}`，张数含该层及更深层的全部条目（按文件夹规则包含重复和连拍副张），不含 `exclude` 排除的子目录 |
 
 ## 扫描进度与失败重试
 

@@ -108,6 +108,14 @@
   .title-end { margin-left: auto; display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
   .tools { display: flex; margin-left: -6px; }
   .search-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 14px; }
+  .folder-path { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin-bottom: 16px; font-size: 14px; color: var(--muted-foreground); }
+  .folder-path button { padding: 2px 6px; border-radius: 6px; color: var(--muted-foreground); max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; transition: background-color .14s ease-out, color .14s ease-out; }
+  .folder-path button:hover { background: var(--secondary); color: var(--foreground); }
+  .folder-path [aria-current="page"] { color: var(--foreground); font-weight: 600; padding: 2px 4px; max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .folder-path svg { flex: none; opacity: .65; }
+  .folder-note { margin: -6px 0 16px; color: var(--guess); font-size: 13px; }
+  .folder-grid { margin-bottom: 28px; }
+  .folder-more { height: 1px; }
   .similar-ref { display: grid; place-items: center; flex: none; width: 44px; height: 44px; overflow: hidden; border-radius: 6px; background: var(--well); color: var(--muted-foreground); }
   .similar-ref img { display: block; width: 100%; height: 100%; object-fit: cover; }
   .wall { position: relative; }
@@ -192,6 +200,7 @@
   .chips { display: flex; flex-wrap: wrap; gap: 4px 14px; }
 
   .albums { display: grid; }
+  .albums > li { min-width: 0; }
   .albums button { display: grid; width: 100%; text-align: left; }
   .cover { display: grid; place-items: center; overflow: hidden; background: var(--well); color: var(--muted-foreground); }
   .cover img { width: 100%; height: 100%; object-fit: cover; }
@@ -323,7 +332,6 @@
 @layer phone {
   @media (max-width: 720px) {
     .library > .title { flex-wrap: wrap; gap: 6px 12px; padding-bottom: 8px; }
-    .title-end { margin-left: 0; }
   }
 
   @media (max-width: 760px) {

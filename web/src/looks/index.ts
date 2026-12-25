@@ -45,6 +45,11 @@ export interface AlbumCoverProps {
   album?: Album;
 }
 
+export interface FolderCoverProps {
+  url: string | null;
+  name?: string;
+}
+
 export interface LookSpec {
   /** 中文界面下，侧栏品牌名下方是否显示英文副标题 */
   brandSub: boolean;
@@ -77,6 +82,8 @@ export interface LookSpec {
   TripsList: ComponentType<TripsListProps>;
   /** 相册卡片封面 */
   AlbumCover: ComponentType<AlbumCoverProps>;
+  /** 文件夹卡片封面（沿用各自主题的相册卡片样式） */
+  FolderCover: ComponentType<FolderCoverProps>;
 }
 
 /** 当天去了哪里：最多列两个地名；只要有一张是照片自带的，就不算推测。 */

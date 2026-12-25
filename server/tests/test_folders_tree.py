@@ -164,3 +164,38 @@ def test_folder_children_cover_thumb_respects_auto_adjust_and_keep_original(libr
     children = {c["name"]: c for c in client.get(f"/api/v1/folders/{library.folder_id}/children").json()["children"]}
     assert "view=adjusted" in children["adj"]["cover_thumb_url"]
     assert "view=original" in children["kept"]["cover_thumb_url"]
+
+
+def test_sort_by_name_orders_case_insensitively_and_pages_past_300(library, client):
+    """按文件名排序（sort=name）：同一层内不区分大小写按文件名排，无拍摄时间也能排，翻页跨 300 张不重不漏。"""
+    # 故意让拍摄时间与文件名顺序相反，且包含无 EXIF 拍摄时间的照片与大写字母文件名
+    make_photo(library.root / "album/c.jpg", seed=51, taken="2020-01-01T10:00:00")
+    make_photo(library.root / "album/B.jpg", seed=52, taken=None)
+    make_photo(library.root / "album/a.jpg", seed=53, taken="2025-01-01T10:00:00")
+    library.index()
+    fid = library.folder_id
+    r = client.get("/api/v1/photos", params={"folder_id": fid, "dir": "album", "include_subfolders": "false", "sort": "name"}).json()
+    assert [p["id"] for p in r["photos"]] == [library.id("album/a.jpg"), library.id("album/B.jpg"), library.id("album/c.jpg")]
+
+    # 插入 350 张照片测试 sort=name 跨 300 张翻页不重不漏
+    with library.store.tx() as tx:
+        for i in range(350):
+            stem = f"img_{i:04d}"
+            tx.execute(
+                "INSERT INTO photos(folder_id, dir, stem, formats, has_raw, added_at, taken_at, taken_src) "
+                "VALUES(?, 'many', ?, 'jpg', 0, '2024-01-01T00:00:00', '2024-01-01T00:00:00', 'file')",
+                (fid, stem))
+    seen, cursor, pages = [], None, 0
+    while True:
+        params = {"folder_id": fid, "dir": "many", "include_subfolders": "false", "sort": "name", "limit": 300}
+        if cursor:
+            params["cursor"] = cursor
+        page = client.get("/api/v1/photos", params=params).json()
+        pages += 1
+        seen += [p["id"] for p in page["photos"]]
+        cursor = page["next_cursor"]
+        if not cursor:
+            break
+    assert pages == 2 and len(seen) == 350 and len(set(seen)) == 350
+    expected = [r[0] for r in library.store.conn.execute("SELECT id FROM photos WHERE folder_id=? AND dir='many' ORDER BY stem, id", (fid,))]
+    assert seen == expected

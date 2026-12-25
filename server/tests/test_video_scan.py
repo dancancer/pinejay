@@ -248,9 +248,29 @@ def test_mixed_folder_companions_filters_streaming_and_mcp(library):
         assert c.get(f"/api/v1/photos/{hdr_id}/video?source=bad").status_code == 400
         assert c.get(f"/api/v1/photos/{photo_id}/video").json()["error"]["code"] == "not_playable"
 
+        # 按文件夹看：根目录与子目录返回 has_videos、视频可当封面、sort=name 正常列出视频；视频文件的编辑接口返回空
+        f_list = c.get("/api/v1/folders").json()["folders"]
+        assert f_list[0]["has_videos"] is True and f_list[0]["cover_thumb_url"]
+        assert c.get(f_list[0]["cover_thumb_url"]).status_code == 200
+        tree = c.get(f"/api/v1/folders/{library.folder_id}/children").json()
+        assert tree["has_videos"] is True and tree["photos"] == 5
+        children_by_name = {ch["name"]: ch for ch in tree["children"]}
+        assert children_by_name["clip"]["has_videos"] is True and children_by_name["clip"]["cover_photo_id"] == direct_id
+        assert children_by_name["clip"]["cover_thumb_url"] and c.get(children_by_name["clip"]["cover_thumb_url"]).status_code == 200
+        assert children_by_name["trip"]["has_videos"] is True and children_by_name["trip"]["photos"] == 2
+        by_name = c.get(f"/api/v1/photos?folder_id={library.folder_id}&dir=trip&include_subfolders=false&sort=name").json()
+        assert by_name["total"] == 2 and by_name["has_videos"] is True
+        assert [p["id"] for p in by_name["photos"]] == [dji_id, photo_id]
+        vid_file_id = library.store.conn.execute("SELECT id FROM files WHERE photo_id=? AND kind='video' LIMIT 1", (direct_id,)).fetchone()[0]
+        edit_res = c.get(f"/api/v1/files/{vid_file_id}/edit")
+        assert edit_res.status_code == 200
+        assert edit_res.json()["version"] == 0 and edit_res.json()["state"] is None and edit_res.json()["summary"] is None
+
         # 相机时间校正对视频同样管用
         make_photo(library.root / "other/same_cam.jpg", seed=9, taken="2024-06-03T12:00:00", make="ACME", model="Cam-V")
         library.index()
+        tree2 = c.get(f"/api/v1/folders/{library.folder_id}/children").json()
+        assert {ch["name"]: ch["has_videos"] for ch in tree2["children"]}["other"] is False
         scopes = c.get(f"/api/v1/photos/{direct_id}/clock").json()["scopes"]
         assert any(s["scope"] == "camera" and s["photos"] == 2 for s in scopes)
         fixed = c.post(f"/api/v1/photos/{direct_id}/clock", json={"taken_at": "2024-06-02T15:00:00", "scope": "camera"}).json()

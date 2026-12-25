@@ -69,10 +69,13 @@ export interface Trip { title: string; from: string; to: string; photos: number;
 export interface CopyPlace { photo_id: number; path: string; name: string; files: number; bytes: number }
 export interface CopyGroups { groups: { photo: Photo; kept: CopyPlace; copies: CopyPlace[] }[]; total: number; photos: number; bytes: number }
 export interface Person { id: number; name: string | null; hidden: boolean; photos: number; face_url: string | null }
-export interface Folder { id: number; path: string; name: string; exclude: string[]; photos: number; status: "pending" | "online" | "offline" | "suspicious"; message: string | null }
+export interface Folder { id: number; path: string; name: string; exclude: string[]; photos: number; has_videos?: boolean; cover_photo_id?: number | null; cover_thumb_url?: string | null; status: "pending" | "online" | "offline" | "suspicious"; message: string | null }
+export interface FolderChild { name: string; dir: string; photos: number; direct_photos: number; has_children: boolean; has_videos?: boolean; cover_photo_id: number | null; cover_thumb_url: string | null }
+export interface FolderChildren { folder_id: number; dir: string; status: Folder["status"]; photos: number; direct_photos: number; has_videos?: boolean; children: FolderChild[] }
 export interface Progress { done?: number; total?: number; failed?: number; enabled?: boolean }
 export interface Scan {
-  running: boolean; stage: string | null; next_scan_at: string | null; last_finished: string | null;
+  running: boolean; stage: string | null; next_scan_at: string | null;
+  last_finished: { at: string; ok: boolean; stopped: boolean; added: number; changed: number; removed: number } | null;
   progress: { photos: number } & Record<"identify" | "meta" | "preview" | "embed" | "vision" | "adjust" | "people", Progress>;
   insight: { running: boolean; stage: string | null; paused: boolean; waiting_for_model: string | null; people_problem: string | null; semantic_problem: string | null; preview_problem?: string | null;
     semantic_download: { done: number; total: number } | null; semantic_device: { on: "gpu" | "cpu"; reason: string | null } | null };
