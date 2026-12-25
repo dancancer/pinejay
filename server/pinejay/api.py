@@ -195,6 +195,10 @@ class Views:
     def facets(self, request):
         return search.facets(self.store.conn)
 
+    def understand(self, request):
+        q = request.query_params
+        return search.understand(self.store.conn, q.get("q") or "", q.getlist("plain"))
+
     def map(self, request):
         q = request.query_params
         found = search.map_points(self.store.conn, search.parse_filters(_without(q, ("zoom", "view"))), query_int(q, "zoom", 2), q.get("view"))
@@ -560,6 +564,7 @@ def routes(store, indexer, checker: auth.Auth) -> list[Route]:
         *table("/photos", GET=read(v.photos)),
         *table("/photos/timeline", GET=read(v.timeline)),
         *table("/photos/facets", GET=read(v.facets)),
+        *table("/photos/understand", GET=read(v.understand)),
         *table("/photos/map", GET=read(v.map)),
         *table("/photos/star", POST=write(v.star)),
         *table("/photos/{id:int}", GET=read(v.photo), PATCH=write(v.update_photo)),

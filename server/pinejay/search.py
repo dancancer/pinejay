@@ -3,12 +3,16 @@ import base64
 import io
 import json
 import math
+import os
+import re
+import threading
+import unicodedata
 from pathlib import Path
 from typing import NamedTuple
 
 from PIL import Image, ImageDraw, ImageFont
 
-from . import copies, geo, people, places, settings, similar, vocab
+from . import copies, geo, people, places, scan, settings, similar, vocab
 from .errors import ApiError
 from .store import split_tags
 
@@ -245,6 +249,296 @@ def refresh_texts(store, photo_id: int | None = None) -> None:
         with store.tx() as c:
             c.executemany("INSERT OR REPLACE INTO texts(photo_id, text) SELECT id, ? FROM photos WHERE id=?",
                           [(text, pid) for pid, text in changed])
+    if photo_id is None:
+        _vocab(store.conn)
+
+
+_FILLERS = "的在去于和跟"
+_YEAR_RE = re.compile(r"(\d{4})年?")
+_FILE_RE = re.compile(r"[A-Za-z0-9_.-]+")
+
+
+class _Vocab(NamedTuple):
+    places: dict[str, tuple[str, str]]
+    places_zh: list[tuple[str, tuple[str, str]]]
+    cameras: dict[str, str]
+    max_words: int
+
+
+class _Ctx(NamedTuple):
+    conn: object
+    people: dict[str, tuple[int, str]]
+    people_zh: list[tuple[str, tuple[int, str]]]
+    vocab: _Vocab
+    english: bool
+
+
+class _Rule(NamedTuple):
+    kind: str
+    once: bool
+    match: object
+    split: object = None
+
+
+_VOCAB_LOCK = threading.Lock()
+_VOCAB_CACHE: dict[str, tuple[tuple, dict[int, tuple[int, int]], _Vocab]] = {}
+
+
+def _is_cjk(text: str) -> bool:
+    return bool(text) and all("\u3400" <= ch <= "\u9fff" for ch in text)
+
+
+def _strip_accents(text: str) -> str:
+    return "".join(c for c in unicodedata.normalize("NFD", text) if not unicodedata.combining(c))
+
+
+def _db_stamp(conn) -> tuple[str, tuple] | None:
+    if conn.in_transaction:
+        return None
+    path = conn.execute("PRAGMA database_list").fetchone()[2]
+    if not path:
+        return None
+    files = []
+    for p in (path, path + "-wal"):
+        try:
+            st = os.stat(p)
+            files.append((st.st_mtime_ns, st.st_size))
+        except OSError:
+            files.append(None)
+    return path, tuple(files)
+
+
+def _conn_ver(conn) -> tuple[int, int]:
+    return conn.execute("PRAGMA main.data_version").fetchone()[0], conn.total_changes
+
+
+def _load_vocab(conn) -> _Vocab:
+    """缓存库里实际出现的地点与相机/镜头词汇；10 万张时避免每次搜索都通读两张表。"""
+    place_map: dict[str, tuple[str, str]] = {}
+    place_zh: dict[str, tuple[str, str]] = {}
+    for row in conn.execute("SELECT DISTINCT country, province, city FROM places"):
+        zh_parts = (row[0], row[1], row[2])
+        if not any(zh_parts):
+            continue
+        en_parts = places.english(*zh_parts)
+        for level, (zh, en) in enumerate(zip(zh_parts, en_parts)):
+            if not zh:
+                continue
+            base = places.short(zh)
+            entry = (base, en or base)
+            aliases = [zh, base]
+            if _is_cjk(base) and len(base) >= 2 and not zh.endswith(("市", "省", "自治区", "特别行政区", "州", "府")):
+                if level == 2:
+                    aliases.append(base + "市")
+                elif level == 1:
+                    aliases.extend((base + "省", base + "市"))
+            for alias in aliases:
+                key = alias.casefold()
+                # 同名同时是省和市时（如“纽约州”与“纽约”），选更短的 base，这样 filters.place 两边都能命中
+                if key not in place_map or len(base) < len(place_map[key][0]):
+                    place_map[key] = entry
+                if _is_cjk(alias) and len(alias) >= 2 and (alias not in place_zh or len(base) < len(place_zh[alias][0])):
+                    place_zh[alias] = entry
+            if en:
+                for en_alias in {en.casefold(), _strip_accents(en).casefold()}:
+                    if en_alias not in place_map or len(base) < len(place_map[en_alias][0]):
+                        place_map[en_alias] = entry
+
+    camera_map: dict[str, str] = {}
+    for make, model, lens in conn.execute("SELECT DISTINCT make, model, lens FROM meta"):
+        for text in (" ".join(x for x in (make, model) if x), lens or ""):
+            words = [w for raw in text.split() if (w := raw.strip(".,()[]"))]
+            for start in range(len(words)):
+                for end in range(start + 1, min(len(words), start + 4) + 1):
+                    phrase = " ".join(words[start:end])
+                    if len(phrase) >= 2 and any(ch.isalpha() for ch in phrase):
+                        camera_map.setdefault(phrase.casefold(), phrase)
+
+    max_words = max([1, *(k.count(" ") + 1 for k in place_map), *(k.count(" ") + 1 for k in camera_map)])
+    return _Vocab(place_map, sorted(place_zh.items(), key=lambda x: -len(x[0])), camera_map, max_words)
+
+
+def _vocab(conn) -> _Vocab:
+    stamp = _db_stamp(conn)
+    if stamp is None:
+        return _load_vocab(conn)
+    path, files = stamp
+    ver = _conn_ver(conn)
+    with _VOCAB_LOCK:
+        cached = _VOCAB_CACHE.get(path)
+        if cached is not None and cached[0] == files:
+            seen = cached[1]
+            if seen.get(id(conn), ver) == ver:
+                if len(seen) > 64:
+                    seen.clear()
+                seen[id(conn)] = ver
+                return cached[2]
+    loaded = _load_vocab(conn)
+    after = _db_stamp(conn)
+    if after is not None and after == (path, files):
+        with _VOCAB_LOCK:
+            if len(_VOCAB_CACHE) >= 8 and path not in _VOCAB_CACHE:
+                _VOCAB_CACHE.clear()
+            _VOCAB_CACHE[path] = (files, {id(conn): _conn_ver(conn)}, loaded)
+    return loaded
+
+
+def _split_cjk(token: str, names: list[tuple[str, object]], plain: set[str]):
+    blocked_start = blocked_end = False
+    for alias, entry in names:
+        if len(token) <= len(alias):
+            continue
+        if not blocked_start and token.startswith(alias):
+            if alias.casefold() in plain:
+                blocked_start = True
+                continue
+            tail = token[len(alias):]
+            trimmed = tail.lstrip(_FILLERS)
+        elif not blocked_end and token.endswith(alias):
+            if alias.casefold() in plain:
+                blocked_end = True
+                continue
+            tail = token[:-len(alias)]
+            trimmed = tail.rstrip(_FILLERS)
+        else:
+            continue
+        # 去掉人名或地名后只剩虚字时一并去掉；否则须靠虚字隔开或还剩至少两个字（免得拆开“大理石”）
+        if not trimmed or trimmed != tail or len(trimmed) >= 2:
+            return alias, trimmed, entry
+    return None
+
+
+def _match_person(span: str, ctx: _Ctx):
+    hit = ctx.people.get(span.casefold())
+    return (hit[1], {"person_id": hit[0]}) if hit else None
+
+
+def _split_person(token: str, ctx: _Ctx, plain: set[str]):
+    hit = _split_cjk(token, ctx.people_zh, plain)
+    if hit is None:
+        return None
+    matched, tail, (pid, name) = hit
+    return matched, tail, name, {"person_id": pid}
+
+
+def _match_place(span: str, ctx: _Ctx):
+    hit = ctx.vocab.places.get(span.casefold())
+    return (hit[1 if ctx.english else 0], {"place": hit[0]}) if hit else None
+
+
+def _split_place(token: str, ctx: _Ctx, plain: set[str]):
+    hit = _split_cjk(token, ctx.vocab.places_zh, plain)
+    if hit is None:
+        return None
+    matched, tail, entry = hit
+    return matched, tail, entry[1 if ctx.english else 0], {"place": entry[0]}
+
+
+def _match_year(span: str, _ctx: _Ctx):
+    m = _YEAR_RE.fullmatch(span)
+    if m and 1900 <= (y := int(m.group(1))) <= 2100:
+        return str(y), {"year": y}
+    return None
+
+
+def _match_camera(span: str, ctx: _Ctx):
+    hit = ctx.vocab.cameras.get(span.casefold())
+    return (hit, {"q": hit}) if hit else None
+
+
+def _match_file(span: str, ctx: _Ctx):
+    if not _FILE_RE.fullmatch(span) or span[0] == "." or span[-1] == ".":
+        return None
+    if not (any(ch.isascii() and ch.isalpha() for ch in span) and any(ch.isascii() and ch.isdigit() for ch in span)):
+        return None
+    base, dot, ext = span.rpartition(".")
+    if dot and ext.lower() in scan.KINDS and base:
+        row = ctx.conn.execute(
+            f"SELECT 1 FROM photos p WHERE p.stem=? AND instr(',' || p.formats || ',', ?) > 0 AND {copies.SHOWN} LIMIT 1",
+            (base.casefold(), f",{ext.lower()},")).fetchone()
+        return (span, {"q": base}) if row else None
+    prefix = span.casefold()
+    upper = prefix[:-1] + chr(ord(prefix[-1]) + 1)
+    row = ctx.conn.execute(
+        f"SELECT 1 FROM photos p WHERE p.stem >= ? AND p.stem < ? AND {copies.SHOWN} LIMIT 1",
+        (prefix, upper)).fetchone()
+    return (span, {"q": span}) if row else None
+
+
+# 顺次决定优先级：人名优先于地点，相机优先于文件名；once 表示现有筛选条件一次只收一个值
+_UNDERSTAND_RULES = (
+    _Rule("person", True, _match_person, _split_person),
+    _Rule("place", True, _match_place, _split_place),
+    _Rule("year", True, _match_year),
+    _Rule("camera", False, _match_camera),
+    _Rule("file", False, _match_file),
+)
+
+
+def understand(conn, q: str, plain: list[str] | None = None) -> dict:
+    """把搜索词里能认出的人名、地点、年份、相机和文件名拆出来，其余留在 rest 里。只读、不查照片列表。"""
+    tokens = q.split()
+    if not tokens:
+        return {"parts": [], "rest": ""}
+    plain_set = {" ".join(p.casefold().split()) for p in (plain or ()) if p and p.strip()}
+    people_map: dict[str, tuple[int, str]] = {}
+    people_zh: list[tuple[str, tuple[int, str]]] = []
+    for pid, name in conn.execute("SELECT id, name FROM u.people WHERE name IS NOT NULL AND hidden=0 ORDER BY id"):
+        key = " ".join(name.casefold().split())
+        if key and key not in people_map:
+            people_map[key] = (pid, name)
+            if _is_cjk(name) and len(name) >= 2:
+                people_zh.append((name, (pid, name)))
+    people_zh.sort(key=lambda x: -len(x[0]))
+    vocab = _vocab(conn)
+    ctx = _Ctx(conn, people_map, people_zh, vocab, places.language.get() == "en")
+    max_words = max([vocab.max_words, *(k.count(" ") + 1 for k in people_map)])
+    parts, rest, used_once, i = [], [], set(), 0
+    while i < len(tokens):
+        matched = False
+        for size in range(min(max_words, len(tokens) - i), 0, -1):
+            span = " ".join(tokens[i:i + size])
+            if span.casefold() in plain_set:
+                rest.extend(tokens[i:i + size])
+                i += size
+                matched = True
+                break
+            for rule in _UNDERSTAND_RULES:
+                if rule.once and rule.kind in used_once:
+                    continue
+                hit = rule.match(span, ctx)
+                if hit is not None:
+                    label, filters = hit
+                    parts.append({"text": span, "kind": rule.kind, "label": label, "filters": filters})
+                    if rule.once:
+                        used_once.add(rule.kind)
+                    i += size
+                    matched = True
+                    break
+            if matched:
+                break
+        if matched:
+            continue
+        token = tokens[i]
+        for rule in _UNDERSTAND_RULES:
+            if rule.split is None or (rule.once and rule.kind in used_once):
+                continue
+            hit = rule.split(token, ctx, plain_set)
+            if hit is not None:
+                text, tail, label, filters = hit
+                parts.append({"text": text, "kind": rule.kind, "label": label, "filters": filters})
+                if rule.once:
+                    used_once.add(rule.kind)
+                if tail:
+                    tokens[i] = tail
+                else:
+                    i += 1
+                matched = True
+                break
+        if not matched:
+            rest.append(token)
+            i += 1
+    return {"parts": parts, "rest": " ".join(rest)}
 
 
 def album_filters(conn, album_id: int) -> dict | None:
