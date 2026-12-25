@@ -73,6 +73,10 @@ class Config:
         """预览按内容指纹存放：搬动、改名、重建 library.db 之后都能直接沿用，也不会张冠李戴。"""
         return self.data_dir / "previews" / fingerprint[:2] / f"{fingerprint}.{size}.jpg"
 
+    def render_path(self, fingerprint: str, digest: str) -> Path:
+        """RawLab 传上来的修图成片按原文件内容指纹与成片内容编号存放，属用户数据，不能跟着预览图清理。"""
+        return self.data_dir / "renders" / fingerprint[:2] / f"{fingerprint}-{digest}.jpg"
+
 
 def load(data_dir: str | None = None, web_dir: str | None = None) -> Config:
     env = os.environ

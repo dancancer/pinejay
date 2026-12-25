@@ -1,13 +1,17 @@
 """/api/v1 的全部接口。说明文档见 docs/api.md，改接口时一起改。"""
+import hashlib
 import json
 import mimetypes
+import os
 import re
 import sys
+import tempfile
+from pathlib import Path
 from urllib.parse import quote
 
 from starlette.datastructures import QueryParams
 from starlette.concurrency import run_in_threadpool
-from starlette.requests import Request
+from starlette.requests import ClientDisconnect, Request
 from starlette.responses import FileResponse, JSONResponse, MalformedRangeHeader, RangeNotSatisfiable, Response
 from starlette.routing import Route
 
@@ -307,11 +311,15 @@ class Views:
 
     def put_edit(self, request, data):
         only(data, "expected_version", "expected_epoch", "state", "unknown_slices", "summary", "save_snapshot")
+        fp = request.path_params["fingerprint"]
+        was_active = edits.is_active(self.store.conn, fp)
         result, touched = edits.put(
-            self.store, request.path_params["fingerprint"], data.get("expected_version"), data.get("state"),
+            self.store, fp, data.get("expected_version"), data.get("state"),
             data.get("unknown_slices"), data.get("summary"), data.get("save_snapshot", False), data.get("expected_epoch"))
         for pid in touched:
             search.refresh_texts(self.store, pid)
+        if not was_active and touched:
+            self.indexer.refresh_similar()
         return result
 
     def delete_edit(self, request, data):
@@ -332,9 +340,13 @@ class Views:
             save_snap = raw_snap in ("true", "1")
         else:
             save_snap = False
-        result, touched = edits.clear(self.store, request.path_params["fingerprint"], expected, save_snap, expected_epoch)
+        fp = request.path_params["fingerprint"]
+        was_active = edits.is_active(self.store.conn, fp)
+        result, touched = edits.clear(self.store, fp, expected, save_snap, expected_epoch)
         for pid in touched:
             search.refresh_texts(self.store, pid)
+        if was_active and touched:
+            self.indexer.refresh_similar()
         return result
 
     def list_edit_snapshots(self, request):
@@ -358,11 +370,59 @@ class Views:
         result, touched = edits.import_batch(self.store, data.get("items"))
         for pid in touched:
             search.refresh_texts(self.store, pid)
+        if touched:
+            self.indexer.refresh_similar()
         return result
 
     def lookup_files(self, request, data):
         only(data, "fingerprints")
         return edits.lookup_files(self.store.conn, data.get("fingerprints"))
+
+    async def put_render(self, request):
+        if request.headers.get("content-type", "").split(";")[0].strip().lower() != "image/jpeg":
+            raise ApiError("unsupported_media_type", "修好的图应以 image/jpeg 上传", 415)
+        q = request.query_params
+        if unknown := set(q.keys()) - {"version", "full"}:
+            raise search.bad(sorted(unknown)[0], "没有这个参数")
+        if "version" not in q:
+            raise search.bad("version", "缺少 version 参数")
+        ver = query_int(q, "version", 0)
+        if ver < 1:
+            raise search.bad("version", "应为正整数")
+        raw_full = q.get("full")
+        if raw_full is None:
+            full = True
+        elif raw_full.strip().lower() in ("true", "1"):
+            full = True
+        elif raw_full.strip().lower() in ("false", "0"):
+            full = False
+        else:
+            raise search.bad("full", "应为 true 或 false")
+        fp = await run_in_threadpool(lambda: edits.check_render_target(self.store.conn, request.path_params["fingerprint"], ver))
+        renders_root = self.store.cfg.data_dir / "renders"
+        renders_root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        tmp = tempfile.NamedTemporaryFile(dir=renders_root, prefix=f".{fp}.", suffix=".tmp", delete=False)
+        tmp_path = Path(tmp.name)
+        hasher, total = hashlib.sha256(), 0
+        try:
+            async for chunk in request.stream():
+                if not chunk:
+                    continue
+                total += len(chunk)
+                if total > edits.MAX_RENDER_BYTES:
+                    raise ApiError("request_too_large", "修好的图不能超过 80 MB", 413)
+                hasher.update(chunk)
+                await run_in_threadpool(tmp.write, chunk)
+            await run_in_threadpool(_sync_and_close, tmp)
+            digest = hasher.hexdigest()[:16]
+            result = await run_in_threadpool(edits.save_render, self.store, fp, ver, full, tmp_path, total, digest)
+            return JSONResponse(result)
+        except ClientDisconnect:
+            return Response(status_code=499)
+        finally:
+            if not tmp.closed:
+                tmp.close()
+            tmp_path.unlink(missing_ok=True)
 
     def _serve_preview(self, request, pid: int, size: str, view: str | None, *, share_token: str | None = None):
         wants_avif = "image/avif" in request.headers.get("accept", "").lower()
@@ -393,6 +453,20 @@ class Views:
                 if size == "preview" and mime == "image/avif" and not wants_avif:
                     return info, "image/jpeg", preview.to_jpeg(data), False, False
                 return info, mime, data, False, False
+            # 手动修图成片丢失时绝不清 user.db 或 renders/，先回退到自动修图或原图
+            if info.edited:
+                for fb_fp, fb_kind in (
+                    *(([(info.raw_fingerprint, search._ADJUSTED_KIND[size])] if info.raw_fingerprint and info.raw_engine else [])),
+                    *(([(info.orig_fingerprint, size)] if info.orig_fingerprint else [])),
+                ):
+                    fb = self.store.read_preview(fb_fp, fb_kind)
+                    if fb is not None:
+                        mime, data = fb
+                        if size == "preview" and mime == "image/avif" and not wants_avif:
+                            return info, "image/jpeg", preview.to_jpeg(data), False, True
+                        return info, mime, data, False, True
+                self._forget_preview(info, adjusted_only=False)
+                return info, None, None, False, False
             # 缺图处理：自动修图缺图时不删配方，标成要重做并先回退原图预览；离线盘什么标记都不动
             if info.adjusted:
                 self._forget_preview(info, adjusted_only=True)
@@ -432,15 +506,15 @@ class Views:
     def image(self, size: str):
         async def view(request):
             view_arg = request.query_params.get("view")
-            if view_arg not in (None, "original", "adjusted"):
-                raise search.bad("view", "应为 original 或 adjusted")
+            if view_arg not in (None, "original", "adjusted", "edited"):
+                raise search.bad("view", "应为 original、adjusted 或 edited")
             return await self._serve_preview(request, request.path_params["id"], size, view_arg)
         return view
 
     def _forget_preview(self, found: search.ImageInfo, *, adjusted_only: bool) -> None:
         if not found.online:
             return
-        fp = found.fingerprint if adjusted_only else (found.orig_fingerprint if found.adjusted else found.fingerprint)
+        fp = found.fingerprint if adjusted_only else (found.orig_fingerprint if (found.adjusted or found.edited) else found.fingerprint)
         if fp and self.store.sync_preview_state(fp, adjusted=adjusted_only):
             if adjusted_only:
                 self.indexer.insight.wake.set()
@@ -461,6 +535,15 @@ class Views:
                 raise ApiError("invalid_request", "Range 请求范围超出文件大小", 416,
                                headers={"Content-Range": f"bytes */{exc.max_size}"}) from None
         return FileResponse(found.path, media_type=media_type, headers=headers, stat_result=found.stat)
+
+    async def file_edited(self, request):
+        path, name, st, etag = await run_in_threadpool(lambda: edits.render_file(self.store, request.path_params["id"], access=self._access(request)))
+        headers = {
+            "ETag": etag,
+            "Cache-Control": "private, no-cache",
+            "Content-Disposition": _attachment(name),
+        }
+        return self._serve_file(request, search.OriginalFile(path, name, st, etag), "image/jpeg", headers)
 
     async def file_original(self, request):
         found = await run_in_threadpool(lambda: search.original_file(self.store.conn, request.path_params["id"], access=self._access(request)))
@@ -484,7 +567,10 @@ class Views:
     def list_shares(self, request):
         q = request.query_params
         album_id = query_int(q, "album_id", 0) if "album_id" in q else None
-        return {"shares": shares.listing(self.store.conn, album_id)}
+        out = {"shares": shares.listing(self.store.conn, album_id)}
+        if album_id is not None:
+            out["hidden_photos"] = shares.hidden_count(self.store.conn, album_id)
+        return out
 
     def create_share(self, request, data):
         only(data, "expires_days", "allow_download")
@@ -500,7 +586,7 @@ class Views:
 
     def shared_photos(self, request):
         q = request.query_params
-        return shares.page(self.store.conn, request.path_params["token"], q.get("cursor"), query_int(q, "limit", 100))
+        return shares.page(self.store, request.path_params["token"], q.get("cursor"), query_int(q, "limit", 100))
 
     def shared_image(self, size: str):
         async def view(request):
@@ -524,13 +610,12 @@ class Views:
 
     async def shared_file(self, request):
         token, fid = request.path_params["token"], request.path_params["id"]
-        found, safe_name = await run_in_threadpool(lambda: shares.download_file(self.store.conn, token, fid))
+        found, safe_name, media_type = await run_in_threadpool(lambda: shares.download_file(self.store, token, fid))
         headers = {
             "ETag": found.etag,
             "Cache-Control": "private, no-cache",
             "Content-Disposition": _attachment(safe_name),
         }
-        media_type = mimetypes.guess_type(found.name)[0] or "application/octet-stream"
         return self._serve_file(request, found, media_type, headers)
 
     # ---------- 相册 ----------
@@ -800,6 +885,12 @@ def _description(value) -> str | None:
     return value.strip() or None
 
 
+def _sync_and_close(f) -> None:
+    f.flush()
+    os.fsync(f.fileno())
+    f.close()
+
+
 def _attachment(name: str) -> str:
     """生成下载响应头：非 ASCII 或特殊字符同时提供 ASCII 兜底和 UTF-8 文件名。"""
     clean = name.replace("\r", "").replace("\n", "")
@@ -889,11 +980,13 @@ def routes(store, indexer, checker: auth.Auth) -> list[Route]:
         *table("/photos/{id:int}/preview", GET=family(v.image("preview"))),
         *table("/photos/{id:int}/video", GET=family(v.photo_video)),
         *table("/files/{id:int}/original", GET=family(v.file_original)),
+        *table("/files/{id:int}/edited", GET=family(v.file_edited)),
         *table("/files/lookup", POST=write(v.lookup_files)),
         *table("/files/{id:int}/edit", GET=read(v.get_edit)),
         *table("/edits/changes", GET=read(v.edit_changes)),
         *table("/edits/import", POST=write(v.import_edits)),
         *table("/edits/{fingerprint:str}", PUT=write(v.put_edit), DELETE=write(v.delete_edit)),
+        *table("/edits/{fingerprint:str}/render", PUT=v.put_render),
         *table("/edits/{fingerprint:str}/snapshots", GET=read(v.list_edit_snapshots), POST=write(v.add_edit_snapshot)),
         *table("/edits/{fingerprint:str}/snapshots/{snapshot_id:int}", GET=read(v.get_edit_snapshot)),
         *table("/trips", GET=family(read(v.trips))),

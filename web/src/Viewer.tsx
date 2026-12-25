@@ -5,7 +5,7 @@ import { ErrorMsg } from "@/components/ErrorMsg";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
@@ -19,7 +19,7 @@ import type { PhotoSource } from "./lib/source";
 import { readStorage, writeStorage } from "./lib/theme";
 import { clamp, FIT, MIN_SCALE, pan, pinch, toggleZoom, zoomAt, type Bounds, type Point, type Zoom } from "./lib/zoom";
 import { useLookSpec } from "./looks";
-import type { AdjustField, ClockScope, Photo, PhotoDetail, PhotoFile, PlaceCandidate } from "./types";
+import type { AdjustField, ClockScope, Photo, PhotoDetail, PhotoFile, PhotoRender, PlaceCandidate } from "./types";
 import { folderUrl } from "./views/Folders";
 
 const USE_SMALL = typeof matchMedia === "function" && matchMedia("(max-width: 760px) and (orientation: portrait)").matches;
@@ -48,6 +48,7 @@ const formatCodec = (codec: string | null) => {
 
 /** 按错误码给出当前语言的提示，避免英文界面弹出服务端中文兜底文案。 */
 const downloadErrorText = (code?: string) => {
+  if (code === "not_ready") return t.downloadEditedNotReady;
   if (code === "folder_offline") return t.downloadOffline;
   if (code === "file_missing" || code === "not_found") return t.downloadMissing;
   if (code === "file_changed") return t.downloadChanged;
@@ -55,12 +56,12 @@ const downloadErrorText = (code?: string) => {
   return t.downloadFailed;
 };
 
-/** 先用 HEAD 确认原文件可读再交给浏览器流式下载，既不把大文件读进内存，也能在文件变动或断连时弹出对应语言提示。 */
-async function downloadFile(f: PhotoFile) {
+/** 先用 HEAD 确认文件可读再交给浏览器流式下载，既不把大文件读进内存，也能在文件变动或断连时弹出对应语言提示。 */
+async function downloadUrl(url: string) {
   try {
-    const r = await fetch(f.download_url, { method: "HEAD", credentials: "same-origin" });
+    const r = await fetch(url, { method: "HEAD", credentials: "same-origin" });
     if (!r.ok) {
-      const res = await fetch(f.download_url, { credentials: "same-origin" });
+      const res = await fetch(url, { credentials: "same-origin" });
       const body = await res.json().catch(() => null);
       const code = body?.error?.code as string | undefined;
       if (res.status === 401 && code === "not_authenticated") {
@@ -71,7 +72,7 @@ async function downloadFile(f: PhotoFile) {
       return;
     }
     const a = document.createElement("a");
-    a.href = f.download_url;
+    a.href = url;
     a.setAttribute("download", "");
     document.body.appendChild(a);
     a.click();
@@ -81,12 +82,19 @@ async function downloadFile(f: PhotoFile) {
   }
 }
 
+export const formatEditTime = (iso: string) => {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso.slice(0, 16).replace("T", " ");
+  return `${t.day(d)} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+};
+
 interface Props { id: number; source: PhotoSource; canFindSimilar?: boolean; singleFolder?: boolean; todoAlbumId?: number | null; readonly?: boolean; onMove(id: number): void; onClose(): void; onStar(p: { id: number; starred: boolean }): void; onTodo(id: number, on: boolean): Promise<number | null> }
 
 export function Viewer({ id, source, canFindSimilar, singleFolder, todoAlbumId, readonly, onMove, onClose, onStar, onTodo }: Props) {
   const box = useRef<HTMLDivElement>(null), stage = useRef<HTMLDivElement>(null), pic = useRef<HTMLImageElement>(null), videoEl = useRef<HTMLVideoElement>(null);
   const from = useRef(document.activeElement as HTMLElement | null);
   const [detail, setDetail] = useState<PhotoDetail | null>(null), [failed, setFailed] = useState(false);
+  const [viewOriginal, setViewOriginal] = useState(false);
   const [todoBusy, setTodoBusy] = useState(false);
   const [showInfo, setInfo] = useState(() => readStorage("info") !== "off" && innerWidth > 900);
   const [ends, setEnds] = useState({ prev: true, next: true });
@@ -112,6 +120,7 @@ export function Viewer({ id, source, canFindSimilar, singleFolder, todoAlbumId, 
 
   useEffect(() => {
     setZoom(FIT);
+    setViewOriginal(false);
     setPlaying(false);
     setPlayFailed(false);
     setPartIdx(0);
@@ -355,6 +364,12 @@ export function Viewer({ id, source, canFindSimilar, singleFolder, todoAlbumId, 
   };
 
   const zoomed = zoom.scale > MIN_SCALE;
+  const showingOriginal = Boolean(!vid && p?.render && viewOriginal);
+  const switchOriginal = (next: boolean) => { setViewOriginal(next); setZoom(FIT); };
+  const previewSrc = showingOriginal ? `/api/v1/photos/${id}/preview?view=original` : (shown?.preview_url ?? null);
+  const thumbBg = showingOriginal
+    ? `/api/v1/photos/${id}/${USE_SMALL ? "small" : "thumb"}?view=original`
+    : ((USE_SMALL ? shown?.small_url ?? shown?.thumb_url : shown?.thumb_url) ?? null);
   const vidState = videoState(vid);
   const playParts = vidState === "ready" && vid ? (vid.playable && vid.parts.length > 0 ? vid.parts : (vid.original?.parts ?? [])) : [];
   const originalOnly = Boolean(vidState === "ready" && vid && !(vid.playable && vid.parts.length > 0) && vid.original && vid.original.parts.length > 0);
@@ -373,9 +388,9 @@ export function Viewer({ id, source, canFindSimilar, singleFolder, todoAlbumId, 
         <Button variant="ghost" size="icon" className="size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15" aria-label={t.back} title={t.back} onClick={onClose}><X className="size-6" /></Button>
         {activePart && playParts.length > 1 && <span className="vpart num">{t.videoPart(partIdx + 1, playParts.length)}</span>}
         <span className="grow" />
-        {shown?.preview_url && !vid && <Button variant="ghost" size="icon" className="size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15 aria-pressed:bg-white/20" aria-label={zoomed ? t.zoomReset : t.zoomIn} title={`${zoomed ? t.zoomReset : t.zoomIn}  + / - / 0`} aria-pressed={zoomed} onClick={() => setZoom(z => toggleZoom(z, bounds()))}>{zoomed ? <ZoomOut className="size-6" /> : <ZoomIn className="size-6" />}</Button>}
+        {previewSrc && !vid && <Button variant="ghost" size="icon" className="size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15 aria-pressed:bg-white/20" aria-label={zoomed ? t.zoomReset : t.zoomIn} title={`${zoomed ? t.zoomReset : t.zoomIn}  + / - / 0`} aria-pressed={zoomed} onClick={() => setZoom(z => toggleZoom(z, bounds()))}>{zoomed ? <ZoomOut className="size-6" /> : <ZoomIn className="size-6" />}</Button>}
         {canFindSimilar && <Button variant="ghost" size="icon" className="size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15" aria-label={t.findSimilar} title={t.findSimilar} onClick={() => go(`/similar/${id}`)}><ScanSearch className="size-6" /></Button>}
-        <DownloadButton available={shown?.available ?? true} files={downloadFiles} isVideo={!!vid} />
+        <DownloadButton available={shown?.available ?? true} files={downloadFiles} isVideo={!!vid} edited={!vid && (p?.edited ?? shown?.edited ?? false)} render={vid ? null : (p?.render ?? null)} />
         {!readonly && <Button variant="ghost" size="icon" className="size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15 aria-pressed:bg-white/25 aria-pressed:ring-1 aria-pressed:ring-white/45" aria-label={inTodo ? t.removeFromTodo : t.addToTodo} title={inTodo ? t.removeFromTodo : t.addToTodo} aria-pressed={inTodo} disabled={!p || todoBusy} onClick={() => void toggleTodo()}><ListTodo className="size-6" /></Button>}
         {!readonly && <Button variant="ghost" size="icon" className="star size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15" aria-label={shown?.starred ? t.unstar : t.star} title={`${shown?.starred ? t.unstar : t.star}  S`} aria-pressed={!!shown?.starred} onClick={star}><Star className="size-6" /></Button>}
         <Button variant="ghost" size="icon" className="size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15 aria-pressed:bg-white/20" aria-label={t.info} title={`${t.info}  I`} aria-pressed={showInfo} onClick={() => setInfo(v => !v)}><Info className="size-6" /></Button>
@@ -383,8 +398,8 @@ export function Viewer({ id, source, canFindSimilar, singleFolder, todoAlbumId, 
       {activePart
         ? <video ref={videoEl} key={`${id}:${partIdx}`} className="vplayer" src={activePart.url} poster={shown?.preview_url ?? undefined} controls autoPlay playsInline onKeyDown={e => { if (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === " ") e.preventDefault(); }} onError={() => { setPlaying(false); setPlayFailed(true); }} onEnded={() => { if (partIdx + 1 < playParts.length) setPartIdx(i => i + 1); }} />
         : <>
-          {shown?.preview_url
-            ? <img ref={pic} key={shown.preview_url} src={shown.preview_url} alt={listed?.description ?? p?.description?.text ?? ""} data-scale={zoom.scale.toFixed(2)} style={{ ...((USE_SMALL ? shown.small_url ?? shown.thumb_url : shown.thumb_url) && { backgroundImage: `url("${USE_SMALL ? shown.small_url ?? shown.thumb_url : shown.thumb_url}")` }), ...(!vid && zoomed && { transform: `translate3d(${zoom.x}px, ${zoom.y}px, 0) scale(${zoom.scale})`, cursor: dragging ? "grabbing" : "grab" }) }} width={shown.width ?? undefined} height={shown.height ?? undefined} draggable={false} />
+          {previewSrc
+            ? <img ref={pic} key={previewSrc} src={previewSrc} alt={listed?.description ?? p?.description?.text ?? ""} data-scale={zoom.scale.toFixed(2)} style={{ ...(thumbBg && { backgroundImage: `url("${thumbBg}")` }), ...(!vid && zoomed && { transform: `translate3d(${zoom.x}px, ${zoom.y}px, 0) scale(${zoom.scale})`, cursor: dragging ? "grabbing" : "grab" }) }} width={showingOriginal ? undefined : (shown?.width ?? undefined)} height={showingOriginal ? undefined : (shown?.height ?? undefined)} draggable={false} />
             : (vid && !failed ? <Film className="size-12 text-white/35" aria-hidden="true" /> : <p className="soft">{failed ? t.loadFailed : t.noPreview}</p>)}
           {vid && !playFailed && playParts.length > 0 && <div className="vplay-wrap">
             <button type="button" className="vplay" aria-label={originalLabel ?? t.playVideo} title={originalTitle ?? t.playVideoHint} onClick={() => { setPartIdx(0); setPlaying(true); }}><Play className="size-8 translate-x-0.5" fill="currentColor" /></button>
@@ -396,31 +411,45 @@ export function Viewer({ id, source, canFindSimilar, singleFolder, todoAlbumId, 
       <Button variant="ghost" size="icon" className="turn right size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15 disabled:opacity-0 max-[760px]:hidden" aria-label={t.next} disabled={!ends.next} onClick={() => void move(1)}><ChevronRight className="size-[30px]" /></Button>
       {burst.length > 0 && <Strip burst={burst} start={detail!.similar.burst_start} total={detail!.similar.burst_total} id={id} onMove={onMove} />}
     </div>
-    {showInfo && <aside className="details" aria-label={t.info}>{p && <Details key={p.id} p={p} singleFolder={singleFolder} readonly={readonly} onChange={d => { setDetail(d); source.patch([d.id], { taken: d.taken, adjusted: d.adjusted, small_url: d.small_url, thumb_url: d.thumb_url, preview_url: d.preview_url, color: d.color, width: d.width, height: d.height, place_name: d.place_name, place_inferred: d.place_inferred, description: d.description?.text ?? null, video: d.video }); }} />}</aside>}
+    {showInfo && <aside className="details" aria-label={t.info}>{p && <Details key={p.id} p={p} singleFolder={singleFolder} readonly={readonly} viewOriginal={viewOriginal} onViewOriginal={switchOriginal} onChange={d => { if (d.preview_url !== detail?.preview_url) setZoom(FIT); setDetail(d); source.patch([d.id], { taken: d.taken, adjusted: d.adjusted, edited: d.edited, small_url: d.small_url, thumb_url: d.thumb_url, preview_url: d.preview_url, color: d.color, width: d.width, height: d.height, place_name: d.place_name, place_inferred: d.place_inferred, description: d.description?.text ?? null, video: d.video }); }} />}</aside>}
   </div>;
 }
 
-function DownloadButton({ available, files, isVideo }: { available: boolean; files: PhotoFile[] | null; isVideo?: boolean }) {
+function DownloadButton({ available, files, isVideo, edited, render }: { available: boolean; files: PhotoFile[] | null; isVideo?: boolean; edited: boolean; render: PhotoRender | null }) {
   const cls = "size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15";
   const label = isVideo ? t.downloadVideo : t.download;
-  if (!available) {
+  const showEdited = Boolean(!isVideo && edited);
+  const canDownloadEdited = Boolean(showEdited && render?.full && render.current && render.download_url);
+  if (!available && !canDownloadEdited) {
     return <Button variant="ghost" size="icon" className={`${cls} opacity-45`} aria-disabled="true" aria-label={t.downloadOffline} title={t.downloadOffline} onClick={() => toast(t.downloadOffline)}><Download className="size-6" /></Button>;
   }
-  if (!files || files.length === 0) {
+  if ((!files || files.length === 0) && !showEdited) {
     return <Button variant="ghost" size="icon" className={cls} disabled aria-label={label} title={label}><Download className="size-6" /></Button>;
   }
-  if (files.length === 1) {
-    return <Button variant="ghost" size="icon" className={cls} aria-label={label} title={label} onClick={() => void downloadFile(files[0]!)}><Download className="size-6" /></Button>;
+  if (!showEdited && files && files.length === 1) {
+    return <Button variant="ghost" size="icon" className={cls} aria-label={label} title={label} onClick={() => void downloadUrl(files[0]!.download_url)}><Download className="size-6" /></Button>;
   }
   return <DropdownMenu>
     <DropdownMenuTrigger asChild>
       <Button variant="ghost" size="icon" className={cls} aria-label={label} title={label}><Download className="size-6" /></Button>
     </DropdownMenuTrigger>
-    <DropdownMenuContent align="end" className="min-w-52">
-      {files.map(f => <DropdownMenuItem key={f.id} className="justify-between gap-4 py-2 text-[14px]" onSelect={() => void downloadFile(f)}>
-        <span>{fileFormat(f)}</span>
-        <span className="num text-[13px] text-muted-foreground">{size(f.size)}</span>
-      </DropdownMenuItem>)}
+    <DropdownMenuContent align="end" className="min-w-56">
+      {showEdited && (canDownloadEdited
+        ? <DropdownMenuItem className="justify-between gap-4 py-2 text-[14px]" onSelect={() => void downloadUrl(render!.download_url!)}>
+            <span>{t.downloadEdited}</span>
+            <span className="num text-[13px] text-muted-foreground">{size(render!.size)}</span>
+          </DropdownMenuItem>
+        : <DropdownMenuItem disabled className="py-2 text-[14px]">{t.editedPreparing}</DropdownMenuItem>)}
+      {showEdited && files && files.length > 0 && <DropdownMenuSeparator />}
+      {files?.map(f => available
+        ? <DropdownMenuItem key={f.id} className="justify-between gap-4 py-2 text-[14px]" onSelect={() => void downloadUrl(f.download_url)}>
+            <span>{fileFormat(f)}</span>
+            <span className="num text-[13px] text-muted-foreground">{size(f.size)}</span>
+          </DropdownMenuItem>
+        : <DropdownMenuItem key={f.id} disabled className="justify-between gap-4 py-2 text-[14px]">
+            <span>{fileFormat(f)}</span>
+            <span className="text-[13px] text-muted-foreground">{t.st_offline}</span>
+          </DropdownMenuItem>)}
     </DropdownMenuContent>
   </DropdownMenu>;
 }
@@ -432,7 +461,7 @@ function Strip({ burst, start, total, id, onMove }: { burst: Photo[]; start: num
     {(x.small_url ?? x.thumb_url) && <img src={(x.small_url ?? x.thumb_url)!} alt="" loading="lazy" draggable={false} />}{x.starred && <Star size={12} />}</button>)}</div>;
 }
 
-function Details({ p, singleFolder, readonly, onChange }: { p: PhotoDetail; singleFolder?: boolean; readonly?: boolean; onChange(d: PhotoDetail): void }) {
+function Details({ p, singleFolder, readonly, viewOriginal, onViewOriginal, onChange }: { p: PhotoDetail; singleFolder?: boolean; readonly?: boolean; viewOriginal: boolean; onViewOriginal(v: boolean): void; onChange(d: PhotoDetail): void }) {
   const spec = useLookSpec();
   const [editing, edit] = useState(false), [value, set] = useState(""), [error, fail] = useState(""), [adjustError, failAdjust] = useState("");
   const c = p.camera, where = place(p.place);
@@ -482,7 +511,18 @@ function Details({ p, singleFolder, readonly, onChange }: { p: PhotoDetail; sing
       <p className="soft num">{[c?.width && c.height && !p.video && `${c.width} × ${c.height}`, size(totalBytes), videoFiles.length > 1 && t.videoParts(videoFiles.length)].filter(Boolean).join(lang === "en" ? ", " : "，")}</p></div></section>}
     {p.copies.length > 0 && <section><Copy size={18} /><div><p>{t.copiesAlso(p.copies.length)}</p>{p.copies.slice(0, 5).map(c => <p key={c.photo_id} className="soft path">{asPath(`${c.path}/${c.name}`)}</p>)}</div></section>}
     {p.similar.small.length > 0 && <section><Images size={18} /><div><p>{t.smallAlso(p.similar.small.length)}</p>{p.similar.small.slice(0, 5).map(c => <p key={c.photo_id} className="soft path">{asPath(`${c.path}/${c.name}`)}</p>)}</div></section>}
-    {p.adjustment && <section><SlidersHorizontal size={18} /><div><p>{t.autoAdjust}</p>
+    {!p.video && p.edits?.length > 0 && (() => {
+      const ed = p.edits.find(e => e.file_id != null && e.file_id === p.file?.id) ?? p.edits[0]!;
+      return <section><SlidersHorizontal size={18} /><div>
+        <p>{t.editedInRawLab}</p>
+        <p className="soft num">{[ed.summary?.look, formatEditTime(ed.updated_at)].filter(Boolean).join(" · ")}</p>
+        {p.render && <ToggleGroup type="single" variant="segmented" value={viewOriginal ? "original" : "edited"} onValueChange={v => { if (v) onViewOriginal(v === "original"); }} aria-label={t.editedInRawLab} className="mt-2">
+          <ToggleGroupItem value="edited">{t.adjustedView}</ToggleGroupItem>
+          <ToggleGroupItem value="original">{t.originalView}</ToggleGroupItem>
+        </ToggleGroup>}
+      </div></section>;
+    })()}
+    {!p.video && !p.render && p.adjustment && <section><SlidersHorizontal size={18} /><div><p>{t.autoAdjust}</p>
       <p className="soft num">{p.adjustment.changes.map(x => `${t[`adj_${x.field}`]} ${amount(x.field, x.value)}`).join("，")}</p>
       {!readonly && <ToggleGroup type="single" variant="segmented" value={p.adjustment.keep_original ? "original" : "adjusted"} onValueChange={v => { if (v) void keep(v === "original"); }} aria-label={t.autoAdjust} className="mt-2">
         <ToggleGroupItem value="adjusted">{t.adjustedView}</ToggleGroupItem>

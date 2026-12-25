@@ -1,4 +1,4 @@
-import { Layers, Check, Play, Star } from "lucide-react";
+import { Layers, Check, Play, SlidersHorizontal, Star } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { lang, t } from "./i18n";
@@ -387,7 +387,7 @@ interface TileProps { p: Photo; x: number; y: number; w: number; h: number; rank
 const Tile = memo(function Tile({ p, x, y, w, h, rank, fast, idle, flat, readonly, TileMeta, picked, picking, onOpen, onPick, onStar }: TileProps) {
   const click = (e: MouseEvent) => !readonly && (picking || e.metaKey || e.ctrlKey || e.shiftKey) ? onPick(p.id, e.shiftKey) : onOpen(p.id);
   const dur = p.video ? duration(p.video.duration) : "";
-  const name = [t.day(day(p.taken.at)), p.place_name, p.description, p.video && (dur ? `${t.video} ${dur}` : t.video), p.burst > 0 && t.burst(p.burst)].filter(Boolean).join(lang === "en" ? ", " : "，");
+  const name = [t.day(day(p.taken.at)), p.place_name, p.description, !p.video && p.edited && t.editedBadge, p.video && (dur ? `${t.video} ${dur}` : t.video), p.burst > 0 && t.burst(p.burst)].filter(Boolean).join(lang === "en" ? ", " : "，");
   const src = USE_SMALL
     ? (p.small_url ?? p.thumb_url)
     : (h > 260 && p.preview_url ? p.preview_url : p.thumb_url);
@@ -425,7 +425,10 @@ const Tile = memo(function Tile({ p, x, y, w, h, rank, fast, idle, flat, readonl
     {!readonly && <button className="pick" aria-label={t.select} aria-pressed={picked} onClick={e => onPick(p.id, e.shiftKey)}><Check size={14} strokeWidth={3} /></button>}
     {!readonly && <button className="fav" aria-label={p.starred ? t.unstar : t.star} aria-pressed={p.starred} onClick={() => onStar(p)}><Star size={18} /></button>}
     <TileMeta photo={p} flat={flat} />
-    {p.video && (dur ? <span className="many dur" aria-hidden="true"><Play size={11} fill="currentColor" />{dur}</span> : <span className="many vmark" aria-hidden="true"><Play size={11} fill="currentColor" /></span>)}
-    {p.burst > 0 && <span className="many" aria-hidden="true"><Layers size={14} />{p.burst}</span>}
+    {((!p.video && p.edited) || p.video || p.burst > 0) && <span className="tile-badges" aria-hidden="true">
+      {!p.video && p.edited && <span className="edited-mark" data-edited="true"><SlidersHorizontal size={12} /></span>}
+      {p.video && (dur ? <span className="many dur"><Play size={11} fill="currentColor" />{dur}</span> : <span className="many vmark"><Play size={11} fill="currentColor" /></span>)}
+      {p.burst > 0 && <span className="many"><Layers size={14} />{p.burst}</span>}
+    </span>}
   </div>;
 });

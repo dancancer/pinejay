@@ -1,6 +1,9 @@
 """相册分享链接：创建、查询、收回、校验与只读视图。"""
 import json
+import mimetypes
+import os
 import secrets
+import stat
 from datetime import datetime, timedelta
 
 from .errors import ApiError
@@ -27,6 +30,24 @@ def _item(r) -> dict:
     }
 
 
+def hidden_count(conn, album_id: int) -> int:
+    """统计这本相册里当前有多少张属于“不给家人看”文件夹的照片。"""
+    from . import search
+
+    hidden = [r[0] for r in conn.execute("SELECT id FROM u.folders WHERE removed_at IS NULL AND family_hidden=1")]
+    if not hidden:
+        return 0
+    if conn.execute("SELECT 1 FROM u.albums WHERE id=?", (album_id,)).fetchone() is None:
+        return 0
+    f = search._opened(conn, {"album_id": album_id})
+    where, args = search.build_where(f)
+    marks = ",".join("?" * len(hidden))
+    return conn.execute(
+        f"SELECT COUNT(*) FROM {search._source(where)} WHERE ({where}) AND p.folder_id IN ({marks})",
+        [*args, *hidden],
+    ).fetchone()[0]
+
+
 def create(store, album_id: int, expires_days: int | None = 7, allow_download: bool = False) -> dict:
     if expires_days is not None and (type(expires_days) is not int or not 1 <= expires_days <= MAX_EXPIRE_DAYS):
         raise ApiError("invalid_request", f"有效期应为 1~{MAX_EXPIRE_DAYS} 天或不限", details={"field": "expires_days"})
@@ -48,7 +69,7 @@ def create(store, album_id: int, expires_days: int | None = 7, allow_download: b
             "SELECT s.*, a.title AS album_title FROM u.shares s JOIN u.albums a ON a.id=s.album_id WHERE s.id=?",
             (sid,),
         ).fetchone()
-    return _item(row)
+    return {**_item(row), "hidden_photos": hidden_count(store.conn, album_id)}
 
 
 def listing(conn, album_id: int | None = None) -> list[dict]:
@@ -126,34 +147,61 @@ def _shared_video(conn, token: str, video_ids: list[int]) -> dict[int, dict]:
     return out
 
 
-def _shared_downloads(conn, token: str, photo_ids: list[int], video_ids: set[int]) -> dict[int, list[dict]]:
-    """开启“允许下载原图”时只返回编号、类型、扩展名、大小和下载地址，不返回路径和文件名。"""
+def _render_file_ready(store, ren) -> bool:
+    if ren is None or not ren["full"]:
+        return False
+    path = store.cfg.render_path(ren["fingerprint"], ren["digest"])
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False
+    return stat.S_ISREG(st.st_mode) and st.st_size == ren["size"]
+
+
+def _shared_downloads(store, token: str, photo_ids: list[int], video_ids: set[int], renders: dict[int, object]) -> tuple[dict[int, list[dict]], set[int]]:
+    """开启“允许下载原图”时优先提供修好的全尺寸 JPEG，没有再回退原图；不返回路径和文件名。"""
     if not photo_ids:
-        return {}
-    marks = ",".join("?" * len(photo_ids))
-    rows = conn.execute(
-        f"""SELECT f.id, f.photo_id, f.kind, f.ext, f.role, f.size, f.rel_path FROM files f
-            WHERE f.photo_id IN ({marks})
-            ORDER BY f.photo_id, f.role='derivative',
-                     CASE f.kind WHEN 'video' THEN 0 WHEN 'raw' THEN 1 WHEN 'proxy' THEN 3 WHEN 'thumb' THEN 4 WHEN 'sidecar' THEN 5 ELSE 2 END,
-                     f.role<>'primary', f.id""",
-        photo_ids,
-    ).fetchall()
+        return {}, set()
     out: dict[int, list[dict]] = {}
-    for r in rows:
-        pid = r["photo_id"]
-        if pid in video_ids and r["kind"] != "video":
-            continue
-        if pid not in video_ids and r["kind"] in ("sidecar", "thumb", "proxy"):
-            continue
-        out.setdefault(pid, []).append({
-            "id": r["id"],
-            "kind": r["kind"],
-            "ext": r["ext"],
-            "size": r["size"],
-            "url": f"/api/v1/shared/{token}/files/{r['id']}",
-        })
-    return out
+    ready_renders: set[int] = set()
+    fallback_ids: list[int] = []
+    for pid in photo_ids:
+        ren = None if pid in video_ids else renders.get(pid)
+        if _render_file_ready(store, ren):
+            ready_renders.add(pid)
+            out[pid] = [{
+                "id": ren["file_id"],
+                "kind": "edited",
+                "ext": "jpg",
+                "size": ren["size"],
+                "url": f"/api/v1/shared/{token}/files/{ren['file_id']}",
+            }]
+        else:
+            fallback_ids.append(pid)
+    if fallback_ids:
+        marks = ",".join("?" * len(fallback_ids))
+        rows = store.conn.execute(
+            f"""SELECT f.id, f.photo_id, f.kind, f.ext, f.role, f.size, f.rel_path FROM files f
+                WHERE f.photo_id IN ({marks})
+                ORDER BY f.photo_id, f.role='derivative',
+                         CASE f.kind WHEN 'video' THEN 0 WHEN 'raw' THEN 1 WHEN 'proxy' THEN 3 WHEN 'thumb' THEN 4 WHEN 'sidecar' THEN 5 ELSE 2 END,
+                         f.role<>'primary', f.id""",
+            fallback_ids,
+        ).fetchall()
+        for r in rows:
+            pid = r["photo_id"]
+            if pid in video_ids and r["kind"] != "video":
+                continue
+            if pid not in video_ids and r["kind"] in ("sidecar", "thumb", "proxy"):
+                continue
+            out.setdefault(pid, []).append({
+                "id": r["id"],
+                "kind": r["kind"],
+                "ext": r["ext"],
+                "size": r["size"],
+                "url": f"/api/v1/shared/{token}/files/{r['id']}",
+            })
+    return out, ready_renders
 
 
 def summary(conn, token: str) -> dict:
@@ -168,10 +216,11 @@ def summary(conn, token: str) -> dict:
     }
 
 
-def page(conn, token: str, cursor: str | None, limit: int) -> dict:
+def page(store, token: str, cursor: str | None, limit: int) -> dict:
     """只返回分享页显示需要的极简字段：编号、宽高、日期、是否视频、平均色、图片地址。"""
     from . import search
 
+    conn = store.conn
     share = resolve(conn, token)
     if not 1 <= limit <= search.MAX_LIMIT:
         raise search.bad("limit", f"应在 1~{search.MAX_LIMIT} 之间")
@@ -212,24 +261,32 @@ def page(conn, token: str, cursor: str | None, limit: int) -> dict:
         }
         vids = [i for i in ids if i in detail_rows and detail_rows[i]["is_video"]]
         vinfos = _shared_video(conn, token, vids)
-        downloads = _shared_downloads(conn, token, ids, set(vids)) if share["allow_download"] else {}
+        renders = search._photo_renders(conn, [i for i in ids if i in detail_rows and not detail_rows[i]["is_video"]])
+        downloads, ready_renders = _shared_downloads(store, token, ids, set(vids), renders) if share["allow_download"] else ({}, set())
         for i in ids:
             r = detail_rows.get(i)
             if r is None:
                 continue
-            full = r["preview_edge"] is not None
-            has_small = full or r["color"] is not None
-            adjusted = has_small and bool(r["adjusted"])
-            ver = search.version(r["raw_fp"], r["engine"]) if adjusted else (search.version(r["fingerprint"]) if r["fingerprint"] else "")
-            url = lambda size: f"/api/v1/shared/{token}/photos/{i}/{size}?v={ver}" if (full if size == "preview" else has_small) else None
-            w, h = (r["aw"], r["ah"]) if adjusted else (r["w"], r["h"])
+            ren = None if r["is_video"] else renders.get(i)
+            if ren is not None:
+                rv = search.render_version(ren["fingerprint"], ren["version"], ren["full"], ren["digest"])
+                url = lambda size: f"/api/v1/shared/{token}/photos/{i}/{size}?v={rv}"
+                w, h, color = ren["width"], ren["height"], ren["color"] or r["color"]
+            else:
+                full = r["preview_edge"] is not None
+                has_small = full or r["color"] is not None
+                adjusted = has_small and bool(r["adjusted"])
+                ver = search.version(r["raw_fp"], r["engine"]) if adjusted else (search.version(r["fingerprint"]) if r["fingerprint"] else "")
+                url = lambda size: f"/api/v1/shared/{token}/photos/{i}/{size}?v={ver}" if (full if size == "preview" else has_small) else None
+                w, h = (r["aw"], r["ah"]) if adjusted else (r["w"], r["h"])
+                color = r["acolor"] if adjusted else r["color"]
             entry = {
                 "id": i,
                 "width": w,
                 "height": h,
                 "date": r["taken_at"][:10],
                 "is_video": bool(r["is_video"]),
-                "color": r["acolor"] if adjusted else r["color"],
+                "color": color,
                 "small_url": url("small"),
                 "thumb_url": url("thumb"),
                 "preview_url": url("preview"),
@@ -237,7 +294,7 @@ def page(conn, token: str, cursor: str | None, limit: int) -> dict:
             if r["is_video"]:
                 entry["video"] = vinfos.get(i)
             if share["allow_download"]:
-                entry["available"] = bool(r["available"])
+                entry["available"] = True if i in ready_renders else bool(r["available"])
                 entry["downloads"] = downloads.get(i, [])
             photos.append(entry)
     out = {"photos": photos, "next_cursor": search._encode([sort, *rows[-1]]) if more else None}
@@ -246,18 +303,32 @@ def page(conn, token: str, cursor: str | None, limit: int) -> dict:
     return out
 
 
-def download_file(conn, token: str, file_id: int):
-    """校验分享链接允许下载、文件所属照片仍在相册内，并返回不含原文件名的安全下载名。"""
-    from . import search
+def download_file(store, token: str, file_id: int):
+    """校验分享链接允许下载、文件所属照片仍在相册内；有修好的全尺寸图优先发修好的图，否则发原图。"""
+    from . import edits, search
 
+    conn = store.conn
     share = resolve(conn, token)
     if not share["allow_download"]:
         raise ApiError("forbidden", "这个分享没有开启下载原图", 403)
-    row = conn.execute("SELECT photo_id, kind, ext FROM files WHERE id=?", (file_id,)).fetchone()
+    row = conn.execute(
+        "SELECT f.photo_id, f.kind, f.ext, p.is_video FROM files f JOIN photos p ON p.id=f.photo_id WHERE f.id=?",
+        (file_id,),
+    ).fetchone()
     if row is None or not photo_in_album(conn, share, row["photo_id"]):
         raise ApiError("not_found", EXPIRED_MSG, 404)
+    if not row["is_video"]:
+        ren = search._photo_renders(conn, [row["photo_id"]]).get(row["photo_id"])
+        if ren is not None and ren["full"]:
+            try:
+                path, name, st, etag = edits.render_file(store, ren["file_id"])
+                return search.OriginalFile(path, name, st, etag), f"photo-{row['photo_id']}.jpg", "image/jpeg"
+            except ApiError as exc:
+                if exc.code != "not_ready":
+                    raise
     found = search.original_file(conn, file_id)
     ext = (row["ext"] or "").strip(".")
     prefix = "video" if row["kind"] == "video" else "photo"
     safe_name = f"{prefix}-{row['photo_id']}.{ext}" if ext else f"{prefix}-{row['photo_id']}"
-    return found, safe_name
+    media_type = mimetypes.guess_type(found.name)[0] or "application/octet-stream"
+    return found, safe_name, media_type

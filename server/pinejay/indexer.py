@@ -59,6 +59,7 @@ class Context:
 def derive(store) -> None:
     """重新校正时间、确定地点、更新搜索文字。手动修正撤销后也用它恢复自动结果。"""
     edits.sync_locations(store)
+    edits.rebuild_missing_renders(store)
     copies.refresh(store)
     similar.refresh(store)
     clock.run(store)
@@ -179,8 +180,11 @@ class Indexer:
         self._relief_busy = False          # 正在下载地形，或者马上就要开始
         self._device: dict = {}            # 最近一次看图用的是显卡还是处理器，见 embed.Looker
         self._counts: tuple | None = None
+        self._scan_due = threading.Event()
+        self._similar_due = threading.Event()
 
     def start(self) -> None:
+        self._scan_due.set()
         self.files.wake.set()
         self.files.thread.start()
         self.insight.thread.start()
@@ -206,7 +210,13 @@ class Indexer:
     def trigger(self, accept_missing=()) -> None:
         with self._lock:
             self._accept |= set(accept_missing)
+        self._scan_due.set()
         self.files.stop.clear()
+        self.files.wake.set()
+
+    def refresh_similar(self) -> None:
+        """只在编辑从无到有或从有到无时交给后台重算连拍封面，不扫磁盘也不拖慢接口。"""
+        self._similar_due.set()
         self.files.wake.set()
 
     def halt(self) -> None:
@@ -218,6 +228,7 @@ class Indexer:
         self._waiting = None
         self._counts = None
         if {"home_timezone", "camera_clock", "scan_interval_minutes", "group_similar"} & set(keys):
+            self._scan_due.set()
             self.files.wake.set()  # 重算时间和归拢；扫描没有变化时很快
         if "map_relief" in keys:
             self._relief_problem, self._relief_busy = None, True
@@ -291,9 +302,20 @@ class Indexer:
             if self.closing.is_set():
                 return
             self._guard(lambda: userdata.backup_if_due(self.store.cfg))
-            if not triggered and (due is None or datetime.now().astimezone() < due):
+            need_scan = self._scan_due.is_set() or (due is not None and datetime.now().astimezone() >= due)
+            if not need_scan:
+                if self._similar_due.is_set():
+                    self.files.wake.clear()
+                    self._similar_due.clear()
+                    self._guard(self._run_similar_refresh)
+                    continue
+                if not triggered:
+                    continue
+                self.files.wake.clear()
                 continue
             self.files.wake.clear()
+            self._scan_due.clear()
+            self._similar_due.clear()
             self.files.stop.clear()
             if self.closing.is_set():
                 return
@@ -306,26 +328,42 @@ class Indexer:
                           **{k: sum(f[k] for f in result["folders"].values()) if result else 0 for k in ("added", "changed", "removed")}}
             self._counts = None
             self.insight.wake.set()
-            # 扫描加照片做完就算一轮（running 变为 False）；剩下的视频在两轮之间每批 20 秒慢慢做，状态记在 video 字段里，不挡手动扫描
+            # 扫描加照片做完就算一轮（running 变为 False）；剩下的视频在两轮之间每批 20 秒慢慢做，状态记在 video 字段里；
+            # 中途有新的扫描请求立即跳出执行扫描，有连拍重算请求就地插进来做完再接着补剩下的视频
             video_since = datetime.now().astimezone().isoformat()
-            while not self.closing.is_set() and not self.files.stop.is_set() and not self.files.wake.is_set():
+            while not self.closing.is_set() and not self.files.stop.is_set():
                 minutes = self._guard(lambda: settings.load(self.store.conn).scan_interval_minutes, 30)
                 due = self._due(minutes)
-                if due is not None and datetime.now().astimezone() >= due:
+                if self._scan_due.is_set() or (due is not None and datetime.now().astimezone() >= due):
                     break
+                if self._similar_due.is_set():
+                    self._similar_due.clear()
+                    if not self._scan_due.is_set():
+                        self.files.wake.clear()
+                    self._report("video", stage=None)
+                    self._guard(self._run_similar_refresh)
+                    continue
+                if self.files.wake.is_set():
+                    self.files.wake.clear()
+                    continue
                 did = self._guard(
                     lambda: index_video_batch(
                         self.store, self.files.stop,
                         lambda **kw: self._report("video", **kw),
-                        yield_check=self.files.wake.is_set,
+                        yield_check=lambda: self._scan_due.is_set() or self._similar_due.is_set() or self.files.wake.is_set(),
                         since=video_since,
                     ),
                     0,
                 )
                 self._counts = None
+                if did:
+                    self.insight.wake.set()
+                if self._scan_due.is_set():
+                    break
+                if self._similar_due.is_set():
+                    continue
                 if not did:
                     break
-                self.insight.wake.set()
             self._report("video", stage=None)
 
     def _insight_loop(self) -> None:
@@ -363,6 +401,7 @@ class Indexer:
                 n += did
                 if name == "preview_migrate" and ctx.need_files:
                     ctx.need_files = False
+                    self._scan_due.set()
                     self.files.wake.set()
                 if name in ("preview_migrate", "adjust", "people", "embed"):
                     local += did
@@ -403,6 +442,10 @@ class Indexer:
             relief.fetch(self.store.cfg, stopped)
         except models.ModelMissing as exc:
             return None if stopped() else str(exc)
+
+    def _run_similar_refresh(self) -> None:
+        with self.store.derive_lock:
+            similar.refresh(self.store)
 
     @staticmethod
     def _guard(fn, default=None):

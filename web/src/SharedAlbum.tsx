@@ -20,6 +20,7 @@ async function fetchJson<T>(url: string, signal?: AbortSignal): Promise<{ ok: bo
 }
 
 function downloadLabel(d: SharedDownload): string {
+  if (d.kind === "edited") return t.downloadEdited;
   const ext = d.ext.toUpperCase();
   if (d.kind === "raw") return `RAW (${ext})`;
   if (d.kind === "jpeg") return "JPEG";
@@ -300,7 +301,7 @@ function SharedLightbox({ photos, index, allowDownload, onMove, onClose }: {
         {activePart && playParts.length > 1 && <span className="vpart num">{t.videoPart(partIdx + 1, playParts.length)}</span>}
         <span className="grow" />
         {allowDownload && downloads.length === 1 && (
-          <Button variant="ghost" size="icon" className={btnCls} aria-label={p.is_video ? t.downloadVideo : t.download} title={p.is_video ? t.downloadVideo : t.download} onClick={() => void triggerDownload(downloads[0]!)}><Download className="size-6" /></Button>
+          <Button variant="ghost" size="icon" className={btnCls} aria-label={p.is_video ? t.downloadVideo : (downloads[0]!.kind === "edited" ? t.downloadEdited : t.download)} title={p.is_video ? t.downloadVideo : (downloads[0]!.kind === "edited" ? t.downloadEdited : t.download)} onClick={() => void triggerDownload(downloads[0]!)}><Download className="size-6" /></Button>
         )}
         {allowDownload && downloads.length > 1 && (
           <DropdownMenu>

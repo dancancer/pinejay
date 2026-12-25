@@ -1,6 +1,7 @@
 """家人只读密码、隐藏文件夹零泄漏、路由权限表全覆盖与相册分享测试。"""
 import io
 import json
+import sqlite3
 import time
 from datetime import datetime, timedelta
 
@@ -9,9 +10,9 @@ import pytest
 from PIL import Image
 from starlette.testclient import TestClient
 
-from pinejay import api, app, auth, embed, folders, people, search, settings, shares, trips, userdata
+from pinejay import api, app, auth, edits, embed, folders, people, search, settings, shares, trips, userdata
 from pinejay.indexer import Indexer
-from pinejay.store import now
+from pinejay.store import Store, now
 
 from .conftest import BASE, make_photo
 
@@ -34,6 +35,7 @@ COVERED_FAMILY_ROUTES = {
     ("GET", "/photos/{id:int}/preview"),
     ("GET", "/photos/{id:int}/video"),
     ("GET", "/files/{id:int}/original"),
+    ("GET", "/files/{id:int}/edited"),
     ("GET", "/trips"),
     ("GET", "/albums"),
     ("GET", "/albums/{id:int}"),
@@ -71,7 +73,32 @@ def _login(built, password: str) -> TestClient:
 
 
 def _sample_path(path: str) -> str:
-    return path.replace("{id:int}", "1").replace("{snapshot_id:int}", "1").replace("{fingerprint:str}", "a" * 64).replace("{token:str}", "badtoken")
+    return path.replace("{id:int}", "1").replace("{snapshot_id:int}", "1").replace("{fingerprint:str}", "a" * 32).replace("{token:str}", "badtoken")
+
+
+def _make_jpeg(size: tuple[int, int], color: tuple[int, int, int]) -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", size, color).save(buf, "JPEG", quality=95)
+    return buf.getvalue()
+
+
+def _upload_edit_and_render(owner: TestClient, store, photo_id: int, jpeg: bytes, *, look: str | None = None, full: bool = True, monochrome: bool = False) -> tuple[int, str]:
+    row = store.conn.execute(
+        "SELECT f.id, c.fingerprint FROM files f JOIN contents c ON c.id=f.content_id WHERE f.photo_id=? ORDER BY f.id LIMIT 1",
+        (photo_id,),
+    ).fetchone()
+    fid, fp = row["id"], row["fingerprint"]
+    summary = {"look": look, "monochrome": monochrome} if (look or monochrome) else None
+    r = owner.put(f"/api/v1/edits/{fp}", json={"expected_version": 0, "state": {"exposure": 0.5}, "summary": summary})
+    assert r.status_code == 200, r.text
+    r = owner.put(
+        f"/api/v1/edits/{fp}/render",
+        params={"version": 1, "full": str(full).lower()},
+        content=jpeg,
+        headers={"Content-Type": "image/jpeg"},
+    )
+    assert r.status_code == 200, r.text
+    return fid, fp
 
 
 def test_family_password_lifecycle_and_shared_lockout(library, client):
@@ -152,6 +179,13 @@ def test_route_table_enforces_owner_by_default_and_covers_all_family_routes(libr
         resp = fam.request(method, url, **kw)
         assert resp.status_code == 403, f"家人访问 {method} {path} 应为 403，实际 {resp.status_code}: {resp.text}"
 
+    # PUT /edits/{fingerprint}/render 用 image/jpeg 上传时家人同样必须 403
+    assert fam.put(
+        f"/api/v1/edits/{'a' * 32}/render?version=1",
+        content=_make_jpeg((64, 64), (10, 20, 30)),
+        headers={"Content-Type": "image/jpeg"},
+    ).status_code == 403
+
     # /mcp（AI 助手接口）家人同样必须 403
     for method in ("GET", "POST", "DELETE"):
         kw = {"json": {"jsonrpc": "2.0", "id": 1, "method": "initialize"}} if method == "POST" else {}
@@ -224,6 +258,17 @@ def test_hidden_folder_completely_invisible_to_family(library, tmp_path):
     owner_both = next(p for p in owner.get("/api/v1/people").json()["people"] if p["id"] == p_both)
     assert f"v={sec_face_id}" in owner_both["face_url"]
 
+    # 给一张隐藏照片和一张可见照片都加上 RawLab 编辑记录、快照和修好的全尺寸成片
+    vis_edited_pid, sec_edited_pid = vis_ids[1], sec_ids[1]
+    vis_render_jpg = _make_jpeg((400, 300), (15, 235, 25))
+    sec_render_jpg = _make_jpeg((400, 300), (235, 20, 25))
+    vis_edited_fid, vis_edited_fp = _upload_edit_and_render(owner, library.store, vis_edited_pid, vis_render_jpg, look="可见胶片负片", monochrome=True)
+    sec_edited_fid, sec_edited_fp = _upload_edit_and_render(owner, library.store, sec_edited_pid, sec_render_jpg, look="机密外观SECRET_LOOK")
+    owner.post(f"/api/v1/edits/{vis_edited_fp}/snapshots", json={"version": 1, "state": {"secret_param": 42}})
+    # 混合相册的封面改为隐藏的修图照片，验证家人侧封面照样不露出来
+    userdata.add_to_album(library.store, mix_album, [sec_edited_pid])
+    userdata.update_album(library.store, mix_album, {"cover_photo_id": sec_edited_pid})
+
     # 勾选隐藏文件夹
     r = owner.patch(f"/api/v1/folders/{secret_fid}", json={"family_hidden": True})
     assert r.status_code == 200 and r.json()["family_hidden"] is True
@@ -265,11 +310,17 @@ def test_hidden_folder_completely_invisible_to_family(library, tmp_path):
     assert map_json["total"] == len(vis_ids)
     assert all(pt["photo_id"] in vis_ids for pt in map_json["points"])
 
-    # 单张照片、图片、视频、原文件
+    # 单张照片、图片、视频、原文件、修好的图（隐藏文件夹里的修图照片全部 404）
     assert fam.get(f"/api/v1/photos/{sec_pid}").status_code == 404
     assert fam.get(f"/api/v1/photos/{sec_pid}/small").status_code == 404
     assert fam.get(f"/api/v1/photos/{sec_pid}/thumb").status_code == 404
     assert fam.get(f"/api/v1/photos/{sec_pid}/preview").status_code == 404
+    assert fam.get(f"/api/v1/photos/{sec_edited_pid}").status_code == 404
+    assert fam.get(f"/api/v1/photos/{sec_edited_pid}/small").status_code == 404
+    assert fam.get(f"/api/v1/photos/{sec_edited_pid}/thumb").status_code == 404
+    assert fam.get(f"/api/v1/photos/{sec_edited_pid}/preview").status_code == 404
+    assert fam.get(f"/api/v1/photos/{sec_edited_pid}/preview", params={"view": "edited"}).status_code == 404
+    assert fam.get(f"/api/v1/files/{sec_edited_fid}/edited").status_code == 404
     assert fam.get(f"/api/v1/photos/{sec_ids[-1]}/video").status_code == 404
     assert fam.get(f"/api/v1/files/{sec_file_id}/original").status_code == 404
 
@@ -277,10 +328,40 @@ def test_hidden_folder_completely_invisible_to_family(library, tmp_path):
     payloads.append(vis_detail)
     assert "path" not in vis_detail["folder"] and vis_detail["folder"]["name"]
     assert vis_detail["copies"] == [] and vis_detail["edits"] == [] and vis_detail["problems"] == []
+    assert all("fingerprint" not in f for f in vis_detail["files"])
+    assert vis_detail["file"] is None or "fingerprint" not in vis_detail["file"]
     assert fam.get(f"/api/v1/photos/{vis_pid}/small").status_code == 200
     assert fam.get(f"/api/v1/photos/{vis_pid}/thumb").status_code == 200
     assert fam.get(f"/api/v1/photos/{vis_pid}/preview").status_code == 200
     assert fam.get(f"/api/v1/files/{vis_file_id}/original").status_code == 200
+
+    # 家人看可见的已修图照片：默认显示修好的样子、能切原片、能下载修好的图，但不露参数/快照/指纹
+    vis_edited_detail = fam.get(f"/api/v1/photos/{vis_edited_pid}").json()
+    payloads.append(vis_edited_detail)
+    assert vis_edited_detail["edited"] is True
+    assert (vis_edited_detail["width"], vis_edited_detail["height"]) == (400, 300)
+    assert "view=edited" in vis_edited_detail["preview_url"]
+    assert vis_edited_detail["render"]["full"] is True and vis_edited_detail["render"]["download_url"] == f"/api/v1/files/{vis_edited_fid}/edited"
+    assert len(vis_edited_detail["edits"]) == 1
+    assert set(vis_edited_detail["edits"][0].keys()) == {"summary", "updated_at"}
+    assert vis_edited_detail["edits"][0]["summary"] == {"look": "可见胶片负片"}
+    assert all("fingerprint" not in f for f in vis_edited_detail["files"])
+    assert "fingerprint" not in vis_edited_detail["file"]
+    edited_img = fam.get(vis_edited_detail["preview_url"], headers={"Accept": "image/jpeg"})
+    assert edited_img.status_code == 200
+    with Image.open(io.BytesIO(edited_img.content)) as im:
+        r_px, g_px, b_px = im.convert("RGB").getpixel((5, 5))
+        assert g_px > 200 and r_px < 50
+    orig_img = fam.get(f"/api/v1/photos/{vis_edited_pid}/preview", params={"view": "original"}, headers={"Accept": "image/jpeg"})
+    assert orig_img.status_code == 200
+    with Image.open(io.BytesIO(orig_img.content)) as im:
+        assert im.convert("RGB").getpixel((5, 5))[1] < 200
+    dl_edited = fam.get(f"/api/v1/files/{vis_edited_fid}/edited")
+    assert dl_edited.status_code == 200 and dl_edited.content == vis_render_jpg
+    # 家人不能看编辑参数、快照，也不能上传成片
+    assert fam.get(f"/api/v1/files/{vis_edited_fid}/edit").status_code == 403
+    assert fam.get(f"/api/v1/edits/{vis_edited_fp}/snapshots").status_code == 403
+    assert fam.put(f"/api/v1/edits/{vis_edited_fp}/render?version=1", content=vis_render_jpg, headers={"Content-Type": "image/jpeg"}).status_code == 403
 
     # 旅行：不复用主人的缓存，拉萨旅行消失
     trips_json = fam.get("/api/v1/trips").json()
@@ -337,9 +418,9 @@ def test_hidden_folder_completely_invisible_to_family(library, tmp_path):
     finally:
         embed.usable, embed.installed, embed.reader = old_usable, old_installed, old_reader
 
-    # 全部响应文本中绝不能出现被藏文件夹的任何信息或服务器路径
+    # 全部响应文本中绝不能出现被藏文件夹的任何信息、隐藏修图信息或指纹与服务器路径
     dumped = json.dumps(payloads, ensure_ascii=False)
-    for forbidden in ("SecretVaultDir", "私密卷", "SECRET_SHOT", "SecretCam", "VaultX9", "密友阿藏", "绝密相册", "拉萨", "西藏", "SECRET_DESC", str(library.root), str(secret_root)):
+    for forbidden in ("SecretVaultDir", "私密卷", "SECRET_SHOT", "SecretCam", "VaultX9", "密友阿藏", "绝密相册", "拉萨", "西藏", "SECRET_DESC", "SECRET_LOOK", "secret_param", vis_edited_fp, sec_edited_fp, str(library.root), str(secret_root)):
         assert forbidden not in dumped, f"家人响应里意外泄露了 {forbidden}"
 
     # 家人退出登录正常
@@ -347,51 +428,81 @@ def test_hidden_folder_completely_invisible_to_family(library, tmp_path):
     assert fam.get("/api/v1/library").status_code == 401
 
 
-def test_album_sharing_minimal_fields_revocation_exif_free_and_security(library):
+def test_album_sharing_minimal_fields_revocation_exif_free_and_security(library, tmp_path):
     make_photo(library.root / "trip/secret_file_name.jpg", seed=11,
                taken="2024-08-01T12:34:56", make="Leica", model="M11", gps=(35.0116, 135.7681), note="private note")
     make_photo(library.root / "trip/second.jpg", seed=12, taken="2024-08-02T09:00:00", make="Sony", model="A7M4")
+    make_photo(library.root / "trip/edited_full.jpg", seed=14, taken="2024-08-02T11:00:00", make="Fuji", model="X100VI", gps=(35.6762, 139.6503))
+    make_photo(library.root / "trip/edited_preview_only.jpg", seed=15, taken="2024-08-02T12:00:00", make="Fuji", model="X100VI")
     make_photo(library.root / "other/outside.jpg", seed=13, taken="2024-08-03T09:00:00", make="Nikon", model="Z8")
+    hidden_root = tmp_path / "HiddenForShare"
+    hidden_root.mkdir()
+    hidden_fid = folders.add(library.store, str(hidden_root), name="不给家人")
+    folders.update(library.store, hidden_fid, {"family_hidden": True})
+    make_photo(hidden_root / "private_one.jpg", seed=16, taken="2024-08-04T09:00:00")
     library.index()
-    p1, p2, p_out = library.id("trip/secret_file_name.jpg"), library.id("trip/second.jpg"), library.id("other/outside.jpg")
+    p1 = library.id("trip/secret_file_name.jpg")
+    p2 = library.id("trip/second.jpg")
+    p_full = library.id("trip/edited_full.jpg")
+    p_prev = library.id("trip/edited_preview_only.jpg")
+    p_out = library.id("other/outside.jpg")
+    p_hid = library.id("private_one.jpg")
     f1 = library.store.conn.execute("SELECT id FROM files WHERE photo_id=?", (p1,)).fetchone()[0]
     f_out = library.store.conn.execute("SELECT id FROM files WHERE photo_id=?", (p_out,)).fetchone()[0]
     userdata.set_field(library.store, p1, "description", "不要泄露的说明")
 
-    alb = userdata.create_album(library.store, "京都行", [p1, p2])
+    alb = userdata.create_album(library.store, "京都行", [p1, p2, p_full, p_prev])
     auto_alb = userdata.create_album(library.store, "八月自动", [], filters={"month": "2024-08"})
+    hidden_alb = userdata.create_album(library.store, "含隐藏照片的相册", [p1, p_hid])
 
     built = _pw_app(library.store)
     owner = _login(built, OWNER_PW)
     anon = TestClient(built, base_url=BASE, raise_server_exceptions=False)
+
+    # 给一张修图照片上传全尺寸成片（亮蓝），另一张上传仅预览成片 full=False（亮黄）
+    full_render_jpg = _make_jpeg((420, 280), (15, 30, 240))
+    prev_render_jpg = _make_jpeg((360, 240), (245, 235, 20))
+    f_full, _ = _upload_edit_and_render(owner, library.store, p_full, full_render_jpg, look="晴空蓝", full=True)
+    f_prev, _ = _upload_edit_and_render(owner, library.store, p_prev, prev_render_jpg, look="暖阳黄", full=False)
 
     # 创建分享（默认不允许下载原图）
     created = owner.post(f"/api/v1/albums/{alb}/shares", json={"expires_days": 7, "allow_download": False})
     assert created.status_code == 201
     s1 = created.json()
     assert len(s1["token"]) >= 43 and s1["url"] == f"/s/{s1['token']}" and s1["allow_download"] is False
-    assert s1["expires_at"] is not None
+    assert s1["expires_at"] is not None and s1["hidden_photos"] == 0
     assert [x["id"] for x in owner.get("/api/v1/shares").json()["shares"]] == [s1["id"]]
-    assert [x["id"] for x in owner.get("/api/v1/shares", params={"album_id": alb}).json()["shares"]] == [s1["id"]]
+    alb_shares = owner.get("/api/v1/shares", params={"album_id": alb}).json()
+    assert [x["id"] for x in alb_shares["shares"]] == [s1["id"]] and alb_shares["hidden_photos"] == 0
+
+    # 包含“不给家人看”照片的相册：照常分享，同时在列表与创建响应里返回 hidden_photos=1
+    assert owner.get("/api/v1/shares", params={"album_id": hidden_alb}).json()["hidden_photos"] == 1
+    s_hid = owner.post(f"/api/v1/albums/{hidden_alb}/shares", json={"expires_days": 7, "allow_download": False}).json()
+    assert s_hid["hidden_photos"] == 1
+    assert anon.get(f"/api/v1/shared/{s_hid['token']}/photos").json()["total"] == 2
+    assert owner.delete(f"/api/v1/shares/{s_hid['id']}").status_code == 204
 
     # 无需登录访问分享接口，校验安全头与最小字段白名单
     info = anon.get(f"/api/v1/shared/{s1['token']}")
     assert info.status_code == 200
     assert info.headers["x-robots-tag"] == "noindex, nofollow"
     assert info.headers["referrer-policy"] == "no-referrer"
-    assert info.json() == {"title": "京都行", "photos": 2, "allow_download": False}
+    assert info.json() == {"title": "京都行", "photos": 4, "allow_download": False}
 
     pg = anon.get(f"/api/v1/shared/{s1['token']}/photos").json()
-    assert pg["total"] == 2 and [p["id"] for p in pg["photos"]] == [p1, p2]
+    assert pg["total"] == 4 and [p["id"] for p in pg["photos"]] == [p1, p2, p_full, p_prev]
     allowed_keys = {"id", "width", "height", "date", "is_video", "color", "small_url", "thumb_url", "preview_url"}
+    by_id = {entry["id"]: entry for entry in pg["photos"]}
     for entry in pg["photos"]:
         assert set(entry.keys()) == allowed_keys
         assert entry["date"] in ("2024-08-01", "2024-08-02")
+    assert (by_id[p_full]["width"], by_id[p_full]["height"]) == (420, 280)
+    assert (by_id[p_prev]["width"], by_id[p_prev]["height"]) == (360, 240)
     dumped = json.dumps(pg, ensure_ascii=False)
-    for forbidden in ("secret_file_name", "Leica", "M11", "京都", "日本", "35.01", "135.76", "不要泄露", str(library.root)):
+    for forbidden in ("secret_file_name", "Leica", "M11", "京都", "日本", "35.01", "135.76", "不要泄露", "晴空蓝", "暖阳黄", str(library.root)):
         assert forbidden not in dumped
 
-    # 预览图可访问且不含 EXIF / GPS；相册外照片 404
+    # 预览图可访问且不含 EXIF / GPS；修过的照片三档均显示修好的样子；相册外照片 404
     for sz in ("small", "thumb", "preview"):
         img_r = anon.get(f"/api/v1/shared/{s1['token']}/photos/{p1}/{sz}", headers={"Accept": "image/jpeg"})
         assert img_r.status_code == 200
@@ -399,21 +510,39 @@ def test_album_sharing_minimal_fields_revocation_exif_free_and_security(library)
         with Image.open(io.BytesIO(img_r.content)) as im:
             assert len(im.getexif()) == 0
             assert "exif" not in im.info and "gps" not in im.info
+        ed_r = anon.get(f"/api/v1/shared/{s1['token']}/photos/{p_full}/{sz}", headers={"Accept": "image/jpeg"})
+        assert ed_r.status_code == 200
+        with Image.open(io.BytesIO(ed_r.content)) as im:
+            assert len(im.getexif()) == 0 and "exif" not in im.info
+            r_px, g_px, b_px = im.convert("RGB").getpixel((5, 5))
+            assert b_px > 200 and r_px < 50
         assert anon.get(f"/api/v1/shared/{s1['token']}/photos/{p_out}/{sz}").status_code == 404
 
     # 未开启下载原图时禁止下载
     assert anon.get(f"/api/v1/shared/{s1['token']}/files/{f1}").status_code == 403
+    assert anon.get(f"/api/v1/shared/{s1['token']}/files/{f_full}").status_code == 403
 
     # 移出相册后立刻看不到
     userdata.remove_from_album(library.store, alb, [p1])
     assert anon.get(f"/api/v1/shared/{s1['token']}/photos/{p1}/preview").status_code == 404
-    assert anon.get(f"/api/v1/shared/{s1['token']}/photos").json()["total"] == 1
+    assert anon.get(f"/api/v1/shared/{s1['token']}/photos").json()["total"] == 3
 
-    # 允许下载原图的永久分享：下载名不泄露原文件名；相册外文件 404
+    # 允许下载的永久分享：有修好全尺寸图时下载修好的图，没有全尺寸图时回退原图；下载名不泄露原文件名
     s2 = owner.post(f"/api/v1/albums/{auto_alb}/shares", json={"expires_days": None, "allow_download": True}).json()
-    assert s2["expires_at"] is None and s2["allow_download"] is True
+    assert s2["expires_at"] is None and s2["allow_download"] is True and s2["hidden_photos"] == 1
     pg2 = anon.get(f"/api/v1/shared/{s2['token']}/photos").json()
-    assert pg2["total"] == 3 and pg2["photos"][0]["downloads"]
+    assert pg2["total"] == 6
+    by_id2 = {entry["id"]: entry for entry in pg2["photos"]}
+    assert by_id2[p_full]["downloads"] == [{
+        "id": f_full, "kind": "edited", "ext": "jpg", "size": len(full_render_jpg),
+        "url": f"/api/v1/shared/{s2['token']}/files/{f_full}",
+    }]
+    assert by_id2[p_prev]["downloads"][0]["kind"] == "jpeg"
+    dl_full = anon.get(f"/api/v1/shared/{s2['token']}/files/{f_full}")
+    assert dl_full.status_code == 200 and dl_full.content == full_render_jpg
+    assert f"photo-{p_full}.jpg" in dl_full.headers["content-disposition"]
+    dl_prev = anon.get(f"/api/v1/shared/{s2['token']}/files/{f_prev}")
+    assert dl_prev.status_code == 200 and dl_prev.content == (library.root / "trip/edited_preview_only.jpg").read_bytes()
     dl = anon.get(f"/api/v1/shared/{s2['token']}/files/{f1}")
     assert dl.status_code == 200
     assert "secret_file_name" not in dl.headers["content-disposition"]
@@ -422,7 +551,7 @@ def test_album_sharing_minimal_fields_revocation_exif_free_and_security(library)
     # 自动相册按打开那一刻的内容算：把 p_out 改到别月后立刻不再包含
     with library.store.tx() as c:
         c.execute("UPDATE photos SET taken_at='2023-01-01T00:00:00' WHERE id=?", (p_out,))
-    assert anon.get(f"/api/v1/shared/{s2['token']}/photos").json()["total"] == 2
+    assert anon.get(f"/api/v1/shared/{s2['token']}/photos").json()["total"] == 5
     assert anon.get(f"/api/v1/shared/{s2['token']}/files/{f_out}").status_code == 404
 
     # 过期、收回、乱写全部返回同一个 404 文案
@@ -485,3 +614,27 @@ def test_family_70k_performance_overhead_under_10ms(library, tmp_path):
 
     assert fam_tl - owner_tl <= 10.0, f"7 万张时间线家人比主人慢 {fam_tl - owner_tl:.2f}ms (owner={owner_tl:.2f}ms, family={fam_tl:.2f}ms)"
     assert fam_pg - owner_pg <= 10.0, f"7 万张首页家人比主人慢 {fam_pg - owner_pg:.2f}ms (owner={owner_pg:.2f}ms, family={fam_pg:.2f}ms)"
+
+
+@pytest.mark.parametrize("from_ver", [5, 6])
+def test_user_db_upgrades_from_v5_and_v6_to_v7(library, cfg, from_ver):
+    make_photo(library.root / "u.jpg")
+    library.index()
+    library.store.close()
+    downgrade = "DROP TABLE shares; ALTER TABLE sessions DROP COLUMN role; ALTER TABLE folders DROP COLUMN family_hidden;"
+    if from_ver == 5:
+        downgrade = "DROP TABLE renders; " + downgrade
+    with sqlite3.connect(cfg.user_db) as c:
+        c.executescript(downgrade)
+        c.execute(f"PRAGMA user_version={from_ver}")
+    c.close()
+
+    library.store = Store(cfg)
+    conn = library.store.conn
+    assert conn.execute("PRAGMA u.user_version").fetchone()[0] == 7
+    assert conn.execute("SELECT COUNT(*) FROM u.renders").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM u.shares").fetchone()[0] == 0
+    assert "role" in [r[1] for r in conn.execute("PRAGMA u.table_info(sessions)")]
+    assert "family_hidden" in [r[1] for r in conn.execute("PRAGMA u.table_info(folders)")]
+    # 原有文件夹默认对家人可见
+    assert conn.execute("SELECT family_hidden FROM u.folders WHERE id=?", (library.folder_id,)).fetchone()[0] == 0

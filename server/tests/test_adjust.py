@@ -176,7 +176,7 @@ def test_databases_from_the_first_version_are_upgraded(library, cfg):
                          "ALTER TABLE contents DROP COLUMN look; ALTER TABLE contents DROP COLUMN sharp; ALTER TABLE contents DROP COLUMN color; "
                          "DROP TABLE embeddings; CREATE TABLE embeddings(content_id INTEGER PRIMARY KEY, model TEXT NOT NULL, vec BLOB NOT NULL); "
                          "INSERT INTO embeddings SELECT id, 'chinese-clip-vit-b16-q8', x'0000803f' FROM contents"),
-                        (cfg.user_db, "ALTER TABLE marks DROP COLUMN keep_original; DROP TABLE person_faces; DROP TABLE people; ALTER TABLE albums DROP COLUMN filters; DROP TABLE edit_snapshots; DROP TABLE edits; DROP TABLE shares; ALTER TABLE sessions DROP COLUMN role; ALTER TABLE folders DROP COLUMN family_hidden")):
+                        (cfg.user_db, "ALTER TABLE marks DROP COLUMN keep_original; DROP TABLE person_faces; DROP TABLE people; ALTER TABLE albums DROP COLUMN filters; DROP TABLE IF EXISTS renders; DROP TABLE edit_snapshots; DROP TABLE edits; DROP TABLE shares; ALTER TABLE sessions DROP COLUMN role; ALTER TABLE folders DROP COLUMN family_hidden")):
         with sqlite3.connect(path) as c:
             c.executescript(added)
             c.execute("PRAGMA user_version=1")
@@ -188,6 +188,7 @@ def test_databases_from_the_first_version_are_upgraded(library, cfg):
     assert library.store.conn.execute("SELECT COUNT(*) FROM adjustments").fetchone()[0] == 0
     assert library.store.conn.execute("SELECT COUNT(*) FROM u.edits").fetchone()[0] == 0
     assert library.store.conn.execute("SELECT COUNT(*) FROM u.edit_snapshots").fetchone()[0] == 0
+    assert library.store.conn.execute("SELECT COUNT(*) FROM u.renders").fetchone()[0] == 0
     assert library.store.conn.execute("SELECT COUNT(*) FROM u.shares").fetchone()[0] == 0
     assert "role" in [r[1] for r in library.store.conn.execute("PRAGMA u.table_info(sessions)")]
     assert "family_hidden" in [r[1] for r in library.store.conn.execute("PRAGMA u.table_info(folders)")]

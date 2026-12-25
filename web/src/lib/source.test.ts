@@ -5,7 +5,7 @@ import { MOBILE_PAGE, parseOrder, PhotoSource, type Backend } from "./source";
 
 const photo = (id: number, month: string, at = `${month}-01T10:00:00`): Photo => ({
   id, taken: { at, source: "camera", inferred: false }, width: 3, height: 2, starred: false,
-  available: true, has_raw: false, adjusted: false, burst: 0, description: null, place_name: null, place_inferred: false,
+  available: true, has_raw: false, adjusted: false, edited: false, burst: 0, description: null, place_name: null, place_inferred: false,
   small_url: `/s/${id}`, thumb_url: `/t/${id}`, preview_url: `/p/${id}`, color: "#667788",
 });
 

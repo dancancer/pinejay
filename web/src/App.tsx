@@ -175,7 +175,7 @@ function Status({ scan, lost }: { scan: Scan | null; lost: boolean | null }) {
 function TopBar({ text, filterable, scopeName }: { text: string; filterable: boolean; scopeName: string | null }) {
   const [value, set] = useState(text), input = useRef<HTMLInputElement>(null);
   const { path, query: q } = useLocation();
-  const n = ["media", "camera", "lens", "raw", "from", "to"].filter(k => q.get(k)).length;
+  const n = ["media", "camera", "lens", "raw", "edited", "from", "to"].filter(k => q.get(k)).length;
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (e.key === "/" && !(e.target as HTMLElement).closest('input,textarea,select,dialog,[role="dialog"],[role="alertdialog"],[role="combobox"],[role="listbox"],[role="menu"],[contenteditable]')) {
@@ -229,17 +229,23 @@ function FilterPanel({ q, n }: { q: URLSearchParams; n: number }) {
       <div className="grid gap-1.5"><Label htmlFor="filter-from" className="text-muted-foreground font-normal">{t.from}</Label><Input id="filter-from" type="date" value={q.get("from") ?? ""} max={q.get("to") ?? undefined} onChange={e => setParams({ from: e.target.value }, true)} /></div>
       <div className="grid gap-1.5"><Label htmlFor="filter-to" className="text-muted-foreground font-normal">{t.to}</Label><Input id="filter-to" type="date" value={q.get("to") ?? ""} min={q.get("from") ?? undefined} onChange={e => setParams({ to: e.target.value }, true)} /></div>
     </div>
-    <label htmlFor="filter-raw" className="flex min-h-10 items-center gap-2.5 py-1.5 text-[15px] cursor-pointer">
-      <Checkbox id="filter-raw" checked={q.get("raw") === "1"} onCheckedChange={v => setParams({ raw: v === true ? "1" : null }, true)} />
-      <span>{t.onlyRaw}</span>
-    </label>
-    {n > 0 && <Button variant="secondary" className="w-full" onClick={() => setParams({ media: null, camera: null, lens: null, raw: null, from: null, to: null }, true)}>{t.reset}</Button>}
+    <div className="grid gap-0.5">
+      <label htmlFor="filter-raw" className="flex min-h-10 items-center gap-2.5 py-1.5 text-[15px] cursor-pointer">
+        <Checkbox id="filter-raw" checked={q.get("raw") === "1"} onCheckedChange={v => setParams({ raw: v === true ? "1" : null }, true)} />
+        <span>{t.onlyRaw}</span>
+      </label>
+      <label htmlFor="filter-edited" className="flex min-h-10 items-center gap-2.5 py-1.5 text-[15px] cursor-pointer">
+        <Checkbox id="filter-edited" checked={q.get("edited") === "1"} onCheckedChange={v => setParams({ edited: v === true ? "1" : null }, true)} />
+        <span>{t.onlyEdited}</span>
+      </label>
+    </div>
+    {n > 0 && <Button variant="secondary" className="w-full" onClick={() => setParams({ media: null, camera: null, lens: null, raw: null, edited: null, from: null, to: null }, true)}>{t.reset}</Button>}
   </div>;
 }
 
 interface Shared { photo: number; albums: Album[] | undefined; albumsError?: unknown; reloadAlbums(): void; putAlbum(a: Album): void; todoAlbumId: number | null; onTodoAlbumChange(id: number | null): void; scan: Scan | null; smart: boolean; singleFolder?: boolean; readonly?: boolean; onYearChange?(year: string | null): void; onRailChange?(hasRail: boolean): void }
 function PhotoPage({ path, q, albumId, personId, similarId, text, scope, scopeName, folders, ...shared }: Shared & { path: string; q: URLSearchParams; albumId: number; personId: number; similarId: number; text: string; scope: SearchScope | null; scopeName: string | null; folders: Folder[] | undefined }) {
-  const narrowed: Filters = { media: q.get("media") ?? undefined, camera: q.get("camera") ?? undefined, lens: q.get("lens") ?? undefined, has_raw: q.get("raw") === "1" || undefined, date_from: q.get("from") ?? undefined, date_to: q.get("to") ?? undefined };
+  const narrowed: Filters = { media: q.get("media") ?? undefined, camera: q.get("camera") ?? undefined, lens: q.get("lens") ?? undefined, has_raw: q.get("raw") === "1" || undefined, edited: q.get("edited") === "1" || undefined, date_from: q.get("from") ?? undefined, date_to: q.get("to") ?? undefined };
   const any = Object.values(narrowed).some(Boolean), album = shared.albums?.find(a => a.id === albumId);
   const [merged, again] = useState(0); // 合并后照片变多了，重新取一遍
   if (path === "/starred") return <PhotoLibrary {...shared} byMonth filters={{ ...narrowed, starred: true }} title={<h1>{t.starred}</h1>} empty={any ? [t.emptySearch, t.emptyFilterHint] : [t.emptyStar, shared.readonly ? "" : t.emptyStarHint]} leaveOnUnstar={!shared.readonly} />;

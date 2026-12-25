@@ -36,12 +36,14 @@ function ShareExpiry({ share }: { share: Share }) {
 
 /** 相册页点击“分享”弹出的窗口：生成新链接，并列出这本相册当前所有有效分享。 */
 export function ShareAlbumDialog({ album, onClose, returnFocus }: { album: Album; onClose(): void; returnFocus?: HTMLElement | null }) {
-  const { data: list, reload } = useAsync(() => api.shares(album.id), [album.id]);
+  const { data, reload } = useAsync(() => api.albumShares(album.id), [album.id]);
+  const list = data?.shares;
   const [expiry, setExpiry] = useState<"7" | "30" | "never">("7");
   const [allowDownload, setAllowDownload] = useState(false);
   const [created, setCreated] = useState<Share | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const hiddenPhotos = created?.hidden_photos ?? data?.hidden_photos ?? 0;
 
   const create = async () => {
     setBusy(true);
@@ -88,6 +90,7 @@ export function ShareAlbumDialog({ album, onClose, returnFocus }: { album: Album
           <span className="soft small">{t.shareDownloadWarn}</span>
         </span>
       </label>
+      {hiddenPhotos > 0 && <p role="status" className="rounded-lg border border-guess/45 bg-guess/10 px-3 py-2 text-sm text-foreground">{t.shareHiddenNotice(hiddenPhotos)}</p>}
       <div>
         <Button disabled={busy} onClick={() => void create()}><Share2 className="size-4" />{t.shareCreate}</Button>
       </div>

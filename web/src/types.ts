@@ -1,7 +1,7 @@
 export type TakenSource = "camera" | "manual" | "clock" | "zone" | "folder" | "file";
 export type SessionRole = "owner" | "family";
 export interface SessionInfo { authenticated: boolean; mode: "token" | "password"; role?: SessionRole | null }
-export interface Share { id: number; token: string; url: string; album_id: number; album_title: string; allow_download: boolean; created_at: string; expires_at: string | null }
+export interface Share { id: number; token: string; url: string; album_id: number; album_title: string; allow_download: boolean; created_at: string; expires_at: string | null; hidden_photos?: number }
 export interface SharedVideo { status?: "ready" | "pending" | "failed"; duration: number | null; playable: boolean; parts: VideoPart[]; original?: { size: number; parts: VideoPart[] } | null }
 export interface SharedDownload { id: number; kind: string; ext: string; size: number; url: string }
 export interface SharedPhoto { id: number; width: number | null; height: number | null; date: string; is_video: boolean; color: string | null; small_url: string | null; thumb_url: string | null; preview_url: string | null; video?: SharedVideo | null; available?: boolean; downloads?: SharedDownload[] }
@@ -34,6 +34,7 @@ export interface Photo {
   available: boolean;
   has_raw: boolean;
   adjusted: boolean;
+  edited: boolean;
   burst: number;
   description: string | null;
   place_name: string | null;
@@ -44,7 +45,7 @@ export interface Photo {
   color: string | null;
   video?: VideoInfo | null;
   score?: number;
-  file?: { id: number; name: string; kind: string; size: number; fingerprint: string | null; download_url: string } | null;
+  file?: { id: number; name: string; kind: string; size: number; fingerprint?: string | null; download_url: string } | null;
 }
 
 export interface Place {
@@ -55,12 +56,32 @@ export interface Place {
 export interface PlaceCandidate { country: string | null; province: string | null; city: string | null; name: string }
 
 export interface PhotoFile { id: number; rel_path: string; kind: string; role: string; size: number; download_url: string }
+export interface PhotoEdit {
+  file_id?: number;
+  file_name?: string;
+  version?: number;
+  seq?: number;
+  fingerprint?: string;
+  summary: { look?: string | null; monochrome?: boolean; hdr?: boolean; local_adjustments?: boolean; crop_aspect?: string | null } | null;
+  updated_at: string;
+}
+export interface PhotoRender {
+  version: number;
+  current: boolean;
+  full: boolean;
+  width: number;
+  height: number;
+  size: number;
+  download_url: string | null;
+}
 
 export interface PhotoDetail extends Omit<Photo, "description" | "taken"> {
   taken: Photo["taken"] & { camera_at: string | null; automatic_at: string | null };
   description: { text: string; source: "model" | "manual"; inferred: boolean; model_text?: string | null } | null;
   added_at: string;
   adjustment: { keep_original: boolean; changes: { field: AdjustField; value: number }[] } | null;
+  edits: PhotoEdit[];
+  render: PhotoRender | null;
   place: Place | null;
   camera: { name: string | null; lens: string | null; focal_mm: number | null; focal35_mm: number | null; fnumber: number | null; exposure_s: number | null; iso: number | null; width: number | null; height: number | null };
   tags: Record<string, unknown> | null;
