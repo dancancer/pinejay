@@ -49,6 +49,7 @@ const zh = {
   excludeSubfolders: "不收录的子文件夹", excludeHint: "这些子文件夹里的照片会从松鸦里消失，原文件不动；以后去掉排除，照片和原来的星标、相册都会重新出现。", excludeEmpty: "还没有不收录的子文件夹。", excludeAdd: "添加子文件夹", excludeChoose: "选择不收录的子文件夹", excludeHere: "不收录这个子文件夹", excludeMustInside: "只能选择这个照片文件夹里面的子文件夹。", excludedLabel: "不收录：", removeExclude: (rel: string) => `恢复收录 ${rel}`, restoreInclude: "恢复收录",
   advanced: "高级", advancedSummary: "找图模型大小、看图模型参数与 AI 助手令牌", visionAdvanced: "看图模型参数",
   reliefConfirm: "开启并下载", reliefOn: "已开启画出地形，点击关闭", reliefOff: "画出地形",
+  sortOrder: "排列顺序", order_oldest: "从早到晚", order_newest: "从晚到早", order_album: "相册里的顺序", setCover: "设为封面", coverSet: "已设为相册封面",
 };
 type Words = { [K in keyof typeof zh]: (typeof zh)[K] extends (...a: infer A) => string ? (...a: A) => string : (typeof zh)[K] extends string ? string : (typeof zh)[K] };
 const en: Words = {
@@ -102,6 +103,7 @@ const en: Words = {
   excludeSubfolders: "Excluded subfolders", excludeHint: "Photos in these subfolders will disappear from Pinejay while the files stay untouched. Removing a folder from this list brings the photos back along with their stars and albums.", excludeEmpty: "No excluded subfolders yet.", excludeAdd: "Add subfolder", excludeChoose: "Choose a subfolder to exclude", excludeHere: "Exclude this subfolder", excludeMustInside: "Choose a subfolder inside this photo folder.", excludedLabel: "Excluded: ", removeExclude: rel => `Include ${rel} again`, restoreInclude: "Include again",
   advanced: "Advanced", advancedSummary: "Search model size, vision options and AI assistant tokens", visionAdvanced: "Vision model options",
   reliefConfirm: "Turn on and download", reliefOn: "Terrain is on. Click to turn off", reliefOff: "Show terrain",
+  sortOrder: "Sort order", order_oldest: "Oldest first", order_newest: "Newest first", order_album: "Album order", setCover: "Set as cover", coverSet: "Album cover updated",
 };
 export const lang = navigator.language.toLowerCase().startsWith("zh") ? "zh" : "en";
 export const t: Words = lang === "zh" ? zh : en;

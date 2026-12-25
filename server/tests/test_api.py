@@ -367,6 +367,48 @@ def test_album_shows_a_photo_once_when_two_marks_meet(lib, client):
     assert r["total"] == len(r["photos"]) == 1
 
 
+def test_album_cover_and_oldest_month_paging(lib, client):
+    # beach(2024-05-01), portrait(2024-05-20), scan(2023-12-31), done(2022-01-05)
+    a, b, c, d = (lib.id(n) for n in ("2024/beach.jpg", "2024/portrait.jpg", "2023-12-31/scan.png", "misc/100%_done.jpg"))
+    album = client.post("/api/v1/albums", json={"title": "旅行", "photo_ids": [a, b, c]}).json()
+    url = f"/api/v1/albums/{album['id']}"
+    assert (album["cover_photo_id"], album["cover_chosen"]) == (a, False)
+
+    # 设为封面后，单个相册和相册列表都立刻生效；相册外的照片被拒绝
+    patched = client.patch(url, json={"cover_photo_id": b}).json()
+    assert (patched["cover_photo_id"], patched["cover_chosen"]) == (b, True)
+    listed = next(x for x in client.get("/api/v1/albums").json()["albums"] if x["id"] == album["id"])
+    assert (listed["cover_photo_id"], listed["cover_chosen"]) == (b, True)
+    assert client.patch(url, json={"cover_photo_id": d}).status_code == 404
+
+    # 封面照片移出相册后回到自动选的第一张，且不再标记为手动指定；重新加回也不变回去
+    removed = client.post(url + "/photos/remove", json={"photo_ids": [b]}).json()
+    assert (removed["cover_photo_id"], removed["cover_chosen"]) == (a, False)
+    listed = next(x for x in client.get("/api/v1/albums").json()["albums"] if x["id"] == album["id"])
+    assert (listed["cover_photo_id"], listed["cover_chosen"]) == (a, False)
+    client.post(url + "/photos", json={"photo_ids": [b]})
+    assert client.get(url).json()["cover_chosen"] is False
+
+    # 显式清空封面或把仅剩的封面照片也移出，都干净回退
+    assert client.patch(url, json={"cover_photo_id": c}).json()["cover_chosen"] is True
+    reset = client.patch(url, json={"cover_photo_id": None}).json()
+    assert (reset["cover_photo_id"], reset["cover_chosen"]) == (a, False)
+    assert client.patch(url, json={"cover_photo_id": c}).json()["cover_chosen"] is True
+    empty = client.post(url + "/photos/remove", json={"photo_ids": [a, b, c]}).json()
+    assert (empty["photos"], empty["cover_photo_id"], empty["cover_chosen"]) == (0, None, False)
+
+    # 相册与日期范围的时间线不认 sort、按新月在前返回；按月配 sort=oldest 翻页正确
+    client.post(url + "/photos", json={"photo_ids": [a, b, c]})
+    assert client.get("/api/v1/photos/timeline", params={"album_id": album["id"], "sort": "oldest"}).status_code == 400
+    tl = client.get("/api/v1/photos/timeline", params={"album_id": album["id"]}).json()
+    assert tl["months"] == [{"month": "2024-05", "count": 2}, {"month": "2023-12", "count": 1}]
+    assert walk(client, album_id=album["id"], sort="oldest", limit=1)[0] == [c, a, b]
+    assert walk(client, album_id=album["id"], sort="newest", limit=1)[0] == [b, a, c]
+    assert walk(client, album_id=album["id"], month="2024-05", sort="oldest", limit=1)[0] == [a, b]
+    assert walk(client, album_id=album["id"], month="2024-05", sort="newest", limit=1)[0] == [b, a]
+    assert walk(client, date_from="2023-12-31", date_to="2024-05-20", sort="oldest", limit=1)[0] == [c, a, b]
+
+
 def test_serves_the_built_interface(library, tmp_path):
     from .conftest import client_for, with_config
     dist = tmp_path / "dist"

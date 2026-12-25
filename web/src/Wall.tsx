@@ -112,8 +112,9 @@ export function Wall({ source, picked, label, flat, compact, hideYears, onYearCh
     return () => clearTimeout(timer);
   }, [placed, view, source]);
 
+  const oldest = source.filters.sort === "oldest";
   const jump = useCallback((key: string) => {
-    const p = placed.find(p => p.s.key <= key) ?? placed.at(-1);
+    const p = placed.find(p => oldest ? p.s.key >= key : p.s.key <= key) ?? placed.at(-1);
     const el = box.current, sc = scroller.current;
     if (p && el && sc) {
       const offset = -spec.jumpOffset;
@@ -122,7 +123,7 @@ export function Wall({ source, picked, label, flat, compact, hideYears, onYearCh
       sc.scrollTop = target;
       setView(v => ({ ...v, top: sc.scrollTop - el.offsetTop }));
     }
-  }, [placed, spec.jumpOffset]);
+  }, [placed, oldest, spec.jumpOffset]);
   const current = placed.findLast(p => p.top <= view.top + view.height * 0.25)?.s.key ?? placed[0]?.s.key ?? "";
   const currentYear = isFlat ? null : (current.slice(0, 4) || null);
 
