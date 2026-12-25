@@ -351,11 +351,9 @@ def display_name(country: str | None, province: str | None, city: str | None) ->
 
 def suggest(conn, q: str, names: Places | Builtin | None = None, limit: int = 8) -> list[dict]:
     """根据输入给出地点候选：优先照片库里已有的，再从附带地名数据补全，最多 limit 条。"""
-    from . import copies
-    library = [(tuple(r[:3]), r[3]) for r in conn.execute(
-        f"""SELECT g.country, g.province, g.city, COUNT(*) FROM places g JOIN photos p ON p.id=g.photo_id
-            WHERE (g.country IS NOT NULL OR g.province IS NOT NULL OR g.city IS NOT NULL) AND {copies.SHOWN}
-            GROUP BY 1, 2, 3 ORDER BY 4 DESC""")]
+    from . import search
+    library = [((r.get("country"), r.get("province"), r.get("city")), r["count"])
+               for r in search.vocab_data(conn).get("places", ())]
     text = _plain(q.strip())
     raw_terms = [t for t in _SEP.split(text) if t]
     terms = [short(t) for t in raw_terms]
@@ -438,7 +436,8 @@ def builtin() -> Builtin:
 def warmup(path: Path | None = None) -> None:
     """服务启动后在后台提前读好地名和候选清单，避免第一次打开改地点时卡顿。"""
     loaded = load(path) if path is not None else builtin()
-    _ = builtin().catalog
+    b = builtin()
+    _ = b.catalog, b.english
     if isinstance(loaded, Places):
         _ = loaded.catalog
 

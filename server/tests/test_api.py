@@ -214,6 +214,26 @@ def test_manual_description_keeps_model_text_searchable_and_in_detail(lib, clien
     assert names(lib, client.get("/api/v1/photos", params={"q": "散步"})) == []
 
 
+def test_merged_semantic_search_pins_manual_and_keeps_model_fallback(lib, client):
+    from pinejay import search, vision, vocab
+    a, b, c = lib.id("2024/beach.jpg"), lib.id("2024/portrait.jpg"), lib.id("2023-12-31/scan.png")
+    cid_a = lib.store.conn.execute("SELECT content_id FROM photos WHERE id=?", (a,)).fetchone()[0]
+    vision.save(lib.store.conn, cid_a, vocab.normalize({"description": "海边日落下的栈桥", "keywords": "栈桥"}), "{}", "m")
+    client.patch(f"/api/v1/photos/{a}", json={"description": "和朋友散步"})
+    client.patch(f"/api/v1/photos/{c}", json={"description": "栈桥合影"})
+    lib.index()
+
+    # 按画面搜“栈桥”：手写命中(c)排最前 -> 画面高分(b)居中 -> 改写过描述但保留模型原话且画面低分(a)在末尾兜底
+    scores = {b: 0.9, a: 0.01, c: 0.01}
+    rank = lambda found: sorted([(pid, scores.get(pid, 0.0)) for pid, _ in found], key=lambda x: -x[1])
+    enough = lambda ranked: sum(1 for _, s in ranked if s >= 0.5)
+    got = [p["id"] for p in search.ranked_page(lib.store.conn, {}, rank, None, 20, enough=enough, pin="栈桥")["photos"]]
+    assert got == [c, b, a]
+    # 搜手写词“散步”时 a 置顶
+    got2 = [p["id"] for p in search.ranked_page(lib.store.conn, {}, rank, None, 20, enough=enough, pin="散步")["photos"]]
+    assert got2[0] == a
+
+
 def test_albums(lib, client):
     a, b, c, d = (lib.id(n) for n in ("2024/beach.jpg", "2024/portrait.jpg", "2023-12-31/scan.png", "misc/100%_done.jpg"))
     album = client.post("/api/v1/albums", json={"title": " 夏天 ", "photo_ids": [a, b]}).json()
