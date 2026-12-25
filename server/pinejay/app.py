@@ -23,6 +23,7 @@ log = logging.getLogger(__name__)
 
 PLACEHOLDER = Path(__file__).with_name("placeholder")
 mimetypes.add_type("image/webp", ".webp")  # 精简的系统里没有登记，不写会当成纯文本发出去
+mimetypes.add_type("application/manifest+json", ".webmanifest")
 
 # 不用登录就能访问的接口；界面本身的静态文件里没有照片数据，也不拦
 PUBLIC = {("GET", "/api/v1/health"), ("GET", "/api/v1/session"), ("POST", "/api/v1/session")}

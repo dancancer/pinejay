@@ -20,7 +20,7 @@ import { go, setParams, useAlbums, useAsync, useLocation, useScan, useScrollRest
 import { buildSearch, exitSearchUrl, readScope, searchUrl, withoutScopeUrl, withPlainUrl, type SearchScope } from "./lib/search";
 import { size } from "./lib/size";
 import { parseOrder, type Order } from "./lib/source";
-import { readLook, readPalette, readTheme, resolveTheme, saveLook, savePalette, saveTheme, yearHue, type Look, type Palette, type Theme } from "./lib/theme";
+import { readLook, readPalette, readTheme, resolveTheme, saveLook, savePalette, saveTheme, syncThemeColor, themeColor, yearHue, type Look, type Palette, type Theme } from "./lib/theme";
 import { cn } from "./lib/utils";
 import { LOOK_SPECS, LookContext } from "./looks";
 import type { Album, Facets, Filters, Folder, FolderChildren, Photo, Scan, UnderstandPart, UnderstandResult } from "./types";
@@ -49,6 +49,7 @@ function useTheme() {
   document.documentElement.dataset.look = look;
   document.documentElement.dataset.theme = now;
   document.documentElement.dataset.palette = palette;
+  useEffect(() => { syncThemeColor(themeColor(look, now)); }, [look, now]);
   return {
     look, theme, now, palette,
     setLook: (v: Look) => { saveLook(v); setLookState(v); },

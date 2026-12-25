@@ -9,3 +9,7 @@ try {
   var p = localStorage.getItem("palette");
   if (p) r.palette = p;
 } catch {}
+var tc = document.querySelector('meta[name="theme-color"]');
+if (tc) tc.content = r.theme === "dark" ? (r.look === "calendar" ? "#121417" : "#131416") : "#ffffff";
+var title = document.querySelector('meta[name="apple-mobile-web-app-title"]');
+if (title && !navigator.language.toLowerCase().startsWith("zh")) title.content = "Pinejay";
