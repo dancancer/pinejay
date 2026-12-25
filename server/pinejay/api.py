@@ -410,12 +410,17 @@ class Views:
     def check_folder(self, request, data):
         return folders.check_path(self.store, request.path_params["id"], only(data, "path").get("path"))
 
+    def exclude_folder(self, request, data):
+        folders.add_exclude(self.store, request.path_params["id"], only(data, "path").get("path"))
+        self.indexer.trigger()
+        return self._folder(request.path_params["id"])
+
     def remove_folder(self, request):
         folders.remove(self.store, request.path_params["id"])
         search.refresh_vocab(self.store)
 
     def browse(self, request):
-        return folders.browse(self.store, request.query_params.get("path"))
+        return folders.browse(self.store, request.query_params.get("path"), request.query_params.get("parent") == "true")
 
     def scan_status(self, request):
         return self.indexer.status()
@@ -595,6 +600,7 @@ def routes(store, indexer, checker: auth.Auth) -> list[Route]:
         *table("/folders/browse", GET=read(v.browse)),
         *table("/folders/{id:int}", PATCH=write(v.update_folder), DELETE=read(v.remove_folder)),
         *table("/folders/{id:int}/check", POST=write(v.check_folder)),
+        *table("/folders/{id:int}/exclude", POST=write(v.exclude_folder)),
         *table("/scan", GET=read(v.scan_status), POST=write(v.start_scan)),
         *table("/scan/stop", POST=write(v.stop_scan)),
         *table("/copies", GET=read(v.copies)),

@@ -281,3 +281,110 @@ def test_exclude_accepts_windows_backslash_relative_paths(library, client):
     assert r.status_code == 200 and r.json()["exclude"] == ["a/sub", "b/nested"]
     library.index()
     assert {row[0] for row in library.store.conn.execute("SELECT rel_path FROM files")} == {"a/keep.jpg"}
+
+
+def test_check_path_does_not_follow_intermediate_or_leaf_symlinks(library, client, tmp_path):
+    make_photo(library.root / "real/ok.jpg", seed=1, size=(64, 48))
+    make_photo(library.root / "linked/a.jpg", seed=2, size=(64, 48))
+    make_photo(library.root / "leaf.jpg", seed=3, size=(64, 48))
+    library.index()
+
+    outside = tmp_path / "outside"
+    make_photo(outside / "linked/a.jpg", seed=2, size=(64, 48))
+    shutil.copy2(library.root / "linked/a.jpg", outside / "linked/a.jpg")
+    shutil.copy2(library.root / "leaf.jpg", outside / "leaf.jpg")
+
+    moved = tmp_path / "moved"
+    (moved / "real").mkdir(parents=True)
+    shutil.copy2(library.root / "real/ok.jpg", moved / "real/ok.jpg")
+    os.symlink(outside / "linked", moved / "linked")
+    os.symlink(outside / "leaf.jpg", moved / "leaf.jpg")
+
+    r = client.post(f"/api/v1/folders/{library.folder_id}/check", json={"path": str(moved)})
+    assert r.status_code == 200
+    assert r.json() == {"checked": 3, "found": 1, "missing": ["leaf.jpg", "linked/a.jpg"]}
+
+
+def test_add_exclude_resolves_symlink_and_rejects_outside(library, client, tmp_path):
+    make_photo(library.root / "keep/a.jpg", seed=1, size=(64, 48))
+    make_photo(library.root / "skip/b.jpg", seed=2, size=(64, 48))
+    library.index()
+
+    # 软链接指向照片文件夹（模拟桌面选择器返回的软链接或映射盘路径）
+    link_root = tmp_path / "link_photos"
+    os.symlink(library.root, link_root)
+    url = f"/api/v1/folders/{library.folder_id}/exclude"
+    r = client.post(url, json={"path": str(link_root / "skip")})
+    assert r.status_code == 200 and r.json()["exclude"] == ["skip"]
+    library.index()
+    assert {row[0] for row in library.store.conn.execute("SELECT rel_path FROM files")} == {"keep/a.jpg"}
+
+    # 文件夹本身、外部目录、指向外部的软链接都要拒绝
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    escape = library.root / "escape"
+    os.symlink(outside, escape)
+    for bad in (library.root, link_root, outside, escape):
+        r = client.post(url, json={"path": str(bad)})
+        assert r.status_code == 400 and r.json()["error"]["code"] == "invalid_request", bad
+
+
+def test_copy_move_preserves_file_mtime_and_manual_time_while_content_change_rereads(library, client, tmp_path):
+    from datetime import datetime
+    t_old = datetime(2021, 6, 15, 10, 0, 0).timestamp()
+    t_new = datetime(2026, 12, 25, 12, 0, 0).timestamp()
+    for i, rel in enumerate(("misc/shot.png", "misc/manual.png", "misc/edited.png")):
+        p = make_photo(library.root / rel, seed=10 + i, taken=None, size=(64, 48))
+        os.utime(p, (t_old, t_old))
+    library.index()
+
+    shot_id, manual_id, edited_id = library.id("misc/shot.png"), library.id("misc/manual.png"), library.id("misc/edited.png")
+    userdata.set_field(library.store, manual_id, "taken_at", "2019-01-02T03:04:05")
+    library.index()
+
+    shot_before = library.store.conn.execute("SELECT taken_at, taken_src FROM photos WHERE id=?", (shot_id,)).fetchone()
+    assert shot_before["taken_at"].startswith("2021-06-15") and shot_before["taken_src"] == "file"
+
+    # 拷贝到新硬盘：文件时间全部变成当天；edited.png 的内容真的改变
+    moved = tmp_path / "new_disk"
+    shutil.copytree(library.root, moved)
+    make_photo(moved / "misc/edited.png", seed=999, taken=None, size=(64, 48))
+    for p in moved.rglob("*.png"):
+        os.utime(p, (t_new, t_new))
+    shutil.rmtree(library.root)
+
+    assert client.patch(f"/api/v1/folders/{library.folder_id}", json={"path": str(moved)}).status_code == 200
+    library.index()  # 完整走完 扫描(清空 content_id) → 识别 → 读信息 → clock
+
+    c = library.store.conn
+    shot_after = c.execute("SELECT taken_at, taken_src FROM photos WHERE id=?", (shot_id,)).fetchone()
+    assert tuple(shot_after) == tuple(shot_before)
+    manual_after = c.execute("SELECT p.taken_at, p.taken_src, m.auto_at FROM photos p JOIN meta m ON m.photo_id=p.id WHERE p.id=?", (manual_id,)).fetchone()
+    assert (manual_after["taken_at"], manual_after["taken_src"]) == ("2019-01-02T03:04:05", "manual")
+    assert manual_after["auto_at"].startswith("2021-06-15")
+    edited_after = c.execute("SELECT taken_at, taken_src FROM photos WHERE id=?", (edited_id,)).fetchone()
+    assert edited_after["taken_at"].startswith("2026-12-25") and edited_after["taken_src"] == "file"
+
+
+def test_null_byte_paths_return_400_not_500(library, client):
+    fid = library.folder_id
+    for fn in (
+        lambda: client.post("/api/v1/folders", json={"path": "/tmp/a\x00b"}),
+        lambda: client.patch(f"/api/v1/folders/{fid}", json={"path": "/tmp/a\x00b"}),
+        lambda: client.patch(f"/api/v1/folders/{fid}", json={"exclude": ["a\x00b"]}),
+        lambda: client.post(f"/api/v1/folders/{fid}/check", json={"path": "/tmp/a\x00b"}),
+        lambda: client.post(f"/api/v1/folders/{fid}/exclude", json={"path": "/tmp/a\x00b"}),
+        lambda: client.get("/api/v1/folders/browse", params={"path": "/tmp/a\x00b"}),
+    ):
+        r = fn()
+        assert r.status_code == 400 and r.json()["error"]["code"] == "invalid_request"
+
+
+def test_browse_parent_starts_at_nearest_existing_ancestor(client, tmp_path):
+    base = tmp_path / "base"
+    existing = base / "sub"
+    existing.mkdir(parents=True)
+    r = client.get("/api/v1/folders/browse", params={"path": str(existing / "gone1" / "gone2"), "parent": "true"})
+    assert r.status_code == 200 and r.json()["path"] == str(existing.resolve())
+    r2 = client.get("/api/v1/folders/browse", params={"path": str(existing), "parent": "true"})
+    assert r2.status_code == 200 and r2.json()["path"] == str(base.resolve())
