@@ -1,5 +1,5 @@
 import { lang } from "./i18n";
-import type { Trip, Album, Backups, ClockRule, ClockScope, Problems, SettingsData, Token, Facets, Filters, Folder, Library, MapPoint, MonthCount, CopyGroups, Person, PhotoDetail, PhotoPage, Scan } from "./types";
+import type { Trip, Album, Backups, ClockRule, ClockScope, Problems, SettingsData, Token, Facets, Filters, Folder, Library, MapPoint, MonthCount, CopyGroups, Person, PhotoDetail, PhotoPage, PlaceCandidate, Scan } from "./types";
 
 export class ApiError extends Error {
   constructor(readonly code: string, message: string, readonly status: number, readonly details: Record<string, unknown> = {}) {
@@ -56,6 +56,7 @@ export const api = {
   edit: (id: number, change: Record<string, unknown>) => call<PhotoDetail>("PATCH", `/photos/${id}`, change),
   star: (photo_ids: number[], starred: boolean) => call<unknown>("POST", "/photos/star", { photo_ids, starred }),
   map: (f: Filters, signal?: AbortSignal) => get<{ points: MapPoint[]; total: number; without_place: number }>(`/photos/map${query(f)}`, signal),
+  places: (q: string, signal?: AbortSignal) => get<{ places: PlaceCandidate[] }>(`/places${query({ q })}`, signal).then(r => r.places),
   facets: () => get<Facets>("/photos/facets"),
 
   albums: () => get<{ albums: Album[] }>("/albums").then(r => r.albums),

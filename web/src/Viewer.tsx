@@ -1,7 +1,8 @@
-import { Images, Aperture, CalendarDays, ChevronLeft, ChevronRight, File, Info, MapPin, SlidersHorizontal, Star, UsersRound, X, Copy } from "lucide-react";
+import { Aperture, CalendarDays, ChevronDown, ChevronLeft, ChevronRight, Copy, File, Images, Info, MapPin, MessageSquareText, ScanSearch, SlidersHorizontal, Star, UsersRound, X, ZoomIn, ZoomOut } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
@@ -13,7 +14,8 @@ import { go } from "./lib/hooks";
 import { size } from "./lib/size";
 import type { PhotoSource } from "./lib/source";
 import { readStorage, writeStorage } from "./lib/theme";
-import type { ClockScope, AdjustField, Photo, PhotoDetail } from "./types";
+import { clamp, FIT, MIN_SCALE, pan, pinch, toggleZoom, zoomAt, type Bounds, type Point, type Zoom } from "./lib/zoom";
+import type { AdjustField, ClockScope, Photo, PhotoDetail, PlaceCandidate } from "./types";
 
 const place = (p: PhotoDetail["place"]) => { if (!p) return ""; const names = [...new Set([p.country, p.province, p.city].filter(Boolean))]; return lang === "en" ? names.reverse().join(", ") : names.join(" "); };
 /** 库里一律用 / 分隔；Windows 的文件夹（C:\\… 或 \\\\NAS\\…）显示成那边习惯的 \\。 */
@@ -23,13 +25,17 @@ const shutter = (s: number) => s >= 0.4 ? `${+s.toFixed(1)}s` : `1/${Math.round(
 const signed = (n: number) => (n > 0 ? "+" : "−") + Math.abs(n);
 const amount = (field: AdjustField, v: number) => field === "temperature" ? `${v}K` : field === "exposure" ? `${signed(v)} EV` : signed(field === "tint" ? v : Math.round(v * 100));
 
-interface Props { id: number; source: PhotoSource; onMove(id: number): void; onClose(): void; onStar(p: { id: number; starred: boolean }): void }
+interface Props { id: number; source: PhotoSource; canFindSimilar?: boolean; onMove(id: number): void; onClose(): void; onStar(p: { id: number; starred: boolean }): void }
 
-export function Viewer({ id, source, onMove, onClose, onStar }: Props) {
-  const box = useRef<HTMLDivElement>(null), from = useRef(document.activeElement as HTMLElement | null);
+export function Viewer({ id, source, canFindSimilar, onMove, onClose, onStar }: Props) {
+  const box = useRef<HTMLDivElement>(null), stage = useRef<HTMLDivElement>(null), pic = useRef<HTMLImageElement>(null);
+  const from = useRef(document.activeElement as HTMLElement | null);
   const [detail, setDetail] = useState<PhotoDetail | null>(null), [failed, setFailed] = useState(false);
   const [showInfo, setInfo] = useState(() => readStorage("info") !== "off" && innerWidth > 900);
   const [ends, setEnds] = useState({ prev: true, next: true });
+  const [zoom, setZoom] = useState<Zoom>(FIT);
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
   const listed: Photo | undefined = source.find(id);
   const p = detail?.id === id ? detail : null, kept = detail?.similar.burst.find(x => x.id === id);
   // 在一叠里换着看时，新的详情到之前先用手上这份，底部那排不闪
@@ -38,11 +44,35 @@ export function Viewer({ id, source, onMove, onClose, onStar }: Props) {
   const anchor = listed ? id : burst.length && detail?.similar.burst_cover || id;
 
   useEffect(() => {
+    setZoom(FIT);
     const stop = new AbortController();
     setFailed(false);
     api.photo(id, stop.signal).then(setDetail, () => { if (!stop.signal.aborted) setFailed(true); });
     return () => stop.abort();
   }, [id]);
+
+  // 舞台尺寸变化（窗口缩放或开关信息栏）时重新把放大后的画面限制在边界内
+  const bounds = (): Bounds => {
+    const s = stage.current, img = pic.current;
+    if (!s || !img) return { view: { width: 0, height: 0 }, image: { width: 0, height: 0 } };
+    return { view: { width: s.clientWidth, height: s.clientHeight }, image: { width: img.offsetWidth, height: img.offsetHeight } };
+  };
+  /** 把屏幕坐标换算成以图片 1 倍布局中心为基准的窗口坐标，避免顶栏/连拍条留白导致缩放偏心。 */
+  const toPoint = (clientX: number, clientY: number, cur: Zoom): Point => {
+    const s = stage.current, img = pic.current;
+    if (!s || !img) return { x: 0, y: 0 };
+    const r = img.getBoundingClientRect();
+    const cx = (r.left + r.right) / 2 - cur.x, cy = (r.top + r.bottom) / 2 - cur.y;
+    return { x: clientX - cx + s.clientWidth / 2, y: clientY - cy + s.clientHeight / 2 };
+  };
+  useEffect(() => {
+    const s = stage.current;
+    if (!s) return;
+    const ro = new ResizeObserver(() => setZoom(z => clamp(z, bounds())));
+    ro.observe(s);
+    return () => ro.disconnect();
+  }, []);
+
   // 提前取好前后两张，翻页不等
   useEffect(() => {
     let live = true;
@@ -55,9 +85,11 @@ export function Viewer({ id, source, onMove, onClose, onStar }: Props) {
   }, [anchor, source, source.version]);
   const move = async (step: 1 | -1) => { const n = await source.neighbour(anchor, step); if (n) onMove(n.id); };
   const star = () => { if (!shown) return; setDetail(d => d && { ...d, starred: !shown.starred }); onStar({ id, starred: shown.starred }); };
+  const zoomBy = (factor: number) => { if (pic.current) setZoom(z => zoomAt(z, z.scale * factor, bounds())); };
+  const resetZoom = () => setZoom(FIT);
 
-  const act = useRef({ move, star, onClose });
-  act.current = { move, star, onClose };
+  const act = useRef({ move, star, onClose, zoomBy, resetZoom });
+  act.current = { move, star, onClose, zoomBy, resetZoom };
   useEffect(() => {
     const back = from.current;
     box.current?.focus();
@@ -67,7 +99,7 @@ export function Viewer({ id, source, onMove, onClose, onStar }: Props) {
       // 浮层挂在 body 下的 Portal 里，事件来源在大图外部控件上时放行
       if (target instanceof HTMLElement && target !== document.body && target !== document.documentElement && !box.current?.contains(target)) return;
       if (e.key === "Tab") {
-        const f = [...box.current!.querySelectorAll<HTMLElement>('button:not(:disabled):not([tabindex="-1"]),input:not(:disabled):not([tabindex="-1"]),select:not(:disabled):not([tabindex="-1"]),a[href]:not([tabindex="-1"]),[tabindex]:not([tabindex="-1"])')].filter(el => el.getClientRects().length > 0);
+        const f = [...box.current!.querySelectorAll<HTMLElement>('button:not(:disabled):not([tabindex="-1"]),input:not(:disabled):not([tabindex="-1"]),textarea:not(:disabled):not([tabindex="-1"]),select:not(:disabled):not([tabindex="-1"]),a[href]:not([tabindex="-1"]),[tabindex]:not([tabindex="-1"])')].filter(el => el.getClientRects().length > 0);
         const i = f.indexOf(document.activeElement as HTMLElement);
         if (e.shiftKey ? i <= 0 : i === f.length - 1) { e.preventDefault(); f[e.shiftKey ? f.length - 1 : 0]?.focus(); }
         return;
@@ -79,6 +111,9 @@ export function Viewer({ id, source, onMove, onClose, onStar }: Props) {
       else if (e.key === "ArrowRight") void a.move(1);
       else if (e.key.toLowerCase() === "s") a.star();
       else if (e.key.toLowerCase() === "i") setInfo(v => !v);
+      else if (e.key === "+" || e.key === "=") a.zoomBy(1.4);
+      else if (e.key === "-" || e.key === "_") a.zoomBy(1 / 1.4);
+      else if (e.key === "0") a.resetZoom();
       else return;
       e.preventDefault();
     };
@@ -87,32 +122,147 @@ export function Viewer({ id, source, onMove, onClose, onStar }: Props) {
   }, []);
   useEffect(() => { writeStorage("info", showInfo ? "on" : "off"); }, [showInfo]);
 
-  // 手机上左右滑动翻页、下滑返回
-  const touch = useRef<{ x: number; y: number } | null>(null);
-  const end = (x: number, y: number) => {
-    const s = touch.current; touch.current = null;
+  // 滚轮、触控板捏合和手机双指缩放/拖动都需要非被动监听以阻止浏览器原生缩放滚动
+  useEffect(() => {
+    const s = stage.current;
     if (!s) return;
-    const dx = x - s.x, dy = y - s.y;
-    if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) void move(dx < 0 ? 1 : -1);
-    else if (dy > 90 && dy > Math.abs(dx) * 1.5) onClose();
+    const isControl = (el: EventTarget | null) => el instanceof HTMLElement && !!el.closest("button,.vbar,.strip,.turn");
+    const onWheel = (e: WheelEvent) => {
+      if (!pic.current || isControl(e.target)) return;
+      e.preventDefault();
+      const factor = Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.002));
+      setZoom(z => zoomAt(z, z.scale * factor, bounds(), toPoint(e.clientX, e.clientY, z)));
+    };
+    let single: { x: number; y: number; lx: number; ly: number; moved: boolean } | null = null;
+    let two: { pts: [Point, Point]; at: number; moved: boolean } | null = null;
+    let lastTap: { at: number; x: number; y: number } | null = null;
+    let hadPinch = false;
+    const onTouchStart = (e: TouchEvent) => {
+      if (isControl(e.target)) return;
+      if (e.touches.length === 2) {
+        hadPinch = true; single = null;
+        const a = e.touches[0]!, b = e.touches[1]!;
+        two = { pts: [{ x: a.clientX, y: a.clientY }, { x: b.clientX, y: b.clientY }], at: Date.now(), moved: false };
+      } else if (e.touches.length === 1) {
+        const c = e.touches[0]!;
+        single = { x: c.clientX, y: c.clientY, lx: c.clientX, ly: c.clientY, moved: false };
+        hadPinch = false;
+      }
+    };
+    const onTouchMove = (e: TouchEvent) => {
+      if (e.touches.length === 2 && two && pic.current) {
+        e.preventDefault();
+        const a = e.touches[0]!, b = e.touches[1]!;
+        const next: [Point, Point] = [{ x: a.clientX, y: a.clientY }, { x: b.clientX, y: b.clientY }];
+        if (Math.hypot(next[0].x - two.pts[0].x, next[0].y - two.pts[0].y) > 4 || Math.hypot(next[1].x - two.pts[1].x, next[1].y - two.pts[1].y) > 4) two.moved = true;
+        const prev = two.pts;
+        two.pts = next;
+        setZoom(z => pinch(z, [toPoint(prev[0].x, prev[0].y, z), toPoint(prev[1].x, prev[1].y, z)], [toPoint(next[0].x, next[0].y, z), toPoint(next[1].x, next[1].y, z)], bounds()));
+      } else if (e.touches.length === 1 && single) {
+        const c = e.touches[0]!;
+        if (Math.hypot(c.clientX - single.x, c.clientY - single.y) > 6) single.moved = true;
+        if (zoomRef.current.scale > MIN_SCALE) {
+          e.preventDefault();
+          const dx = c.clientX - single.lx, dy = c.clientY - single.ly;
+          single.lx = c.clientX; single.ly = c.clientY;
+          setZoom(z => pan(z, dx, dy, bounds()));
+        }
+      }
+    };
+    const onTouchEnd = (e: TouchEvent) => {
+      if (two && e.touches.length < 2) {
+        // 双指轻点放大/还原
+        if (!two.moved && Date.now() - two.at < 260 && pic.current) {
+          const mx = (two.pts[0].x + two.pts[1].x) / 2, my = (two.pts[0].y + two.pts[1].y) / 2;
+          setZoom(z => toggleZoom(z, bounds(), toPoint(mx, my, z)));
+        }
+        two = null;
+        return;
+      }
+      if (!single || e.touches.length > 0) return;
+      const end = single; single = null;
+      if (hadPinch) { hadPinch = false; return; }
+      const c = e.changedTouches[0]!;
+      if (!end.moved && pic.current) {
+        const now = Date.now();
+        if (lastTap && now - lastTap.at < 300 && Math.hypot(c.clientX - lastTap.x, c.clientY - lastTap.y) < 32) {
+          lastTap = null;
+          setZoom(z => toggleZoom(z, bounds(), toPoint(c.clientX, c.clientY, z)));
+        } else {
+          lastTap = { at: now, x: c.clientX, y: c.clientY };
+        }
+        return;
+      }
+      // 放大时左右滑和下滑都用于拖动查看，缩回 1 倍后恢复翻页和关闭
+      if (zoomRef.current.scale > MIN_SCALE) return;
+      const dx = c.clientX - end.x, dy = c.clientY - end.y;
+      if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) void act.current.move(dx < 0 ? 1 : -1);
+      else if (dy > 90 && dy > Math.abs(dx) * 1.5) act.current.onClose();
+    };
+    const onTouchCancel = () => { single = null; two = null; hadPinch = false; };
+    s.addEventListener("wheel", onWheel, { passive: false });
+    s.addEventListener("touchstart", onTouchStart, { passive: true });
+    s.addEventListener("touchmove", onTouchMove, { passive: false });
+    s.addEventListener("touchend", onTouchEnd, { passive: true });
+    s.addEventListener("touchcancel", onTouchCancel);
+    return () => {
+      s.removeEventListener("wheel", onWheel);
+      s.removeEventListener("touchstart", onTouchStart);
+      s.removeEventListener("touchmove", onTouchMove);
+      s.removeEventListener("touchend", onTouchEnd);
+      s.removeEventListener("touchcancel", onTouchCancel);
+    };
+  }, []);
+
+  // 鼠标放大后拖动查看
+  const drag = useRef<{ id: number; x: number; y: number; captured: boolean } | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType !== "mouse" || e.button !== 0 || zoom.scale <= MIN_SCALE) return;
+    if ((e.target as HTMLElement).closest("button,.vbar,.strip,.turn")) return;
+    drag.current = { id: e.pointerId, x: e.clientX, y: e.clientY, captured: false };
+  };
+  const onPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!drag.current || drag.current.id !== e.pointerId) return;
+    const dx = e.clientX - drag.current.x, dy = e.clientY - drag.current.y;
+    if (!drag.current.captured) {
+      if (Math.hypot(dx, dy) < 3) return;
+      drag.current.captured = true;
+      e.currentTarget.setPointerCapture(e.pointerId);
+      setDragging(true);
+    }
+    drag.current.x = e.clientX; drag.current.y = e.clientY;
+    setZoom(z => pan(z, dx, dy, bounds()));
+  };
+  const endDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!drag.current || drag.current.id !== e.pointerId) return;
+    drag.current = null;
+    setDragging(false);
+  };
+  const onDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!pic.current || (e.target as HTMLElement).closest("button,.vbar,.strip,.turn")) return;
+    setZoom(z => toggleZoom(z, bounds(), toPoint(e.clientX, e.clientY, z)));
   };
 
+  const zoomed = zoom.scale > MIN_SCALE;
   return <div ref={box} className={showInfo ? "viewer with-info" : "viewer"} role="dialog" aria-modal="true" aria-label={t.photos} tabIndex={-1}>
-    <div className={burst.length ? "stage has-strip" : "stage"} onTouchStart={e => { const c = e.touches[0]!; touch.current = e.touches.length === 1 ? { x: c.clientX, y: c.clientY } : null; }} onTouchEnd={e => { const c = e.changedTouches[0]!; end(c.clientX, c.clientY); }}>
+    <div ref={stage} className={burst.length ? "stage has-strip" : "stage"} onDoubleClick={onDoubleClick} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={endDrag} onPointerCancel={endDrag}>
       <div className="vbar">
         <Button variant="ghost" size="icon" className="size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15" aria-label={t.back} title={t.back} onClick={onClose}><X className="size-6" /></Button>
         <span className="grow" />
+        {shown?.preview_url && <Button variant="ghost" size="icon" className="size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15 aria-pressed:bg-white/20" aria-label={zoomed ? t.zoomReset : t.zoomIn} title={`${zoomed ? t.zoomReset : t.zoomIn}  + / - / 0`} aria-pressed={zoomed} onClick={() => setZoom(z => toggleZoom(z, bounds()))}>{zoomed ? <ZoomOut className="size-6" /> : <ZoomIn className="size-6" />}</Button>}
+        {canFindSimilar && <Button variant="ghost" size="icon" className="size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15" aria-label={t.findSimilar} title={t.findSimilar} onClick={() => go(`/similar?to=${id}`)}><ScanSearch className="size-6" /></Button>}
         <Button variant="ghost" size="icon" className="star size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15" aria-label={shown?.starred ? t.unstar : t.star} title={`${shown?.starred ? t.unstar : t.star}  S`} aria-pressed={!!shown?.starred} onClick={star}><Star className="size-6" /></Button>
         <Button variant="ghost" size="icon" className="size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15 aria-pressed:bg-white/20" aria-label={t.info} title={`${t.info}  I`} aria-pressed={showInfo} onClick={() => setInfo(v => !v)}><Info className="size-6" /></Button>
       </div>
       {shown?.preview_url
-        ? <img key={shown.preview_url} src={shown.preview_url} alt={listed?.description ?? p?.description?.text ?? ""} style={shown.thumb_url ? { backgroundImage: `url("${shown.thumb_url}")` } : undefined} width={shown.width ?? undefined} height={shown.height ?? undefined} draggable={false} />
+        ? <img ref={pic} key={shown.preview_url} src={shown.preview_url} alt={listed?.description ?? p?.description?.text ?? ""} data-scale={zoom.scale.toFixed(2)} style={{ ...(shown.thumb_url && { backgroundImage: `url("${shown.thumb_url}")` }), ...(zoomed && { transform: `translate3d(${zoom.x}px, ${zoom.y}px, 0) scale(${zoom.scale})`, cursor: dragging ? "grabbing" : "grab" }) }} width={shown.width ?? undefined} height={shown.height ?? undefined} draggable={false} />
         : <p className="soft">{failed ? t.loadFailed : t.noPreview}</p>}
       <Button variant="ghost" size="icon" className="turn left size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15 disabled:opacity-0 max-[760px]:hidden" aria-label={t.previous} disabled={!ends.prev} onClick={() => void move(-1)}><ChevronLeft className="size-[30px]" /></Button>
       <Button variant="ghost" size="icon" className="turn right size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15 disabled:opacity-0 max-[760px]:hidden" aria-label={t.next} disabled={!ends.next} onClick={() => void move(1)}><ChevronRight className="size-[30px]" /></Button>
       {burst.length > 0 && <Strip burst={burst} start={detail!.similar.burst_start} total={detail!.similar.burst_total} id={id} onMove={onMove} />}
     </div>
-    {showInfo && <aside className="details" aria-label={t.info}>{p && <Details p={p} onChange={d => { setDetail(d); source.patch([d.id], { taken: d.taken, adjusted: d.adjusted, thumb_url: d.thumb_url, preview_url: d.preview_url, width: d.width, height: d.height }); }} />}</aside>}
+    {showInfo && <aside className="details" aria-label={t.info}>{p && <Details key={p.id} p={p} onChange={d => { setDetail(d); source.patch([d.id], { taken: d.taken, adjusted: d.adjusted, thumb_url: d.thumb_url, preview_url: d.preview_url, width: d.width, height: d.height, place_name: d.place_name, place_inferred: d.place_inferred, description: d.description?.text ?? null }); }} />}</aside>}
   </div>;
 }
 
@@ -151,7 +301,11 @@ function Details({ p, onChange }: { p: PhotoDetail; onChange(d: PhotoDetail): vo
         : <p className="mt-1"><Button variant="link" className="h-auto p-0 mr-3.5 text-sm font-normal" onClick={begin}>{t.fixTime}</Button>{p.taken.source === "manual" && <Button variant="link" className="h-auto p-0 text-sm font-normal" onClick={() => void save(null)}>{t.undoFix}</Button>}</p>}
       {p.taken.source === "clock" && !editing && <p className="soft small">{t.clockByRule}</p>}
     </div></header>
-    <section><MapPin size={18} /><div>{where ? <p>{where}{(p.place!.inferred || p.place!.name_inferred) && <Badge variant="outline" className="ml-2 border-dashed border-guess text-guess bg-transparent font-normal">{t.guessedPlace}</Badge>}</p> : p.place?.lat != null ? <p className="num">{p.place.lat.toFixed(4)}, {p.place.lon!.toFixed(4)}</p> : <p className="soft">{t.noPlace}</p>}</div></section>
+    <section><MapPin size={18} /><div>
+      {where ? <p>{where}{(p.place!.inferred || p.place!.name_inferred) && <Badge variant="outline" className="ml-2 border-dashed border-guess text-guess bg-transparent font-normal">{t.guessedPlace}</Badge>}</p> : p.place?.lat != null ? <p className="num">{p.place.lat.toFixed(4)}, {p.place.lon!.toFixed(4)}</p> : <p className="soft">{t.noPlace}</p>}
+      <PlaceEditor p={p} onChange={onChange} />
+    </div></section>
+    <NoteSection p={p} onChange={onChange} />
     {p.people.length > 0 && <section><UsersRound size={18} /><div><p className="chips">{p.people.map(x => <Button key={x.id} variant="link" className="h-auto p-0 text-sm font-normal" onClick={() => go(`/people/${x.id}`)}>{x.name ?? t.whoIsThis}</Button>)}</p></div></section>}
     {c?.name && <section><Aperture size={18} /><div><p>{c.name}</p>{c.lens && <p className="soft">{c.lens}</p>}{shot && <p className="soft num shot">{shot}</p>}</div></section>}
     {main && <section><File size={18} /><div><p className="path">{main.rel_path.split("/").at(-1)}</p><p className="soft path">{asPath([p.folder.path, p.folder.dir].filter(Boolean).join("/"))}</p>
@@ -166,6 +320,109 @@ function Details({ p, onChange }: { p: PhotoDetail; onChange(d: PhotoDetail): vo
       </ToggleGroup>
       {adjustError && <p className="err" role="alert">{adjustError}</p>}</div></section>}
     {!p.available && <p className="note">{t.offlinePhoto}</p>}
-    {p.description && <><Separator className="my-3" /><section className="say"><h3>{t.scene}</h3><p>{p.description.text}</p>{p.description.inferred && <p className="soft small">{t.modelSaid}</p>}</section></>}
   </>;
+}
+
+function NoteSection({ p, onChange }: { p: PhotoDetail; onChange(d: PhotoDetail): void }) {
+  const trigger = useRef<HTMLButtonElement>(null);
+  const [editing, setEditing] = useState(false), [value, setValue] = useState(""), [saving, setSaving] = useState(false), [error, setError] = useState("");
+  const [modelOpen, setModelOpen] = useState(false);
+  const manual = p.description?.source === "manual", modelText = p.description?.model_text ?? (p.description?.source === "model" ? p.description.text : null);
+  const begin = () => { setValue(manual ? p.description!.text : ""); setError(""); setEditing(true); };
+  const close = () => { setEditing(false); requestAnimationFrame(() => trigger.current?.focus()); };
+  const save = async (text: string | null) => {
+    setSaving(true); setError("");
+    try { onChange(await api.edit(p.id, { description: text })); close(); }
+    catch (e) { setError((e as Error).message); }
+    finally { setSaving(false); }
+  };
+  return <section><MessageSquareText size={18} /><div>
+    {editing ? <form onSubmit={e => { e.preventDefault(); void save(value.trim() || null); }}>
+      <textarea className="w-full rounded-md border border-input bg-transparent px-3 py-2 text-[15px] leading-snug text-foreground placeholder:text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring resize-y" rows={3} maxLength={5000} aria-label={t.writeNote} placeholder={t.noteHint} value={value} autoFocus onFocus={e => e.currentTarget.scrollIntoView({ block: "center" })} onChange={e => setValue(e.target.value)} onKeyDown={e => {
+        if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); }
+        else if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void save(value.trim() || null); }
+      }} />
+      <div className="acts">
+        <Button type="submit" disabled={saving}>{t.save}</Button>
+        <Button type="button" variant="secondary" disabled={saving} onClick={close}>{t.cancel}</Button>
+        {manual && <Button type="button" variant="ghost" disabled={saving} onClick={() => void save(null)}>{t.clearNote}</Button>}
+      </div>
+      {error && <p className="err" role="alert">{error}</p>}
+    </form> : <>
+      {manual && <p className="whitespace-pre-wrap">{p.description!.text}</p>}
+      {!manual && modelText && <><p className="whitespace-pre-wrap">{modelText}</p><p className="soft small mt-1">{t.modelSaid}</p></>}
+      <p className={manual || modelText ? "mt-1" : undefined}>
+        <Button ref={trigger} variant="link" className="h-auto p-0 mr-3.5 text-sm font-normal" onClick={begin}>{t.writeNote}</Button>
+        {manual && <Button variant="link" className="h-auto p-0 text-sm font-normal" onClick={() => void save(null)}>{t.clearNote}</Button>}
+      </p>
+      {manual && modelText && <Collapsible open={modelOpen} onOpenChange={setModelOpen} className="mt-2">
+        <CollapsibleTrigger asChild>
+          <Button variant="link" className="h-auto p-0 text-sm font-normal text-muted-foreground gap-1">
+            <ChevronDown className={modelOpen ? "size-3.5 rotate-180" : "size-3.5"} />{modelOpen ? t.hideModelNote : t.showModelNote}
+          </Button>
+        </CollapsibleTrigger>
+        <CollapsibleContent className="mt-1.5">
+          <Separator className="mb-2" />
+          <p className="soft text-sm whitespace-pre-wrap">{modelText}</p>
+          <p className="soft small mt-1">{t.modelSaid}</p>
+        </CollapsibleContent>
+      </Collapsible>}
+      {error && <p className="err" role="alert">{error}</p>}
+    </>}
+  </div></section>;
+}
+
+function PlaceEditor({ p, onChange }: { p: PhotoDetail; onChange(d: PhotoDetail): void }) {
+  const trigger = useRef<HTMLButtonElement>(null);
+  const [editing, setEditing] = useState(false), [q, setQ] = useState(""), [items, setItems] = useState<PlaceCandidate[]>([]);
+  const [active, setActive] = useState(0), [saving, setSaving] = useState(false), [error, setError] = useState("");
+  const close = () => { setEditing(false); setQ(""); requestAnimationFrame(() => trigger.current?.focus()); };
+  useEffect(() => {
+    if (!editing) return;
+    const stop = new AbortController();
+    const timer = window.setTimeout(() => {
+      void api.places(q.trim(), stop.signal).then(list => { setItems(list); setActive(0); }, () => undefined);
+    }, q.trim() ? 120 : 0);
+    return () => { clearTimeout(timer); stop.abort(); };
+  }, [editing, q]);
+
+  const save = async (next: { country?: string | null; province?: string | null; city?: string | null } | null) => {
+    setSaving(true); setError("");
+    try { onChange(await api.edit(p.id, { place: next })); close(); }
+    catch (e) { setError((e as Error).message); }
+    finally { setSaving(false); }
+  };
+  const typed = q.trim();
+  const options: ({ kind: "pick"; item: PlaceCandidate } | { kind: "typed"; text: string })[] = [
+    ...items.map(item => ({ kind: "pick" as const, item })),
+    ...(typed ? [{ kind: "typed" as const, text: typed }] : []),
+  ];
+  const choose = (opt: (typeof options)[number]) => {
+    if (opt.kind === "pick") void save({ country: opt.item.country, province: opt.item.province, city: opt.item.city });
+    else void save({ city: opt.text });
+  };
+
+  if (!editing) {
+    return <>
+      <p className="mt-1">
+        <Button ref={trigger} variant="link" className="h-auto p-0 mr-3.5 text-sm font-normal" onClick={() => { setQ(""); setItems([]); setError(""); setEditing(true); }}>{t.fixPlace}</Button>
+        {p.place?.source === "manual" && <Button variant="link" className="h-auto p-0 text-sm font-normal" disabled={saving} onClick={() => void save(null)}>{t.undoPlace}</Button>}
+      </p>
+      {error && <p className="err" role="alert">{error}</p>}
+    </>;
+  }
+  return <form onSubmit={e => { e.preventDefault(); const pick = options[active] ?? options[0]; if (pick) choose(pick); }}>
+    <Input autoFocus aria-label={t.fixPlace} placeholder={t.placeHint} value={q} disabled={saving} onFocus={e => e.currentTarget.scrollIntoView({ block: "center" })} onChange={e => setQ(e.target.value)} onKeyDown={e => {
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); }
+      else if (e.key === "ArrowDown" && options.length) { e.preventDefault(); setActive(i => (i + 1) % options.length); }
+      else if (e.key === "ArrowUp" && options.length) { e.preventDefault(); setActive(i => (i - 1 + options.length) % options.length); }
+    }} />
+    {options.length > 0 && <div role="listbox" aria-label={t.placeHint} className="mt-1.5 grid gap-0.5 rounded-lg border border-border bg-popover p-1">
+      {options.map((opt, i) => <Button key={opt.kind === "pick" ? `${opt.item.country ?? ""}|${opt.item.province ?? ""}|${opt.item.city ?? ""}|${i}` : `typed:${opt.text}`} type="button" variant="ghost" role="option" aria-selected={i === active} disabled={saving} className={i === active ? "h-auto min-h-9 w-full justify-start whitespace-normal px-2.5 py-1.5 text-left text-sm font-normal bg-accent text-accent-foreground" : "h-auto min-h-9 w-full justify-start whitespace-normal px-2.5 py-1.5 text-left text-sm font-normal"} onMouseEnter={() => setActive(i)} onClick={() => choose(opt)}>
+        {opt.kind === "pick" ? opt.item.name : t.useTypedPlace(opt.text)}
+      </Button>)}
+    </div>}
+    <div className="acts"><Button type="button" variant="secondary" disabled={saving} onClick={close}>{t.cancel}</Button></div>
+    {error && <p className="err" role="alert">{error}</p>}
+  </form>;
 }

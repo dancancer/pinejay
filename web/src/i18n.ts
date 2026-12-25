@@ -36,6 +36,7 @@ const zh = {
   adj_exposure: "曝光", adj_temperature: "色温", adj_tint: "色调", adj_highlights: "高光", adj_shadows: "阴影", adj_black_point: "黑场", adj_white_point: "白场", adj_vibrance: "自然饱和度",
   here: "在这里拍的", mapEmpty: "还没有带地点的照片", mapHint: "手机拍的照片一般自带地点。", withoutPlace: (n: number) => `另有 ${n.toLocaleString("zh-CN")} 张不知道在哪里拍的`, guessedDot: "虚线圈是推测的地点", zoomIn: "放大", zoomOut: "缩小",
   day: (d: Date) => `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`, weekday: (d: Date) => "周" + "日一二三四五六"[d.getDay()], month: (y: string, m: string) => `${y}年${+m}月`, done: "完成", saved: "已保存", addedTo: (n: number, t: string) => `${n} 张已放进“${t}”`,
+  zoomReset: "还原大小", writeNote: "写一句话", noteHint: "记下这张照片的故事或细节", clearNote: "清空恢复", showModelNote: "查看模型原来的描述", hideModelNote: "收起模型原来的描述", fixPlace: "改地点", undoPlace: "恢复原来的地点", placeHint: "输入城市或地名", useTypedPlace: (v: string) => `就用“${v}”`, findSimilar: "找相似", similarTitle: "和这张相似的", similarNotReady: "这张照片还没看完画面，过一会儿再来找相似的。", similarEmpty: "没找到画面相似的照片", similarEmptyHint: "等其他照片看完画面后，再试试看。", backToPhoto: "回到原来那张",
 };
 type Words = { [K in keyof typeof zh]: (typeof zh)[K] extends (...a: infer A) => string ? (...a: A) => string : (typeof zh)[K] extends string ? string : (typeof zh)[K] };
 const en: Words = {
@@ -76,6 +77,7 @@ const en: Words = {
   adj_exposure: "Exposure", adj_temperature: "Temperature", adj_tint: "Tint", adj_highlights: "Highlights", adj_shadows: "Shadows", adj_black_point: "Blacks", adj_white_point: "Whites", adj_vibrance: "Vibrance",
   here: "Taken here", mapEmpty: "No photos with a place yet", mapHint: "Photos from phones usually carry one.", withoutPlace: n => `${n.toLocaleString("en")} more with no known place`, guessedDot: "Dashed circles are guessed places", zoomIn: "Zoom in", zoomOut: "Zoom out",
   day: d => d.toLocaleDateString("en", { day: "numeric", month: "long", year: "numeric" }), weekday: d => d.toLocaleDateString("en", { weekday: "short" }), month: (y, m) => new Date(+y, +m - 1).toLocaleDateString("en", { month: "long", year: "numeric" }), done: "Done", saved: "Saved", addedTo: (n, t) => `${n} added to “${t}”`,
+  zoomReset: "Reset zoom", writeNote: "Add a note", noteHint: "Write what this photo is about", clearNote: "Clear", showModelNote: "Show model description", hideModelNote: "Hide model description", fixPlace: "Change place", undoPlace: "Restore original place", placeHint: "Type a city or place", useTypedPlace: v => `Use “${v}”`, findSimilar: "Find similar", similarTitle: "Similar to this photo", similarNotReady: "This photo has not been looked at yet. Try finding similar photos in a little while.", similarEmpty: "No similar photos found", similarEmptyHint: "Try again once more photos have been looked at.", backToPhoto: "Back to original photo",
 };
 export const lang = navigator.language.toLowerCase().startsWith("zh") ? "zh" : "en";
 export const t: Words = lang === "zh" ? zh : en;
