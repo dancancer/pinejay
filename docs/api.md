@@ -472,7 +472,7 @@
 - `name` 必填。只取最后一段，去掉各系统不允许的字符，扩展名必须是松鸦支持的照片或视频格式。同名的不覆盖，改存为 `IMG_0001 (2).HEIC`；RAW 和同名的 JPEG 或 HEIC 保留原名，配成一张。
 - `modified` 可选，文件修改时间的毫秒时间戳，晚于现在的不理。没有拍摄参数的照片靠它推测时间。
 
-存好时返回 `{"status": "saved", "folder_id", "dir", "name"}`，`dir` 和 `name` 是实际存放的位置；库里已有相同内容时不保存，返回 `{"status": "exists"}`。中途断开、出错或超限都不留下半截文件。磁盘空间不够（存完后剩余会少于 1 GB）返回 507 `disk_full`，文件夹没连上返回 503 `folder_offline`，不能写返回 409 `folder_not_writable`，没设收件箱返回 409 `inbox_not_set`。
+存好时返回 `{"status": "saved", "folder_id", "dir", "name"}`，`dir` 和 `name` 是实际存放的位置；库里已有相同内容时不保存，返回 `{"status": "exists"}`；iPhone 由 HEIC 转成的 JPEG，库里有同名、同机型、同一秒拍的 HEIC 且画面几乎没有差别时也一样。中途断开、出错或超限都不留下半截文件。磁盘空间不够（存完后剩余会少于 1 GB）返回 507 `disk_full`，文件夹没连上返回 503 `folder_offline`，不能写返回 409 `folder_not_writable`，没设收件箱返回 409 `inbox_not_set`。
 
 上传前可以先算好指纹，用 `POST /files/lookup`（带上 `on_disk: true`）查哪些已经有了，不用白传。指纹是 16 字节的 BLAKE2b，内容依次为十进制的文件字节数、一个英文冒号和文件数据；大于 256 KB 的文件只取三段各 64 KB：开头、从 `(字节数 - 65536) // 2` 开始的一段、结尾。上传不会自动触发扫描，传完后调用 `POST /scan`，照片才会马上出现。
 

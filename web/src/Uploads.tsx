@@ -7,7 +7,7 @@ import { api, putUpload } from "./api";
 import { lang, t } from "./i18n";
 import { fingerprint } from "./lib/fingerprint";
 import { go } from "./lib/hooks";
-import { ACCEPT, Uploader } from "./lib/uploads";
+import { ACCEPT, maybeConverted, Uploader } from "./lib/uploads";
 import { folderUrl } from "./views/Folders";
 
 const uploader = new Uploader({
@@ -77,6 +77,10 @@ export function UploadBar({ onScan }: { onScan(): void }) {
           <ul className="upload-list">{failed.map((x, i) => <li key={i}><b className="path">{x.file.name}</b><span className="soft">{why(x.reason)}</span></li>)}</ul>
           {u.canRetry && <Button className="mt-3 w-full" onClick={() => void u.retry()}>{t.retry}</Button>}
         </PopoverContent>
+      </Popover>}
+      {!active && !failed.length && maybeConverted(u.items.map(x => x.file)) && <Popover>
+        <PopoverTrigger asChild><Button variant="link" className="h-auto p-0 text-[13px] font-normal">{t.uploadHeic}</Button></PopoverTrigger>
+        <PopoverContent align="start" side="top" sideOffset={40} className="w-[340px] max-w-[calc(100vw-20px)] text-sm leading-relaxed">{t.uploadHeicHow}</PopoverContent>
       </Popover>}
     </div>
     {!active && where && <Button size="sm" onClick={() => { go(folderUrl(where.folder, where.dir)); u.clear(); }}>{t.uploadShow}</Button>}

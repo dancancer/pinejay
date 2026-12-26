@@ -1,6 +1,6 @@
 import { expect, test, vi } from "vitest";
 import { ApiError } from "../api";
-import { ACCEPT, batchName, Uploader, type Transport, type UploadResult } from "./uploads";
+import { ACCEPT, batchName, maybeConverted, Uploader, type Transport, type UploadResult } from "./uploads";
 
 vi.mock("../i18n", () => ({ lang: "zh", t: {} }));
 
@@ -165,7 +165,31 @@ test("等网络恢复时也能取消", async () => {
   expect(u.phase).toBe("done");
 });
 
-test("批次名按本地时间；选择器写明 HEIC，iPhone 才给原文件", () => {
+test("iPhone 传来的是 JPEG 时提醒可以传原图；传来过 HEIC 就不再提，别的设备不提", async () => {
+  const kept = new Map<string, string>();
+  const on = (userAgent: string, maxTouchPoints = 5) => vi.stubGlobal("navigator", { userAgent, maxTouchPoints });
+  vi.stubGlobal("localStorage", { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => kept.set(k, v) });
+  try {
+    const jpeg = [file("a.png"), file("IMG_1.jpeg")];
+    on("Mozilla/5.0 (iPhone; CPU iPhone OS 27_2 like Mac OS X)");
+    expect([maybeConverted(jpeg), maybeConverted([file("a.png"), file("b.mov")])]).toEqual([true, false]);
+    on("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)"); // iPad
+    expect(maybeConverted(jpeg)).toBe(true);
+    on("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", 0);
+    expect(maybeConverted(jpeg)).toBe(false);
+    on("Mozilla/5.0 (Linux; Android 16)");
+    expect(maybeConverted(jpeg)).toBe(false);
+    on("Mozilla/5.0 (iPhone; CPU iPhone OS 27_2 like Mac OS X)");
+    await setup().u.start(jpeg);
+    expect(maybeConverted(jpeg)).toBe(true);
+    await setup().u.start([file("IMG_2.HEIC")]);
+    expect(maybeConverted(jpeg)).toBe(false);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+test("批次名按本地时间；选择器认得 HEIC、RAW 和视频", () => {
   expect(batchName(new Date(2026, 0, 2, 3, 4, 5))).toBe("2026-01-02 03.04.05");
   expect(ACCEPT.split(",")).toEqual(expect.arrayContaining(["image/heic", ".heic", ".arw", ".mov"]));
 });

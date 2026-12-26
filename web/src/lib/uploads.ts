@@ -1,4 +1,5 @@
 import type { ApiError } from "../api";
+import { readStorage, writeStorage } from "./theme";
 
 export interface UploadItem { file: File; state: "waiting" | "sending" | "saved" | "exists" | "failed"; sent: number; reason?: string }
 export type UploadResult = { status: "saved"; folder_id: number; dir: string; name: string } | { status: "exists" };
@@ -14,10 +15,14 @@ export interface Transport {
   pause(ms: number): Promise<void>;
 }
 
-// 和服务端 scan.py 认识的格式一致。写明 HEIC，iPhone 才会给原文件，否则会先转成 JPEG
+// 和服务端 scan.py 认识的格式一致
 const KINDS = "heic heif hif jpg jpeg png tif tiff webp arw pef dng x3f raf nef cr2 cr3 orf rw2 srw 3fr iiq nrw sr2 mp4 mov m4v mts m2ts mkv avi 3gp webm mxf insv".split(" ");
 export const ACCEPT = ["image/heic", "image/heif", "image/jpeg", "image/png", "video/mp4", "video/quicktime", ...KINDS.map(k => `.${k}`)].join(",");
 const known = (name: string) => KINDS.includes(name.split(".").at(-1)!.toLowerCase()) && name.includes(".");
+
+const iphone = () => /iPhone|iPad/.test(navigator.userAgent) || /Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1; // iPad 自称是 Mac
+/** iPhone 默认把 HEIC 转成 JPEG 再交给网页，accept 怎么写都一样，只能请用户在选照片时改。传来过 HEIC 就是改好了，不再提。 */
+export const maybeConverted = (files: File[]) => iphone() && !readStorage("heic") && files.some(f => /\.jpe?g$/i.test(f.name));
 
 const CHECK = 50, PARALLEL = 2, RETRIES = 2, SCAN_EVERY = 60_000, RECONNECT = 3000;
 /** 换哪一张都会失败的原因，不必一张张试下去。 */
@@ -63,6 +68,7 @@ export class Uploader {
 
   start(files: File[]): Promise<void> {
     if (this.active || !files.length) return Promise.resolve();
+    if (files.some(f => /\.hei[cf]$/i.test(f.name))) writeStorage("heic", "1");
     this.batch = batchName();
     this.where = null;
     this.items = files.map(file => known(file.name) ? { file, state: "waiting", sent: 0 } : { file, state: "failed", sent: 0, reason: "unsupported_file" });

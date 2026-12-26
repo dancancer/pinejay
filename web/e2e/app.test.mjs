@@ -4431,7 +4431,7 @@ shutil.copyfile(photos / "1.jpg", phone / "IMG_0009.jpg")
     upServer = spawn("uv", ["run", "pinejay", "--data-dir", dirs.data, "serve", "--desktop"], { cwd: SERVER, stdio: ["pipe", "pipe", "ignore"], env: { ...process.env, PINEJAY_RELIEF_URL: "http://127.0.0.1:1/" } });
     const { url, token } = await new Promise(resolve => upServer.stdout.once("data", d => resolve(JSON.parse(String(d).split("\n")[0]))));
 
-    const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, locale: "zh-CN" });
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, locale: "zh-CN", userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 27_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Mobile/15E148 Safari/604.1" });
     const p = await context.newPage(), problems = [];
     p.on("pageerror", e => problems.push(e.message));
     try {
@@ -4487,6 +4487,18 @@ shutil.copyfile(photos / "1.jpg", phone / "IMG_0009.jpg")
       await bar.getByText("5 张库里已有，跳过").waitFor();
       assert.equal(puts.length, 5);
       assert.equal(await bar.getByRole("button", { name: "看这次传的" }).count(), 0);
+
+      // iPhone 传来的是 JPEG：告诉用户怎么传 HEIC 原图；改好以后不再提
+      await bar.getByRole("button", { name: "想传 HEIC 原图？" }).click();
+      await p.getByText(/“格式”改成“当前”/).waitFor();
+      const tip = await p.locator('[data-slot="popover-content"]').boundingBox();
+      assert.ok(tip.x >= 0 && tip.x + tip.width <= 390 && tip.y >= 0, JSON.stringify(tip));
+      await p.keyboard.press("Escape");
+      await p.locator('input[type="file"]').setInputFiles({ name: "IMG_0010.heic", mimeType: "image/heic", buffer: Buffer.from("heic".repeat(500)) });
+      await bar.getByText("传好 1 张").waitFor();
+      await pick();
+      await bar.getByText("5 张库里已有，跳过").waitFor();
+      assert.equal(await bar.getByRole("button", { name: "想传 HEIC 原图？" }).count(), 0);
       assert.deepEqual(problems, []);
     } finally {
       await context.close();
