@@ -142,3 +142,16 @@ def test_family_never_sees_or_counts_hidden_folders(library, tmp_path):
         assert got["total"] == 1 and [(m["month"], m["count"], [p["id"] for p in m["photos"]]) for m in got["months"]] == [("2024-03", 1, [seen])]
         mine = highlights.highlights(conn, {}, by)
         assert mine["total"] == 3 and hidden[0] in [p["id"] for p in mine["months"][1]["photos"]]
+
+
+def test_on_this_day_scores_the_same_without_scanning_and_leaves_mmap_alone(library):
+    # “往年今天”只查几十张，走逐张查的路子；分数必须和全库那条一模一样
+    ids = [shot(library, "2024-01-01T08:00:00"), shot(library, "2024-01-02T08:00:00", aesthetic=4, sharp=9.0),
+           shot(library, "2024-01-03T08:00:00", aesthetic=5, defects="|误拍|"), shot(library, "2024-01-04T08:00:00", aesthetic=2)]
+    userdata.set_star(library.store, [ids[0]], True)
+    fp = library.store.conn.execute("SELECT c.fingerprint FROM photos p JOIN contents c ON c.id=p.content_id WHERE p.id=?", (ids[3],)).fetchone()[0]
+    edits.put(library.store, fp, 0, {"exposure": 0.4})
+    conn = library.store.conn
+    full = highlights.rate(conn, f"p.id IN ({','.join('?' * len(ids))})", ids)
+    assert sorted(highlights.rate_ids(conn, ids)) == sorted(full) and len(full) == 4
+    assert conn.execute("PRAGMA main.mmap_size").fetchone()[0] == 0

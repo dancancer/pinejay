@@ -76,12 +76,9 @@ def _pick(conn, windows: list[tuple[int, str, str]], access: Access) -> list[tup
     year_of: dict[int, int] = {}
     for r in _fetch_candidates(conn, windows, access):
         year_of.setdefault(r["id"], r["anchor_year"])
-    ids = list(year_of)
     by_year: dict[int, list] = defaultdict(list)
-    for i in range(0, len(ids), 900):
-        chunk = ids[i:i + 900]
-        for shot in highlights.rate(conn, f"p.id IN ({','.join('?' * len(chunk))})", chunk):
-            by_year[year_of[-shot[1]]].append(shot)
+    for shot in highlights.rate_ids(conn, list(year_of)):
+        by_year[year_of[-shot[1]]].append(shot)
     return [(y, -pid) for y in sorted(by_year, reverse=True) for _, pid, _ in highlights.spaced(by_year[y], PER_YEAR)]
 
 

@@ -27,13 +27,19 @@ def rate(conn, where: str, args: list, unfit: str = "0") -> list[tuple[float, in
     starred = ids("SELECT l.photo_id FROM u.links l JOIN u.marks k ON k.id=l.mark_id WHERE k.starred_at IS NOT NULL")
     edited = ids(edits.EDITED_PHOTO_IDS_SQL)
     loved = starred | edited
-    # 看图结果一条就占小半页，全库要过几万页；直接映射文件、省去逐页复制，七万张能快三四十毫秒
-    cur.execute("PRAGMA main.mmap_size=1073741824")
-    try:
-        rows = cur.execute(f"SELECT CASE WHEN {UNFIT} OR {unfit} THEN -1.0 ELSE {SCORE} END, -p.id, p.taken_at FROM {search.FROM} WHERE {where}", args).fetchall()
-    finally:
-        cur.execute("PRAGMA main.mmap_size=0")
+    rows = cur.execute(f"SELECT CASE WHEN {UNFIT} OR {unfit} THEN -1.0 ELSE {SCORE} END, -p.id, p.taken_at FROM {search.FROM} WHERE {where}", args).fetchall()
     return [r if r[1] not in loved or r[0] < 0 else (r[0] + (r[1] in starred) * STAR + (r[1] in edited) * EDIT, *r[1:]) for r in rows]
+
+
+def rate_ids(conn, ids: list[int]) -> list[tuple[float, int, str]]:
+    """同 rate，给“往年今天”这种只有几十张的：逐张查星标和修图，只关联打分用得到的表，不扫全库。"""
+    out = []
+    for i in range(0, len(ids), 900):
+        chunk = ids[i:i + 900]
+        out += conn.execute(f"""SELECT CASE WHEN {UNFIT} THEN -1.0 ELSE {SCORE} + {search.STARRED}*{STAR} + {search.EDITED_ONE}*{EDIT} END, -p.id, p.taken_at
+            FROM photos p LEFT JOIN contents c ON c.id=p.content_id LEFT JOIN vision v ON v.content_id=p.content_id LEFT JOIN places g ON g.photo_id=p.id
+            WHERE p.id IN ({','.join('?' * len(chunk))})""", chunk).fetchall()
+    return [tuple(r) for r in out]
 
 
 def spaced(rated: list[tuple[float, int, str]], limit: int) -> list[tuple[float, int, str]]:
