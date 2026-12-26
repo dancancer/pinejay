@@ -24,6 +24,7 @@ MIN_PASSWORD = 8
 SCRYPT_LOG_N, SCRYPT_R, SCRYPT_P = 15, 8, 1
 FREE_FAILURES = 5
 MAX_LOCK = 15 * 60
+RESET_AFTER = 60 * 60
 
 
 def is_loopback(host: str) -> bool:
@@ -124,7 +125,7 @@ class Auth:
         """token 非空时为令牌方式，否则为密码方式。"""
         self.store, self.token = store, token
         self._lock = threading.Lock()
-        self._failures: dict[str, tuple[int, float]] = {}  # 来源 -> (连续失败次数, 解锁时间)
+        self._failures: dict[str, tuple[int, float]] = {}  # 来源 -> (连续失败次数, 上次输错或解锁时间)
 
     @property
     def mode(self) -> str:
@@ -168,11 +169,15 @@ class Auth:
         source = self._source(client)
         # 逐个核对：同时发来的一批尝试不能都赶在计数之前通过，也不会一起占满内存
         with self._lock:
+            now_m = time.monotonic()
             failures, until = self._failures.get(source, (0, 0.0))
-            left = until - time.monotonic()
+            left = until - now_m
             if left > 0:
                 raise ApiError("too_many_attempts", "试错次数太多，请稍后再试", 429, {"retry_after": int(left) + 1},
                                {"Retry-After": str(int(left) + 1)})
+            if failures and now_m - until >= RESET_AFTER:
+                self._failures.pop(source, None)
+                failures = 0
             # 无论命中哪一个，都核对完所有密码。
             owner = verify_password(password, stored)
             matches = [(i, h) for i, h in self.store.conn.execute("SELECT id,password FROM u.roles") if verify_password(password, h)]
@@ -182,10 +187,11 @@ class Auth:
             if matches and not owner_only:
                 return matches[0]
             failures += 1
+            now_m = time.monotonic()
             wait = min(MAX_LOCK, 30 * 2 ** min(failures - FREE_FAILURES, 10)) if failures >= FREE_FAILURES else 0
             if len(self._failures) > 10_000:
-                self._failures = {k: v for k, v in self._failures.items() if v[1] > time.monotonic()}
-            self._failures[source] = (failures, time.monotonic() + wait)
+                self._failures = {k: v for k, v in self._failures.items() if now_m - v[1] < RESET_AFTER}
+            self._failures[source] = (failures, now_m + wait)
         raise ApiError("wrong_password", "密码不对", 401)
 
     def login(self, password, client, device):

@@ -29,7 +29,7 @@
 
 原生客户端和脚本使用 `Authorization: Bearer 令牌` 请求头。浏览器使用 `pinejay_session` Cookie。`POST`、`PUT`、`PATCH` 和 `DELETE` 请求必须来自同一站点，服务端会检查 `Host`、`Origin` 和 `Sec-Fetch-Site`，且带请求体的请求必须设置 `Content-Type: application/json`，请求体上限为 4 MB。
 
-同一来源连续输错 5 次密码后触发锁定（所有密码共用计数，家人成功登录不会清零），IPv6 按 `/64` 网段合并统计。锁定时长从 30 秒起逐次翻倍，最长 15 分钟，即 900 秒。锁定期间返回 429 `too_many_attempts`，响应头的 `Retry-After` 和响应体 `details.retry_after` 为剩余秒数。
+同一来源连续输错 5 次密码后触发锁定（所有密码共用计数，家人成功登录不会清零；距上次输错或锁定结束满 1 小时后计数归零），IPv6 按 `/64` 网段合并统计。锁定时长从 30 秒起逐次翻倍，最长 15 分钟，即 900 秒。锁定期间返回 429 `too_many_attempts`，响应头的 `Retry-After` 和响应体 `details.retry_after` 为剩余秒数。
 
 ### 家人角色与权限
 

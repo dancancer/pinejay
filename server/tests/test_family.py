@@ -207,6 +207,63 @@ def test_family_password_lifecycle_and_shared_lockout(library, client):
     assert anon.post("/api/v1/session", json={"password": OWNER_PW}).status_code == 429
 
 
+def test_password_failures_reset_after_one_hour(library, monkeypatch):
+    """离上次输错或锁定结束满 1 小时后，试错次数从 0 重新算起。"""
+    monkeypatch.setattr(auth, "SCRYPT_LOG_N", 8)
+    clock = [1000.0]
+    monkeypatch.setattr(auth.time, "monotonic", lambda: clock[0])
+    built = _pw_app(library.store)
+    auth.save_role(library.store, {"name": "家人", "password": FAMILY_PW})
+    anon = TestClient(built, base_url=BASE, raise_server_exceptions=False, headers={"Origin": BASE})
+
+    # 连续输错 4 次（未锁定），满 1 小时后归零，再输错 4 次仍不锁定
+    for _ in range(4):
+        assert anon.post("/api/v1/session", json={"password": "wrong-pass"}).status_code == 401
+    clock[0] += 3600.0
+    for _ in range(4):
+        assert anon.post("/api/v1/session", json={"password": "wrong-pass"}).status_code == 401
+
+    # 未满 1 小时继续输错第 5 次 -> 触发 30 秒锁定（解锁时刻为 clock + 30）
+    clock[0] += 10.0
+    assert anon.post("/api/v1/session", json={"password": "wrong-pass"}).status_code == 401
+    assert anon.post("/api/v1/session", json={"password": FAMILY_PW}).status_code == 429
+
+    # 距上次输错已过 3610 秒、但距锁定结束只过 3599 秒（差 1 秒满 1 小时）：计数仍未清零，再错立即升为 60 秒锁定
+    clock[0] += 30.0 + 3599.0
+    assert anon.post("/api/v1/session", json={"password": "wrong-pass"}).status_code == 401
+    r_locked = anon.post("/api/v1/session", json={"password": FAMILY_PW})
+    assert r_locked.status_code == 429 and r_locked.json()["error"]["details"]["retry_after"] >= 60
+
+    # 距本次 60 秒锁定结束满 1 小时后，计数归零，再错 4 次都不锁且家人可正常登录
+    clock[0] += 60.0 + 3600.0
+    for _ in range(4):
+        assert anon.post("/api/v1/session", json={"password": "wrong-pass"}).status_code == 401
+    assert anon.post("/api/v1/session", json={"password": FAMILY_PW}).status_code == 200
+
+
+def test_family_login_interleaving_cannot_bypass_lockout(library, monkeypatch):
+    """知道家人密码的人反复穿插成功登录，也不能清零试错次数去穷举主人密码。"""
+    monkeypatch.setattr(auth, "SCRYPT_LOG_N", 8)
+    clock = [500.0]
+    monkeypatch.setattr(auth.time, "monotonic", lambda: clock[0])
+    built = _pw_app(library.store)
+    auth.save_role(library.store, {"name": "家人", "password": FAMILY_PW})
+    anon = TestClient(built, base_url=BASE, raise_server_exceptions=False, headers={"Origin": BASE})
+
+    for _ in range(4):
+        clock[0] += 60.0
+        assert anon.post("/api/v1/session", json={"password": "guess-owner-pw"}).status_code == 401
+        # 每次输错后都用正确的家人密码登录一次
+        assert anon.post("/api/v1/session", json={"password": FAMILY_PW}).status_code == 200
+
+    # 第 5 次猜错主人密码后立即进入锁定，后续无论猜密码、输家人密码还是主人密码均返回 429
+    clock[0] += 60.0
+    assert anon.post("/api/v1/session", json={"password": "guess-owner-pw-5"}).status_code == 401
+    assert anon.post("/api/v1/session", json={"password": "guess-owner-pw-6"}).status_code == 429
+    assert anon.post("/api/v1/session", json={"password": FAMILY_PW}).status_code == 429
+    assert anon.post("/api/v1/session", json={"password": OWNER_PW}).status_code == 429
+
+
 def test_route_table_enforces_owner_by_default_and_covers_all_family_routes(library):
     built = _pw_app(library.store)
     auth.save_role(library.store, {"name": "家人", "password": FAMILY_PW})
