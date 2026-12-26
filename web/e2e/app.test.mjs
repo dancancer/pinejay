@@ -2609,6 +2609,93 @@ test("待修清单：大图与多选自动建待修相册、相册页置顶标�
   assert.deepEqual(errors, []);
 });
 
+// 在 DOM 内截住链接，不把测试链接交给操作系统。
+async function rawlabPage(context, mobile = false) {
+  const p = await context.newPage();
+  await p.addInitScript(phone => {
+    Object.defineProperty(navigator, "platform", { value: phone ? "iPhone" : "MacIntel" });
+    window.links = [];
+    const click = HTMLAnchorElement.prototype.click;
+    HTMLAnchorElement.prototype.click = function () {
+      if (this.protocol === "rawlab:") window.links.push(this.href);
+      else click.call(this);
+    };
+  }, mobile);
+  return p;
+}
+
+async function checkRawlab(context, url) {
+  const p = await rawlabPage(context);
+  const edit = p.getByRole("button", { name: "用 RawLab 修" });
+  await p.goto(url);
+  await p.locator(".tile .open").first().click();
+  await p.locator(".viewer button[aria-label='加入待修']:enabled").waitFor();
+  assert.equal(await edit.count(), 0);
+  const lib = await (await context.request.get(url + "/api/v1/library")).json();
+  assert.equal(lib.rawlab_connected, false);
+  const login = await context.request.post(url + "/api/v1/session", { data: { password: "owner-pass-1234", device: "RawLab Mac" } });
+  assert.equal(login.status(), 201);
+  await p.reload();
+  await edit.click();
+  await p.getByText(/没有打开？/).waitFor({ timeout: 5000 });
+  await p.keyboard.press("r");
+  const id = new URL(p.url()).searchParams.get("photo");
+  const prefix = `rawlab://pinejay/open?library=${lib.library_id}&photos=`;
+  assert.deepEqual(await p.evaluate(() => window.links), [prefix + id, prefix + id]);
+  const detail = await (await context.request.get(url + "/api/v1/photos/" + id)).json();
+  const endpoint = url + "/api/v1/edits/" + detail.file.fingerprint;
+  const headers = { Authorization: "Bearer " + (await login.json()).token };
+  const saved = await context.request.put(endpoint, { headers, data: { expected_version: 0, state: { exposure: 1 } } });
+  assert.equal(saved.status(), 200);
+  const jpeg = execFileSync("uv", ["run", "python", "-c",
+    "import sys; from PIL import Image; Image.new('RGB', (400, 400), (35, 190, 90)).save(sys.stdout.buffer, 'JPEG')"], { cwd: SERVER });
+  const uploaded = await context.request.put(endpoint + "/render?version=1&full=true", { data: jpeg, headers: { ...headers, "Content-Type": "image/jpeg" } });
+  assert.equal(uploaded.status(), 200);
+  const refreshed = p.waitForResponse(r => r.url().endsWith("/photos/" + id));
+  await p.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  assert.ok((await refreshed).ok());
+  await p.locator('.stage > img[src*="view=edited"]').waitFor();
+  await p.close();
+  assert.equal((await context.request.delete(endpoint + "?expected_version=1", { headers })).status(), 200);
+
+  const dir = process.env.RAWLAB_SHOT;
+  for (const look of ["tabs", "calendar"]) for (const theme of ["light", "dark"]) {
+    if (!dir && (look !== "tabs" || theme !== "light")) continue;
+    for (const phone of [false, true]) {
+      const tab = await rawlabPage(context, phone);
+      try {
+        if (phone) await tab.setViewportSize({ width: 390, height: 844 });
+        await tab.addInitScript(([l, t]) => { localStorage.look = l; localStorage.theme = t; }, [look, theme]);
+        await tab.goto(url);
+        await tab.locator(".tile .open").first().click();
+        await tab.locator(".viewer button[aria-label='加入待修']:enabled").waitFor();
+        const button = tab.getByRole("button", { name: "用 RawLab 修" });
+        if (!phone) await button.waitFor();
+        assert.equal(await button.count(), phone ? 0 : 1);
+        const suffix = `${look}-${theme}-${phone ? "phone" : "mac"}.png`;
+        if (dir) await tab.screenshot({ path: join(dir, "viewer-" + suffix) });
+        await tab.keyboard.press("Escape");
+        await tab.locator(".viewer").waitFor({ state: "detached" });
+        const ids = [];
+        for (const i of [1, 0]) {
+          const tile = tab.locator(".tile").nth(i);
+          ids.push(await tile.getAttribute("data-id"));
+          await tile.hover();
+          await tile.locator(".pick").click();
+        }
+        await tab.locator(".bar").waitFor();
+        assert.equal(await button.count(), phone ? 0 : 1);
+        if (!phone) {
+          await button.click();
+          assert.deepEqual(await tab.evaluate(() => window.links), [prefix + ids.join(",")]);
+        }
+        assert.ok(await tab.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+        if (dir) await tab.screenshot({ path: join(dir, "bar-" + suffix) });
+      } finally { await tab.close(); }
+    }
+  }
+}
+
 test("视频收进图库：格子有时长、点开按需播放、翻走即停、不可播提示、照片/视频筛选与双主题深浅桌面手机截图", async () => {
   const vDir = mkdtempSync(join(tmpdir(), "pinejay-video-e2e-"));
   const req = (path, init) => page.evaluate(async ([p, opt]) => {
@@ -2654,6 +2741,35 @@ synth("20250501_140000.avi", "purple", avi=True)
     assert.equal(added.status, 201, JSON.stringify(added));
     folderId = added.body.id;
     await waitIdle();
+
+    const mixed = await rawlabPage(page.context());
+    try {
+      const lib = (await req("/api/v1/library")).body;
+      await mixed.route("**/api/v1/library", r => r.fulfill({ json: { ...lib, rawlab_connected: true } }));
+      const url = `${address.url}/?from=2025-05-01&to=2025-05-01`;
+      await mixed.goto(url);
+      const button = mixed.getByRole("button", { name: "用 RawLab 修" });
+      await mixed.locator(".tile:not(:has(.dur)) .open").first().click();
+      await mixed.locator(".viewer button[aria-label='加入待修']:enabled").waitFor();
+      assert.equal(await button.count(), 0, "桌面版不显示入口");
+      await mixed.route("**/api/v1/session", r => r.fulfill({ json: { authenticated: true, role: "owner", mode: "password" } }));
+      await mixed.goto(url);
+      const video = mixed.locator(".tile:has(.dur)").first();
+      await video.locator(".open").click();
+      await mixed.locator(".viewer button[aria-label='加入待修']:enabled").waitFor();
+      assert.equal(await button.count(), 0);
+      await mixed.keyboard.press("Escape");
+      await mixed.locator(".viewer").waitFor({ state: "detached" });
+      await video.hover();
+      await video.locator(".pick").click();
+      await mixed.locator(".bar").waitFor();
+      assert.equal(await button.count(), 0);
+      const still = mixed.locator(".tile:not(:has(.dur))").first();
+      await still.hover();
+      await still.locator(".pick").click();
+      await button.click();
+      assert.deepEqual(await mixed.evaluate(() => window.links), [`rawlab://pinejay/open?library=${lib.library_id}&photos=${await still.getAttribute("data-id")}`]);
+    } finally { await mixed.close(); }
 
     // 1. 筛选“视频”：标题显示“4 项”，只列出 4 条视频，格子右下角有时长角标
     await home();
@@ -3130,6 +3246,7 @@ for i in range(3):
       await ownerPage.locator(".tile img").first().waitFor();
       await ownerPage.locator(".title", { hasText: "7 张" }).waitFor();
 
+      await checkRawlab(ownerCtx, nasUrl);
       // 设置里配置家人密码并勾选“不给家人看”
       await ownerPage.getByRole("link", { name: "设置" }).click();
       await ownerPage.getByRole("heading", { name: "家人与分享" }).waitFor();
@@ -3215,6 +3332,7 @@ for i in range(3):
         const firstSrc = await guestPage.locator(".stage > img").getAttribute("src");
         await guestPage.getByRole("button", { name: "下载原图" }).waitFor();
         assert.equal(await guestPage.getByRole("button", { name: /星标/ }).count(), 0);
+        assert.equal(await guestPage.getByRole("button", { name: "用 RawLab 修" }).count(), 0);
         assert.equal(await guestPage.getByRole("button", { name: "照片信息" }).count(), 0);
         await guestPage.keyboard.press("ArrowRight");
         await guestPage.waitForFunction(src => document.querySelector(".stage > img")?.getAttribute("src") !== src, firstSrc);
@@ -3265,6 +3383,7 @@ for i in range(3):
         await famPage.locator(".tile .open").first().click();
         await famPage.locator(".stage > img").waitFor();
         assert.equal(await famPage.getByRole("button", { name: /星标/ }).count(), 0);
+        assert.equal(await famPage.getByRole("button", { name: "用 RawLab 修" }).count(), 0);
         assert.equal(await famPage.getByRole("button", { name: /待修/ }).count(), 0);
         await famPage.getByRole("button", { name: "下载原图" }).waitFor();
         if (await famPage.locator(".details").count() === 0) await famPage.keyboard.press("i");
