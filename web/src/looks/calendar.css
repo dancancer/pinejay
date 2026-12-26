@@ -88,14 +88,14 @@
 
     /* 骨架与深色左侧栏 */
     .app { grid-template-columns: 208px minmax(0, 1fr); }
-    .side { gap: 4px; padding: 18px 12px 14px; }
+    .side { gap: 4px; padding: calc(18px + env(safe-area-inset-top)) 12px calc(14px + env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left)); }
     .side > :is(a, button):not(.brand) { gap: 12px; height: 43px; font-size: 16px; }
     .side > :is(a, button):not(.brand):not([aria-current]):hover { background: rgb(255 255 255 / 0.1); }
     .side > a[aria-current] { background: var(--cal-red-fill); color: var(--cal-red-foreground); font-weight: 600; }
     .side > :is(a, button):focus-visible { outline-color: #ffffff; }
     .brand { gap: 11px; padding: 2px 10px 22px; font-size: 19px; color: var(--sidebar-foreground); }
     .brand b { font-weight: 700; letter-spacing: -0.01em; }
-    .top { grid-template-columns: 1fr minmax(0, 520px) 1fr; padding: 15px 24px 16px; }
+    .top { grid-template-columns: 1fr minmax(0, 520px) 1fr; padding: calc(15px + env(safe-area-inset-top)) max(24px, env(safe-area-inset-right)) 16px 24px; }
     .search { gap: 11px; height: 45px; padding: 0 8px 0 18px; border-radius: 999px; background: var(--secondary); transition: background-color .16s ease-out; }
     .search:focus-within { background: var(--background); outline: 2px solid var(--ring); }
     .filter-trigger.active { color: var(--cal-red); }
@@ -157,7 +157,7 @@
     .gap span { display: none; }
 
     /* 右侧年份条：从第一行照片上缘（y=100）铺到底部留 24 */
-    .years { position: fixed; z-index: 5; right: 14px; top: 100px; bottom: 24px; display: flex; flex-direction: column; justify-content: space-between; align-items: center; overflow-y: auto; scrollbar-width: none; touch-action: none; }
+    .years { position: fixed; z-index: 5; right: 14px; top: calc(100px + env(safe-area-inset-top)); bottom: calc(24px + env(safe-area-inset-bottom)); display: flex; flex-direction: column; justify-content: space-between; align-items: center; overflow-y: auto; scrollbar-width: none; touch-action: none; }
     .years button { flex: 0 1 28px; min-height: 24px; min-width: 50px; padding: 0 9px; border-radius: 999px; font-family: var(--font-digits); font-size: 15px; font-weight: 500; line-height: 1; color: var(--muted-foreground); font-variant-numeric: tabular-nums; transition: background-color .15s ease-out, color .15s ease-out; }
     .years button:not([aria-current]):hover { color: var(--foreground); }
     .years [aria-current] { background: var(--cal-red-fill); color: var(--cal-red-foreground); font-weight: 600; }
@@ -249,7 +249,7 @@
       .side > :is(a, button):not(.brand) { color: var(--sidebar-muted); }
       .side > :is(a, button):not(.brand):not([aria-current]):hover { background: none; color: var(--sidebar-foreground); }
       .side > a[aria-current] { background: none; color: #ff6a60; font-weight: 600; }
-      .top { padding: 9px 12px; }
+      .top { padding: calc(9px + env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) 9px max(12px, env(safe-area-inset-left)); }
       .library { padding: 0 0 40px; }
       .library:has(> .title) { padding-top: 0; }
       .library > .title { padding: 6px 14px; gap: 8px 12px; }
@@ -263,7 +263,7 @@
       .day-bar { padding-left: 14px; padding-right: 14px; }
       .page { padding: 0 16px 40px; }
       .bar, .library.has-years .bar { left: 8px; right: 8px; max-width: none; }
-      .years { right: 2px; top: 74px; bottom: 74px; }
+      .years { right: 2px; top: calc(74px + env(safe-area-inset-top)); bottom: calc(74px + env(safe-area-inset-bottom)); }
       .years button { flex: 1; min-height: 0; min-width: 0; max-height: 26px; padding: 0 6px; font-size: 12px; }
       .years button:not([aria-current]) { color: transparent; text-shadow: none; }
       .years [aria-current] { font-size: 12px; color: var(--cal-red-foreground); }
