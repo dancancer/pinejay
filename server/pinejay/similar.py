@@ -72,7 +72,7 @@ def _bursts(rows) -> dict[int, int]:
 
     def close():
         if len(group) >= BURST_MIN:
-            best = max(group, key=lambda r: (r["marked"], r["sharp"], -r["id"]))["id"]
+            best = max(group, key=lambda r: (not r["tucked"], r["marked"], r["sharp"], -r["id"]))["id"]
             out.update({r["id"]: best for r in group if r["id"] != best})
 
     for r in shots:
@@ -161,7 +161,7 @@ def refresh(store) -> None:
     conn, found = store.conn, {}
     before = {r[0]: (r[1], r[2]) for r in conn.execute("SELECT id, like_of, like_kind FROM photos WHERE like_of IS NOT NULL")}
     rows = conn.execute(
-        f"""SELECT p.id, p.folder_id, p.dir, p.stem, m.camera_at, COALESCE(m.make,'')||COALESCE(m.model,'') AS model, c.look, c.sharp, c.width, c.height,
+        f"""SELECT p.id, p.folder_id, p.dir, p.stem, p.tucked, m.camera_at, COALESCE(m.make,'')||COALESCE(m.model,'') AS model, c.look, c.sharp, c.width, c.height,
                   COALESCE(m.width*m.height, c.width*c.height) AS pixels,
                   COALESCE(d.family_hidden, 0) AS family_hidden,
                   (EXISTS(SELECT 1 FROM u.links l WHERE l.photo_id=p.id) OR p.id IN ({edits.EDITED_PHOTO_IDS_SQL})) AS marked

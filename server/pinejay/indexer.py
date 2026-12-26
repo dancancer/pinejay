@@ -10,7 +10,7 @@ import threading
 import time
 from datetime import datetime, timedelta
 
-from . import adjust, clock, content, copies, edits, embed, folders, geo, meta, models, people, places, preview, relief, scan, search, similar, settings, trips, userdata, vision
+from . import adjust, clock, content, copies, edits, embed, folders, geo, meta, models, people, places, preview, relief, scan, search, similar, settings, trips, tuck, userdata, vision
 from .store import now
 from .vision import ModelUnavailable
 
@@ -60,7 +60,8 @@ def derive(store) -> None:
     """重新校正时间、确定地点、更新搜索文字。手动修正撤销后也用它恢复自动结果。"""
     edits.sync_locations(store)
     edits.rebuild_missing_renders(store)
-    copies.refresh(store)
+    copies.refresh(store, refresh_tuck=False)
+    tuck.refresh(store, refresh_trips=False, refresh_similar=False)
     similar.refresh(store)
     clock.run(store)
     geo.refresh(store)
@@ -118,6 +119,9 @@ def index_once(store, accept_missing=(), stop: threading.Event | None = None, re
                 userdata.relink(store)
             # 改了时区设置或时钟规则时没有文件变化，也要重算；没有可改的几乎不花时间
             derive(store)
+        elif worked:
+            # 扫描中途被停止时，已经读出参数的照片也要算完收起标记
+            tuck.refresh(store)
         result["stopped"] = ctx.stopped()
     finally:
         ctx.close()
@@ -294,6 +298,8 @@ class Indexer:
 
     def _files_loop(self) -> None:
         while not self.closing.is_set():
+            if self._guard(lambda: tuck.pending(self.store.conn), False):
+                self._guard(lambda: tuck.refresh(self.store))
             minutes = self._guard(lambda: settings.load(self.store.conn).scan_interval_minutes, 30)
             due = self._due(minutes)
             left = (due - datetime.now().astimezone()).total_seconds() if due else 3600
@@ -445,7 +451,8 @@ class Indexer:
 
     def _run_similar_refresh(self) -> None:
         with self.store.derive_lock:
-            copies.refresh(self.store)
+            copies.refresh(self.store, refresh_tuck=False)
+            tuck.refresh(self.store, refresh_similar=False)
             similar.refresh(self.store)
 
     @staticmethod

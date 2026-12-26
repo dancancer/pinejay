@@ -31,6 +31,7 @@ export interface Photo {
   width: number | null;
   height: number | null;
   starred: boolean;
+  tucked?: boolean;
   available: boolean;
   has_raw: boolean;
   adjusted: boolean;
@@ -116,7 +117,7 @@ export interface Scan {
 export type Stage = "identify" | "meta" | "preview" | "embed" | "vision" | "people" | "adjust";
 export interface SettingsData {
   scan_interval_minutes: number; home_timezone: string; camera_clock: "local" | "home"; analysis_paused: boolean;
-  auto_adjust: boolean; people_enabled: boolean; semantic_enabled: boolean; semantic_model: "standard" | "accurate"; guess_places: boolean; group_similar: boolean; map_relief: "auto" | "on" | "off"; todo_album_id: number | null;
+  auto_adjust: boolean; people_enabled: boolean; semantic_enabled: boolean; semantic_model: "standard" | "accurate"; guess_places: boolean; group_similar: boolean; tuck_screenshots: boolean; map_relief: "auto" | "on" | "off"; todo_album_id: number | null;
   vision_enabled: boolean; vision_base_url: string; vision_model: string; vision_api_key_set: boolean; vision_extra_body: Record<string, unknown>; vision_concurrency: number;
 }
 export interface ClockRule { model: string; offset_s: number; dir?: string; from?: string; to?: string; numbers?: [number, number][]; note?: string }
@@ -125,9 +126,9 @@ export interface Problems { problems: { photo_id: number; stage: Stage; message:
 export interface Backups { folder: string; backups: { name: string; size: number }[] }
 export interface Token { id: number; name: string; created_at: string; seen_at: string }
 export interface MapPoint { count: number; lat: number; lon: number; inferred: boolean; photo_id: number; thumb_url?: string | null; bbox: string }
-export interface Facets { cameras: Facet[]; lenses: Facet[]; years: Facet[] }
+export interface Facets { cameras: Facet[]; lenses: Facet[]; years: Facet[]; tucked?: number }
 export interface Facet { value: string | number; count: number }
-export interface Library { photos: number; videos?: number; copies: number; todo_album_id: number | null; features: { semantic_search: "ready" | "preparing" | "off" | "not_installed"; vision: "ready" | "off"; people: "ready" | "off" | "not_installed"; auto_adjust: "ready" | "off" | "not_installed"; place_names: boolean | string; metadata_reader: string } }
+export interface Library { photos: number; videos?: number; tucked?: number; copies: number; todo_album_id: number | null; features: { semantic_search: "ready" | "preparing" | "off" | "not_installed"; vision: "ready" | "off"; people: "ready" | "off" | "not_installed"; auto_adjust: "ready" | "off" | "not_installed"; place_names: boolean | string; metadata_reader: string } }
 
 /** 与接口的筛选参数同名；数组表示可重复的参数。 */
 export type Filters = Record<string, string | number | boolean | string[] | undefined>;

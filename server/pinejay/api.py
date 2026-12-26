@@ -15,7 +15,7 @@ from starlette.requests import ClientDisconnect, Request
 from starlette.responses import FileResponse, JSONResponse, MalformedRangeHeader, RangeNotSatisfiable, Response
 from starlette.routing import Route
 
-from . import __version__, access, adjust, auth, clock, copies, edits, embed, folders, geo, models, people, places, preview, relief, search, settings, shares, trips, userdata, vision
+from . import __version__, access, adjust, auth, clock, copies, edits, embed, folders, geo, models, people, places, preview, relief, search, settings, shares, trips, tuck, userdata, vision
 from .errors import ApiError
 from .indexer import FILE_STEPS
 
@@ -161,13 +161,15 @@ class Views:
         conn, s, acc = self.store.conn, settings.load(self.store.conn), self._access(request)
         f_sql, f_args = acc.folder_clause("p")
         extra = f" AND {f_sql}" if f_sql else ""
-        photos, first, last = conn.execute(f"SELECT COUNT(*), MIN(taken_at), MAX(taken_at) FROM photos p WHERE {copies.SHOWN}{extra}", f_args).fetchone()
-        videos = conn.execute(f"SELECT COUNT(*) FROM photos p WHERE p.is_video=1 AND {copies.SHOWN}{extra}", f_args).fetchone()[0]
+        shown = tuck.shown(conn)
+        photos, first, last = conn.execute(f"SELECT COUNT(*), MIN(taken_at), MAX(taken_at) FROM photos p WHERE {shown}{extra}", f_args).fetchone()
+        videos = conn.execute(f"SELECT COUNT(*) FROM photos p WHERE p.is_video=1 AND {shown}{extra}", f_args).fetchone()[0]
+        tucked_count = tuck.count(conn, access=acc)
         copies_count = conn.execute("SELECT COUNT(*) FROM photos WHERE copy_of IS NOT NULL").fetchone()[0] if acc.is_owner else 0
         albums_count = conn.execute("SELECT COUNT(*) FROM u.albums").fetchone()[0] if acc.is_owner else len(userdata.albums(conn, access=acc))
         return {
             "version": __version__, "platform": sys.platform, "library_id": self.store.library_uuid(),
-            "photos": photos, "videos": videos, "first_taken_at": first, "last_taken_at": last,
+            "photos": photos, "videos": videos, "tucked": tucked_count, "first_taken_at": first, "last_taken_at": last,
             "copies": copies_count,
             "starred": search.count(conn, {"starred": True}, access=acc), "albums": albums_count,
             "todo_album_id": s.todo_album_id if acc.is_owner else None,
@@ -254,7 +256,7 @@ class Views:
 
     def update_photo(self, request, data):
         pid = request.path_params["id"]
-        only(data, "starred", "taken_at", "place", "description", "keep_original")
+        only(data, "starred", "taken_at", "place", "description", "keep_original", "tucked")
         # 先把每一项都检查完再动手，不留下只改了一半的状态
         fields = {}
         if "taken_at" in data:
@@ -263,7 +265,7 @@ class Views:
             fields["place"] = _place(data["place"])
         if "description" in data:
             fields["description"] = _description(data["description"])
-        for key in ("starred", "keep_original"):
+        for key in ("starred", "keep_original", "tucked"):
             if key in data:
                 boolean(data, key)
         store = self.store
@@ -276,6 +278,8 @@ class Views:
                     userdata.set_star(store, [pid], data["starred"])
                 if "keep_original" in data:
                     userdata.keep_original(store, pid, data["keep_original"])
+                if "tucked" in data:
+                    userdata.set_tuck(store, [pid], data["tucked"])
                 for key, value in fields.items():
                     userdata.set_field(store, pid, key, value)
                 if fields.get("taken_at"):
@@ -305,6 +309,11 @@ class Views:
         ids, starred = id_list(only(data, "photo_ids", "starred"), "photo_ids"), boolean(data, "starred")
         userdata.set_star(self.store, ids, starred)
         return {"photo_ids": ids, "starred": starred}
+
+    def tuck(self, request, data):
+        ids, tucked = id_list(only(data, "photo_ids", "tucked"), "photo_ids"), boolean(data, "tucked")
+        userdata.set_tuck(self.store, ids, tucked)
+        return {"photo_ids": ids, "tucked": tucked}
 
     # ---------- RawLab 编辑与文件指纹 ----------
 
@@ -757,6 +766,7 @@ class Views:
         if set(data) - {"family_hidden"}:
             self.indexer.trigger()
         if "family_hidden" in data:
+            copies.refresh(self.store)
             self.indexer.refresh_similar()
         return self._folder(request.path_params["id"])
 
@@ -815,6 +825,8 @@ class Views:
 
     def update_settings(self, request, data):
         s = settings.update(self.store, data)
+        if "tuck_screenshots" in data:
+            trips.refresh(self.store)
         self.indexer.settings_changed(data)
         return settings.public(s)
 
@@ -993,6 +1005,7 @@ def routes(store, indexer, checker: auth.Auth) -> list[Route]:
         *table("/photos/map", GET=family(read(v.map))),
         *table("/places", GET=read(v.places)),
         *table("/photos/star", POST=write(v.star)),
+        *table("/photos/tuck", POST=write(v.tuck)),
         *table("/photos/{id:int}", GET=family(read(v.photo)), PATCH=write(v.update_photo)),
         *table("/photos/{id:int}/clock", GET=read(v.clock_scopes), POST=write(v.fix_clock)),
         *table("/photos/{id:int}/small", GET=family(v.image("small"))),

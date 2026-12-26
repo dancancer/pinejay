@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { buildSearch, exitSearchUrl, readScope, searchUrl, withoutScopeUrl, withPlainUrl } from "./search";
 
 describe("readScope", () => {
@@ -51,6 +51,28 @@ describe("searchUrl / exitSearchUrl / withoutScopeUrl / withPlainUrl", () => {
     const u5 = searchUrl("猫", "/", new URLSearchParams("view=folders&raw=1"));
     expect(u5).toBe(`/search?q=${encodeURIComponent("猫")}&view=folders&raw=1`);
     expect(exitSearchUrl("/search", new URLSearchParams(u5.split("?")[1]))).toBe("/?raw=1&view=folders");
+
+    // 保留 tucked 筛选条件（搜索、清空搜索）
+    const u6 = searchUrl("2024", "/", new URLSearchParams("tucked=only"));
+    expect(u6).toBe("/search?q=2024&tucked=only");
+    expect(exitSearchUrl("/search", new URLSearchParams(u6.split("?")[1]))).toBe("/?tucked=only");
+  });
+
+  it("preserves tucked filter when building folder and view switch urls", async () => {
+    vi.stubGlobal("document", { documentElement: { lang: "" } });
+    vi.stubGlobal("navigator", { language: "zh-CN" });
+    vi.stubGlobal("location", { pathname: "/", search: "" });
+    vi.stubGlobal("history", { state: null, replaceState() {}, pushState() {} });
+    vi.stubGlobal("addEventListener", () => {});
+    vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+    try {
+      const { folderUrl, photosViewUrl } = await import("../views/Folders");
+      expect(folderUrl(2, "shots", new URLSearchParams("tucked=only"))).toBe("/?view=folders&folder=2&dir=shots&tucked=only");
+      expect(photosViewUrl("folders", new URLSearchParams("tucked=all"))).toBe("/?view=folders&tucked=all");
+      expect(photosViewUrl("timeline", new URLSearchParams("view=folders&tucked=only"))).toBe("/?tucked=only");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("resets plain on new search and appends plain without duplicates", () => {

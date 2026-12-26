@@ -128,14 +128,19 @@ def update(store, folder_id: int, changes: dict) -> None:
 
 def remove(store, folder_id: int) -> None:
     """从 Pinejay 里移除，不碰磁盘上的照片。星标和相册留在 user.db，重新添加后接回。"""
-    from . import scan
+    from . import copies, scan, similar, tuck, userdata
     if folder_id not in paths(store.conn):
         raise ApiError("not_found", "没有这个照片文件夹", 404)
-    with store.tx() as c:
-        c.execute("UPDATE u.folders SET removed_at=? WHERE id=?", (now(), folder_id))
-        scan.forget_files(c, [r[0] for r in c.execute("SELECT id FROM files WHERE folder_id=?", (folder_id,))])
-        scan.drop_photos(c, [r[0] for r in c.execute("SELECT id FROM photos WHERE folder_id=?", (folder_id,))])
-        c.execute("DELETE FROM folder_state WHERE folder_id=?", (folder_id,))
+    with store.derive_lock:
+        with store.tx() as c:
+            c.execute("UPDATE u.folders SET removed_at=? WHERE id=?", (now(), folder_id))
+            scan.forget_files(c, [r[0] for r in c.execute("SELECT id FROM files WHERE folder_id=?", (folder_id,))])
+            scan.drop_photos(c, [r[0] for r in c.execute("SELECT id FROM photos WHERE folder_id=?", (folder_id,))])
+            c.execute("DELETE FROM folder_state WHERE folder_id=?", (folder_id,))
+        userdata.relink(store, refresh_tuck=False)
+        copies.refresh(store, refresh_tuck=False)
+        tuck.refresh(store, refresh_similar=False)
+        similar.refresh(store)
 
 
 def _match_file(root: Path, rel: str, expected_size: int) -> bool:

@@ -844,29 +844,33 @@ def test_family_70k_performance_overhead_under_10ms(library, tmp_path):
     search.page(conn, {}, "newest", None, 100, access=api.access.OWNER)
     search.page(conn, {}, "newest", None, 100, access=fam_acc)
 
-    def median_ms(fn, rounds=7):
-        times = []
-        for _ in range(rounds):
-            t0 = time.perf_counter()
-            fn()
-            times.append((time.perf_counter() - t0) * 1000)
-        return sorted(times)[rounds // 2]
+    def timed_ms(fn):
+        t0 = time.process_time()
+        fn()
+        return (time.process_time() - t0) * 1000
 
-    owner_tl = median_ms(lambda: search.timeline(conn, {}, access=api.access.OWNER))
-    fam_tl = median_ms(lambda: search.timeline(conn, {}, access=fam_acc))
-    owner_pg = median_ms(lambda: search.page(conn, {}, "newest", None, 100, access=api.access.OWNER))
-    fam_pg = median_ms(lambda: search.page(conn, {}, "newest", None, 100, access=fam_acc))
+    owner_tls, fam_tls, owner_pgs, fam_pgs = [], [], [], []
+    for _ in range(7):
+        owner_tls.append(timed_ms(lambda: search.timeline(conn, {}, access=api.access.OWNER)))
+        fam_tls.append(timed_ms(lambda: search.timeline(conn, {}, access=fam_acc)))
+        owner_pgs.append(timed_ms(lambda: search.page(conn, {}, "newest", None, 100, access=api.access.OWNER)))
+        fam_pgs.append(timed_ms(lambda: search.page(conn, {}, "newest", None, 100, access=fam_acc)))
+
+    owner_tl, fam_tl = sorted(owner_tls)[3], sorted(fam_tls)[3]
+    owner_pg, fam_pg = sorted(owner_pgs)[3], sorted(fam_pgs)[3]
 
     assert fam_tl - owner_tl <= 10.0, f"7 万张时间线家人比主人慢 {fam_tl - owner_tl:.2f}ms (owner={owner_tl:.2f}ms, family={fam_tl:.2f}ms)"
     assert fam_pg - owner_pg <= 10.0, f"7 万张首页家人比主人慢 {fam_pg - owner_pg:.2f}ms (owner={owner_pg:.2f}ms, family={fam_pg:.2f}ms)"
 
 
-@pytest.mark.parametrize("from_ver", [5, 6])
+@pytest.mark.parametrize("from_ver", [5, 6, 7])
 def test_user_db_upgrades_from_v5_and_v6_to_v7(library, cfg, from_ver):
     make_photo(library.root / "u.jpg")
     library.index()
     library.store.close()
-    downgrade = "DROP TABLE shares; ALTER TABLE sessions DROP COLUMN role; ALTER TABLE folders DROP COLUMN family_hidden;"
+    downgrade = "ALTER TABLE marks DROP COLUMN tucked;"
+    if from_ver <= 6:
+        downgrade = "DROP TABLE shares; ALTER TABLE sessions DROP COLUMN role; ALTER TABLE folders DROP COLUMN family_hidden; " + downgrade
     if from_ver == 5:
         downgrade = "DROP TABLE renders; " + downgrade
     with sqlite3.connect(cfg.user_db) as c:
@@ -876,10 +880,11 @@ def test_user_db_upgrades_from_v5_and_v6_to_v7(library, cfg, from_ver):
 
     library.store = Store(cfg)
     conn = library.store.conn
-    assert conn.execute("PRAGMA u.user_version").fetchone()[0] == 7
+    assert conn.execute("PRAGMA u.user_version").fetchone()[0] == 8
     assert conn.execute("SELECT COUNT(*) FROM u.renders").fetchone()[0] == 0
     assert conn.execute("SELECT COUNT(*) FROM u.shares").fetchone()[0] == 0
     assert "role" in [r[1] for r in conn.execute("PRAGMA u.table_info(sessions)")]
     assert "family_hidden" in [r[1] for r in conn.execute("PRAGMA u.table_info(folders)")]
+    assert "tucked" in [r[1] for r in conn.execute("PRAGMA u.table_info(marks)")]
     # 原有文件夹默认对家人可见
     assert conn.execute("SELECT family_hidden FROM u.folders WHERE id=?", (library.folder_id,)).fetchone()[0] == 0

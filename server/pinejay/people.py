@@ -14,7 +14,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from . import copies, settings
+from . import copies, settings, tuck
 from .access import OWNER, Access
 from .errors import ApiError
 from .models import ModelFile
@@ -317,14 +317,17 @@ BEST_FACE = """SELECT a.id FROM faces a JOIN contents ct ON ct.id=a.content_id
                ORDER BY a.w*a.h*a.score DESC, a.id LIMIT 1"""
 
 
-def _best_face_sql(pid_expr: str, access: Access) -> tuple[str, list]:
-    """选头像用同一段查询；有隐藏文件夹时只从可见照片里挑，避免家人看到被藏照片的裁脸。"""
+def _best_face_sql(conn, pid_expr: str, access: Access) -> tuple[str, list]:
+    """选头像用同一段查询；过滤已收起照片，有隐藏文件夹时也只从可见照片里挑。"""
     f_sql, f_args = access.folder_clause("fp")
-    if not f_sql:
+    tuck_on = tuck.enabled(conn)
+    if not f_sql and not tuck_on:
         return BEST_FACE.format(pid=pid_expr), []
+    shown_fp = tuck.shown(conn, "fp")
+    extra = f" AND {f_sql}" if f_sql else ""
     sql = (f"SELECT a.id FROM faces a JOIN contents ct ON ct.id=a.content_id "
            f"WHERE a.person_id={pid_expr} AND ct.preview_edge IS NOT NULL "
-           f"AND EXISTS (SELECT 1 FROM photos fp WHERE fp.content_id=a.content_id AND {copies.SHOWN.replace('p.', 'fp.')} AND {f_sql}) "
+           f"AND EXISTS (SELECT 1 FROM photos fp WHERE fp.content_id=a.content_id AND {shown_fp}{extra}) "
            f"ORDER BY a.w*a.h*a.score DESC, a.id LIMIT 1")
     return sql, f_args
 
@@ -333,7 +336,8 @@ def listing(conn, hidden: bool = False, only: int | None = None, access: Access 
     if access.is_family and hidden:
         return []
     f_sql, f_args = access.folder_clause("p")
-    face_sql, face_args = _best_face_sql("k.id", access)
+    face_sql, face_args = _best_face_sql(conn, "k.id", access)
+    shown = tuck.shown(conn)
     join_extra = f" AND {f_sql}" if f_sql else ""
     if only is not None:
         where_sql = "k.id=? AND k.hidden=0" if access.is_family else "k.id=?"
@@ -345,7 +349,7 @@ def listing(conn, hidden: bool = False, only: int | None = None, access: Access 
     having_args = [] if access.is_family else [only]
     rows = conn.execute(
         f"""SELECT k.id, k.name, k.hidden, COUNT(DISTINCT p.id) AS photos, ({face_sql}) AS face_id
-            FROM u.people k LEFT JOIN faces a ON a.person_id=k.id LEFT JOIN photos p ON p.content_id=a.content_id AND {copies.SHOWN}{join_extra}
+            FROM u.people k LEFT JOIN faces a ON a.person_id=k.id LEFT JOIN photos p ON p.content_id=a.content_id AND {shown}{join_extra}
             WHERE {where_sql} GROUP BY k.id
             {having_sql}
             ORDER BY k.name IS NULL, photos DESC, k.id""",
@@ -356,16 +360,18 @@ def listing(conn, hidden: bool = False, only: int | None = None, access: Access 
 
 
 def in_photo(conn, content_id: int | None, access: Access = OWNER) -> list[dict]:
-    if not access.has_hidden:
+    if access.is_owner:
         return [dict(r) for r in conn.execute(
             """SELECT k.id, k.name, MIN(a.x) AS x FROM faces a JOIN u.people k ON k.id=a.person_id
                WHERE a.content_id=? AND k.hidden=0 GROUP BY k.id ORDER BY x""", (content_id,))]
     f_sql, f_args = access.folder_clause("p")
+    extra = f" AND {f_sql}" if f_sql else ""
+    shown = tuck.shown(conn)
     return [dict(r) for r in conn.execute(
         f"""SELECT k.id, k.name, MIN(a.x) AS x FROM faces a JOIN u.people k ON k.id=a.person_id
             WHERE a.content_id=? AND k.hidden=0
               AND EXISTS (SELECT 1 FROM faces a2 JOIN photos p ON p.content_id=a2.content_id
-                          WHERE a2.person_id=k.id AND {copies.SHOWN} AND {f_sql})
+                          WHERE a2.person_id=k.id AND {shown}{extra})
             GROUP BY k.id ORDER BY x""", [content_id, *f_args])]
 
 
@@ -374,7 +380,7 @@ def face_id(conn, person_id: int, access: Access = OWNER) -> int | None:
     row = _require(conn, person_id)
     if access.is_family and row["hidden"]:
         raise ApiError("not_found", "没有这个人物", 404)
-    sql, args = _best_face_sql("?", access)
+    sql, args = _best_face_sql(conn, "?", access)
     r = conn.execute(sql, [person_id, *args]).fetchone()
     if access.is_family and r is None:
         raise ApiError("not_found", "没有这个人物", 404)

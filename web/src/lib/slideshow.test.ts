@@ -282,6 +282,29 @@ describe("SlideDeck", () => {
     expect(deck.historySize).toBeLessThanOrEqual(50);
     expect(deck.bufferSize).toBeLessThanOrEqual(60);
   });
+
+  it("sends tucked=hide by default for photos and timeline requests, and preserves explicit tucked", async () => {
+    const seenPhotos: Record<string, unknown>[] = [];
+    const seenTimeline: Record<string, unknown>[] = [];
+    const backend: DeckBackend = {
+      timeline: async (f) => {
+        seenTimeline.push({ ...f });
+        return { total: 40, months: [{ month: "2024-01", count: 20 }, { month: "2024-02", count: 20 }] };
+      },
+      photos: async (f) => {
+        seenPhotos.push({ ...f });
+        return { photos: [makePhoto(1)], next_cursor: null, total: 1 };
+      },
+    };
+    const folderDeck = new SlideDeck(backend, { folder_id: 1, q: "上海" }, true, 10);
+    await folderDeck.next(true);
+    expect(seenTimeline[0]?.tucked).toBe("hide");
+    expect(seenPhotos[0]?.tucked).toBe("hide");
+
+    const explicitDeck = new SlideDeck(backend, { folder_id: 1, tucked: "only" }, false, 10);
+    await explicitDeck.next(true);
+    expect(seenPhotos.at(-1)?.tucked).toBe("only");
+  });
 });
 
 describe("SlidePreloader", () => {
