@@ -346,11 +346,11 @@ def test_inbox_setting(box):
     assert code(send(c, b"x")) == (409, "inbox_not_set")
 
 
-def test_only_the_owner_can_upload(box):
+def test_upload_requires_permission_and_origin(box):
     auth.set_password(box.store, "owner-secret-1234")
-    auth.set_family_password(box.store, "family-secret-1234")
+    rid = auth.save_role(box.store, {"name": "家人", "password": "family-secret-1234", "can": []})["id"]
     built = app_mod.build(box.store, Indexer(box.store), token=None)
-    cookie = lambda role: f"{auth.COOKIE}={auth.Auth(box.store, None).issue(None, role)}".encode()
+    cookie = lambda role: f"{auth.COOKIE}={auth.Auth(box.store, None).issue(None, rid if role == "family" else None)}".encode()
     never = lambda: iter([])  # 读正文就会报错
     same = {"origin": b"http://127.0.0.1"}
     put = lambda **headers: asgi_put(box, never(), token=None, built=built, **headers)

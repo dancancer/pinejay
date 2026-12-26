@@ -264,7 +264,10 @@ def _require(conn, person_id: int):
     return row
 
 
-def update(store, person_id: int, changes: dict) -> None:
+def update(store, person_id: int, changes: dict, access: Access = OWNER) -> None:
+    visible = lambda pid: access.is_owner or bool(listing(store.conn, only=pid, access=access))
+    if not visible(person_id):
+        raise ApiError("not_found", "没有这个人物", 404)
     with store.tx() as c:
         _require(c, person_id)
         if "name" in changes:
@@ -272,9 +275,10 @@ def update(store, person_id: int, changes: dict) -> None:
             if name is not None and (not isinstance(name, str) or len(name.strip()) > 80):
                 raise ApiError("invalid_parameter", "名字应为 80 字以内的文字", details={"parameter": "name"})
             name = (name or "").strip() or None
-            other = name and c.execute("SELECT id FROM u.people WHERE name=? AND id<>?", (name, person_id)).fetchone()
+            # 和家人看不到的人重名时照样存，说“已经有了”就等于说出了那个人；主人看到两个同名的，自己合并就行
+            other = next((r[0] for r in c.execute("SELECT id FROM u.people WHERE name=? AND id<>?", (name, person_id)).fetchall() if visible(r[0])), None) if name else None
             if other:
-                raise ApiError("name_taken", f"已经有一个“{name}”了，要合并到一起吗？", 409, {"person_id": other[0]})
+                raise ApiError("name_taken", f"已经有一个“{name}”了" + ("，要合并到一起吗？" if access.is_owner else ""), 409, {"person_id": other})
             c.execute("UPDATE u.people SET name=? WHERE id=?", (name, person_id))
         if "hidden" in changes:
             c.execute("UPDATE u.people SET hidden=? WHERE id=?", (int(changes["hidden"]), person_id))

@@ -566,6 +566,7 @@ def test_library_uuid_backup_restore_epoch_rotation_and_v4_upgrade(env, tmp_path
     conn.execute("DROP TABLE IF EXISTS renders")
     conn.execute("DROP TABLE edit_snapshots")
     conn.execute("DROP TABLE edits")
+    conn.executescript("ALTER TABLE sessions DROP COLUMN role_id; DROP TABLE roles; ALTER TABLE albums DROP COLUMN description; ")
     conn.execute("DROP TABLE shares")
     conn.execute("ALTER TABLE sessions DROP COLUMN role")
     conn.execute("ALTER TABLE folders DROP COLUMN family_hidden")
