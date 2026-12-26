@@ -7,7 +7,7 @@
   "main": "src/main.js",
   "scripts": {
     "start": "electron .",
-    "test": "node --test test/server-process.test.js",
+    "test": "node --test test/server-process.test.js test/ffmpeg.test.mjs",
     "smoke": "electron test/smoke.js",
     "bundle": "node scripts/bundle.mjs",
     "pack": "electron-builder --dir",

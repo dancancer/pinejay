@@ -1,6 +1,7 @@
 "use strict";
 const assert = require("node:assert/strict");
-const { existsSync, mkdtempSync, rmSync } = require("node:fs");
+const { execFileSync } = require("node:child_process");
+const { existsSync, mkdirSync, mkdtempSync, rmSync } = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
@@ -24,24 +25,43 @@ test("uses the bundled server only when it is there", () => {
   assert.ok(file.startsWith(path.join(__dirname, "python")));
   assert.deepEqual(args.slice(0, 2), ["-I", "-B"]); // 不受用户自己的 Python 影响，也不往应用里写文件
   assert.ok(env.PINEJAY_WEB_DIR.startsWith(__dirname) && env.PINEJAY_EXIFTOOL.startsWith(__dirname));
+  assert.ok(env.PINEJAY_FFMPEG.startsWith(path.join(__dirname, "ffmpeg")));
+  assert.ok(env.PINEJAY_FFPROBE.startsWith(path.join(__dirname, "ffmpeg")));
 });
 
 const bundled = path.join(__dirname, "..", "build", "server");
 test("the bundled server runs without any developer tools", { skip: !existsSync(bundled) && "先执行 npm run bundle" }, async () => {
   const data = mkdtempSync(path.join(os.tmpdir(), "pinejay-bundled-"));
+  const media = mkdtempSync(path.join(os.tmpdir(), "pinejay-media-"));
   const command = defaultCommand(bundled);
-  command.env = { ...command.env, PATH: process.platform === "win32" ? process.env.SystemRoot : "/usr/bin:/bin", PINEJAY_DATA_DIR: data };
+  const cleanPath = process.platform === "win32" ? (process.env.SystemRoot || "C:\\Windows") : "/usr/bin:/bin";
+  command.env = { ...command.env, PATH: cleanPath, PINEJAY_DATA_DIR: data };
+  // 用安装包自带的 ffmpeg 现场造一段 1 秒视频，验证剥离 PATH 后服务端仍能读时长和抽封面
+  execFileSync(command.env.PINEJAY_FFMPEG, ["-y", "-f", "lavfi", "-i", "color=c=0x2266aa:s=320x180:d=1", "-c:v", "libx264", "-pix_fmt", "yuv420p", path.join(media, "sample.mp4")], { env: command.env, stdio: "ignore" });
   const server = new ServerProcess({ command });
   try {
     const { url, token } = await server.start();
-    const get = (at) => fetch(`${url}${at}`, { headers: { Authorization: `Bearer ${token}` } });
-    const { features } = await (await get("/api/v1/library")).json();
+    const call = (at, opts = {}) => fetch(`${url}${at}`, { ...opts, headers: { Authorization: `Bearer ${token}`, ...(opts.headers || {}) } });
+    const { features } = await (await call("/api/v1/library")).json();
     assert.equal(features.metadata_reader, "exiftool");
     assert.equal(features.people, "off"); // 不是 not_installed
-    assert.match(await (await get("/")).text(), /<div id="root">/);
+    assert.match(await (await call("/")).text(), /<div id="root">/);
+
+    assert.equal((await call("/api/v1/folders", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path: media }) })).status, 201);
+    let found = null;
+    for (let i = 0; i < 60; i++) {
+      const { photos } = await (await call("/api/v1/photos")).json();
+      if (photos.length && photos[0].video?.duration >= 0.8 && photos[0].thumb_url) { found = photos[0]; break; }
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    assert.ok(found, "剥离 PATH 后服务端应使用自带 ffmpeg 收录视频并生成封面和时长");
+    const thumb = await call(found.thumb_url);
+    assert.equal(thumb.status, 200);
+    assert.match(thumb.headers.get("content-type") || "", /^image\//);
   } finally {
     await server.stop();
     rmSync(data, { recursive: true, force: true });
+    rmSync(media, { recursive: true, force: true });
   }
 });
 
