@@ -500,10 +500,14 @@ def import_batch(store, items) -> tuple[dict, set[int]]:
     return {"imported": imported, "skipped": skipped}, touched
 
 
-def lookup_files(conn, fingerprints) -> dict:
+def lookup_keys(fingerprints) -> list[str]:
     if not isinstance(fingerprints, list) or not 1 <= len(fingerprints) <= MAX_LOOKUP:
         raise ApiError("invalid_request", f"fingerprints 应为 1~{MAX_LOOKUP} 个指纹的列表", details={"field": "fingerprints"})
-    unique = list(dict.fromkeys(_fp(fp, "fingerprints") for fp in fingerprints))
+    return list(dict.fromkeys(_fp(fp, "fingerprints") for fp in fingerprints))
+
+
+def lookup_files(conn, fingerprints) -> dict:
+    unique = lookup_keys(fingerprints)
     matches, rows = {fp: [] for fp in unique}, []
     for i in range(0, len(unique), 500):
         chunk = unique[i:i + 500]

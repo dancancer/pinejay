@@ -411,3 +411,69 @@ def test_memory_does_not_grow_with_the_file(spawn, tmp_path):  # noqa: F811
     watcher.join()
     assert (inbox / BATCH / "big.mov").stat().st_size == big.stat().st_size
     assert peak[0] - before < 80, f"传 320 MB 时内存从 {before} MB 涨到 {peak[0]} MB"
+
+
+def family_box(box):
+    from .test_family import _login, _pw_app, FAMILY_PW, OWNER_PW
+    built = _pw_app(box.store)
+    role = auth.save_role(box.store, {"name": "家人", "password": FAMILY_PW, "can": ["upload"]})
+    return built, role["id"], _login(built, FAMILY_PW), _login(built, OWNER_PW)
+
+
+def test_family_lookup_upload_and_scan(box):
+    _, _, fam, owner = family_box(box)
+    old = box.root / "old.jpg"
+    fp = fingerprint(old)
+    ask = lambda: fam.post("/api/v1/files/lookup", json={"fingerprints": [fp], "on_disk": True}).json()
+    assert ask() == {"matches": {fp: True}}
+    folders.update(box.store, box.folder_id, {"family_hidden": True})
+    assert ask() == {"matches": {fp: False}}
+    assert send(fam, old.read_bytes()).json()["status"] == "saved"
+    assert fam.post("/api/v1/scan", json={"accept_missing": [box.folder_id]}).status_code == 403
+    assert fam.post("/api/v1/scan", json={}).json() == {}
+    box.index()
+    assert ask() == {"matches": {fp: True}}
+    assert fam.get("/api/v1/photos").json()["total"] == owner.get("/api/v1/photos").json()["total"] == 1
+    assert fam.get("/api/v1/photos", params={"folder_id": box.inbox_id, "dir": BATCH}).json()["total"] == 1
+    folders.update(box.store, box.inbox_id, {"family_hidden": True})
+    assert fam.get("/api/v1/library").json()["inbox_folder_id"] is None
+    denied = send(fam, b"no")
+    assert code(denied) == (409, "inbox_not_set")
+    settings.update(box.store, {"inbox_folder_id": None})
+    assert send(fam, b"no").json() == denied.json()
+
+
+def test_family_hidden_heic_and_recent(box, tmp_path):
+    im, exif = heic_in_library(box, tmp_path)
+    _, _, fam, owner = family_box(box)
+    settings.update(box.store, {"inbox_folder_id": box.folder_id})
+    data = photo(tmp_path, 660)
+    assert send(owner, data).json()["status"] == "saved"
+    folders.update(box.store, box.folder_id, {"family_hidden": True})
+    settings.update(box.store, {"inbox_folder_id": box.inbox_id})
+    assert send(fam, data).json()["status"] == "saved"
+    assert send(fam, as_jpeg(im, exif), "IMG_4384.jpeg").json()["status"] == "saved"
+    assert len(tree(box.inbox)) == 2
+
+
+def test_family_upload_stream_rechecks(box, tmp_path):
+    built, rid, fam, owner = family_box(box)
+    headers = {"token": None, "built": built, "cookie": f"{auth.COOKIE}={fam.cookies[auth.COOKIE]}".encode()}
+    assert asgi_put(box, iter([]), origin=b"http://evil.example", **headers) == (403, 0)
+
+    def messages():
+        yield {"type": "http.request", "body": b"part", "more_body": True}
+        assert owner.patch(f"/api/v1/roles/{rid}", json={"can": []}).status_code == 200
+        yield {"type": "http.request", "body": b"end", "more_body": False}
+
+    assert asgi_put(box, messages(), origin=b"http://127.0.0.1", **headers) == (403, 2)
+    assert not tree(box.inbox)
+    assert code(send(fam, b"x")) == (403, "forbidden")
+    auth.save_role(box.store, {"can": ["upload"]}, rid)
+    data = photo(tmp_path, 777)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        results = list(pool.map(lambda i: send(fam, data, f"{i}.jpg").json()["status"], range(3)))
+    assert sorted(results) == ["exists", "exists", "saved"] and len(tree(box.inbox)) == 1
+    box.inbox.rename(tmp_path / "offline")
+    denied = send(fam, b"x")
+    assert code(denied) == (503, "folder_offline") and str(box.inbox) not in denied.text

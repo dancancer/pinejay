@@ -231,7 +231,13 @@ def test_route_table_enforces_owner_by_default_and_covers_all_family_routes(libr
 
     assert public_routes == EXPECTED_PUBLIC_ROUTES
     assert family_routes == COVERED_FAMILY_ROUTES | PERMISSION_ROUTES.keys(), f"路由表与覆盖清单不一致：{family_routes ^ COVERED_FAMILY_ROUTES}"
-    assert len(owner_routes) > 30
+    assert set(owner_routes) == {(method, path) for method, paths in {
+        "GET": "/roles /tokens /photos/{id:int}/clock /files/{id:int}/edit /edits/changes /edits/{fingerprint:str}/snapshots /edits/{fingerprint:str}/snapshots/{snapshot_id:int} /shares /folders/browse /scan /copies /problems /settings /clock-rules /backups",
+        "POST": "/roles /tokens /photos/tuck /photos/{id:int}/clock /edits/import /edits/{fingerprint:str}/snapshots /albums/{id:int}/shares /folders /folders/{id:int}/check /folders/{id:int}/exclude /scan/stop /people/{id:int}/merge /people/{id:int}/remove /problems/retry /settings/vision/test /backups",
+        "PUT": "/password /edits/{fingerprint:str} /edits/{fingerprint:str}/render /clock-rules",
+        "PATCH": "/roles/{id:int} /folders/{id:int} /settings",
+        "DELETE": "/roles/{id:int} /tokens/{id:int} /edits/{fingerprint:str} /albums/{id:int} /shares/{id:int} /folders/{id:int}",
+    }.items() for path in paths.split()}
 
     # 逐条验证：没标 family/public 的接口，家人访问一律 403
     for method, path in owner_routes:
@@ -497,6 +503,20 @@ def test_hidden_folder_completely_invisible_to_family(library, tmp_path):
     dumped = json.dumps(payloads, ensure_ascii=False)
     for forbidden in ("SecretVaultDir", "私密卷", "SECRET_SHOT", "SecretCam", "VaultX9", "密友阿藏", "绝密相册", "拉萨", "西藏", "SECRET_DESC", "SECRET_LOOK", "secret_param", vis_edited_fp, sec_edited_fp, str(library.root), str(secret_root)):
         assert forbidden not in dumped, f"家人响应里意外泄露了 {forbidden}"
+
+    rid = auth.roles(library.store.conn)[0]["id"]
+    auth.save_role(library.store, {"can": ["info"]}, rid)
+    url = f"/api/v1/photos/{vis_edited_pid}"
+    result = fam.patch(url, json={"description": "可见说明"})
+    assert result.status_code == 200 and result.json() == fam.get(url).json()
+    assert str(library.root) not in result.text and vis_edited_fp not in result.text and "exposure" not in str(result.json()["edits"])
+    assert fam.patch(f"/api/v1/photos/{sec_pid}", json={"description": "不能改"}).status_code == 404
+    assert fam.patch(f"/api/v1/people/{p_sec_only}", json={"name": "不能改"}).status_code == 404
+    assert fam.patch(f"/api/v1/people/{p_both}", json={"hidden": True}).status_code == 403
+    assert fam.patch(f"/api/v1/people/{p_both}", json={"name": "密友阿藏"}).json()["name"] == "密友阿藏"
+    assert owner.patch(f"/api/v1/photos/{sec_pid}", json={"place": {"city": "秘密地名"}}).status_code == 200
+    assert "秘密地名" in owner.get("/api/v1/places?q=秘密").text
+    assert "秘密地名" not in fam.get("/api/v1/places?q=秘密").text
 
     # 家人退出登录正常且附带 Clear-Site-Data: "cache"
     logout_r = fam.delete("/api/v1/session")
@@ -966,3 +986,99 @@ def test_limit_and_all_passwords_checked(library, monkeypatch):
         checked.clear()
         _login(built, password)
         assert len(set(checked)) == len(checked) == 11
+
+
+def test_permissions_on_every_route(library, monkeypatch):
+    monkeypatch.setattr(auth, "SCRYPT_LOG_N", 8)
+    store = library.store
+    built = _pw_app(store)
+    owner = _login(built, OWNER_PW)
+    share = shares.create(store, userdata.create_album(store, "公开", []), allow_download=True)["token"]
+    routes = api.routes(store, Indexer(store), auth.Auth(store, None))
+    # 每个请求都经过 Gate 和路由。空参数和不存在的编号可以报业务错误，不能跳过验权。
+    for mode in ["guest", "share", "none", *access.PERMISSIONS, "owner"]:
+        if mode in ("guest", "share"):
+            c = TestClient(built, base_url=BASE, headers={"Origin": BASE})
+            if mode == "share":
+                c.headers["Authorization"] = f"Bearer {share}"
+        elif mode == "owner":
+            c = owner
+        else:
+            auth.save_role(store, {"name": mode, "password": "password-" + mode, "can": [] if mode == "none" else [mode]})
+            c = _login(built, "password-" + mode)
+        for route in sorted(routes, key=lambda r: r.path == "/session" and "DELETE" in r.methods):
+            path = route.path
+            method, = route.methods - {"HEAD"}
+            key = method, path
+            url = "/api/v1" + _sample_path(path.replace("{token:str}", share).replace("{id:int}", "99999"))
+            kw = {"json": {}} if method in ("POST", "PATCH", "PUT") and path != "/uploads" else {}
+            r = c.request(method, url, **kw)
+            if key in EXPECTED_PUBLIC_ROUTES or mode == "owner":
+                allowed = r.status_code not in (401, 403)
+            elif mode in ("guest", "share"):
+                allowed = r.status_code == 401
+            elif key in COVERED_FAMILY_ROUTES or mode in PERMISSION_ROUTES.get(key, ()):
+                allowed = r.status_code not in (401, 403)
+            else:
+                allowed = r.status_code == 403
+            assert allowed and r.status_code < 500, (mode, key, r.status_code, r.text[:150])
+
+
+def test_hidden_album_slots_and_edits(library, tmp_path):
+    store = library.store
+    secret = tmp_path / "secret"
+    secret.mkdir()
+    fid = folders.add(store, str(secret))
+    for i in range(4):
+        make_photo((secret if i == 1 else library.root) / f"{i}.jpg", seed=i)
+    library.index()
+    a, hidden, b, d = [store.conn.execute("SELECT id FROM photos WHERE stem=?", (str(i),)).fetchone()[0] for i in range(4)]
+    folders.update(store, fid, {"family_hidden": True})
+    mix = userdata.create_album(store, "混合", [a, hidden, b, d])
+    private = userdata.create_album(store, "私密", [hidden])
+    other = userdata.create_album(store, "第二本", [b])
+    userdata.update_album(store, mix, {"cover_photo_id": hidden})
+    built = _pw_app(store)
+    role = auth.save_role(store, {"name": "家人", "password": FAMILY_PW, "can": ["albums", "star"]})
+    c = _login(built, FAMILY_PW)
+    base = "/api/v1/albums"
+    path = f"{base}/{mix}"
+    for pid in [hidden, 99999]:
+        for url in ["/api/v1/photos/star", base, path + "/photos", path + "/photos/remove", path + "/photos/move"]:
+            body = {"photo_ids": [a, pid]}
+            if url == base:
+                body["title"] = "新建"
+            if url.endswith("star"):
+                body["starred"] = True
+            assert c.post(url, json=body).status_code == 404
+        assert c.patch(f"/api/v1/photos/{pid}", json={"starred": True}).status_code == 404
+        assert c.patch(path, json={"cover_photo_id": pid}).status_code == 404
+        assert c.post(path + "/photos/move", json={"photo_ids": [a], "before": pid}).status_code == 404
+    for aid in [private, 99999]:
+        assert c.patch(f"{base}/{aid}", json={"title": "改"}).status_code == 404
+        assert c.post(f"{base}/{aid}/photos", json={"photo_ids": [b]}).status_code == 404
+        assert c.put(base + "/order", json={"album_ids": [mix, aid, other]}).status_code == 409
+    assert c.put(base + "/order", json={"album_ids": [other, mix]}).status_code == 200
+    assert [r["id"] for r in userdata.albums(store.conn)] == [other, private, mix]
+    renamed = c.patch(path, json={"title": "海边", "description": "夏天", "cover_photo_id": None}).json()
+    assert renamed["title"] == "海边" and renamed["description"] == "夏天" and renamed["photos"] == 3
+    assert renamed["cover_photo_id"] == a and userdata.albums(store.conn, mix)[0]["cover_photo_id"] == hidden
+    assert c.post(path + "/photos/remove", json={"photo_ids": [a]}).json()["photos"] == 2
+    assert c.post(path + "/photos/move", json={"photo_ids": [d], "before": b}).json()["cover_photo_id"] == d
+    assert [tuple(r) for r in store.conn.execute("""SELECT position,photo_id FROM u.album_items JOIN u.links USING(mark_id)
+                                                   WHERE album_id=? ORDER BY position""", (mix,))] == [(2, hidden), (3, d), (4, b)]
+    cursor = c.get("/api/v1/photos", params={"album_id": mix, "sort": "album", "limit": 1}).json()["next_cursor"]
+    assert search._decode(cursor, "album", 2) == [1, d]
+    assert c.post(path + "/photos/remove", json={"photo_ids": [b, d]}).json()["photos"] == 0
+    assert c.get(path).status_code == 404
+    assert c.post(base, json={"title": "家人建的", "photo_ids": [b]}).status_code == 201
+    assert c.post(f"{base}/{other}/photos", json={"photo_ids": [a]}).json()["added"] == 1
+    photo = f"/api/v1/photos/{a}"
+    assert c.patch(photo, json={"starred": True, "description": "不可改"}).status_code == 403
+    assert not c.get(photo).json()["starred"]
+    assert c.post("/api/v1/photos/star", json={"photo_ids": [a], "starred": True}).status_code == 200
+    assert c.patch(photo, json={"starred": False}).json()["starred"] is False
+    auth.save_role(store, {"can": ["info"]}, role["id"])
+    for field in ("starred", "tucked", "keep_original"):
+        assert c.patch(photo, json={field: True}).status_code == 403
+    assert c.patch(photo, json={"description": "海边", "taken_at": "2026-01-02T13:14", "place": {"city": "厦门"}}).status_code == 200

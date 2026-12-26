@@ -17,7 +17,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import content, meta
-from .access import OWNER, Access
+from .access import OWNER, Access, for_session
 from .errors import ApiError
 from .scan import BATCH_DIR, PHOTO_KINDS, VIDEO_EXT
 
@@ -237,11 +237,8 @@ class Upload:
                     raise _disk_full()
             self.file.write(chunk)
 
-    def finish(self, access: Access = OWNER) -> dict:
+    def finish(self, session: dict) -> dict:
         """access 要在传完以后重新取：传一个大文件的工夫，主人可能关掉了上传，或把文件夹藏了起来。"""
-        access.need("upload")
-        if not access.can_see_folder(self.folder_id):
-            raise _not_set(access)
         if not self.size:
             raise ApiError("empty_file", "这个文件是空的", 400)
         with _disk():
@@ -252,6 +249,11 @@ class Upload:
             if self.modified and self.modified <= time.time() * 1000:
                 os.utime(self.temp, ns=(self.modified * 1_000_000,) * 2)
             with self.box.lock:
+                conn = self.box.store.conn
+                access = for_session(conn, session)
+                access.need("upload")
+                if not access.is_owner and (not access.can_see_folder(self.folder_id) or inbox(conn) != (self.folder_id, self.folder.parent)):
+                    raise _not_set(access)
                 return self._keep(fingerprint, access)
 
     def _keep(self, fingerprint: str, access: Access) -> dict:

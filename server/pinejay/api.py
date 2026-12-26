@@ -260,7 +260,10 @@ class Views:
     def update_photo(self, request, data):
         pid, acc = request.path_params["id"], self._access(request)
         for key in only(data, "starred", "taken_at", "place", "description", "keep_original", "tucked"):
-            acc.need(*filter(None, [PHOTO_NEEDS.get(key)]))
+            if key in PHOTO_NEEDS:
+                acc.need(PHOTO_NEEDS[key])
+            else:
+                acc.need()
         # 先把每一项都检查完再动手，不留下只改了一半的状态
         fields = {}
         if "taken_at" in data:
@@ -392,10 +395,11 @@ class Views:
 
     def lookup_files(self, request, data):
         only(data, "fingerprints", "on_disk")
-        found, acc = edits.lookup_files(self.store.conn, data.get("fingerprints")), self._access(request)
+        acc = self._access(request)
         on_disk = "on_disk" in data and boolean(data, "on_disk")
         if not acc.is_owner:  # 家人传照片之前查重用：只在看得到的里面找，只答有没有，不给编号和路径
-            return {"matches": {fp: uploads.on_disk(self.store.conn, fp, acc) for fp in found["matches"]}}
+            return {"matches": {fp: uploads.on_disk(self.store.conn, fp, acc) for fp in edits.lookup_keys(data.get("fingerprints"))}}
+        found = edits.lookup_files(self.store.conn, data.get("fingerprints"))
         if on_disk:
             found["matches"] = {fp: m if m and uploads.on_disk(self.store.conn, fp) else [] for fp, m in found["matches"].items()}
         return found
@@ -413,7 +417,7 @@ class Views:
             async for chunk in request.stream():
                 if chunk:
                     await run_in_threadpool(up.write, chunk)
-            return JSONResponse(await run_in_threadpool(lambda: up.finish(self._access(request))))
+            return JSONResponse(await run_in_threadpool(up.finish, request.state.session))
         except ClientDisconnect:
             return Response(status_code=499)
         finally:
@@ -531,8 +535,8 @@ class Views:
                 raise ApiError("photo_not_ready", "这张照片的预览需要重新生成", 404)
             fmt = mime.rsplit("/", 1)[-1]
             etag = f'"{info.version}-{size}-{fmt}"'
-            # 分享链接每次校验是否收回，不设长期 immutable 缓存；回退原图时同样不设
-            fixed = share_token is None and not fallback and request.query_params.get("v") == info.version
+            # 密码版可能换身份或隐藏文件夹，即使版本没变也要先验权。
+            fixed = self.auth.mode == "token" and share_token is None and not fallback and request.query_params.get("v") == info.version
             headers = {"Cache-Control": "private, max-age=31536000, immutable" if fixed else "private, no-cache"}
             if not fallback:
                 headers["ETag"] = etag
@@ -704,7 +708,7 @@ class Views:
         if not acc.is_owner:
             # 家人看不到空相册：他们把一本相册里看得到的都移出后，它还在就是真空了，不在了就是里面还有藏着的，这样会说漏
             acc.need_photos(self.store.conn, ids)
-            if not (found if filters else ids):
+            if not (found if filters is not None else ids):
                 raise ApiError("invalid_request", "这些条件下还没有照片" if filters else "先选几张照片，再放进新相册", details={"field": "filters" if filters else "photo_ids"})
         return self._album(userdata.create_album(self.store, data.get("title"), ids, filters), acc), 201
 
@@ -712,6 +716,8 @@ class Views:
         if data.get("cover_photo_id") is not None:
             integer(data["cover_photo_id"], "cover_photo_id")
         album_id, acc = self._changing(request, [data["cover_photo_id"]] if data.get("cover_photo_id") is not None else [])
+        if "description" in data:
+            data["description"] = _description(data["description"])
         userdata.update_album(self.store, album_id, data, access=acc)
         return self._album(album_id, acc)
 
@@ -806,7 +812,7 @@ class Views:
 
         data, face_id, not_modified = await run_in_threadpool(load)
         etag = f'"face-{pid}-{face_id}"'
-        fixed = request.query_params.get("v") == str(face_id)
+        fixed = self.auth.mode == "token" and request.query_params.get("v") == str(face_id)
         headers = {"ETag": etag, "Cache-Control": "private, max-age=31536000, immutable" if fixed else "private, no-cache"}
         if not_modified:
             return Response(status_code=304, headers=headers)
