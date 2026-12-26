@@ -368,7 +368,7 @@
 | `GET /places` | 查询参数 `q` 为地名关键词，中英文均可；为空时返回库里最常用的地点。返回 `{"places": [{"country", "province", "city", "name"}]}`，最多 8 条。结合照片库已有地点与附带地名数据；`country`、`province`、`city` 可直接传给 `PATCH /photos/{id}` 的 `place`，`name` 按 `Accept-Language` 返回展示用的地名 |
 | `POST /photos/star` | 传 `{"photo_ids": […], "starred": bool}`，最多 10000 张，全部成功或全部回滚 |
 | `POST /photos/tuck` | 仅主人。传 `{"photo_ids": […], "tucked": bool}`，批量收起或放回照片墙（作用于整叠连拍与重复副本），最多 10000 张 |
-| `GET /photos/{id}/small` | 返回长边 320 像素的 WebP（旧图转换完成前可能临时返回旧版 JPEG）。可传 `view=original`、`view=adjusted` 或 `view=edited`，不传时按“手动修图成片 → 自动修图 → 原图”的顺序返回。密码版每次重新验权，令牌版传入正确的 `v` 参数时允许长期缓存，支持 `ETag` 和 304 |
+| `GET /photos/{id}/small` | 返回长边 320 像素的 WebP（旧图转换完成前可能临时返回旧版 JPEG）。可传 `view=original`、`view=adjusted` 或 `view=edited`，不传时按“手动修图成片 → 自动修图 → 原图”的顺序返回。传入正确的 `v` 参数时允许长期缓存（`immutable`），支持 `ETag` 和 304 |
 | `GET /photos/{id}/thumb` | 返回长边 480 像素的 WebP，参数和缓存行为同上 |
 | `GET /photos/{id}/preview` | 返回长边 1600 像素的 AVIF；当请求头 `Accept` 不含 `image/avif` 时临时转为 JPEG，响应始终带 `Vary: Accept`，参数和缓存行为同上 |
 | `GET /photos/{id}/video` | 播放视频流（可选查询参数 `part`，从 0 开始，默认 0，对应分段视频的各段；可选 `source=original` 按原片分段读取 `.mp4`/`.mov` 原文件）。不传 `source` 时优先返回小副本（`Content-Type: video/mp4`），其次返回浏览器可直接播放的原片，都没有返回 404 `not_playable`；`source=original` 在原片不是 `.mp4`/`.mov` 时返回 404 `not_playable`，非法 `source` 返回 400。复用原文件校验与分段读取（`Range`、`ETag`、304、离线 503、越权 403） |
@@ -424,7 +424,7 @@
 | `GET /people` | 可传 `hidden=true` 看隐藏人物。返回 `{"people": [{"id", "name", "hidden", "photos", "face_url"}]}`，起过名字的在前，其余按张数降序；头像只从已有预览图的照片里挑选，暂无可用预览时 `face_url` 为 `null` |
 | `GET /people/{id}` | 返回单个人物对象 |
 | `GET /people/{id}/together` | 返回最常与 `{id}` 同时出现的已命名人物（最多 6 个），按合照张数降序：`{"people": [{"id", "name", "photos", "face_url"}]}`。可重复传 `with` 参数叠加更多人物编号，统计所有选中人物都在同一张照片里的其余同框人物。家人登录时按可见文件夹过滤，隐藏文件夹中的照片不计入张数 |
-| `GET /people/{id}/face` | 返回 240 像素见方的 JPEG 头像。密码版每次重新验权，令牌版传入正确的 `v` 参数时允许长期缓存（`immutable`），支持 `ETag` 和 304，否则不缓存 |
+| `GET /people/{id}/face` | 返回 240 像素见方的 JPEG 头像。传入正确的 `v` 参数时允许长期缓存（`immutable`），支持 `ETag` 和 304，否则不缓存 |
 | `PATCH /people/{id}` | 可改 `name` 和 `hidden`。`name` 最多 80 字，传 `null` 清除。如果与其他人物重名，返回 409 `name_taken` 并在 `details.person_id` 给出对方编号 |
 | `POST /people/{id}/merge` | 传 `{"person_ids": […]}` 将指定人物并入 `{id}`，名字优先保留 `{id}` 的。返回更新后的人物对象 |
 | `POST /people/{id}/remove` | 传 `{"photo_ids": […]}` 标记这些照片里不是这个人，以后不会再自动归入。返回更新后的人物对象 |

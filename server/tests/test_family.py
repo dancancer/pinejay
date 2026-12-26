@@ -406,7 +406,12 @@ def test_hidden_folder_completely_invisible_to_family(library, tmp_path):
     assert vis_detail["copies"] == [] and vis_detail["edits"] == [] and vis_detail["problems"] == []
     assert all("fingerprint" not in f for f in vis_detail["files"])
     assert vis_detail["file"] is None or "fingerprint" not in vis_detail["file"]
-    assert fam.get(f"/api/v1/photos/{vis_pid}/small").status_code == 200
+    no_ver_small = fam.get(f"/api/v1/photos/{vis_pid}/small")
+    assert no_ver_small.status_code == 200 and "no-cache" in no_ver_small.headers["cache-control"]
+    ver_small_fam = fam.get(vis_detail["small_url"])
+    ver_small_owner = owner.get(vis_detail["small_url"])
+    assert ver_small_fam.status_code == 200 and "immutable" in ver_small_fam.headers["cache-control"]
+    assert ver_small_owner.status_code == 200 and "immutable" in ver_small_owner.headers["cache-control"]
     assert fam.get(f"/api/v1/photos/{vis_pid}/thumb").status_code == 200
     assert fam.get(f"/api/v1/photos/{vis_pid}/preview").status_code == 200
     assert fam.get(f"/api/v1/files/{vis_file_id}/original").status_code == 200
@@ -424,7 +429,7 @@ def test_hidden_folder_completely_invisible_to_family(library, tmp_path):
     assert all("fingerprint" not in f for f in vis_edited_detail["files"])
     assert "fingerprint" not in vis_edited_detail["file"]
     edited_img = fam.get(vis_edited_detail["preview_url"], headers={"Accept": "image/jpeg"})
-    assert edited_img.status_code == 200
+    assert edited_img.status_code == 200 and "immutable" in edited_img.headers["cache-control"]
     with Image.open(io.BytesIO(edited_img.content)) as im:
         r_px, g_px, b_px = im.convert("RGB").getpixel((5, 5))
         assert g_px > 200 and r_px < 50
@@ -471,6 +476,11 @@ def test_hidden_folder_completely_invisible_to_family(library, tmp_path):
     assert together_fam["people"] == []
     face_r = fam.get(f"/api/v1/people/{p_both}/face")
     assert face_r.status_code == 200 and f"face-{p_both}-{vis_face_id}" in face_r.headers["etag"]
+    assert "no-cache" in face_r.headers["cache-control"]
+    ver_face_fam = fam.get(people_json["people"][0]["face_url"])
+    ver_face_owner = owner.get(owner_both["face_url"])
+    assert ver_face_fam.status_code == 200 and "immutable" in ver_face_fam.headers["cache-control"]
+    assert ver_face_owner.status_code == 200 and "immutable" in ver_face_owner.headers["cache-control"]
 
     # 文件夹：隐藏文件夹消失且 404；可见文件夹不露服务器完整路径
     folders_json = fam.get("/api/v1/folders").json()

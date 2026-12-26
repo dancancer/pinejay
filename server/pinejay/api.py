@@ -538,8 +538,8 @@ class Views:
                 raise ApiError("photo_not_ready", "这张照片的预览需要重新生成", 404)
             fmt = mime.rsplit("/", 1)[-1]
             etag = f'"{info.version}-{size}-{fmt}"'
-            # 密码版可能换身份或隐藏文件夹，即使版本没变也要先验权。
-            fixed = self.auth.mode == "token" and share_token is None and not fallback and request.query_params.get("v") == info.version
+            # 分享链接每次校验是否收回，不设长期 immutable 缓存；回退原图时同样不设
+            fixed = share_token is None and not fallback and request.query_params.get("v") == info.version
             headers = {"Cache-Control": "private, max-age=31536000, immutable" if fixed else "private, no-cache"}
             if not fallback:
                 headers["ETag"] = etag
@@ -815,7 +815,7 @@ class Views:
 
         data, face_id, not_modified = await run_in_threadpool(load)
         etag = f'"face-{pid}-{face_id}"'
-        fixed = self.auth.mode == "token" and request.query_params.get("v") == str(face_id)
+        fixed = request.query_params.get("v") == str(face_id)
         headers = {"ETag": etag, "Cache-Control": "private, max-age=31536000, immutable" if fixed else "private, no-cache"}
         if not_modified:
             return Response(status_code=304, headers=headers)
