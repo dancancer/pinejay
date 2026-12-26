@@ -4582,3 +4582,83 @@ os.rename(root / "to_move.jpg", root / "moved_here.jpg")
     rmSync(work, { recursive: true, force: true });
   }
 });
+
+test("比较两个文件夹：拒绝同一目录，按内容比出差异并下载带 BOM 的 CSV", async () => {
+  const work = mkdtempSync(join(tmpdir(), "pinejay-compare-"));
+  const leftDir = join(work, "old_disk"), rightDir = join(work, "new_disk"), dataDir = join(work, "data");
+  let srv;
+  try {
+    execFileSync("uv", ["run", "python", "-c", `
+import shutil, sys
+from pathlib import Path
+from tests.conftest import make_photo
+left, right = Path(sys.argv[1]), Path(sys.argv[2])
+make_photo(left / "same.jpg", seed=1, taken="2024-05-01T10:00:00")
+make_photo(left / "renamed_src.jpg", seed=2, taken="2024-05-02T10:00:00")
+make_photo(left / "missing_on_new.jpg", seed=3, taken="2024-05-03T10:00:00", size=(300, 200))
+right.mkdir(parents=True, exist_ok=True)
+shutil.copy2(left / "same.jpg", right / "same.jpg")
+shutil.copy2(left / "renamed_src.jpg", right / "renamed_dst.jpg")
+make_photo(right / "extra_on_new.jpg", seed=4, taken="2024-05-04T10:00:00", size=(150, 120))
+`, leftDir, rightDir], { cwd: SERVER });
+    execFileSync("uv", ["run", "pinejay", "--data-dir", dataDir, "add-folder", leftDir], { cwd: SERVER });
+    execFileSync("uv", ["run", "pinejay", "--data-dir", dataDir, "scan"], { cwd: SERVER });
+    srv = spawn("uv", ["run", "pinejay", "--data-dir", dataDir, "serve", "--desktop"], {
+      cwd: SERVER, stdio: ["pipe", "pipe", "ignore"], env: { ...process.env, PINEJAY_RELIEF_URL: "http://127.0.0.1:1/" },
+    });
+    const info = await new Promise(resolve => srv.stdout.once("data", d => resolve(JSON.parse(String(d).split("\n")[0]))));
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: "zh-CN" });
+    const p = await context.newPage();
+    const problems = [];
+    p.on("pageerror", e => problems.push(e.message));
+    try {
+      await p.goto(`${info.url}/open?token=${info.token}`);
+      await p.locator(".tile img").first().waitFor();
+      await p.goto(`${info.url}/settings`);
+      await p.getByRole("button", { name: "比较两个文件夹" }).click();
+      await p.getByRole("heading", { name: "比较两个文件夹" }).waitFor();
+
+      // 先选同一个文件夹，应直接报错不运行
+      await p.locator("#compare-left").selectOption({ label: "old_disk" });
+      await p.locator("#compare-right").selectOption({ label: "old_disk" });
+      await p.getByRole("button", { name: "开始比较" }).click();
+      await p.getByText(/同一个文件夹/).waitFor();
+
+      // 右边改为通过浏览选择 new_disk（用文件夹选择弹窗走 GET /folders/browse）
+      await p.locator("section.compare-card").nth(1).getByRole("button", { name: "选择其他文件夹" }).click();
+      const browseDlg = p.getByRole("dialog", { name: "右边文件夹" });
+      await browseDlg.waitFor();
+      await browseDlg.getByRole("button", { name: "上一级" }).click();
+      await browseDlg.getByRole("button", { name: "new_disk" }).click();
+      await browseDlg.getByRole("button", { name: "就用这个文件夹" }).click();
+
+      await p.getByRole("button", { name: "开始比较" }).click();
+      await p.getByText("右边没找到这 1 个文件").waitFor({ timeout: 15000 });
+      await p.getByText("左边没找到这 1 个文件").waitFor();
+      await p.getByText(/另有 1 个文件两边都有，但位置或名字不同/).waitFor();
+      await p.getByText(/missing_on_new\.jpg/).waitFor();
+      // 文案检查：不能出现“已安全备份”，且必须说明不是逐字节
+      const bodyText = await p.locator(".compare-result").innerText();
+      assert.ok(!bodyText.includes("已安全备份"));
+      assert.ok(bodyText.includes("不是逐字节"));
+
+      await p.getByRole("radio", { name: /只在右边/ }).click();
+      await p.getByText(/extra_on_new\.jpg/).waitFor();
+
+      // 下载 CSV 并校验 UTF-8 BOM
+      const csvBytes = await p.evaluate(async () => {
+        const r = await fetch("/api/v1/folders/compare/csv");
+        return Array.from(new Uint8Array(await r.arrayBuffer()));
+      });
+      assert.deepEqual(csvBytes.slice(0, 3), [0xef, 0xbb, 0xbf]);
+      assert.deepEqual(problems, []);
+    } finally {
+      await context.close();
+    }
+  } finally {
+    const gone = srv && new Promise(resolve => srv.once("exit", resolve));
+    srv?.stdin.end();
+    await gone;
+    rmSync(work, { recursive: true, force: true });
+  }
+});

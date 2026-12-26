@@ -40,6 +40,7 @@ const Settings = lazy(() => import("./views/Settings").then(m => ({ default: m.S
 const Welcome = lazy(() => import("./views/Settings").then(m => ({ default: m.Welcome })));
 const SignIn = lazy(() => import("./views/Settings").then(m => ({ default: m.SignIn })));
 const Copies = lazy(() => import("./views/Copies").then(m => ({ default: m.Copies })));
+const Compare = lazy(() => import("./views/Compare").then(m => ({ default: m.Compare })));
 const People = lazy(() => import("./views/People").then(m => ({ default: m.People })));
 const PersonTitle = lazy(() => import("./views/People").then(m => ({ default: m.PersonTitle })));
 const TogetherBar = lazy(() => import("./views/People").then(m => ({ default: m.TogetherBar })));
@@ -85,7 +86,7 @@ function Main({ mode, role, look, setLook, theme, now, palette, setTheme, setPal
   useScrollRestore(loc);
   const { scan, lost, poke } = useScan(!readonly);
   useEffect(() => { folderCache.clear(); }, [role]);
-  useEffect(() => { if (readonly && (path === "/settings" || path === "/copies")) go("/", true); }, [readonly, path]);
+  useEffect(() => { if (readonly && (path === "/settings" || path === "/copies" || path === "/compare")) go("/", true); }, [readonly, path]);
   const { data: library, reload: reloadLibrary } = useAsync(api.library, []);
   const { data: folders, reload: reloadFolders } = useAsync(api.folders, []);
   const { albums, error: albumsError, reload: reloadAlbums, put: putAlbum } = useAlbums();
@@ -120,7 +121,7 @@ function Main({ mode, role, look, setLook, theme, now, palette, setTheme, setPal
     return <Suspense><Welcome onDone={() => { changed(); go("/"); }} /></Suspense>;
   }
 
-  const open = path === "/" ? "photos" : path.startsWith("/albums") || path === "/trip" ? "albums" : path.startsWith("/people") ? "people" : path === "/copies" ? "settings" : path.slice(1);
+  const open = path === "/" ? "photos" : path.startsWith("/albums") || path === "/trip" ? "albums" : path.startsWith("/people") ? "people" : (path === "/copies" || path === "/compare") ? "settings" : path.slice(1);
   const area = q.get("area");
   const isFolderView = path === "/" && q.get("view") === "folders";
   const wall = path === "/" || path === "/trip" || path === "/starred" || similarId > 0 || albumId > 0 || personId > 0 || path === "/search" && !!text;
@@ -148,6 +149,7 @@ function Main({ mode, role, look, setLook, theme, now, palette, setTheme, setPal
       <Guard key={path}><Suspense>{path === "/map" ? <MapView theme={now} relief={readonly ? undefined : (scan ? scan.relief.top : lost === null ? undefined : 0)} reliefState={readonly ? null : (scan?.relief ?? null)} readonly={readonly} onReliefChange={changed} area={area} setArea={a => setParams({ area: a, photo: null })}>{area && <PhotoLibrary key={`${area}:${look}`} filters={{ bbox: area }} byMonth={spec.mapByMonth} flat={false} compact hideYears sort={spec.mapByMonth ? undefined : "newest"} {...{ photo, albums, albumsError, reloadAlbums, putAlbum, todoAlbumId, onTodoAlbumChange, onTuckChange: changed, scan, smart, singleFolder, readonly }} title={<h1>{t.here}</h1>} empty={["", ""]} />}</MapView>
         : !readonly && path === "/settings" ? <div className="scroll" data-scroll><Settings {...{ look, setLook, theme, setTheme, palette, setPalette, mode, library, changed, scan }} /></div>
         : !readonly && path === "/copies" ? <div className="scroll" data-scroll><Copies /></div>
+        : !readonly && path === "/compare" ? <div className="scroll" data-scroll><Compare /></div>
         : path === "/people" ? <div className="scroll" data-scroll><People {...{ library, scan, readonly, changed }} /></div>
         : path === "/albums" ? <div className="scroll" data-scroll><AlbumsPage albums={albums} todoAlbumId={todoAlbumId} readonly={readonly} error={albumsError} reload={reloadAlbums} put={putAlbum} /></div>
         : <div className="scroll" data-scroll><PhotoPage key={path} {...{ path, q, albumId, personId, similarId, text, smart, singleFolder, readonly, scope, scopeName, photo, play, folders, albums, albumsError, reloadAlbums, putAlbum, todoAlbumId, onTodoAlbumChange, onTuckChange: changed, scan, canUpload: !readonly && !!library?.inbox_folder_id, onYearChange: setActiveYear, onRailChange: setHasRail }} /></div>}</Suspense></Guard>

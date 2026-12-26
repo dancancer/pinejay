@@ -135,6 +135,23 @@ export interface ScanReportItem {
 export interface ScanReportDetail extends ScanReportSummary {
   change: ScanChangeKind | null; total_listed: number; items: ScanReportItem[];
 }
+export type CompareGroup = "only_left" | "only_right" | "unreadable";
+export type CompareSideInput = { folder_id: number; dir?: string } | { path: string };
+export interface CompareSideInfo { path: string; label: string; folder_id: number | null; dir: string }
+export interface CompareStatus {
+  id?: string;
+  status: "idle" | "running" | "done" | "cancelled" | "error";
+  stage?: "walking" | "comparing" | "done";
+  left?: CompareSideInfo;
+  right?: CompareSideInfo;
+  started_at?: string;
+  finished_at?: string | null;
+  error?: string | null;
+  progress?: { scanned_left: number; scanned_right: number; hash_done: number; hash_total: number; reused: number };
+  counts?: { left_total: number; right_total: number; only_left: number; only_right: number; same_path: number; different_path: number; unreadable: number };
+}
+export interface CompareItem { rel_path: string; size?: number; side?: "left" | "right"; reason?: string }
+export interface CompareItemsPage { id: string; group: CompareGroup; total: number; items: CompareItem[] }
 export type Stage = "identify" | "meta" | "preview" | "embed" | "vision" | "people" | "adjust";
 export interface SettingsData {
   scan_interval_minutes: number; home_timezone: string; camera_clock: "local" | "home"; analysis_paused: boolean;

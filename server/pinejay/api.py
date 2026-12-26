@@ -15,7 +15,7 @@ from starlette.requests import ClientDisconnect, Request
 from starlette.responses import FileResponse, JSONResponse, MalformedRangeHeader, RangeNotSatisfiable, Response
 from starlette.routing import Route
 
-from . import __version__, access, adjust, auth, clock, copies, edits, embed, folders, geo, memories, models, people, places, preview, relief, scan_report, search, settings, shares, trips, tuck, uploads, userdata, vision
+from . import __version__, access, adjust, auth, clock, compare, copies, edits, embed, folders, geo, memories, models, people, places, preview, relief, scan_report, search, settings, shares, trips, tuck, uploads, userdata, vision
 from .errors import ApiError
 from .indexer import FILE_STEPS
 
@@ -78,6 +78,7 @@ def query_int(query, name: str, default: int) -> int:
 class Views:
     def __init__(self, store, indexer, checker: auth.Auth):
         self.store, self.indexer, self.auth = store, indexer, checker
+        self.comparer = compare.Comparer(store)
         self.vectors = embed.VectorIndex()
         self.inbox = uploads.Inbox(store)
 
@@ -831,6 +832,25 @@ class Views:
         q = request.query_params
         return folders.children(self.store.conn, request.path_params["id"], q.get("dir") or "", q.get("media") or None, access=self._access(request))
 
+    def compare_status(self, request):
+        return self.comparer.status()
+
+    def compare_start(self, request, data):
+        only(data, "left", "right")
+        return self.comparer.start(data.get("left"), data.get("right")), 202
+
+    def compare_cancel(self, request, data):
+        return self.comparer.cancel()
+
+    def compare_items(self, request):
+        q = request.query_params
+        return self.comparer.items(q.get("group") or "", query_int(q, "offset", 0), query_int(q, "limit", 200))
+
+    async def compare_csv(self, request):
+        name, data = await run_in_threadpool(self.comparer.csv_bytes)
+        return Response(data, media_type="text/csv; charset=utf-8",
+                        headers={"Content-Disposition": _attachment(name), "Cache-Control": "no-store"})
+
     def scan_status(self, request):
         return self.indexer.status()
 
@@ -1098,6 +1118,10 @@ def routes(store, indexer, checker: auth.Auth) -> list[Route]:
         *table("/shared/{token:str}/files/{id:int}", GET=public(v.shared_file)),
         *table("/folders", GET=family(read(v.folders)), POST=write(v.add_folder)),
         *table("/folders/browse", GET=read(v.browse)),
+        *table("/folders/compare", GET=read(v.compare_status), POST=write(v.compare_start)),
+        *table("/folders/compare/cancel", POST=write(v.compare_cancel)),
+        *table("/folders/compare/items", GET=read(v.compare_items)),
+        *table("/folders/compare/csv", GET=v.compare_csv),
         *table("/folders/{id:int}", PATCH=write(v.update_folder), DELETE=read(v.remove_folder)),
         *table("/folders/{id:int}/children", GET=family(read(v.folder_children))),
         *table("/folders/{id:int}/check", POST=write(v.check_folder)),
