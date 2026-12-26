@@ -1,5 +1,6 @@
 import { lang } from "./i18n";
 import type { Trip, Album, Backups, ClockRule, ClockScope, Problems, SessionInfo, SettingsData, Share, Token, Facets, Filters, Folder, FolderChildren, Library, MapPoint, MemoriesData, MonthCount, CopyGroups, Person, PhotoDetail, PhotoPage, PlaceCandidate, Scan, TogetherPerson, UnderstandResult } from "./types";
+import type { UploadResult } from "./lib/uploads";
 
 export class ApiError extends Error {
   constructor(readonly code: string, message: string, readonly status: number, readonly details: Record<string, unknown> = {}) {
@@ -36,12 +37,38 @@ async function call<T>(method: string, path: string, body?: unknown, signal?: Ab
   }
   if (response.status === 204) return undefined as T;
   const data = await response.json().catch(() => null);
-  if (!response.ok) {
-    const e = data?.error;
-    if (response.status === 401 && e?.code === "not_authenticated") signedOut.dispatchEvent(new Event("change"));
-    throw new ApiError(e?.code ?? "internal_error", e?.message ?? `HTTP ${response.status}`, response.status, e?.details);
-  }
+  if (!response.ok) throw failure(response.status, data);
   return data as T;
+}
+
+function failure(status: number, data: { error?: { code: string; message: string; details?: Record<string, unknown> } } | null): ApiError {
+  const e = data?.error;
+  if (status === 401 && e?.code === "not_authenticated") signedOut.dispatchEvent(new Event("change"));
+  return new ApiError(e?.code ?? "internal_error", e?.message ?? `HTTP ${status}`, status, e?.details);
+}
+
+const STALLED = 30_000;
+/** 传一个文件。要显示传了多少，fetch 做不到，所以用 XMLHttpRequest。 */
+export function putUpload(file: File, batch: string, onSent: (bytes: number) => void, signal: AbortSignal): Promise<UploadResult> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    // 换了网络时连接可能一直挂着不报错，半分钟没动静就当断了
+    let timer = 0;
+    const watch = () => { clearTimeout(timer); timer = window.setTimeout(() => xhr.abort(), STALLED); };
+    const q = new URLSearchParams({ batch, name: file.name, ...(file.lastModified > 0 && { modified: String(Math.floor(file.lastModified)) }) });
+    xhr.open("PUT", `/api/v1/uploads?${q}`);
+    xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    xhr.responseType = "json";
+    xhr.upload.onprogress = e => { onSent(e.loaded); watch(); };
+    xhr.upload.onload = () => clearTimeout(timer);
+    xhr.onload = () => { if (xhr.status === 200 && xhr.response) resolve(xhr.response as UploadResult); else reject(failure(xhr.status, xhr.response)); };
+    xhr.onerror = xhr.onabort = () => reject(new ApiError("offline", "连不上 Pinejay 服务", 0));
+    xhr.onloadend = () => { clearTimeout(timer); signal.removeEventListener("abort", stop); };
+    const stop = () => xhr.abort();
+    signal.addEventListener("abort", stop);
+    watch();
+    xhr.send(file);
+  });
 }
 
 const get = <T,>(path: string, signal?: AbortSignal) => call<T>("GET", path, undefined, signal);
@@ -96,6 +123,9 @@ export const api = {
   addExclude: (id: number, path: string) => call<Folder>("POST", `/folders/${id}/exclude`, { path }),
   removeFolder: (id: number) => call<unknown>("DELETE", `/folders/${id}`),
   browse: (path?: string, parent?: boolean) => get<{ path: string; parent: string | null; folders: { name: string; path: string }[] }>(`/folders/browse${query({ path, ...(parent && { parent: true }) })}`),
+
+  health: () => call<unknown>("GET", "/health", undefined, AbortSignal.timeout(5000)),
+  inLibrary: (fingerprints: string[]) => call<{ matches: Record<string, unknown[]> }>("POST", "/files/lookup", { fingerprints, on_disk: true }).then(r => r.matches),
 
   scan: () => get<Scan>("/scan"),
   startScan: (accept_missing?: number[]) => call<unknown>("POST", "/scan", accept_missing ? { accept_missing } : {}),
