@@ -29,7 +29,7 @@ mimetypes.add_type("application/manifest+json", ".webmanifest")
 # 不用登录就能访问的接口；界面本身的静态文件里没有照片数据，也不拦
 PUBLIC = {("GET", "/api/v1/health"), ("GET", "/api/v1/session"), ("POST", "/api/v1/session")}
 PROTECTED_PREFIXES = ("/api", "/mcp")
-NO_COMPRESS = ("/api/v1/session", "/api/v1/password", "/api/v1/family-password", "/api/v1/tokens", "/open")
+NO_COMPRESS = ("/api/v1/session", "/api/v1/password", "/api/v1/roles", "/api/v1/tokens", "/open")
 MIN_GZIP = 500
 UNSAFE = {"POST", "PUT", "PATCH", "DELETE"}
 MAX_BODY = 4 * 2 ** 20

@@ -1,7 +1,8 @@
-import { ListTodo, Plus } from "lucide-react";
+import { ArrowDown, ArrowUp, ListTodo, Plus } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { toast } from "sonner";
 import { api } from "../api";
 import { t } from "../i18n";
 import { useAsync } from "../lib/hooks";
@@ -11,7 +12,7 @@ import type { Album, Trip } from "../types";
 const day = (text: string) => new Date(`${text}T00:00:00`);
 export const span = (trip: Pick<Trip, "from" | "to">) => t.span(day(trip.from), day(trip.to));
 
-export function Albums({ albums, todoAlbumId, readonly, onOpen, onNew }: { albums: Album[] | undefined; todoAlbumId?: number | null; readonly?: boolean; onOpen(id: number): void; onNew(): void }) {
+export function Albums({ albums, todoAlbumId, readonly, onOpen, onNew, reload }: { albums: Album[] | undefined; todoAlbumId?: number | null; readonly?: boolean; onOpen(id: number): void; onNew(): void; reload(): void }) {
   const spec = useLookSpec();
   const { data: trips } = useAsync(api.trips, []), [all, showAll] = useState(false);
   const ordered = useMemo(() => {
@@ -19,6 +20,13 @@ export function Albums({ albums, todoAlbumId, readonly, onOpen, onNew }: { album
     const todo = albums.find(a => a.id === todoAlbumId);
     return todo ? [todo, ...albums.filter(a => a.id !== todoAlbumId)] : albums;
   }, [albums, todoAlbumId]);
+  const move = (id: number, delta: number) => {
+    if (!ordered) return;
+    const ids = ordered.map(a => a.id), from = ids.indexOf(id);
+    ids.splice(from, 1);
+    ids.splice(from + delta, 0, id);
+    void api.orderAlbums(ids).then(reload, (e: Error) => toast.error(e.message));
+  };
   const TripsList = spec.TripsList;
   const AlbumCover = spec.AlbumCover;
   return <div className="page">
@@ -29,7 +37,7 @@ export function Albums({ albums, todoAlbumId, readonly, onOpen, onNew }: { album
     </header>
     {ordered && !ordered.length && <div className="empty"><h2>{t.emptyAlbums}</h2><p>{t.emptyAlbumsHint}</p></div>}
     <ul className="albums">
-      {ordered?.map(a => {
+      {ordered?.map((a, i) => {
         const isTodo = a.id === todoAlbumId;
         return (
           <li key={a.id} data-todo={isTodo ? "true" : undefined}>
@@ -45,6 +53,10 @@ export function Albums({ albums, todoAlbumId, readonly, onOpen, onNew }: { album
                 {a.filters && <Badge variant="secondary" className="bg-accent text-accent-foreground font-normal">{t.autoAlbum}</Badge>}
               </span>
             </button>
+            {!readonly && !isTodo && ordered.length > 1 && <div className="flex gap-1">
+              <Button size="icon" variant="ghost" aria-label={t.albumEarlier} title={t.albumEarlier} disabled={!i || ordered[i - 1]?.id === todoAlbumId} onClick={() => move(a.id, -1)}><ArrowUp /></Button>
+              <Button size="icon" variant="ghost" aria-label={t.albumLater} title={t.albumLater} disabled={i === ordered.length - 1} onClick={() => move(a.id, 1)}><ArrowDown /></Button>
+            </div>}
           </li>
         );
       })}

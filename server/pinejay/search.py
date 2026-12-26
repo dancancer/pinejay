@@ -912,9 +912,17 @@ def page(conn, f: dict, sort: str, cursor: str | None, limit: int, include_file:
     source, first = _source(where, keys), []
     if sort == "album":
         # 两份标记对应同一张照片时只出现一次
-        source += """ JOIN (SELECT l.photo_id, MIN(i.position) AS position FROM u.album_items i
-                      JOIN u.links l ON l.mark_id=i.mark_id WHERE i.album_id=? GROUP BY 1) a ON a.photo_id=p.id"""
+        # 家人的游标只包含可见的顺序，不能从位置空档数出藏了几张。
         first = [f["album_id"]]
+        position, visible = "MIN(i.position)", ""
+        if access.is_family:
+            position = "ROW_NUMBER() OVER (ORDER BY MIN(i.position), l.photo_id)"
+            restriction, ids = access.folder_clause("ap")
+            if restriction:
+                visible = f" AND l.photo_id IN (SELECT ap.id FROM photos ap WHERE {restriction})"
+                first.extend(ids)
+        source += f""" JOIN (SELECT l.photo_id, {position} AS position FROM u.album_items i
+                       JOIN u.links l ON l.mark_id=i.mark_id WHERE i.album_id=?{visible} GROUP BY 1) a ON a.photo_id=p.id"""
     after = []
     if cursor:
         after = _decode(cursor, sort, len(keys))

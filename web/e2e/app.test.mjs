@@ -2587,7 +2587,7 @@ test("待修清单：大图与多选自动建待修相册、相册页置顶标�
     await page.waitForFunction(() => document.querySelectorAll(".tile").length === 1);
 
     await page.getByRole("button", { name: "改名" }).click();
-    const nameInput = page.getByRole("dialog").locator("input");
+    const nameInput = page.getByRole("dialog").getByLabel("相册名称");
     await nameInput.fill("本周精修");
     await page.getByRole("dialog").getByRole("button", { name: "保存" }).click();
     await page.locator("h1", { hasText: "本周精修" }).waitFor();
@@ -3321,11 +3321,11 @@ test("修图成片：角标、筛选“修过的”、大图原片切换、RawLa
   assert.deepEqual(errors, []);
 });
 
-test("家人只读密码、隐藏文件夹隔离与相册分享（真服务端）", async () => {
-  // 1. 桌面版（token 模式）设置里不显示“家人密码”和“不给家人看”
+test("家人角色、手机上传、隐藏文件夹隔离与相册分享（真服务端）", async () => {
+  // 1. 桌面版（token 模式）设置里不显示“家人角色”和“不给家人看”
   await page.goto(`${address.url}/settings`);
   await page.getByRole("heading", { name: "照片文件夹" }).waitFor();
-  assert.equal(await page.getByText("家人密码").count(), 0);
+  assert.equal(await page.getByText("家人角色").count(), 0);
   assert.equal(await page.getByLabel("不给家人看").count(), 0);
 
   // 2. 启动一台独立的密码模式真实服务端（NAS 版）
@@ -3377,13 +3377,62 @@ for i in range(3):
       await ownerPage.locator(".title", { hasText: "7 张" }).waitFor();
 
       await checkRawlab(ownerCtx, nasUrl);
-      // 设置里配置家人密码并勾选“不给家人看”
+      // 设置里配置两个家人角色并勾选“不给家人看”
       await ownerPage.getByRole("link", { name: "设置" }).click();
       await ownerPage.getByRole("heading", { name: "家人与分享" }).waitFor();
-      await ownerPage.getByRole("button", { name: "设置家人密码" }).click();
-      await ownerPage.getByLabel("密码", { exact: true }).fill("family-pass-5678");
-      await ownerPage.getByRole("button", { name: "保存" }).click();
-      await ownerPage.getByText("已开启家人密码").waitFor();
+      const add = ownerPage.getByRole("button", { name: "加一个角色" });
+      const dialog = ownerPage.getByRole("dialog");
+      const save = async () => {
+        await dialog.getByRole("button", { name: "保存" }).click();
+        await dialog.waitFor({ state: "hidden" });
+      };
+      const tick = name => dialog.getByRole("checkbox", { name, exact: true }).click();
+      await add.click();
+      assert.equal(await dialog.getByLabel("角色名字").inputValue(), "家人");
+      await dialog.getByText(/请先在照片文件夹里选一个收件箱/).waitFor();
+      await dialog.getByLabel("密码", { exact: true }).fill("family-pass-5678");
+      for (const key of ["上传照片", "下载原图"]) await tick(key);
+      await save();
+      const roles = ownerPage.locator("#set-family");
+      await roles.getByText("能看", { exact: true }).waitFor();
+      await add.click();
+      await dialog.getByLabel("角色名字").fill("爱人");
+      await dialog.getByLabel("密码", { exact: true }).fill("upload-pass-1234");
+      for (const key of ["加星标", "整理相册", "改照片信息"]) await tick(key);
+      await save();
+      const editor = roles.locator("li", { hasText: "爱人" });
+      await editor.getByText(/上传照片/).waitFor();
+      const inboxId = await ownerPage.evaluate(async () => {
+        const folders = (await (await fetch("/api/v1/folders")).json()).folders;
+        const inbox_folder_id = folders.find(f => f.name === "public_photos").id;
+        const r = await fetch("/api/v1/settings", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ inbox_folder_id }) });
+        return (await r.json()).inbox_folder_id;
+      });
+      assert.ok(inboxId);
+      const shots = process.env.ROLES_SHOT;
+      if (shots) {
+        mkdirSync(shots, { recursive: true });
+        for (const look of ["tabs", "calendar"]) for (const theme of ["light", "dark"]) {
+          await ownerPage.evaluate(([l, th]) => { localStorage.setItem("look", l); localStorage.setItem("theme", th); }, [look, theme]);
+          for (const [kind, width, height] of [["desktop", 1280, 860], ["mobile", 390, 844]]) {
+            await ownerPage.setViewportSize({ width, height });
+            await ownerPage.reload();
+            await editor.waitFor();
+            await roles.evaluate(el => el.scrollIntoView({ block: "start" }));
+            await ownerPage.waitForTimeout(200);
+            assert.equal(await ownerPage.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
+            await ownerPage.screenshot({ path: join(shots, `settings-${look}-${theme}-${kind}.png`), animations: "disabled" });
+            await editor.getByRole("button", { name: "修改角色" }).click();
+            await dialog.waitFor();
+            assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth));
+            await ownerPage.screenshot({ path: join(shots, `dialog-${look}-${theme}-${kind}.png`), animations: "disabled" });
+            await dialog.getByRole("button", { name: "取消" }).click();
+          }
+        }
+        await ownerPage.setViewportSize({ width: 1280, height: 800 });
+        await ownerPage.evaluate(() => { localStorage.removeItem("look"); localStorage.removeItem("theme"); });
+        await ownerPage.reload();
+      }
 
       const secLi = ownerPage.locator(".folders li", { hasText: "secret_photos" });
       await secLi.getByLabel("不给家人看").click();
@@ -3496,6 +3545,8 @@ for i in range(3):
         assert.equal(await famPage.locator(".tile .fav").count(), 0);
         await famPage.getByRole("button", { name: "退出登录" }).waitFor();
 
+        assert.equal(await famPage.locator(".upload-button").count(), 0);
+        if (shots) await famPage.screenshot({ path: join(shots, "off-wall.png") });
         // 家人登录也能用全屏轮播，且不放出隐藏文件夹里的照片
         const visibleIds = new Set(await famPage.evaluate(() => [...document.querySelectorAll(".tile")].map(el => el.getAttribute("data-id"))));
         await famPage.getByRole("button", { name: "播放" }).click();
@@ -3515,7 +3566,8 @@ for i in range(3):
         assert.equal(await famPage.getByRole("button", { name: /星标/ }).count(), 0);
         assert.equal(await famPage.getByRole("button", { name: "用 RawLab 修" }).count(), 0);
         assert.equal(await famPage.getByRole("button", { name: /待修/ }).count(), 0);
-        await famPage.getByRole("button", { name: "下载原图" }).waitFor();
+        assert.equal(await famPage.getByRole("button", { name: "下载原图" }).count(), 0);
+        await famPage.keyboard.press("s");
         if (await famPage.locator(".details").count() === 0) await famPage.keyboard.press("i");
         await famPage.locator(".details").waitFor();
         const detailText = await famPage.locator(".details").innerText();
@@ -3524,6 +3576,7 @@ for i in range(3):
         assert.equal(await famPage.locator(".details", { hasText: "改时间" }).count(), 0);
         assert.equal(await famPage.locator(".details", { hasText: "改地点" }).count(), 0);
         assert.equal(await famPage.locator(".details", { hasText: "写一句话" }).count(), 0);
+        if (shots) await famPage.screenshot({ path: join(shots, "off-viewer.png") });
         if (shotDir) await famPage.screenshot({ path: join(shotDir, "family-viewer-tabs-light-desktop.png") });
         await famPage.keyboard.press("Escape");
 
@@ -3575,6 +3628,111 @@ for i in range(3):
             }
           }
         }
+
+        // 另一台手机用能上传的密码登录。查看这批照片时，扫描可能刚开始。
+        const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: "zh-CN" });
+        try {
+          const mobile = await phone.newPage();
+          mobile.on("pageerror", e => nasErrors.push(e.message));
+          await mobile.goto(nasUrl);
+          await mobile.getByLabel("密码").fill("upload-pass-1234");
+          await mobile.getByRole("button", { name: "登录" }).click();
+          await mobile.locator(".tile img").nth(3).waitFor();
+          await mobile.locator(".upload-button").waitFor();
+          if (shots) await mobile.screenshot({ path: join(shots, "on-wall.png") });
+          await mobile.locator(".tile .open").first().click();
+          await mobile.locator(".stage > img").waitFor();
+          await mobile.getByRole("button", { name: "下载原图" }).waitFor();
+          await mobile.keyboard.press("s");
+          await mobile.locator('.viewer .star[aria-pressed="true"]').waitFor();
+          assert.equal(await mobile.getByRole("button", { name: /待修/ }).count(), 0);
+          if (shots) await mobile.screenshot({ path: join(shots, "on-viewer.png") });
+          await mobile.keyboard.press("i");
+          await mobile.getByRole("button", { name: "改时间" }).waitFor();
+          await mobile.goto(nasUrl);
+          await mobile.locator('input[type="file"]').setInputFiles(["000.jpg", "001.jpg"].map(n => join(dir, "photos", n)));
+          await mobile.getByRole("button", { name: "看这次传的" }).click();
+          await mobile.locator(".title", { hasText: "2 张" }).waitFor();
+          await mobile.locator(".tile img").nth(1).waitFor();
+          assert.equal(await mobile.locator(".tile").count(), 2);
+          assert.ok(!(await mobile.locator("body").innerText()).includes(nasDir));
+
+          // 上传途中被主人撤掉上传权限：第 1 张传好后暂停后续请求，主人撤权后再放行，进度条不消失并显示失败张数与原因
+          await mobile.goto(nasUrl);
+          await mobile.locator(".upload-button").waitFor();
+          let releaseRest;
+          const restGate = new Promise(resolve => { releaseRest = resolve; });
+          let markBlocked;
+          const secondBlocked = new Promise(resolve => { markBlocked = resolve; });
+          await mobile.route("**/api/v1/uploads*", async route => {
+            if (route.request().url().includes("name=002.jpg")) {
+              await route.continue();
+              return;
+            }
+            markBlocked();
+            await restGate;
+            await route.continue();
+          });
+          const savedFirst = mobile.waitForResponse(r => r.url().includes("/api/v1/uploads") && r.url().includes("name=002.jpg") && r.status() === 200);
+          await mobile.locator('input[type="file"]').setInputFiles(["002.jpg", "003.jpg", "004.jpg"].map(n => join(dir, "photos", n)));
+          await savedFirst;
+          await secondBlocked;
+          await mobile.locator(".upload-bar").waitFor();
+          await editor.getByRole("button", { name: "修改角色" }).click();
+          for (const key of ["上传照片", "下载原图", "加星标", "改照片信息"]) await tick(key);
+          await save();
+          await editor.getByText(/上传照片/).waitFor({ state: "detached" });
+          releaseRest();
+          await mobile.locator(".upload-button").waitFor({ state: "detached" });
+          await mobile.locator(".upload-bar").getByText("传好 1 张").waitFor();
+          await mobile.locator(".upload-bar .upload-failed", { hasText: "2 张没传上，看看原因" }).click();
+          await mobile.locator(".upload-list li", { hasText: "003.jpg" }).getByText("主人没有开放上传照片").waitFor();
+          await mobile.locator(".upload-list li", { hasText: "004.jpg" }).getByText("主人没有开放上传照片").waitFor();
+          assert.equal(await mobile.getByRole("button", { name: "重试" }).count(), 0);
+          await mobile.unroute("**/api/v1/uploads*");
+          await mobile.keyboard.press("Escape");
+          await mobile.locator(".upload-bar").getByRole("button", { name: "关闭" }).click();
+          await mobile.locator(".upload-bar").waitFor({ state: "detached" });
+
+          const status = await mobile.evaluate(async () => (await fetch("/api/v1/uploads?name=x.jpg&batch=2026-12-26%2020.30.45",
+            { method: "PUT", headers: { "Content-Type": "application/octet-stream" }, body: "x" })).status);
+          assert.equal(status, 403);
+          await mobile.reload();
+          await mobile.locator(".tile img").nth(1).waitFor();
+          assert.equal(await mobile.locator(".upload-button").count(), 0);
+          // 现在只剩整理相册，多选和排序仍可用，星标、待修、收起、分享和删除都不可用。
+          assert.equal(await mobile.locator(".tile .fav").count(), 0);
+          for (const i of [0, 1]) await mobile.locator(".tile .pick").nth(i).click();
+          assert.equal(await mobile.locator(".bar").getByRole("button", { name: /星标|待修|收起/ }).count(), 0);
+          await mobile.getByRole("button", { name: "放进相册" }).click();
+          await mobile.getByRole("button", { name: "新建相册" }).click();
+          await mobile.getByLabel("相册名称").fill("手机照片");
+          await mobile.getByRole("button", { name: "新建", exact: true }).click();
+          await mobile.getByRole("link", { name: "相册" }).click();
+          await mobile.locator(".albums li", { hasText: "手机照片" }).getByRole("button", { name: "相册前移" }).click();
+          await mobile.locator(".albums li").first().getByText("手机照片", { exact: true }).click();
+          await mobile.getByRole("button", { name: "改名" }).click();
+          await mobile.getByLabel("相册说明").fill("刚从手机传的");
+          await mobile.getByRole("button", { name: "保存" }).click();
+          await mobile.getByText("刚从手机传的").waitFor();
+          assert.equal(await mobile.getByRole("button", { name: /分享相册|删除相册/ }).count(), 0);
+          const firstPhoto = await mobile.locator(".tile").first().getAttribute("data-id");
+          await mobile.locator(".tile .pick").first().click();
+          await mobile.getByRole("button", { name: "移到最后" }).click();
+          await mobile.locator(`.tile[data-id="${firstPhoto}"]`).waitFor();
+          await mobile.waitForFunction(id => document.querySelectorAll(".tile")[1]?.dataset.id === id, firstPhoto);
+          await editor.getByRole("button", { name: "删除角色" }).click();
+          await ownerPage.getByRole("alertdialog").getByRole("button", { name: "删除角色" }).click();
+          await editor.waitFor({ state: "detached" });
+          const sessionAfterDelete = mobile.waitForResponse(r => r.url().endsWith("/api/v1/session"));
+          await mobile.reload();
+          const sessionResp = await sessionAfterDelete;
+          assert.equal(sessionResp.status(), 200);
+          assert.equal((await sessionResp.json()).authenticated, false);
+          await mobile.getByRole("button", { name: "登录" }).waitFor();
+          await famPage.reload();
+          await famPage.locator(".tile img").first().waitFor();
+        } finally { await phone.close(); }
 
         // 家人点击退出登录回到登录页
         await famPage.getByRole("button", { name: "退出登录" }).click();

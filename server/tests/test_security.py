@@ -58,7 +58,7 @@ def test_everything_except_the_shell_needs_login(library):
                 assert r.status_code == 401, (method, path)
         assert c.get("/").status_code == 200
         assert c.get("/api/v1/health").json() == {"status": "ok"}
-        assert c.get("/api/v1/session").json() == {"authenticated": False, "mode": "token", "role": None}
+        assert c.get("/api/v1/session").json() == {"authenticated": False, "mode": "token", "role": None, "can": []}
 
 
 def test_token_link_sets_cookie_and_leaves_no_token_in_address(library):

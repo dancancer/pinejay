@@ -334,19 +334,21 @@ def _require(conn, album_id: int):
     return row
 
 
-def albums(conn, album_id: int | None = None, access: Access = OWNER) -> list[dict]:
+def albums(conn, album_id: int | None = None, access: Access = OWNER, emptied: bool = False) -> list[dict]:
+    """家人看不到一张照片都没有的相册；emptied 用在他们刚把最后几张移出之后，仍然给出这一本。"""
     where, args = ("WHERE a.id=?", (album_id,)) if album_id is not None else ("", ())
     f_sql, f_args = access.folder_clause("p")
     out = []
     for a in conn.execute(f"SELECT * FROM u.albums a {where} ORDER BY a.position, a.id", args).fetchall():
+        description = {"description": a["description"]} if a["description"] else {}
         if a["filters"]:
             from . import search
             newest = search.page(conn, {"album_id": a["id"]}, "newest", None, 1, access=access)
-            if access.is_family and newest["total"] == 0:
+            if access.is_family and newest["total"] == 0 and not emptied:
                 continue
             raw_filters = json.loads(a["filters"])
             shown_filters = {k: v for k, v in raw_filters.items() if k in ("date_from", "date_to", "year", "month")} if access.is_family else raw_filters
-            out.append({"id": a["id"], "title": a["title"], "photos": newest["total"], "not_found": 0, "filters": shown_filters,
+            out.append({**description, "id": a["id"], "title": a["title"], "photos": newest["total"], "not_found": 0, "filters": shown_filters,
                         "cover_photo_id": newest["photos"][0]["id"] if newest["photos"] else None, "cover_chosen": False,
                         "created_at": a["created_at"], "updated_at": a["updated_at"]})
             continue
@@ -356,7 +358,7 @@ def albums(conn, album_id: int | None = None, access: Access = OWNER) -> list[di
                     JOIN photos p ON p.id=l.photo_id WHERE i.album_id=? AND {f_sql}""",
                 [a["id"], *f_args],
             ).fetchone()[0]
-            if access.is_family and n == 0:
+            if access.is_family and n == 0 and not emptied:
                 continue
             lost = 0
             chosen = conn.execute(
@@ -371,7 +373,7 @@ def albums(conn, album_id: int | None = None, access: Access = OWNER) -> list[di
         else:
             n, _total = conn.execute("""SELECT COUNT(DISTINCT l.photo_id), COUNT(*) FROM u.album_items i
                                         LEFT JOIN u.links l ON l.mark_id=i.mark_id WHERE i.album_id=?""", (a["id"],)).fetchone()
-            if access.is_family and n == 0:
+            if access.is_family and n == 0 and not emptied:
                 continue
             lost = 0 if access.is_family else conn.execute("""SELECT COUNT(*) FROM u.album_items i LEFT JOIN u.links l ON l.mark_id=i.mark_id
                                WHERE i.album_id=? AND l.photo_id IS NULL""", (a["id"],)).fetchone()[0]
@@ -379,7 +381,7 @@ def albums(conn, album_id: int | None = None, access: Access = OWNER) -> list[di
             first = conn.execute("""SELECT l.photo_id FROM u.album_items i JOIN u.links l ON l.mark_id=i.mark_id
                                     WHERE i.album_id=? ORDER BY i.position LIMIT 1""", (a["id"],)).fetchone()
         cover = chosen or first
-        out.append({"id": a["id"], "title": a["title"], "photos": n, "not_found": lost, "filters": None,
+        out.append({**description, "id": a["id"], "title": a["title"], "photos": n, "not_found": lost, "filters": None,
                     "cover_photo_id": cover[0] if cover else None, "cover_chosen": chosen is not None,
                     "created_at": a["created_at"], "updated_at": a["updated_at"]})
     from . import search
@@ -415,13 +417,25 @@ def create_album(store, title, photo_ids: list[int], filters: dict | None = None
         return album_id
 
 
-def update_album(store, album_id: int, changes: dict) -> None:
+def _hidden_marks(c, album_id: int, access: Access) -> set[int]:
+    """相册里家人看不到的：照片在藏起来的文件夹里，或者照片已经找不到了。排序时它们要留在原位。"""
+    if access.is_owner:
+        return set()
+    f_sql, f_args = access.folder_clause("p")
+    extra = f" OR NOT ({f_sql})" if f_sql else ""
+    return {r[0] for r in c.execute(f"""SELECT i.mark_id FROM u.album_items i LEFT JOIN u.links l ON l.mark_id=i.mark_id LEFT JOIN photos p ON p.id=l.photo_id
+                                        WHERE i.album_id=? AND (p.id IS NULL{extra})""", (album_id, *f_args))}
+
+
+def update_album(store, album_id: int, changes: dict, access: Access = OWNER) -> None:
     with store.tx() as c:
-        _require(c, album_id)
-        if unknown := set(changes) - {"title", "cover_photo_id"}:
+        album = _require(c, album_id)
+        if unknown := set(changes) - {"title", "description", "cover_photo_id"}:
             raise ApiError("invalid_request", f"不支持修改 {sorted(unknown)[0]}")
         if "title" in changes:
             c.execute("UPDATE u.albums SET title=? WHERE id=?", (_title(changes["title"]), album_id))
+        if "description" in changes:
+            c.execute("UPDATE u.albums SET description=? WHERE id=?", (changes["description"], album_id))
         if "cover_photo_id" in changes:
             _by_hand(c, album_id)
             pid, mark = changes["cover_photo_id"], None
@@ -431,7 +445,8 @@ def update_album(store, album_id: int, changes: dict) -> None:
                 if row is None:
                     raise ApiError("not_found", "封面照片不在这个相册里", 404)
                 mark = row[0]
-            c.execute("UPDATE u.albums SET cover_mark_id=? WHERE id=?", (mark, album_id))
+            if mark is not None or album["cover_mark_id"] not in _hidden_marks(c, album_id, access):  # 主人选的封面家人看不到时，不能替主人取消
+                c.execute("UPDATE u.albums SET cover_mark_id=? WHERE id=?", (mark, album_id))
         _touch(c, album_id)
 
 
@@ -452,12 +467,13 @@ def delete_album(store, album_id: int) -> None:
         tuck.refresh(store, photo_ids=affected)
 
 
-def order_albums(store, album_ids: list[int]) -> None:
+def order_albums(store, album_ids: list[int], access: Access = OWNER) -> None:
     with store.tx() as c:
-        existing = [r[0] for r in c.execute("SELECT id FROM u.albums ORDER BY position, id")]
-        if sorted(album_ids) != sorted(existing):
+        existing = dict(c.execute("SELECT id, position FROM u.albums ORDER BY position, id"))
+        hidden = set() if access.is_owner else set(existing) - {a["id"] for a in albums(c, access=access)}
+        if sorted(album_ids) != sorted(set(existing) - hidden):
             raise ApiError("conflict", "相册列表已经变化，请刷新后再排序", 409)
-        c.executemany("UPDATE u.albums SET position=? WHERE id=?", list(enumerate(album_ids, 1)))
+        c.executemany("UPDATE u.albums SET position=? WHERE id=?", zip((pos for i, pos in existing.items() if i not in hidden), album_ids, strict=True))
 
 
 def add_to_album(store, album_id: int, photo_ids: list[int]) -> int:
@@ -491,14 +507,16 @@ def remove_from_album(store, album_id: int, photo_ids: list[int]) -> None:
         tuck.refresh(store, photo_ids=photo_ids)
 
 
-def move_in_album(store, album_id: int, photo_ids: list[int], before: int | None) -> None:
+def move_in_album(store, album_id: int, photo_ids: list[int], before: int | None, access: Access = OWNER) -> None:
     """把几张照片按给定顺序挪到 before 这张之前；before 为空则挪到末尾。"""
     if before in photo_ids:
         raise ApiError("invalid_request", "before 不能是正在移动的照片")
     with store.tx() as c:
         _by_hand(c, album_id)
-        items = c.execute("""SELECT i.mark_id, l.photo_id FROM u.album_items i LEFT JOIN u.links l ON l.mark_id=i.mark_id
+        items = c.execute("""SELECT i.mark_id, l.photo_id, i.position FROM u.album_items i LEFT JOIN u.links l ON l.mark_id=i.mark_id
                              WHERE i.album_id=? ORDER BY i.position""", (album_id,)).fetchall()
+        hidden = _hidden_marks(c, album_id, access)
+        items = [r for r in items if r["mark_id"] not in hidden]
         inside = {r["photo_id"] for r in items}
         wanted = list(dict.fromkeys(photo_ids))
         if missing := [p for p in [*wanted, *([] if before is None else [before])] if p not in inside]:
@@ -513,7 +531,7 @@ def move_in_album(store, album_id: int, photo_ids: list[int], before: int | None
                 order.append(r["mark_id"])
         order += moving
         c.executemany("UPDATE u.album_items SET position=? WHERE album_id=? AND mark_id=?",
-                      [(i, album_id, m) for i, m in enumerate(order, 1)])
+                      [(row["position"], album_id, m) for row, m in zip(items, order, strict=True)])
         _touch(c, album_id)
 
 

@@ -17,6 +17,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import content, meta
+from .access import OWNER, Access, for_session
 from .errors import ApiError
 from .scan import BATCH_DIR, PHOTO_KINDS, VIDEO_EXT
 
@@ -111,11 +112,15 @@ def clean_name(raw: str) -> tuple[str, str]:
     return f"_{stem}" if RESERVED.match(stem) else stem or "photo", ext
 
 
-def on_disk(conn, fingerprint: str) -> bool:
-    """库里有这份内容，而且文件还在。刚被删掉、还没重新扫描的不能算有，否则用户会以为已经存好；文件夹没连上时没法核对，按有算。"""
+def on_disk(conn, fingerprint: str, access: Access = OWNER) -> bool:
+    """库里有这份内容，而且文件还在。刚被删掉、还没重新扫描的不能算有，否则用户会以为已经存好；文件夹没连上时没法核对，按有算。
+
+    只在看得到的文件夹里找：说“已有”却又看不到，等于告诉家人有照片藏着。"""
+    f_sql, f_args = access.folder_clause("f")
+    extra = f" AND {f_sql}" if f_sql else ""
     return any(os.path.isfile(os.path.join(r["path"], r["rel_path"])) or not os.path.isdir(r["path"]) for r in conn.execute(
-        """SELECT d.path, f.rel_path FROM contents c JOIN files f ON f.content_id=c.id JOIN u.folders d ON d.id=f.folder_id
-           WHERE c.fingerprint=?""", (fingerprint,)))
+        f"""SELECT d.path, f.rel_path FROM contents c JOIN files f ON f.content_id=c.id JOIN u.folders d ON d.id=f.folder_id
+            WHERE c.fingerprint=?{extra}""", (fingerprint, *f_args)))
 
 
 def _shrunk(path: Path):
@@ -124,7 +129,7 @@ def _shrunk(path: Path):
         return ImageOps.exif_transpose(im).convert("RGB").reduce(8)
 
 
-def _from_heic(conn, path: Path, stem: str) -> bool:
+def _from_heic(conn, path: Path, stem: str, access: Access) -> bool:
     """iPhone 默认先把 HEIC 转成 JPEG 再交给网页，指纹对不上，但库里可能早就有原图了。
 
     同名、同机型、同一秒拍的 HEIC 才拿来比画面。只转过格式的几乎没有差别；在手机上调过色、擦掉过东西的差得多，那是另一张，要存。
@@ -135,10 +140,12 @@ def _from_heic(conn, path: Path, stem: str) -> bool:
         at, model = meta.parse_datetime(shot["DateTimeOriginal"]), shot["Model"]
         if not at or not model:
             return False
+        f_sql, f_args = access.folder_clause("f")
+        extra = f" AND {f_sql}" if f_sql else ""
         for r in conn.execute(
-                """SELECT d.path, f.rel_path FROM photos p JOIN meta m ON m.photo_id=p.id
-                   JOIN files f ON f.photo_id=p.id AND f.kind='heif' JOIN u.folders d ON d.id=f.folder_id
-                   WHERE p.stem=? AND m.camera_at=? AND m.model=?""", (stem.casefold(), at, str(model).strip())):
+                f"""SELECT d.path, f.rel_path FROM photos p JOIN meta m ON m.photo_id=p.id
+                    JOIN files f ON f.photo_id=p.id AND f.kind='heif' JOIN u.folders d ON d.id=f.folder_id
+                    WHERE p.stem=? AND m.camera_at=? AND m.model=?{extra}""", (stem.casefold(), at, str(model).strip(), *f_args)):
             import pillow_heif
             pillow_heif.register_heif_opener()
             original = Path(r["path"], r["rel_path"])
@@ -178,6 +185,11 @@ def _claim(folder: Path, stem: str, ext: str) -> Path:
     raise ApiError("conflict", "这个文件夹里同名的文件太多了", 409)
 
 
+def _not_set(access: Access) -> ApiError:
+    # 收件箱对家人藏起来时也这么说，不透露有这么个文件夹
+    return ApiError("inbox_not_set", "还没有选收件箱，请先在“设置 -> 照片文件夹”里选一个" if access.is_owner else "收件箱还没设好，请主人到设置里看看", 409)
+
+
 class Inbox:
     """接收上传。同一份内容、同一个文件名可能同时传来，最后几步排队做。"""
 
@@ -185,15 +197,15 @@ class Inbox:
         self.store, self.lock = store, threading.Lock()
         self.recent: dict[str, tuple[Path, tuple, dict]] = {}  # 刚存好、还没扫描进库的，按指纹记着，免得重复收
 
-    def begin(self, batch: str, name: str, modified: int | None, length: int | None) -> "Upload":
+    def begin(self, batch: str, name: str, modified: int | None, length: int | None, access: Access = OWNER) -> "Upload":
         try:
             datetime.strptime(batch if BATCH_DIR.fullmatch(batch) else "", "%Y-%m-%d %H.%M.%S")
         except ValueError:
             raise ApiError("invalid_parameter", "batch 应为 2026-12-26 20.30.45 这样的时间", details={"parameter": "batch"}) from None
         stem, ext = clean_name(name)
         found = inbox(self.store.conn)
-        if found is None:
-            raise ApiError("inbox_not_set", "还没有选收件箱，请先在“设置 -> 照片文件夹”里选一个", 409)
+        if found is None or not access.can_see_folder(found[0]):
+            raise _not_set(access)
         folder_id, root = found
         if not root.is_dir():
             raise ApiError("folder_offline", "收件箱文件夹没有连上，请检查磁盘", 503, {"path": str(root)})
@@ -225,7 +237,8 @@ class Upload:
                     raise _disk_full()
             self.file.write(chunk)
 
-    def finish(self) -> dict:
+    def finish(self, session: dict) -> dict:
+        """access 要在传完以后重新取：传一个大文件的工夫，主人可能关掉了上传，或把文件夹藏了起来。"""
         if not self.size:
             raise ApiError("empty_file", "这个文件是空的", 400)
         with _disk():
@@ -236,15 +249,20 @@ class Upload:
             if self.modified and self.modified <= time.time() * 1000:
                 os.utime(self.temp, ns=(self.modified * 1_000_000,) * 2)
             with self.box.lock:
-                return self._keep(fingerprint)
+                conn = self.box.store.conn
+                access = for_session(conn, session)
+                access.need("upload")
+                if not access.is_owner and (not access.can_see_folder(self.folder_id) or inbox(conn) != (self.folder_id, self.folder.parent)):
+                    raise _not_set(access)
+                return self._keep(fingerprint, access)
 
-    def _keep(self, fingerprint: str) -> dict:
+    def _keep(self, fingerprint: str, access: Access) -> dict:
         name, stem, ext = self.names
-        recent, source = self.box.recent, (self.folder, name)
-        if (hit := recent.get(fingerprint)) and hit[0].is_file():
+        conn, recent, source = self.box.store.conn, self.box.recent, (self.folder, name)
+        if (hit := recent.get(fingerprint)) and access.can_see_folder(hit[2]["folder_id"]) and hit[0].is_file():
             # 回复在路上丢了，网页又传了一遍：还是同一张，照旧说存好了
             return hit[2] if hit[1] == source else {"status": "exists"}
-        if on_disk(self.box.store.conn, fingerprint) or ext.lower() in ("jpg", "jpeg") and _from_heic(self.box.store.conn, self.temp, stem):
+        if on_disk(conn, fingerprint, access) or ext.lower() in ("jpg", "jpeg") and _from_heic(conn, self.temp, stem, access):
             return {"status": "exists"}
         path = _claim(self.folder, stem, ext)
         try:

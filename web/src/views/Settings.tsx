@@ -362,7 +362,7 @@ export function Settings({ look, setLook, theme, setTheme, palette, setPalette, 
         <Separator />
         <SmallVideosSection />
         <Separator />
-        <FamilyAndSharesSection mode={mode} />
+        <FamilyAndSharesSection mode={mode} inbox={folders?.find(f => f.id === settings?.inbox_folder_id)} />
         <Separator />
         <section id="set-smart" className="set"><h2>{t.smart}</h2><div className="set-body"><p className="soft">{t.smartHint}</p>
           <SwitchRow id="sw-semantic" checked={!!settings?.semantic_enabled} disabled={!settings || sem === "not_installed"} onChange={v => void run(api.saveSettings({ semantic_enabled: v }).then(reread))} title={t.semantic}>

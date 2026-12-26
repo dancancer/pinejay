@@ -294,7 +294,7 @@ def test_family_and_share_cannot_get_hidden_small_videos(library):
     built = app.build(store, Indexer(store), token=None)
     owner = TestClient(built, base_url=BASE, headers={"Origin": BASE})
     assert owner.post("/api/v1/session", json={"password": "owner-secret-1234"}).status_code == 200
-    assert owner.put("/api/v1/family-password", json={"password": "family-readonly-5678"}).status_code == 200
+    assert owner.post("/api/v1/roles", json={"name": "家人", "password": "family-readonly-5678", "can": []}).status_code == 201
     fam = TestClient(built, base_url=BASE, headers={"Origin": BASE})
     assert fam.post("/api/v1/session", json={"password": "family-readonly-5678"}).status_code == 200
 
