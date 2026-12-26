@@ -87,7 +87,11 @@ def relink(store) -> dict:
         c.executemany("DELETE FROM u.links WHERE mark_id=?", gone)
         c.executemany("INSERT OR REPLACE INTO u.links(mark_id, photo_id) VALUES(?,?)", moved)
         _apply_descriptions(c)
-        return {"linked": len(links), "unlinked": len(recorded) - len(links)}
+        touched = list(set(current.values()) | set(links.values()))
+    if touched:
+        from . import tuck
+        tuck.refresh(store, photo_ids=touched)
+    return {"linked": len(links), "unlinked": len(recorded) - len(links)}
 
 
 def _most(ids: list[int]) -> int:
@@ -157,6 +161,9 @@ def set_star(store, photo_ids: list[int], starred: bool) -> None:
             # 两份标记可能对应同一张照片（两张一样的照片只剩一张时），取消要一起取消
             c.executemany("UPDATE u.marks SET starred_at=NULL WHERE id IN (SELECT mark_id FROM u.links WHERE photo_id=?)",
                           [(p,) for p in photo_ids])
+    if photo_ids:
+        from . import tuck
+        tuck.refresh(store, photo_ids=photo_ids)
 
 
 def set_field(store, photo_id: int, key: str, value: str | None) -> None:
@@ -167,6 +174,9 @@ def set_field(store, photo_id: int, key: str, value: str | None) -> None:
         c.execute(f"UPDATE u.marks SET {key}=? WHERE id IN (SELECT mark_id FROM u.links WHERE photo_id=?)", (value, photo_id))
         if key == "description":
             c.execute("UPDATE photos SET description=? WHERE id=?", (value, photo_id))
+    if key == "description":
+        from . import tuck
+        tuck.refresh(store, photo_ids=[photo_id])
 
 
 def keep_original(store, photo_id: int, keep: bool) -> None:
@@ -176,6 +186,19 @@ def keep_original(store, photo_id: int, keep: bool) -> None:
             ensure_marks(store, c, [photo_id])
         c.execute("UPDATE u.marks SET keep_original=? WHERE id IN (SELECT mark_id FROM u.links WHERE photo_id=?)",
                   (1 if keep else None, photo_id))
+
+
+def set_tuck(store, photo_ids: list[int], tucked: bool) -> None:
+    """用户手动收起（True -> 1）或放回照片墙（False -> 0）；跟着文件内容走，重扫、重看图或重建库都不改回去。"""
+    if not photo_ids:
+        return
+    uniq = list(dict.fromkeys(photo_ids))
+    with store.tx() as c:
+        ensure_marks(store, c, uniq)
+        val = int(bool(tucked))
+        c.executemany("UPDATE u.marks SET tucked=? WHERE id IN (SELECT mark_id FROM u.links WHERE photo_id=?)",
+                      [(val, pid) for pid in uniq])
+        c.executemany("UPDATE photos SET tucked=? WHERE id=?", [(val, pid) for pid in uniq])
 
 
 def corrections(conn, key: str) -> dict[int, str]:
@@ -301,11 +324,18 @@ def update_album(store, album_id: int, changes: dict) -> None:
 def delete_album(store, album_id: int) -> None:
     with store.tx() as c:
         _require(c, album_id)
+        affected = [r[0] for r in c.execute(
+            "SELECT DISTINCT l.photo_id FROM u.album_items i JOIN u.links l ON l.mark_id=i.mark_id WHERE i.album_id=?",
+            (album_id,),
+        )]
         c.execute("DELETE FROM u.albums WHERE id=?", (album_id,))
         row = c.execute("SELECT value FROM u.kv WHERE key='settings'").fetchone()
         if row and (stored := json.loads(row[0])).get("todo_album_id") == album_id:
             stored["todo_album_id"] = None
             c.execute("INSERT OR REPLACE INTO u.kv(key, value) VALUES('settings', ?)", (json.dumps(stored, ensure_ascii=False),))
+    if affected:
+        from . import tuck
+        tuck.refresh(store, photo_ids=affected)
 
 
 def order_albums(store, album_ids: list[int]) -> None:
@@ -328,7 +358,10 @@ def add_to_album(store, album_id: int, photo_ids: list[int]) -> int:
         c.executemany("INSERT OR IGNORE INTO u.album_items(album_id, mark_id, position, added_at) VALUES(?,?,?,?)",
                       [(album_id, m, last + i, t) for i, m in enumerate(marks.values(), 1)])
         _touch(c, album_id)
-        return len(marks)
+    if marks:
+        from . import tuck
+        tuck.refresh(store, photo_ids=list(marks.keys()))
+    return len(marks)
 
 
 def remove_from_album(store, album_id: int, photo_ids: list[int]) -> None:
@@ -339,6 +372,9 @@ def remove_from_album(store, album_id: int, photo_ids: list[int]) -> None:
         c.execute("""UPDATE u.albums SET cover_mark_id=NULL WHERE id=? AND cover_mark_id NOT IN
                      (SELECT mark_id FROM u.album_items WHERE album_id=?)""", (album_id, album_id))
         _touch(c, album_id)
+    if photo_ids:
+        from . import tuck
+        tuck.refresh(store, photo_ids=photo_ids)
 
 
 def move_in_album(store, album_id: int, photo_ids: list[int], before: int | None) -> None:

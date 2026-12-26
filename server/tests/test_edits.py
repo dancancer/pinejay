@@ -569,6 +569,7 @@ def test_library_uuid_backup_restore_epoch_rotation_and_v4_upgrade(env, tmp_path
     conn.execute("DROP TABLE shares")
     conn.execute("ALTER TABLE sessions DROP COLUMN role")
     conn.execute("ALTER TABLE folders DROP COLUMN family_hidden")
+    conn.execute("ALTER TABLE marks DROP COLUMN tucked")
     conn.execute("DELETE FROM kv WHERE key IN ('library_uuid', 'edit_seq')")
     conn.execute("PRAGMA user_version=4")
     conn.commit()

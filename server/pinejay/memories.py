@@ -4,7 +4,7 @@ import re
 from collections import defaultdict
 from datetime import date, datetime, timedelta
 
-from . import copies, search
+from . import search, tuck
 from .access import OWNER, Access
 
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -60,7 +60,7 @@ def _fetch_candidates(conn, windows: list[tuple[int, str, str]], access: Access)
     branch = (f"SELECT ? AS anchor_year, p.id, p.taken_at "
               f"FROM photos p "
               f"WHERE p.taken_at >= ? AND p.taken_at < ? AND p.taken_src IN ({src_in}) "
-              f"AND {copies.SHOWN}{extra}")
+              f"AND {tuck.shown(conn)}{extra}")
     rows = []
     # 分块 UNION ALL，每段走 photos_taken 索引范围扫描，7 万张库仅触碰目标日期窗口的几百行
     for i in range(0, len(windows), CHUNK_YEARS):

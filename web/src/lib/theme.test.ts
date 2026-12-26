@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { LOOKS, PALETTES, readLook, readPalette, readTheme, saveLook, savePalette, saveTheme, yearHue, type Look } from "./theme";
+import { LOOKS, PALETTES, readLook, readPalette, readTheme, saveLook, savePalette, saveTheme, themeColor, yearHue, type Look } from "./theme";
 
 const cssByLook: Record<Look, string> = {
   tabs: readFileSync(resolve(import.meta.dirname, "../looks/tabs.css"), "utf8"),
@@ -147,6 +147,14 @@ describe("theme palettes", () => {
         const acorn = paletteVars(look, "acorn", mode)["--primary"]!;
         expect(colorDistance(acorn, base["--star"]!), `${look} acorn vs star (${mode})`).toBeGreaterThan(75);
         expect(colorDistance(acorn, base["--guess"]!), `${look} acorn vs guess (${mode})`).toBeGreaterThan(40);
+      }
+    }
+  });
+  it("keeps themeColor matched with top bar background across looks and modes", () => {
+    for (const look of LOOKS) {
+      for (const mode of ["light", "dark"] as const) {
+        const base = baseVars(look, mode);
+        expect(themeColor(look, mode), `${look} ${mode} theme-color`).toBe(base["--background"]);
       }
     }
   });

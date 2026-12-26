@@ -51,6 +51,16 @@ export function resolveTheme(theme: Theme, systemDark: boolean): "light" | "dark
   return theme === "auto" ? (systemDark ? "dark" : "light") : theme;
 }
 
+/** 与顶栏背景一致的状态栏颜色，随主题与深浅切换。 */
+export function themeColor(look: Look, mode: "light" | "dark"): string {
+  return mode === "dark" ? (look === "calendar" ? "#121417" : "#131416") : "#ffffff";
+}
+
+export function syncThemeColor(color: string): void {
+  const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+  if (meta) meta.content = color;
+}
+
 /** 年份按 year % 7 映射到 7 个固定年份色，不随调色板变动。 */
 export function yearHue(year: number | string | null | undefined): number | null {
   const n = typeof year === "number" ? year : Number(year);

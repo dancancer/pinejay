@@ -110,7 +110,7 @@
     .app { grid-template-columns: 206px minmax(0, 1fr); }
     .app.with-rail { grid-template-columns: 206px minmax(0, 1fr) 52px; }
     .rail-board { background: var(--board); height: 100%; }
-    .side { gap: 5px; padding: 16px 12px 14px; border-right: 1px solid var(--sidebar-border); }
+    .side { gap: 5px; padding: calc(16px + env(safe-area-inset-top)) 12px calc(14px + env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left)); border-right: 1px solid var(--sidebar-border); }
     .side > :is(a, button):not(.brand) { gap: 11px; height: 40px; font-size: 15px; }
     .side > :is(a, button):not(.brand) svg { flex: none; color: var(--sidebar-foreground); transition: color .2s ease-out; }
     .side > :is(a, button):not(.brand):not([aria-current]):hover { background: color-mix(in srgb, var(--foreground) 5%, transparent); }
@@ -129,7 +129,7 @@
     .app.with-rail[data-hue="3"] main { border-right-color: var(--y-accent); }
 
     /* 顶栏：高 71，底部分隔线横贯到深绿底板为止 */
-    .top { flex: none; height: 71px; box-sizing: border-box; grid-template-columns: 1fr minmax(0, 550px) 1fr; padding: 0 24px; background: var(--background); border-bottom: 1px solid var(--border); }
+    .top { flex: none; height: calc(71px + env(safe-area-inset-top)); box-sizing: border-box; grid-template-columns: 1fr minmax(0, 550px) 1fr; padding: env(safe-area-inset-top) max(24px, env(safe-area-inset-right)) 0 24px; background: var(--background); border-bottom: 1px solid var(--border); }
     .search { gap: 10px; height: 43px; padding: 0 8px 0 16px; border-radius: 9999px; background: var(--search-bg); border: 1px solid var(--border); outline: 2px solid transparent; outline-offset: -1px; transition: background-color .16s ease-out, border-color .16s ease-out, outline-color .2s ease-out; }
     .search:focus-within { background: var(--background); border-color: transparent; outline: 2px solid var(--ring); }
     .app[data-hue] .search:focus-within { outline-color: var(--y-ink); }
@@ -169,7 +169,7 @@
     .gap span { position: absolute; left: 0; top: -32px; font-size: 15px; font-weight: 600; color: var(--muted-foreground); }
 
     /* 右侧年份标签：贴着 4px 竖线往右伸出在深绿底板上，竖写 Barlow 白字 */
-    .years { position: fixed; z-index: 12; right: 0; top: 83px; bottom: 24px; width: 52px; display: flex; flex-direction: column; align-items: flex-start; gap: 0; touch-action: none; user-select: none; }
+    .years { position: fixed; z-index: 12; right: 0; top: calc(83px + env(safe-area-inset-top)); bottom: calc(24px + env(safe-area-inset-bottom)); width: 52px; display: flex; flex-direction: column; align-items: flex-start; gap: 0; touch-action: none; user-select: none; }
     .year-tab { position: relative; flex: none; width: 32px; border-radius: 0 7px 7px 0; background: var(--y); color: var(--y-on); font-size: 15px; font-weight: 700; line-height: 1; letter-spacing: .03em; writing-mode: vertical-rl; display: flex; align-items: center; justify-content: center; box-shadow: 0 2px 4px #00000038; transition: width .16s ease-out; }
     .year-tab.compact { font-size: 13px; letter-spacing: .01em; }
     .year-tab.horiz { writing-mode: horizontal-tb; font-size: 11px; letter-spacing: 0; }
@@ -267,7 +267,7 @@
       .side > a[aria-current] { background: none; color: var(--sidebar-foreground); }
       .side > a[aria-current] svg { color: var(--primary); }
       .app[data-hue] .side > a[aria-current] svg { color: var(--y-ink); }
-      .top { height: 56px; padding: 0 12px; }
+      .top { height: calc(56px + env(safe-area-inset-top)); padding: env(safe-area-inset-top) max(12px, env(safe-area-inset-right)) 0 max(12px, env(safe-area-inset-left)); }
       .top .search { height: 40px; }
       .library { padding: 12px 0 44px; }
       .library.has-years { padding-right: 12px; }
@@ -291,7 +291,7 @@
       .title h1 { font-size: 24px; }
 
       /* 手机保持右侧彩色细条 + 28px 触摸区布局 */
-      .years { right: 0; top: 60px; bottom: calc(64px + env(safe-area-inset-bottom)); width: 28px; gap: 1px; align-items: flex-end; pointer-events: auto; }
+      .years { right: 0; top: calc(60px + env(safe-area-inset-top)); bottom: calc(64px + env(safe-area-inset-bottom)); width: 28px; gap: 1px; align-items: flex-end; pointer-events: auto; }
       .year-tab { width: 10px; min-height: 12px; border-radius: 3px 0 0 3px; font-size: 13px; writing-mode: horizontal-tb; letter-spacing: 0; box-shadow: none; }
       .year-tab:not([aria-current]) span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
       .year-tab[aria-current] { width: 50px; min-height: 22px; padding: 0 6px; border-radius: 6px 0 0 6px; font-size: 13px; }
