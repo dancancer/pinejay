@@ -3647,10 +3647,12 @@ test("全屏轮播：多入口、顺序/随机、暂停、键盘、刷新直播�
       preview_url: `/ss-img/${9401 + i}.svg`, small_url: `/ss-img/${9401 + i}.svg`, thumb_url: `/ss-img/${9401 + i}.svg`,
     }));
     let listEmptied = false;
-    let photoApiCalls = 0;
+    let photoApiCalls = 0, slideCalls = 0;
     await sp.unroute("**/api/v1/photos?*");
     await sp.route("**/api/v1/photos?*", async route => {
       photoApiCalls++;
+      // 顺序播放的轮播不带 month；带 month 的是后面照片墙自己在取（整理期间退出轮播后会原地刷新一次）
+      if (!new URL(route.request().url()).searchParams.has("month")) slideCalls++;
       if (listEmptied) return route.fulfill({ json: { photos: [], next_cursor: null, total: 0 } });
       return route.fulfill({ json: { photos: page1Photos, next_cursor: "p2", total: 20 } });
     });
@@ -3666,9 +3668,9 @@ test("全屏轮播：多入口、顺序/随机、暂停、键盘、刷新直播�
     assert.ok(photoApiCalls <= 8, `列表变空时请求数应有上限，实际 ${photoApiCalls}`);
     await sp.keyboard.press("Escape");
     await sp.locator(".slideshow").waitFor({ state: "detached" });
-    const afterExitCalls = photoApiCalls;
+    const afterExitCalls = slideCalls;
     await sp.waitForTimeout(300);
-    assert.equal(photoApiCalls, afterExitCalls, "退出轮播后不应再有 /api/v1/photos 请求");
+    assert.equal(slideCalls, afterExitCalls, "退出轮播后轮播不应再发 /api/v1/photos 请求");
 
     // 控制条 3 秒隐藏后 visibility:hidden 且焦点回根容器，按 Enter 暂停不误触隐藏设置按钮
     await sp.unroute("**/api/v1/photos?*");
