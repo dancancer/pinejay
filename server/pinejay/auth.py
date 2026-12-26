@@ -137,8 +137,13 @@ class Auth:
             return None
         if self.token and hmac.compare_digest(token.encode(), self.token.encode()):
             return {"id": None, "name": None, "role": "owner"}
-        row = self.store.conn.execute("SELECT id, name, role, role_id, seen_at, expires_at FROM u.sessions WHERE digest=?", (_digest(token),)).fetchone()
-        if row is None or row["role"] not in ("owner", "family") or (row["role"] == "family") != (row["role_id"] is not None):
+        row = self.store.conn.execute(
+            """SELECT s.id, s.name, s.role, s.role_id, s.seen_at, s.expires_at
+               FROM u.sessions s LEFT JOIN u.roles r ON r.id=s.role_id
+               WHERE s.digest=? AND (s.role='owner' AND s.role_id IS NULL OR s.role='family' AND r.id IS NOT NULL)""",
+            (_digest(token),),
+        ).fetchone()
+        if row is None:
             return None
         t = datetime.now().astimezone()
         if row["expires_at"] and datetime.fromisoformat(row["expires_at"]) < t:

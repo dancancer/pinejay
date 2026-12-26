@@ -3594,7 +3594,11 @@ for i in range(3):
           await editor.getByRole("button", { name: "删除角色" }).click();
           await ownerPage.getByRole("alertdialog").getByRole("button", { name: "删除角色" }).click();
           await editor.waitFor({ state: "detached" });
+          const sessionAfterDelete = mobile.waitForResponse(r => r.url().endsWith("/api/v1/session"));
           await mobile.reload();
+          const sessionResp = await sessionAfterDelete;
+          assert.equal(sessionResp.status(), 200);
+          assert.equal((await sessionResp.json()).authenticated, false);
           await mobile.getByRole("button", { name: "登录" }).waitFor();
           await famPage.reload();
           await famPage.locator(".tile img").first().waitFor();

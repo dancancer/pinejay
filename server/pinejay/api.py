@@ -94,8 +94,17 @@ class Views:
     async def session(self, request):
         token = request.cookies.get(auth.COOKIE)
         scheme, _, bearer = request.headers.get("authorization", "").partition(" ")
-        who = await run_in_threadpool(self.auth.check, bearer if scheme.lower() == "bearer" else token)
-        acc = await run_in_threadpool(lambda: access.for_session(self.store.conn, who)) if who else None
+
+        def load():
+            who = self.auth.check(bearer if scheme.lower() == "bearer" else token)
+            if not who:
+                return None, None
+            try:
+                return who, access.for_session(self.store.conn, who)
+            except ApiError:
+                return None, None
+
+        who, acc = await run_in_threadpool(load)
         return JSONResponse({"authenticated": who is not None, "mode": self.auth.mode, "role": who["role"] if who else None,
                              "can": [p for p in access.PERMISSIONS if acc and p in acc.can], **({"role_name": acc.role_name} if acc and acc.is_family else {})})
 
@@ -138,8 +147,10 @@ class Views:
         return auth.save_role(self.store, only(data, "name", "password", "can"), role_id), 201 if role_id is None else 200
 
     def delete_role(self, request):
+        rid = request.path_params["id"]
         with self.store.tx() as c:
-            if not c.execute("DELETE FROM u.roles WHERE id=?", (request.path_params["id"],)).rowcount:
+            c.execute("DELETE FROM u.sessions WHERE role_id=?", (rid,))
+            if not c.execute("DELETE FROM u.roles WHERE id=?", (rid,)).rowcount:
                 raise ApiError("not_found", "没有这个角色", 404)
 
     def list_tokens(self, request):

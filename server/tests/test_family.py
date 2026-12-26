@@ -177,13 +177,30 @@ def test_family_password_lifecycle_and_shared_lockout(library, client):
     assert fam.get("/api/v1/library").status_code == 401
     assert owner.get("/api/v1/library").status_code == 200
 
-    # 用新密码登录，再停用家人密码 -> 立刻退出
+    # 用新密码登录，再删除家人角色 -> 立刻退出，GET /session 返回 200 authenticated: false（含残留会话或并发删角色竞态）
     fam2 = _login(built, FAMILY_PW2)
     assert fam2.get("/api/v1/library").status_code == 200
     assert owner.delete(path).status_code == 204
     assert owner.get("/api/v1/roles").json() == {"roles": [other]}
     assert viewer.get("/api/v1/library").status_code == 200
     assert fam2.get("/api/v1/library").status_code == 401
+    assert fam2.get("/api/v1/session").status_code == 200
+    assert fam2.get("/api/v1/session").json() == {"authenticated": False, "mode": "password", "role": None, "can": []}
+
+    # 直接从 u.roles 删掉角色而保留 u.sessions 孤儿会话行时，GET /session 同样返回 200 authenticated: false
+    temp_role = owner.post("/api/v1/roles", json={"name": "临时", "password": "temp-role-pass"}).json()
+    fam_orphan = _login(built, "temp-role-pass")
+    assert fam_orphan.get("/api/v1/session").json()["authenticated"] is True
+    library.store.conn.execute("PRAGMA foreign_keys=OFF")
+    try:
+        with library.store.tx() as c:
+            c.execute("DELETE FROM u.roles WHERE id=?", (temp_role["id"],))
+    finally:
+        library.store.conn.execute("PRAGMA foreign_keys=ON")
+    assert library.store.conn.execute("SELECT COUNT(*) FROM u.sessions WHERE role_id=?", (temp_role["id"],)).fetchone()[0] == 1
+    r_orphan = fam_orphan.get("/api/v1/session")
+    assert r_orphan.status_code == 200
+    assert r_orphan.json() == {"authenticated": False, "mode": "password", "role": None, "can": []}
 
     # 试错锁定：家人密码成功不能清零失败计数——“错 4 次、家人登录一次”循环 5 轮必须触发 429 锁定
     assert create(FAMILY_PW).status_code == 201

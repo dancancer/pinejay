@@ -37,13 +37,13 @@ async function call<T>(method: string, path: string, body?: unknown, signal?: Ab
   }
   if (response.status === 204) return undefined as T;
   const data = await response.json().catch(() => null);
-  if (!response.ok) throw failure(response.status, data);
+  if (!response.ok) throw failure(response.status, data, path !== "/session");
   return data as T;
 }
 
-function failure(status: number, data: { error?: { code: string; message: string; details?: Record<string, unknown> } } | null): ApiError {
+function failure(status: number, data: { error?: { code: string; message: string; details?: Record<string, unknown> } } | null, notify = true): ApiError {
   const e = data?.error;
-  if ((status === 401 && e?.code === "not_authenticated") || (status === 403 && e?.code === "forbidden")) signedOut.dispatchEvent(new Event("change"));
+  if (notify && ((status === 401 && e?.code === "not_authenticated") || (status === 403 && e?.code === "forbidden"))) signedOut.dispatchEvent(new Event("change"));
   return new ApiError(e?.code ?? "internal_error", e?.message ?? `HTTP ${status}`, status, e?.details);
 }
 
