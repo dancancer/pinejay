@@ -12,10 +12,10 @@ from urllib.parse import quote
 from starlette.datastructures import QueryParams
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect, Request
-from starlette.responses import FileResponse, JSONResponse, MalformedRangeHeader, RangeNotSatisfiable, Response
+from starlette.responses import FileResponse, JSONResponse, MalformedRangeHeader, RangeNotSatisfiable, Response, StreamingResponse
 from starlette.routing import Route
 
-from . import __version__, access, adjust, auth, clock, compare, copies, edits, embed, folders, geo, memories, models, people, places, preview, relief, scan_report, search, settings, shares, trips, tuck, uploads, userdata, vision
+from . import __version__, access, adjust, auth, clock, compare, copies, edits, embed, export, folders, geo, memories, models, people, places, preview, relief, scan_report, search, settings, shares, trips, tuck, uploads, userdata, vision
 from .errors import ApiError
 from .indexer import FILE_STEPS
 
@@ -935,6 +935,13 @@ class Views:
     def make_backup(self, request, data):
         return {"name": userdata.backup(self.store.cfg).name}, 201
 
+    async def export_archive(self, request):
+        return StreamingResponse(
+            export.stream_zip(self.store),
+            media_type="application/zip",
+            headers={"Content-Disposition": _attachment(export.filename()), "Cache-Control": "no-store"},
+        )
+
 
 def token_name(value) -> str:
     name = value.strip() if isinstance(value, str) else ""
@@ -1143,6 +1150,7 @@ def routes(store, indexer, checker: auth.Auth) -> list[Route]:
         *table("/settings/vision/test", POST=write(v.test_vision)),
         *table("/clock-rules", GET=read(v.get_rules), PUT=write(v.put_rules)),
         *table("/backups", GET=read(v.backups), POST=write(v.make_backup)),
+        *table("/backups/export", GET=v.export_archive),
     ]
 
 

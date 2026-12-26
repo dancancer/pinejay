@@ -1,0 +1,167 @@
+"""整理结果导出测试：流式 zip、照片.csv、相册.csv、XMP 规则、特殊字符/公式防护、exiftool 实测与权限。"""
+import csv
+import io
+import json
+import shutil
+import subprocess
+import zipfile
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from pinejay import export, geo, settings, userdata
+from pinejay.store import now
+
+from .conftest import make_photo
+
+
+def _find_exiftool() -> str | None:
+    if found := shutil.which("exiftool"):
+        return found
+    candidate = Path("desktop/build/server/exiftool/exiftool")
+    return str(candidate) if candidate.is_file() else None
+
+
+def test_export_zip_csv_xmp_and_exiftool_readback(library, client, tmp_path):
+    # 1) RAW + JPEG 组合，含特殊字符、中文、表情、全套整理信息（星标、相册、人名、说明、手动改时间与地点）
+    make_photo(library.root / "京都 🌸/IMG_0001.JPG", seed=1, taken="2024-05-01T10:00:00", gps=(39.9, 116.4))
+    (library.root / "京都 🌸/IMG_0001.ARW").write_bytes(b"RAW-DATA-0001" * 100)
+    # 2) 纯 JPEG，含人名带逗号/引号/换行，及公式开头说明，且时间来自文件推测、地点来自模型推测（不能写进 XMP）
+    make_photo(library.root / "普通/IMG_0002.JPG", seed=2, taken=None)
+    # 3) 未整理过的照片：进 照片.csv，但不生成 XMP
+    make_photo(library.root / "普通/untouched.jpg", seed=3, taken="2024-05-03T09:00:00", gps=(35.0116, 135.7681))
+    library.index()
+
+    p1 = library.id("京都 🌸/IMG_0001.ARW")
+    p2 = library.id("普通/IMG_0002.JPG")
+    p3 = library.id("普通/untouched.jpg")
+
+    # 给 p1 打星、改说明、改时间、改地点、加相册、加人物
+    userdata.set_star(library.store, [p1], True)
+    userdata.set_field(library.store, p1, "description", '晴天 & 樱花 <"真美">')
+    with library.store.tx() as c:
+        c.execute("UPDATE photos SET taken_at='2024-05-01T18:30:00', taken_src='manual' WHERE id=?", (p1,))
+        c.execute(
+            "INSERT OR REPLACE INTO places(photo_id, source, lat, lon, country, province, city) VALUES(?, 'manual', 35.0116, 135.7681, '日本', '京都府', '京都')",
+            (p1,),
+        )
+        # 给 p2 设模型推测地点（绝对不能写入 XMP）和公式开头的说明
+        c.execute(
+            "INSERT OR REPLACE INTO places(photo_id, source, lat, lon, country, province, city) VALUES(?, 'model', 31.23, 121.47, '中国', '上海', '上海')",
+            (p2,),
+        )
+    userdata.set_field(library.store, p2, "description", "=SUM(A1:A2)")
+
+    alb_id = userdata.create_album(library.store, "京都行, 2024", [p2, p1])
+    # 人物：含普通人名、以及带逗号/引号/换行/公式符号的人名
+    with library.store.tx() as c:
+        c1 = c.execute("SELECT content_id FROM photos WHERE id=?", (p1,)).fetchone()[0]
+        c2 = c.execute("SELECT content_id FROM photos WHERE id=?", (p2,)).fetchone()[0]
+        per1 = c.execute("INSERT INTO u.people(name, hidden, created_at) VALUES('小明', 0, ?)", (now(),)).lastrowid
+        per2 = c.execute("INSERT INTO u.people(name, hidden, created_at) VALUES(?, 0, ?)", ('=王, "小"\n红', now())).lastrowid
+        vec = np.ones(128, dtype=np.float32).tobytes()
+        c.execute("INSERT INTO faces(content_id, x, y, w, h, score, vec, person_id) VALUES(?, 0.1, 0.1, 0.2, 0.2, 0.99, ?, ?)", (c1, vec, per1))
+        c.execute("INSERT INTO faces(content_id, x, y, w, h, score, vec, person_id) VALUES(?, 0.2, 0.1, 0.2, 0.2, 0.99, ?, ?)", (c2, vec, per2))
+    settings.update(library.store, {"people_enabled": True})
+
+    # 下载流式 zip
+    resp = client.get("/api/v1/backups/export")
+    assert resp.status_code == 200
+    assert resp.headers["content-type"] == "application/zip"
+    assert "pinejay-export-" in resp.headers["content-disposition"]
+
+    zf = zipfile.ZipFile(io.BytesIO(resp.content))
+    assert zf.testzip() is None
+    names = set(zf.namelist())
+    assert {"照片.csv", "相册.csv", "说明.txt"} <= names
+    # 有 RAW 的叫 IMG_0001.xmp，无 RAW 的叫 IMG_0002.JPG.xmp；未整理的 untouched.jpg 不生成 XMP
+    assert "xmp/photos/京都 🌸/IMG_0001.xmp" in names
+    assert "xmp/photos/普通/IMG_0002.JPG.xmp" in names
+    assert not any("untouched" in n for n in names)
+
+    # 校验 照片.csv：带 BOM、来源列准确、公式注入防护、含逗号引号换行不乱列
+    raw_photos_csv = zf.read("照片.csv")
+    assert raw_photos_csv.startswith(b"\xef\xbb\xbf")
+    photo_rows = list(csv.reader(io.StringIO(raw_photos_csv.decode("utf-8-sig"))))
+    header = photo_rows[0]
+    assert header == ["文件夹", "相对位置", "星标", "相册", "人名", "说明", "时间", "时间来源", "地点", "纬度", "经度", "地点来源"]
+    by_rel = {row[1]: dict(zip(header, row)) for row in photo_rows[1:]}
+    assert len(by_rel) == 3
+
+    r1 = by_rel["京都 🌸/IMG_0001.ARW"]
+    assert r1["星标"] == "是"
+    assert r1["相册"] == "京都行, 2024"
+    assert r1["人名"] == "小明"
+    assert r1["说明"] == '晴天 & 樱花 <"真美">'
+    assert r1["时间"] == "2024-05-01T18:30:00" and r1["时间来源"] == "你改过的"
+    assert r1["地点"] == "日本 京都府 京都" and r1["地点来源"] == "你改过的"
+
+    r2 = by_rel["普通/IMG_0002.JPG"]
+    assert r2["星标"] == ""
+    assert r2["人名"] == '\'=王, "小"\n红'  # 公式开头转义，逗号引号换行完整保留在一列
+    assert r2["说明"] == "'=SUM(A1:A2)"
+    assert r2["时间来源"] == "推测的"
+    assert r2["地点来源"] == "推测的"
+
+    r3 = by_rel["普通/untouched.jpg"]
+    assert r3["时间来源"] == "照片自带"
+    assert r3["地点来源"] == "照片自带"
+
+    # 校验 相册.csv：带 BOM、顺序与手动相册一致（p2 在前，p1 在后）
+    raw_albums_csv = zf.read("相册.csv")
+    assert raw_albums_csv.startswith(b"\xef\xbb\xbf")
+    alb_rows = list(csv.reader(io.StringIO(raw_albums_csv.decode("utf-8-sig"))))
+    assert alb_rows[0] == ["相册名", "顺序", "文件夹", "相对位置"]
+    assert [(row[0], row[1], row[3]) for row in alb_rows[1:]] == [
+        ("京都行, 2024", "1", "普通/IMG_0002.JPG"),
+        ("京都行, 2024", "2", "京都 🌸/IMG_0001.ARW"),
+    ]
+
+    # 校验 说明.txt 包含 Lightroom 和 digiKam 指南
+    readme = zf.read("说明.txt").decode("utf-8")
+    assert "Lightroom" in readme and "digiKam" in readme
+
+    # 解开 zip 用真实 exiftool 读一遍生成的 XMP，所有字段都必须读得出来
+    exiftool = _find_exiftool()
+    assert exiftool is not None, "未找到 exiftool，无法验证 XMP 可读性"
+    extracted = tmp_path / "unzipped"
+    zf.extractall(extracted)
+    xmp1 = extracted / "xmp/photos/京都 🌸/IMG_0001.xmp"
+    xmp2 = extracted / "xmp/photos/普通/IMG_0002.JPG.xmp"
+
+    out = subprocess.check_output([exiftool, "-j", "-charset", "utf8", str(xmp1), str(xmp2)], text=True)
+    parsed = json.loads(out)
+    d1, d2 = parsed[0], parsed[1]
+
+    assert d1["Rating"] == 5
+    assert set(d1["Subject"]) == {"京都行, 2024", "小明"}
+    assert d1["PersonInImage"] == "小明" or d1["PersonInImage"] == ["小明"]
+    assert d1["Description"] == '晴天 & 樱花 <"真美">'
+    assert d1["DateTimeOriginal"] == "2024:05:01 18:30:00"
+    assert d1["DateCreated"] == "2024:05:01 18:30:00"
+    assert d1["Country"] == "日本" and d1["State"] == "京都府" and d1["City"] == "京都"
+    assert "35 deg" in d1["GPSLatitude"] and "135 deg" in d1["GPSLongitude"]
+
+    # p2 的时间和地点都是推测的，绝不能写入 XMP；只应有相册、人名、说明
+    assert "Rating" not in d2
+    assert "DateTimeOriginal" not in d2 and "DateCreated" not in d2
+    assert "Country" not in d2 and "City" not in d2 and "GPSLatitude" not in d2
+    assert d2["Description"] == "=SUM(A1:A2)"
+    assert '=王, "小"\n红' in (d2["PersonInImage"] if isinstance(d2["PersonInImage"], list) else [d2["PersonInImage"]])
+    assert "京都行, 2024" in (d2["Subject"] if isinstance(d2["Subject"], list) else [d2["Subject"]])
+
+
+def test_stream_zip_supports_zip64_entry_count(monkeypatch):
+    """确认超过 65535 个条目阈值时自动切到 ZIP64 且能被标准 zipfile 完整校验。"""
+    monkeypatch.setattr(export, "ZIP64_LIMIT_ENTRIES", 3)
+    z = export._StreamZip()
+    chunks = []
+    for i in range(5):
+        chunks.extend(z.write_bytes(f"f_{i}.txt", f"hello-{i}".encode()))
+    chunks.extend(z.finish())
+    data = b"".join(chunks)
+    zf = zipfile.ZipFile(io.BytesIO(data))
+    assert zf.testzip() is None
+    assert len(zf.namelist()) == 5
+    assert zf.read("f_4.txt") == b"hello-4"

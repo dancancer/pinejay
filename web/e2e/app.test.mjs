@@ -4662,3 +4662,34 @@ make_photo(right / "extra_on_new.jpg", seed=4, taken="2024-05-04T10:00:00", size
     rmSync(work, { recursive: true, force: true });
   }
 });
+
+test("导出整理结果：设置备份区可下载 zip，内含照片和相册 CSV、XMP 和说明", async () => {
+  // 先通过真实接口给第一张照片加星标并写说明，确保单独跑这条测试也能产出 xmp/
+  const firstId = await page.evaluate(async () => {
+    const r = await (await fetch("/api/v1/photos?limit=1")).json();
+    const id = r.photos[0].id;
+    await fetch("/api/v1/photos/star", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ photo_ids: [id], starred: true }) });
+    return id;
+  });
+  assert.ok(firstId > 0);
+  await page.goto(`${address.url}/settings`);
+  const link = page.locator("#set-backup").getByRole("link", { name: "导出整理结果" });
+  await link.waitFor();
+  assert.equal(await link.getAttribute("href"), "/api/v1/backups/export");
+  const dlPromise = page.waitForEvent("download");
+  await link.click();
+  const dl = await dlPromise;
+  assert.match(dl.suggestedFilename(), /^pinejay-export-\d{8}\.zip$/);
+  const savePath = join(dir, "exported.zip");
+  await dl.saveAs(savePath);
+  const listing = execFileSync("uv", ["run", "python", "-c", `
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as zf:
+    assert zf.testzip() is None
+    print("\\n".join(zf.namelist()))
+`, savePath], { cwd: SERVER, encoding: "utf-8" });
+  assert.ok(listing.includes("照片.csv"));
+  assert.ok(listing.includes("相册.csv"));
+  assert.ok(listing.includes("说明.txt"));
+  assert.ok(listing.includes("xmp/"));
+});
