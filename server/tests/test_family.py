@@ -1295,6 +1295,25 @@ def test_hidden_album_slots_and_edits(library, tmp_path):
     assert c.get(path).status_code == 404
     assert c.post(base, json={"title": "家人建的", "photo_ids": [b]}).status_code == 201
     assert c.post(f"{base}/{other}/photos", json={"photo_ids": [a]}).json()["added"] == 1
+
+    # 家人存自动相册：按自动相册展开口径计数，只有重复副本、连拍副张或隐藏照片时返回 400 且不留下空相册
+    (library.root / "dup_sub").mkdir()
+    (library.root / "dup_sub" / "copy.jpg").write_bytes((library.root / "2.jpg").read_bytes())
+    library.index()
+    dup_pid = library.id("dup_sub/copy.jpg")
+    assert store.conn.execute("SELECT copy_of FROM photos WHERE id=?", (dup_pid,)).fetchone()[0] == b
+    before_albums = store.conn.execute("SELECT COUNT(*) FROM u.albums").fetchone()[0]
+    for empty_filters in (
+        {"folder_id": library.folder_id, "dir": "dup_sub"},
+        {"folder_id": fid},
+        {"q": "不存在的词xyz"},
+    ):
+        r_empty = c.post(base, json={"title": "空自动相册", "filters": empty_filters})
+        assert r_empty.status_code == 400 and r_empty.json()["error"]["code"] == "invalid_request"
+        assert store.conn.execute("SELECT COUNT(*) FROM u.albums").fetchone()[0] == before_albums
+    r_ok_auto = c.post(base, json={"title": "有照片的自动相册", "filters": {"folder_id": library.folder_id}})
+    assert r_ok_auto.status_code == 201 and r_ok_auto.json()["photos"] >= 1
+
     photo = f"/api/v1/photos/{a}"
     assert c.patch(photo, json={"starred": True, "description": "不可改"}).status_code == 403
     assert not c.get(photo).json()["starred"]

@@ -707,12 +707,14 @@ class Views:
                 raise ApiError("invalid_request", "filters 应为一组筛选条件", details={"field": "filters"})
             text = lambda v: str(v).lower() if isinstance(v, bool) else str(v)
             filters = search.parse_filters(QueryParams([(k, text(x)) for k, v in filters.items() for x in (v if isinstance(v, list) else [v])]))
-            found = search.count(self.store.conn, filters, access=acc)  # 条件有问题现在就报出来
+            found = search.count(self.store.conn, {"inside": filters}, access=acc)  # 条件有问题现在就报出来，并按自动相册展开口径计数
         if not acc.is_owner:
             # 家人看不到空相册：他们把一本相册里看得到的都移出后，它还在就是真空了，不在了就是里面还有藏着的，这样会说漏
             acc.need_photos(self.store.conn, ids)
-            if not (found if filters is not None else ids):
-                raise ApiError("invalid_request", "这些条件下还没有照片" if filters else "先选几张照片，再放进新相册", details={"field": "filters" if filters else "photo_ids"})
+            if filters is None and not ids:
+                raise ApiError("invalid_request", "先选几张照片，再放进新相册", details={"field": "photo_ids"})
+            if filters and not ids and "album_id" not in filters and not found:
+                raise ApiError("invalid_request", "这些条件下还没有照片", details={"field": "filters"})
         return self._album(userdata.create_album(self.store, data.get("title"), ids, filters), acc), 201
 
     def update_album(self, request, data):
