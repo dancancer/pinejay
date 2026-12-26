@@ -27,7 +27,7 @@ import { parseOrder, PhotoSource, type Order } from "./lib/source";
 import { readLook, readPalette, readTheme, resolveTheme, saveLook, savePalette, saveTheme, syncThemeColor, themeColor, yearHue, type Look, type Palette, type Theme } from "./lib/theme";
 import { cn } from "./lib/utils";
 import { LOOK_SPECS, LookContext } from "./looks";
-import { UploadBar, UploadButton } from "./Uploads";
+import { clearUploads, UploadBar, UploadButton } from "./Uploads";
 import type { Album, Facets, Filters, Folder, FolderChildren, Photo, Scan, SessionRole, UnderstandPart, UnderstandResult } from "./types";
 import { span, Albums } from "./views/Albums";
 import { FolderBreadcrumbs, FolderRoots, folderUrl, photosViewUrl, SubfolderGrid } from "./views/Folders";
@@ -71,6 +71,7 @@ export function App() {
   const { data: session, reload } = useAsync(api.session, []);
   const theme = useTheme();
   useEffect(() => { signedOut.addEventListener("change", reload); return () => signedOut.removeEventListener("change", reload); }, [reload]);
+  useEffect(() => { if (session && !session.authenticated) clearUploads(); }, [session]);
   useEffect(() => {
     if (session?.role !== "family") return;
     const check = () => { if (!document.hidden) reload(); };
@@ -172,7 +173,7 @@ function Main({ mode, role, look, setLook, theme, now, palette, setTheme, setPal
         : path === "/people" ? <div className="scroll" data-scroll><People {...{ library, scan, readonly, changed }} /></div>
         : path === "/albums" ? <div className="scroll" data-scroll><AlbumsPage albums={albums} todoAlbumId={todoAlbumId} readonly={readonly} error={albumsError} reload={reloadAlbums} put={putAlbum} /></div>
         : <div className="scroll" data-scroll><PhotoPage key={path} {...{ path, q, albumId, personId, similarId, text, smart, singleFolder, readonly, scope, scopeName, photo, play, folders, albums, albumsError, reloadAlbums, putAlbum, openRawlab, todoAlbumId, onTodoAlbumChange, onTuckChange: changed, scan, uploadRev: readonly ? tuckRev : undefined, canUpload: can("upload") && !!library?.inbox_folder_id, onYearChange: setActiveYear, onRailChange: setHasRail }} /></div>}</Suspense></Guard>
-      {can("upload") && <UploadBar onScan={changed} />}
+      <UploadBar onScan={changed} />
     </main>
     {showBoard && <div className="rail-board" aria-hidden="true" />}
   </div>;

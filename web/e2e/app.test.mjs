@@ -3526,10 +3526,44 @@ for i in range(3):
           await mobile.locator(".tile img").nth(1).waitFor();
           assert.equal(await mobile.locator(".tile").count(), 2);
           assert.ok(!(await mobile.locator("body").innerText()).includes(nasDir));
+
+          // 上传途中被主人撤掉上传权限：第 1 张传好后暂停后续请求，主人撤权后再放行，进度条不消失并显示失败张数与原因
+          await mobile.goto(nasUrl);
+          await mobile.locator(".upload-button").waitFor();
+          let releaseRest;
+          const restGate = new Promise(resolve => { releaseRest = resolve; });
+          let markBlocked;
+          const secondBlocked = new Promise(resolve => { markBlocked = resolve; });
+          await mobile.route("**/api/v1/uploads*", async route => {
+            if (route.request().url().includes("name=002.jpg")) {
+              await route.continue();
+              return;
+            }
+            markBlocked();
+            await restGate;
+            await route.continue();
+          });
+          const savedFirst = mobile.waitForResponse(r => r.url().includes("/api/v1/uploads") && r.url().includes("name=002.jpg") && r.status() === 200);
+          await mobile.locator('input[type="file"]').setInputFiles(["002.jpg", "003.jpg", "004.jpg"].map(n => join(dir, "photos", n)));
+          await savedFirst;
+          await secondBlocked;
+          await mobile.locator(".upload-bar").waitFor();
           await editor.getByRole("button", { name: "修改角色" }).click();
           for (const key of ["上传照片", "下载原图", "加星标", "改照片信息"]) await tick(key);
           await save();
           await editor.getByText(/上传照片/).waitFor({ state: "detached" });
+          releaseRest();
+          await mobile.locator(".upload-button").waitFor({ state: "detached" });
+          await mobile.locator(".upload-bar").getByText("传好 1 张").waitFor();
+          await mobile.locator(".upload-bar .upload-failed", { hasText: "2 张没传上，看看原因" }).click();
+          await mobile.locator(".upload-list li", { hasText: "003.jpg" }).getByText("主人没有开放上传照片").waitFor();
+          await mobile.locator(".upload-list li", { hasText: "004.jpg" }).getByText("主人没有开放上传照片").waitFor();
+          assert.equal(await mobile.getByRole("button", { name: "重试" }).count(), 0);
+          await mobile.unroute("**/api/v1/uploads*");
+          await mobile.keyboard.press("Escape");
+          await mobile.locator(".upload-bar").getByRole("button", { name: "关闭" }).click();
+          await mobile.locator(".upload-bar").waitFor({ state: "detached" });
+
           const status = await mobile.evaluate(async () => (await fetch("/api/v1/uploads?name=x.jpg&batch=2026-12-26%2020.30.45",
             { method: "PUT", headers: { "Content-Type": "application/octet-stream" }, body: "x" })).status);
           assert.equal(status, 403);
