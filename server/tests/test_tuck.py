@@ -211,8 +211,12 @@ def test_tuck_family_consistency_and_shared_album_unaffected(library, tmp_path):
     normal_pid = library.id("normal.jpg")
     vis_shot = library.id("Screenshot_vis.png")
     sec_shot = library.id("Screenshot_sec.png")
-    # 建一本自动相册包含截图并分享，确认分享相册完全不受收起影响
-    auto_alb = userdata.create_album(library.store, "全部分享", [], filters={"formats": ["png"]})
+    # 建一本自动相册（未写 tucked -> 默认收起）与一本显式 tucked="all" 的自动相册、一本普通相册
+    auto_hide_alb = userdata.create_album(library.store, "自动PNG默认收起", [], filters={"formats": ["png"]})
+    auto_all_alb = userdata.create_album(library.store, "自动PNG全含", [], filters={"formats": ["png"], "tucked": "all"})
+    manual_alb = userdata.create_album(library.store, "手动相册", [vis_shot, sec_shot])
+    # 即使手动把普通相册里的截图收起，普通相册与它的分享页仍照常显示
+    userdata.set_tuck(library.store, [vis_shot, sec_shot], True)
 
     auth.set_password(library.store, OWNER_PW)
     auth.set_family_password(library.store, FAMILY_PW)
@@ -241,10 +245,13 @@ def test_tuck_family_consistency_and_shared_album_unaffected(library, tmp_path):
     assert fam.get("/api/v1/library").json()["tucked"] == 1
     assert [p["id"] for p in fam.get("/api/v1/photos", params={"tucked": "only"}).json()["photos"]] == [vis_shot]
 
-    # 分享相册不受收起影响：自动相册里的两张截图照常显示
-    share = owner.post(f"/api/v1/albums/{auto_alb}/shares", json={"expires_days": 7, "allow_download": False}).json()
-    assert anon.get(f"/api/v1/shared/{share['token']}/photos").json()["total"] == 2
-    assert {p["id"] for p in anon.get(f"/api/v1/shared/{share['token']}/photos").json()["photos"]} == {vis_shot, sec_shot}
+    # 自动相册未写 tucked 时分享页同样收起；显式 tucked="all" 与普通相册的分享页照常显示
+    share_hide = owner.post(f"/api/v1/albums/{auto_hide_alb}/shares", json={"expires_days": 7, "allow_download": False}).json()
+    assert anon.get(f"/api/v1/shared/{share_hide['token']}/photos").json()["total"] == 0
+    share_all = owner.post(f"/api/v1/albums/{auto_all_alb}/shares", json={"expires_days": 7, "allow_download": False}).json()
+    assert {p["id"] for p in anon.get(f"/api/v1/shared/{share_all['token']}/photos").json()["photos"]} == {vis_shot, sec_shot}
+    share_manual = owner.post(f"/api/v1/albums/{manual_alb}/shares", json={"expires_days": 7, "allow_download": False}).json()
+    assert {p["id"] for p in anon.get(f"/api/v1/shared/{share_manual['token']}/photos").json()["photos"]} == {vis_shot, sec_shot}
 
 
 def test_tuck_vision_incremental_refresh_and_v8_background_upgrade(library, cfg, monkeypatch):
@@ -259,9 +266,9 @@ def test_tuck_vision_incremental_refresh_and_v8_background_upgrade(library, cfg,
     seen_ids = []
     real_refresh = tuck.refresh
 
-    def spy_refresh(store, *, content_ids=None, photo_ids=None):
+    def spy_refresh(store, *, content_ids=None, photo_ids=None, **kw):
         seen_ids.append(content_ids)
-        return real_refresh(store, content_ids=content_ids, photo_ids=photo_ids)
+        return real_refresh(store, content_ids=content_ids, photo_ids=photo_ids, **kw)
 
     monkeypatch.setattr(tuck, "refresh", spy_refresh)
     monkeypatch.setattr(vision, "annotate", lambda s, img, r: (
@@ -355,3 +362,270 @@ def test_tuck_70k_performance_overhead_under_10ms(library):
 
     assert on_tl - off_tl <= 10.0, f"7 万张时间线开启收起慢了 {on_tl - off_tl:.2f}ms (off={off_tl:.2f}ms, on={on_tl:.2f}ms)"
     assert on_pg - off_pg <= 10.0, f"7 万张首页开启收起慢了 {on_pg - off_pg:.2f}ms (off={off_pg:.2f}ms, on={on_pg:.2f}ms)"
+
+
+def test_tuck_burst_and_copies_stack_untuck_cleanup_and_cover(library, client, tmp_path):
+    """修改单第 1 条：整叠连拍与重复副本一起收放、放回时自动不收的清 mark/link 重新叠好、_bursts 没收起优先于 marked。"""
+    import shutil
+    from pinejay import similar
+
+    dup_dir = tmp_path / "dup_folder"
+    dup_dir.mkdir()
+    dup_fid = folders.add(library.store, str(dup_dir), name="副本夹")
+
+    # 3 张连拍（同一相机、同一秒、相同画面）+ 第 1 张的完全相同副本
+    make_photo(library.root / "b1.jpg", seed=101, taken="2024-05-01T10:00:00", make="Sony", model="A7M4")
+    make_photo(library.root / "b2.jpg", seed=101, taken="2024-05-01T10:00:01", make="Sony", model="A7M4")
+    make_photo(library.root / "b3.jpg", seed=101, taken="2024-05-01T10:00:02", make="Sony", model="A7M4")
+    # 轻微改字节让 b2/b3 不被 copies 合并，但画面几乎相同会被 similar 叠成连拍
+    for idx, name in enumerate(("b2.jpg", "b3.jpg"), 1):
+        p = library.root / name
+        with Image.open(p) as im:
+            im2 = im.copy()
+            im2.putpixel((idx, idx), (10 * idx, 20 * idx, 30 * idx))
+            exif = im.info.get("exif")
+            im2.save(p, format="JPEG", quality=92, exif=exif)
+    shutil.copy2(library.root / "b1.jpg", dup_dir / "b1_copy.jpg")
+    _make_png(library.root / "Screenshot_stack.png", size=(300, 600))
+    library.index()
+
+    b1 = library.id("b1.jpg")
+    b2 = library.id("b2.jpg")
+    b3 = library.id("b3.jpg")
+    b1_dup = library.id("b1_copy.jpg")
+    shot = library.id("Screenshot_stack.png")
+    conn = library.store.conn
+
+    # 给 b1 最高清晰度，确保 b1 是连拍封面且 b1_dup 是 b1 的副本
+    with library.store.tx() as c:
+        for pid, sharp in ((b1, 50.0), (b2, 30.0), (b3, 10.0)):
+            cid = c.execute("SELECT content_id FROM photos WHERE id=?", (pid,)).fetchone()[0]
+            c.execute("UPDATE contents SET sharp=? WHERE id=?", (sharp, cid))
+    similar.refresh(library.store)
+    assert conn.execute("SELECT like_of, like_kind FROM photos WHERE id=?", (b2,)).fetchone()[:2] == (b1, "burst")
+    assert conn.execute("SELECT like_of, like_kind FROM photos WHERE id=?", (b3,)).fetchone()[:2] == (b1, "burst")
+    assert conn.execute("SELECT copy_of FROM photos WHERE id=?", (b1_dup,)).fetchone()[0] == b1
+
+    # 1) 对连拍里任意一张（子帧 b2）点收起 -> 整叠连拍 + 重复副本全部一起收起
+    assert client.post("/api/v1/photos/tuck", json={"photo_ids": [b2], "tucked": True}).status_code == 200
+    for pid in (b1, b2, b3, b1_dup):
+        assert conn.execute("SELECT tucked FROM photos WHERE id=?", (pid,)).fetchone()[0] == 1
+    assert client.get("/api/v1/photos").json()["total"] == 0
+
+    # 2) 放回时自动判断本来就不收 -> 清掉 marks.tucked 并删除无其他内容的 mark 和 link，连拍重新叠成 1 张
+    assert client.post("/api/v1/photos/tuck", json={"photo_ids": [b2], "tucked": False}).status_code == 200
+    for pid in (b1, b2, b3, b1_dup):
+        assert conn.execute("SELECT tucked FROM photos WHERE id=?", (pid,)).fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM u.links WHERE photo_id IN (?,?,?,?)", (b1, b2, b3, b1_dup)).fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM u.marks").fetchone()[0] == 0
+    wall = client.get("/api/v1/photos").json()
+    assert wall["total"] == 1 and wall["photos"][0]["id"] == b1 and wall["photos"][0]["burst"] == 3
+
+    # 3) 若某张同时有星标，放回只清 marks.tucked 为 NULL，不删星标 mark
+    userdata.set_star(library.store, [b1], True)
+    userdata.set_tuck(library.store, [b1], True)
+    userdata.set_tuck(library.store, [b1], False)
+    row = conn.execute(
+        "SELECT k.starred_at, k.tucked FROM u.links l JOIN u.marks k ON k.id=l.mark_id WHERE l.photo_id=?", (b1,)
+    ).fetchone()
+    assert row["starred_at"] is not None and row["tucked"] is None
+    userdata.set_star(library.store, [b1], False)
+
+    # 4) 自动判断会收的截图点放回 -> 记录 marks.tucked=0，重算不改回
+    userdata.set_tuck(library.store, [shot], False)
+    row = conn.execute(
+        "SELECT k.tucked FROM u.links l JOIN u.marks k ON k.id=l.mark_id WHERE l.photo_id=?", (shot,)
+    ).fetchone()
+    assert row is not None and row["tucked"] == 0
+    tuck.refresh(library.store)
+    assert conn.execute("SELECT tucked FROM photos WHERE id=?", (shot,)).fetchone()[0] == 0
+
+    # 5) _bursts 选封面时没收起的优先，排在 marked 前面：把最清晰且有 mark（keep_original）的 b1 判为文档自动收起 -> 封面改选 b2
+    userdata.keep_original(library.store, b1, True)
+    _set_vision(library.store, b1, scene=["文档截图"], sensitive_text=True, people_val="0", faces_identifiable=False)
+    similar.refresh(library.store)
+    assert conn.execute("SELECT tucked FROM photos WHERE id=?", (b1,)).fetchone()[0] == 1
+    assert conn.execute("SELECT like_of FROM photos WHERE id=?", (b2,)).fetchone()[0] is None
+    assert conn.execute("SELECT like_of, like_kind FROM photos WHERE id=?", (b1,)).fetchone()[:2] == (b2, "burst")
+    assert conn.execute("SELECT like_of, like_kind FROM photos WHERE id=?", (b3,)).fetchone()[:2] == (b2, "burst")
+    wall_ids = [p["id"] for p in client.get("/api/v1/photos").json()["photos"]]
+    assert b2 in wall_ids and b1 not in wall_ids
+
+
+def test_tuck_auto_album_defaults_covers_and_shares(library, client):
+    """修改单第 2 条：自动相册默认按收起、显式 only/all 照写的来、封面与分享页一致、普通相册不变。"""
+    make_photo(library.root / "normal_2024.jpg", seed=11, taken="2024-05-01T10:00:00", make="Sony", model="A7M4")
+    _make_png(library.root / "Screenshot_2024.png", size=(300, 600))
+    library.index()
+    normal_pid = library.id("normal_2024.jpg")
+    shot_pid = library.id("Screenshot_2024.png")
+    # 让截图时间更新，若未收起它会被选为自动相册封面
+    with library.store.tx() as c:
+        c.execute("UPDATE photos SET taken_at='2024-06-01T10:00:00' WHERE id=?", (shot_pid,))
+
+    # 1) 未写 tucked 的自动相册默认收起：1 张，封面是正常照片，分享页同样 1 张且拒绝截图
+    a_hide = client.post("/api/v1/albums", json={"title": "2024照片", "filters": {"year": 2024}}).json()
+    assert a_hide["photos"] == 1 and a_hide["cover_photo_id"] == normal_pid
+    assert [p["id"] for p in client.get("/api/v1/photos", params={"album_id": a_hide["id"]}).json()["photos"]] == [normal_pid]
+    sh_hide = client.post(f"/api/v1/albums/{a_hide['id']}/shares", json={"expires_days": 7}).json()
+    assert [p["id"] for p in client.get(f"/api/v1/shared/{sh_hide['token']}/photos").json()["photos"]] == [normal_pid]
+    assert client.get(f"/api/v1/shared/{sh_hide['token']}/photos/{shot_pid}/preview").status_code == 404
+
+    # 2) 写了 tucked="only" 的自动相册：只含截图（不再是 0 张）
+    a_only = client.post("/api/v1/albums", json={"title": "只看截图", "filters": {"tucked": "only"}}).json()
+    assert a_only["photos"] == 1 and a_only["cover_photo_id"] == shot_pid
+    assert [p["id"] for p in client.get("/api/v1/photos", params={"album_id": a_only["id"]}).json()["photos"]] == [shot_pid]
+    sh_only = client.post(f"/api/v1/albums/{a_only['id']}/shares", json={"expires_days": 7}).json()
+    assert [p["id"] for p in client.get(f"/api/v1/shared/{sh_only['token']}/photos").json()["photos"]] == [shot_pid]
+
+    # 3) 写了 tucked="all" 的自动相册：2 张全含
+    a_all = client.post("/api/v1/albums", json={"title": "全部2024", "filters": {"year": 2024, "tucked": "all"}}).json()
+    assert a_all["photos"] == 2
+    assert {p["id"] for p in client.get("/api/v1/photos", params={"album_id": a_all["id"]}).json()["photos"]} == {normal_pid, shot_pid}
+
+    # 4) 普通相册不变：即使里面照片被手动收起，相册页和分享页仍正常显示
+    a_man = client.post("/api/v1/albums", json={"title": "普通相册", "photo_ids": [normal_pid, shot_pid]}).json()
+    userdata.set_tuck(library.store, [shot_pid], True)
+    assert client.get(f"/api/v1/albums/{a_man['id']}").json()["photos"] == 2
+    assert {p["id"] for p in client.get("/api/v1/photos", params={"album_id": a_man["id"]}).json()["photos"]} == {normal_pid, shot_pid}
+
+
+def test_tuck_staleness_restore_folder_copies_stop_and_trips(library, client, cfg, tmp_path, monkeypatch):
+    """修改单第 4 条：恢复备份清 tuck_ready 与空表 relink 清说明、移除/隐藏文件夹与副本换主、扫描中途停止、旅行联动刷新。"""
+    from pinejay import copies, indexer, preview
+
+    # 1) 建一次旅行（普通照片 + 1 张带 GPS 的单据），验证星标/说明变化翻转 tucked 时自动刷新旅行
+    for d in range(1, 10):
+        make_photo(library.root / f"home_{d}.jpg", seed=200 + d, taken=f"2024-03-{d:02d}T10:00:00",
+                   make="Sony", model="A7M4", gps=(39.9042, 116.4074))
+    for d in range(1, 10):
+        make_photo(library.root / f"trip_{d}.jpg", seed=210 + d, taken=f"2024-08-{1 + d // 3:02d}T{10 + d:02d}:00:00",
+                   make="Sony", model="A7M4", gps=(35.0116, 135.7681))
+    make_photo(library.root / "trip_bill.jpg", seed=220, taken="2024-08-02T18:00:00",
+               make="Apple", model="iPhone 15", gps=(35.0116, 135.7681))
+    library.index()
+    shot_trip = library.id("trip_bill.jpg")
+    _set_vision(library.store, shot_trip, scene=["文档截图"], sensitive_text=True, people_val="0", faces_identifiable=False)
+    assert library.store.conn.execute("SELECT tucked FROM photos WHERE id=?", (shot_trip,)).fetchone()[0] == 1
+    assert trips.listing(library.store.conn)[0]["photos"] == 9
+
+    # 给旅行里的单据加星标 -> 不再收起 -> 旅行自动变为 10 张；取消星标 -> 重新收起 -> 回到 9 张
+    userdata.set_star(library.store, [shot_trip], True)
+    assert trips.listing(library.store.conn)[0]["photos"] == 10
+    userdata.set_star(library.store, [shot_trip], False)
+    assert trips.listing(library.store.conn)[0]["photos"] == 9
+
+    # 2) 恢复空 mark_files 的备份：重绑清 tuck_ready，空表 relink 清残留 photos.description 并重算 tucked 与旅行
+    bak = userdata.backup(cfg)
+    userdata.set_field(library.store, shot_trip, "description", "临时说明")
+    assert library.store.conn.execute("SELECT tucked, description FROM photos WHERE id=?", (shot_trip,)).fetchone()[:2] == (0, "临时说明")
+    assert trips.listing(library.store.conn)[0]["photos"] == 10
+    library.store.close()
+    userdata.restore(cfg, bak)
+    library.store = Store(cfg)
+    assert tuck.pending(library.store.conn) is True
+    userdata.relink(library.store)
+    assert tuck.pending(library.store.conn) is False
+    assert library.store.conn.execute("SELECT tucked, description FROM photos WHERE id=?", (shot_trip,)).fetchone()[:2] == (1, None)
+    assert trips.listing(library.store.conn)[0]["photos"] == 9
+
+    # 3) 两文件夹有相同照片：先对 f1 主图手动收起，再把 f2 副本加入；f1 改 family_hidden 或移除后，新主图保留收起状态
+    import shutil
+    extra_dir = tmp_path / "extra_copy"
+    extra_dir.mkdir()
+    dup_src = library.root / "home_1.jpg"
+    home1 = library.id("home_1.jpg")
+    userdata.set_tuck(library.store, [home1], True)
+    shutil.copy2(dup_src, extra_dir / "home_1_dup.jpg")
+    f2 = folders.add(library.store, str(extra_dir), name="第二夹")
+    library.index()
+    home1_dup = library.id("home_1_dup.jpg")
+    assert library.store.conn.execute("SELECT copy_of FROM photos WHERE id=?", (home1_dup,)).fetchone()[0] == home1
+    # 给 f1 勾 family_hidden -> 副本换主照片为 home1_dup，tucked 必须仍为 1
+    built = app.build(library.store, Indexer(library.store), token="tok")
+    c_api = TestClient(built, base_url=BASE, headers={"Authorization": "Bearer tok", "Origin": BASE})
+    assert c_api.patch(f"/api/v1/folders/{library.folder_id}", json={"family_hidden": True}).status_code == 200
+    assert library.store.conn.execute("SELECT copy_of, tucked FROM photos WHERE id=?", (home1_dup,)).fetchone()[:2] == (None, 1)
+    # 恢复 f1 再移除 f1 -> 剩下的 home1_dup 依然保持 tucked=1
+    assert c_api.patch(f"/api/v1/folders/{library.folder_id}", json={"family_hidden": False}).status_code == 200
+    assert c_api.delete(f"/api/v1/folders/{library.folder_id}").status_code == 204
+    assert library.store.conn.execute("SELECT copy_of, tucked FROM photos WHERE id=?", (home1_dup,)).fetchone()[:2] == (None, 1)
+
+    # 4) 扫描被停止时，已读出参数的新截图也要算完 tucked
+    _make_png(extra_dir / "Screenshot_stopped.png", size=(300, 600))
+    stop_ev = threading.Event()
+
+    def stop_at_preview(ctx, limit, media=None):
+        stop_ev.set()
+        return 0
+
+    monkeypatch.setattr(
+        indexer, "FILE_STEPS",
+        tuple((n, stop_at_preview if n == "preview" else fn) for n, fn in indexer.FILE_STEPS),
+    )
+    res = indexer.index_once(library.store, stop=stop_ev)
+    assert res["stopped"] is True
+    stopped_pid = library.store.conn.execute("SELECT id FROM photos WHERE stem='screenshot_stopped'").fetchone()[0]
+    assert library.store.conn.execute("SELECT tucked FROM photos WHERE id=?", (stopped_pid,)).fetchone()[0] == 1
+
+
+def test_tuck_mcp_and_family_people_understand_consistency(library, tmp_path):
+    """修改单第 5 条：MCP search_photos 支持 tucked 参数并写入说明；家人看 in_photo 与 understand 不因隐藏文件夹出现口径差。"""
+    import asyncio
+    import json
+    from pinejay import mcp_server
+
+    sec_dir = tmp_path / "unrelated_secret"
+    sec_dir.mkdir()
+    sec_fid = folders.add(library.store, str(sec_dir), name="无关私密")
+    make_photo(library.root / "normal.jpg", seed=1, taken="2024-06-01T10:00:00", make="Sony", model="A7")
+    make_photo(sec_dir / "sec.jpg", seed=2, taken="2024-06-02T10:00:00", make="Sony", model="A7")
+    _make_png(library.root / "Screenshot_only_face.png", size=(300, 600))
+    library.index()
+    shot_pid = library.id("Screenshot_only_face.png")
+
+    # 给截图里放一个已命名人物（该人物只出现在这张收起截图里）
+    with library.store.tx() as c:
+        shot_cid = c.execute("SELECT content_id FROM photos WHERE id=?", (shot_pid,)).fetchone()[0]
+        pid_person = c.execute("INSERT INTO u.people(name, hidden, created_at) VALUES('截图人', 0, ?)", (now(),)).lastrowid
+        vec = np.ones(128, dtype=np.float32).tobytes()
+        c.execute("INSERT INTO faces(content_id, x, y, w, h, score, vec, person_id) VALUES(?, 0.1, 0.1, 0.4, 0.4, 0.9, ?, ?)",
+                  (shot_cid, vec, pid_person))
+    settings.update(library.store, {"people_enabled": True})
+
+    # 1) MCP search_photos 支持 tucked 参数并在说明里写明
+    assert "tucked" in mcp_server.INSTRUCTIONS
+    built_mcp = app.build(library.store, Indexer(library.store), token="tok")
+
+    with TestClient(built_mcp, base_url=BASE, headers={"Authorization": "Bearer tok", "Origin": BASE}) as mc:
+        def call_mcp(args: dict):
+            r = mc.post("/mcp", headers={"Accept": "application/json, text/event-stream"}, json={
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": "search_photos", "arguments": {**args, "contact_sheet": False}},
+            })
+            assert r.status_code == 200
+            return json.loads(r.json()["result"]["content"][0]["text"])
+
+        assert call_mcp({"formats": ["png"]})["total"] == 0
+        only_res = call_mcp({"formats": ["png"], "tucked": "only"})
+        assert only_res["total"] == 1 and only_res["photos"][0]["id"] == shot_pid
+        all_res = call_mcp({"formats": ["png"], "tucked": "all"})
+        assert all_res["total"] == 1 and all_res["photos"][0]["id"] == shot_pid
+
+    # 2) 家人视角：无论是否有隐藏文件夹，in_photo 与 understand 都按 tuck.shown 过滤，绝不出现口径差
+    auth.set_password(library.store, OWNER_PW)
+    auth.set_family_password(library.store, FAMILY_PW)
+    built = app.build(library.store, Indexer(library.store), token=None)
+    owner = TestClient(built, base_url=BASE, headers={"Origin": BASE})
+    fam = TestClient(built, base_url=BASE, headers={"Origin": BASE})
+    assert owner.post("/api/v1/session", json={"password": OWNER_PW}).status_code == 200
+    assert fam.post("/api/v1/session", json={"password": FAMILY_PW}).status_code == 200
+
+    # 无隐藏文件夹时
+    assert fam.get(f"/api/v1/photos/{shot_pid}").json()["people"] == []
+    assert fam.get("/api/v1/photos/understand", params={"q": "截图人"}).json()["parts"] == []
+
+    # 把无关文件夹设为不给家人看后，结果完全一致
+    assert owner.patch(f"/api/v1/folders/{sec_fid}", json={"family_hidden": True}).status_code == 200
+    assert fam.get(f"/api/v1/photos/{shot_pid}").json()["people"] == []
+    assert fam.get("/api/v1/photos/understand", params={"q": "截图人"}).json()["parts"] == []

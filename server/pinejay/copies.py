@@ -15,8 +15,8 @@ SHARED = """SELECT f.photo_id, f.content_id FROM files f WHERE f.photo_id IN (
   SELECT photo_id FROM files WHERE content_id IN (SELECT content_id FROM files GROUP BY content_id HAVING COUNT(DISTINCT photo_id)>1))"""
 
 
-def refresh(store) -> None:
-    """重新判断哪些是多余的，只写有变化的。"""
+def refresh(store, *, refresh_tuck: bool = True) -> int:
+    """重新判断哪些是多余的，只写有变化的。主照片变化时同步重算收起标记。"""
     conn = store.conn
     contents: dict[int, set] = defaultdict(set)
     for photo_id, content_id in conn.execute(SHARED):
@@ -43,8 +43,13 @@ def refresh(store) -> None:
     before = dict(conn.execute("SELECT id, copy_of FROM photos WHERE copy_of IS NOT NULL").fetchall())
     changed = [(found.get(i), i) for i in found.keys() | before.keys() if found.get(i) != before.get(i)]
     if changed:
-        with store.tx() as c:
-            c.executemany("UPDATE photos SET copy_of=? WHERE id=?", changed)
+        with store.derive_lock:
+            with store.tx() as c:
+                c.executemany("UPDATE photos SET copy_of=? WHERE id=?", changed)
+            if refresh_tuck:
+                from . import tuck
+                tuck.refresh(store)
+    return len(changed)
 
 
 def places(conn, photo_ids) -> dict[int, dict]:

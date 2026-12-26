@@ -78,7 +78,7 @@ def classify(r) -> bool:
     return False
 
 
-_SELECT = """SELECT p.id, p.tucked, p.is_video, p.has_raw, p.stem, p.formats, p.description,
+_SELECT = """SELECT p.id, p.copy_of, p.tucked, p.is_video, p.has_raw, p.stem, p.formats, p.description,
                     m.photo_id IS NOT NULL AS has_meta, m.model, m.fnumber, m.exposure_s, m.focal_mm, m.focal35_mm,
                     COALESCE(c.width, CASE WHEN m.orientation>=5 THEN m.height ELSE m.width END) AS w,
                     COALESCE(c.height, CASE WHEN m.orientation>=5 THEN m.width ELSE m.height END) AS h,
@@ -89,56 +89,95 @@ _SELECT = """SELECT p.id, p.tucked, p.is_video, p.has_raw, p.stem, p.formats, p.
              LEFT JOIN vision v ON v.content_id=p.content_id"""
 
 
-def refresh(store, *, content_ids: list[int] | None = None, photo_ids: list[int] | None = None) -> int:
-    """重算有效收起标记（结合自动规则、保护条件与用户手动选择），只写有变化的。全量算完后记下 tuck_ready=1。"""
-    conn = store.conn
-    rows = []
-    full = content_ids is None and photo_ids is None
-    if full:
-        rows = conn.execute(_SELECT).fetchall()
-    elif content_ids:
-        uniq = list(dict.fromkeys(content_ids))
-        for i in range(0, len(uniq), 900):
-            chunk = uniq[i:i + 900]
-            rows.extend(conn.execute(f"{_SELECT} WHERE p.content_id IN ({','.join('?' * len(chunk))})", chunk).fetchall())
-    elif photo_ids:
-        uniq = list(dict.fromkeys(photo_ids))
-        for i in range(0, len(uniq), 900):
-            chunk = uniq[i:i + 900]
-            rows.extend(conn.execute(f"{_SELECT} WHERE p.id IN ({','.join('?' * len(chunk))})", chunk).fetchall())
+def refresh(store, *, content_ids: list[int] | None = None, photo_ids: list[int] | None = None,
+            refresh_trips: bool = True, refresh_similar: bool = True) -> int:
+    """统一入口：在 derive_lock 下重算有效收起标记，真有变化时顺带刷新受影响的连拍封面与旅行。全量算完记下 tuck_ready=1。"""
+    with store.derive_lock:
+        conn = store.conn
+        rows = []
+        full = content_ids is None and photo_ids is None
+        if full:
+            rows = conn.execute(_SELECT).fetchall()
+        elif content_ids:
+            uniq = list(dict.fromkeys(content_ids))
+            for i in range(0, len(uniq), 900):
+                chunk = uniq[i:i + 900]
+                rows.extend(conn.execute(f"{_SELECT} WHERE p.content_id IN ({','.join('?' * len(chunk))})", chunk).fetchall())
+        elif photo_ids:
+            uniq = list(dict.fromkeys(photo_ids))
+            for i in range(0, len(uniq), 900):
+                chunk = uniq[i:i + 900]
+                rows.extend(conn.execute(f"{_SELECT} WHERE p.id IN ({','.join('?' * len(chunk))})", chunk).fetchall())
 
-    manual = dict(conn.execute(
-        "SELECT l.photo_id, k.tucked FROM u.links l JOIN u.marks k ON k.id=l.mark_id WHERE k.tucked IS NOT NULL ORDER BY k.id"
-    ).fetchall())
-    starred = {r[0] for r in conn.execute(
-        "SELECT l.photo_id FROM u.links l JOIN u.marks k ON k.id=l.mark_id WHERE k.starred_at IS NOT NULL"
-    )}
-    in_album = {r[0] for r in conn.execute(
-        "SELECT DISTINCT l.photo_id FROM u.links l JOIN u.album_items i ON i.mark_id=l.mark_id"
-    )}
-    edited = {r[0] for r in conn.execute(edits.EDITED_PHOTO_IDS_SQL)}
+        # 按单张和重复副本组（COALESCE(copy_of, id)）对齐用户标记，副本换主照片后不丢手动选择与保护
+        manual_direct: dict[int, int] = {}
+        manual_group: dict[int, int] = {}
+        for pid, grp, val in conn.execute(
+            """SELECT l.photo_id, COALESCE(p.copy_of, p.id), k.tucked
+               FROM u.links l JOIN u.marks k ON k.id=l.mark_id JOIN photos p ON p.id=l.photo_id
+               WHERE k.tucked IS NOT NULL ORDER BY k.id"""
+        ):
+            manual_direct[pid] = val
+            manual_group[grp] = val
+        starred = {r[0] for r in conn.execute(
+            """SELECT COALESCE(p.copy_of, p.id) FROM u.links l
+               JOIN u.marks k ON k.id=l.mark_id JOIN photos p ON p.id=l.photo_id
+               WHERE k.starred_at IS NOT NULL"""
+        )}
+        in_album = {r[0] for r in conn.execute(
+            """SELECT DISTINCT COALESCE(p.copy_of, p.id) FROM u.links l
+               JOIN u.album_items i ON i.mark_id=l.mark_id JOIN photos p ON p.id=l.photo_id"""
+        )}
+        described = {r[0] for r in conn.execute(
+            "SELECT COALESCE(copy_of, id) FROM photos WHERE description IS NOT NULL"
+        )}
+        edited = {r[0] for r in conn.execute(edits.EDITED_PHOTO_IDS_SQL)}
 
-    changed = []
-    for r in rows:
-        pid = r["id"]
-        if pid in manual:
-            want = bool(manual[pid])
-        elif pid in starred or pid in in_album or pid in edited or r["description"] is not None:
-            want = False
-        else:
-            want = classify(r)
-        if want != bool(r["tucked"]):
-            changed.append((int(want), pid))
+        changed = []
+        for r in rows:
+            pid = r["id"]
+            grp = r["copy_of"] if r["copy_of"] is not None else pid
+            if pid in manual_direct:
+                want = bool(manual_direct[pid])
+            elif grp in manual_group:
+                want = bool(manual_group[grp])
+            elif grp in starred or grp in in_album or pid in edited or grp in described:
+                want = False
+            else:
+                want = classify(r)
+            if want != bool(r["tucked"]):
+                changed.append((int(want), pid))
 
-    ready_row = conn.execute("SELECT value FROM main.state WHERE key=?", (READY_KEY,)).fetchone() if full else None
-    need_mark = full and (ready_row is None or ready_row[0] != "1")
-    if changed or need_mark:
-        with store.tx() as c:
-            if changed:
-                c.executemany("UPDATE photos SET tucked=? WHERE id=?", changed)
-            if need_mark:
-                c.execute("INSERT OR REPLACE INTO main.state(key, value) VALUES(?, '1')", (READY_KEY,))
-    return len(changed)
+        ready_row = conn.execute("SELECT value FROM main.state WHERE key=?", (READY_KEY,)).fetchone() if full else None
+        need_mark = full and (ready_row is None or ready_row[0] != "1")
+        if changed or need_mark:
+            with store.tx() as c:
+                if changed:
+                    c.executemany("UPDATE photos SET tucked=? WHERE id=?", changed)
+                if need_mark:
+                    c.execute("INSERT OR REPLACE INTO main.state(key, value) VALUES(?, '1')", (READY_KEY,))
+        if changed:
+            if refresh_similar:
+                changed_ids = [pid for _, pid in changed]
+                in_burst = False
+                for i in range(0, len(changed_ids), 900):
+                    chunk = changed_ids[i:i + 900]
+                    marks = ",".join("?" * len(chunk))
+                    if conn.execute(
+                        f"""SELECT 1 FROM photos p WHERE p.id IN ({marks})
+                            AND (p.like_kind='burst' OR EXISTS (SELECT 1 FROM photos b WHERE b.like_of=p.id AND b.like_kind='burst'))
+                            LIMIT 1""",
+                        chunk,
+                    ).fetchone() is not None:
+                        in_burst = True
+                        break
+                if in_burst:
+                    from . import similar
+                    similar.refresh(store)
+            if refresh_trips:
+                from . import trips
+                trips.refresh(store)
+        return len(changed)
 
 
 def pending(conn) -> bool:

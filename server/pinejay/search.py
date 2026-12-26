@@ -211,7 +211,7 @@ def build_where(f: dict, access: Access = OWNER, *, tuck_enabled: bool = False) 
     if "available" in f:
         add(AVAILABLE if f["available"] else f"NOT {AVAILABLE}")
     if "inside" in f:
-        inner, values = build_where(f["inside"])
+        inner, values = build_where(f["inside"], access, tuck_enabled=tuck_enabled)
         add(f"({inner})", *values)
     if "album_id" in f:
         add("p.id IN (SELECT l.photo_id FROM u.album_items i JOIN u.links l ON l.mark_id=i.mark_id WHERE i.album_id=?)", f["album_id"])
@@ -767,12 +767,14 @@ def understand(conn, q: str, plain: list[str] | None = None, access: Access = OW
     plain_set = {" ".join(p.casefold().split()) for p in (plain or ()) if p and p.strip()}
     people_map: dict[str, tuple[int, str]] = {}
     people_zh: list[tuple[str, tuple[int, str]]] = []
-    f_sql, f_args = access.folder_clause("p")
-    if f_sql:
+    if access.is_family:
+        f_sql, f_args = access.folder_clause("p")
+        extra = f" AND {f_sql}" if f_sql else ""
+        shown = tuck.shown(conn)
         p_rows = conn.execute(
             f"""SELECT k.id, k.name FROM u.people k WHERE k.name IS NOT NULL AND k.hidden=0
                 AND EXISTS (SELECT 1 FROM faces fa JOIN photos p ON p.content_id=fa.content_id
-                            WHERE fa.person_id=k.id AND {copies.SHOWN} AND {f_sql})
+                            WHERE fa.person_id=k.id AND {shown}{extra})
                 ORDER BY k.id""",
             f_args,
         )
@@ -848,7 +850,7 @@ def _opened(conn, f: dict, access: Access = OWNER) -> dict:
     if inner is None:
         return f
     if access.is_family:
-        where, args = build_where({"inside": inner}, access)
+        where, args = build_where({"inside": inner}, access, tuck_enabled=tuck.enabled(conn))
         if conn.execute(f"SELECT 1 FROM {_source(where)} WHERE {where} LIMIT 1", args).fetchone() is None:
             return f
     return {k: v for k, v in f.items() if k != "album_id"} | {"inside": inner}
@@ -946,8 +948,8 @@ def ranked_page(conn, f: dict, rank, cursor: str | None, limit: int, enough=None
     if not isinstance(offset, int) or offset < 0:
         raise ApiError("invalid_cursor", "翻页位置无效，请从头加载")
     opened = _opened(conn, f, access)
-    # 按画面或相似照片找图默认不藏截图和证件；显式传了 tucked 参数时按参数筛
-    where, args = build_where(opened, access, tuck_enabled=tuck.enabled(conn) if "tucked" in opened else False)
+    # 按画面或相似照片找图默认不藏截图和证件；显式传了 tucked 或在自动相册内时按条件筛
+    where, args = build_where(opened, access, tuck_enabled=tuck.enabled(conn) if ("tucked" in opened or "inside" in opened) else False)
     pinned = _user_text_matches(conn, where, args, pin) if pin else []
     fallback = _text_matches(conn, where, args, pin) if pin else []
     candidates = [tuple(r) for r in conn.execute(f"SELECT p.id, p.content_id FROM {FROM} WHERE {where} AND p.content_id IS NOT NULL", args)]

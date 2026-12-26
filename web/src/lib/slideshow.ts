@@ -131,14 +131,18 @@ export class SlideDeck {
   private seq = 0;
   private lastId: number | null = null;
   private loading: Promise<void> | null = null;
+  private filters: Filters;
 
   constructor(
     private backend: DeckBackend,
-    private filters: Filters,
+    filters: Filters,
     private shuffle: boolean,
     private pageLimit = PAGE_LIMIT,
     private rng: () => number = Math.random,
-  ) {}
+  ) {
+    // 轮播筛选里没写 tucked 时一律按收起请求，避免截图和证件播上大屏
+    this.filters = filters.tucked ? filters : { ...filters, tucked: "hide" };
+  }
 
   get current(): Slide | null { return this.historyPos >= 0 ? (this.history[this.historyPos] ?? null) : null; }
   get historySize(): number { return this.history.length; }

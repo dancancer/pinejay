@@ -27,6 +27,7 @@ INSTRUCTIONS = """用户的个人照片和视频库，只能查询，不能修�
 - 描述和标签（description、scene、lighting、traits、aesthetic 等）由视觉模型看图得出，可能有误，选好后用 get_photo 看大图确认；没有开启视觉模型时这些都为空。
 - 拍摄参数来自文件。taken.inferred 为 true 表示时间是推测或校正过的，taken.source 说明依据。
 - place.source：gps 是文件自带；nearby 借用相近时间另一条记录的位置；model 是模型推测，可能只到省或国家，会有错；manual 是用户填写。没有地点表示不知道，不代表不在某地。
+- 截图和证件单据默认收起，search_photos 默认不包含它们；找截图、病历、合同或小票时传 tucked="only" 或 "all"（传了 text 或 semantic 时也会包含）。
 - 先用条件缩小范围，看返回的小样图（黄色编号就是 id），再用 get_photo 确认。"""
 
 
@@ -70,6 +71,7 @@ def build(store, indexer):
         formats: list[str] | None = None,
         has_raw: bool | None = None,
         media: Literal["photo", "video"] | None = None,
+        tucked: Literal["hide", "only", "all"] | None = None,
         place: str | None = None,
         place_source: list[PlaceSource] | None = None,
         iso_min: int | None = None,
@@ -94,11 +96,12 @@ def build(store, indexer):
         scene/lighting/traits/color_mood：列表内每一项都要具备。people/time_of_day/weather/place_source：命中任一项即可。
         camera/lens：完整名称，见 library_overview；只记得一部分时写进 text。
         place：国家、省或市名，空格分隔需全部命中。focal_*：等效焦距 mm；shutter_*：秒；日期写 YYYY-MM-DD。
+        tucked：截图和证件默认收起（hide），只看这些传 only，和照片一起查传 all（传了 text 或 semantic 时默认 all）。
         sort：newest/oldest 按拍摄时间，added 最近新增在前，best 美观分高的在前。
         limit 最多 60；翻页时把上次返回的 next_cursor 传给 cursor。"""
         given = {"q": text, "exclude": exclude_text, "scene": scene, "lighting": lighting, "traits": traits, "color_mood": color_mood,
                  "people": people, "time_of_day": time_of_day, "weather": weather, "hide_defects": hide_defects, "starred": starred,
-                 "album_id": album_id, "camera": camera, "lens": lens, "formats": formats, "has_raw": has_raw, "media": media, "place": place,
+                 "album_id": album_id, "camera": camera, "lens": lens, "formats": formats, "has_raw": has_raw, "media": media, "tucked": tucked, "place": place,
                  "place_source": place_source, "iso_min": iso_min, "iso_max": iso_max, "focal_min": focal_min, "focal_max": focal_max,
                  "aperture_max": aperture_max, "shutter_min": shutter_min, "shutter_max": shutter_max, "date_from": date_from,
                  "date_to": date_to, "added_since": added_since, "min_aesthetic": min_aesthetic}

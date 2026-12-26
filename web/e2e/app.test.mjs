@@ -3998,6 +3998,22 @@ Image.new("RGB", (300, 600), (40, 120, 200)).save(root / "shots/IMG_long.png", f
 `, photoRoot], { cwd: SERVER });
     execFileSync("uv", ["run", "pinejay", "--data-dir", dataDir, "add-folder", photoRoot], { cwd: SERVER });
     execFileSync("uv", ["run", "pinejay", "--data-dir", dataDir, "scan"], { cwd: SERVER });
+    // 给收起的截屏图写入一个仅出现在收起照片里的人物，供验证人物页全收起空状态
+    execFileSync("uv", ["run", "python", "-c", `
+import sys, numpy as np
+from pathlib import Path
+from pinejay.config import Config
+from pinejay.store import Store, now
+from pinejay import settings
+store = Store(Config(Path(sys.argv[1])))
+with store.tx() as c:
+    cid = c.execute("SELECT content_id FROM photos WHERE stem='img_long'").fetchone()[0]
+    pid = c.execute("INSERT INTO u.people(name, hidden, created_at) VALUES('截屏小人', 0, ?)", (now(),)).lastrowid
+    c.execute("INSERT INTO faces(content_id, x, y, w, h, score, vec, person_id) VALUES(?, 0.1, 0.1, 0.4, 0.4, 0.9, ?, ?)",
+              (cid, np.ones(128, dtype=np.float32).tobytes(), pid))
+settings.update(store, {"people_enabled": True})
+store.close()
+`, dataDir], { cwd: SERVER });
 
     tuckServer = spawn("uv", ["run", "pinejay", "--data-dir", dataDir, "serve", "--host", "127.0.0.1", "--port", "0"], {
       cwd: SERVER,
@@ -4026,6 +4042,13 @@ Image.new("RGB", (300, 600), (40, 120, 200)).save(root / "shots/IMG_long.png", f
       await p.locator(".tile img").first().waitFor();
       await p.locator(".title", { hasText: "3 张" }).waitFor();
       assert.equal(await p.locator(".tile").count(), 3);
+
+      // 人物照片全被收起时，人物页显示明确引导文案而非“正在准备这张照片”
+      await p.goto(`${baseUrl}/people/1`);
+      await p.getByRole("heading", { name: "这个人的照片都收起来了，可以在筛选里看截图和证件" }).waitFor();
+      assert.equal(await p.getByText("正在准备这张照片").count(), 0);
+      await p.goto(baseUrl);
+      await p.locator(".title", { hasText: "3 张" }).waitFor();
 
       // 打开筛选：看到“截图和证件”与“收起了 2 张”
       await p.getByRole("button", { name: "筛选" }).click();
@@ -4093,9 +4116,24 @@ Image.new("RGB", (300, 600), (40, 120, 200)).save(root / "shots/IMG_long.png", f
       await p.getByText("已放回照片墙").waitFor();
       await p.locator(".title", { hasText: "1 张" }).waitFor();
 
-      // 文件夹视图下 5 张照常全部出现
+      // 文件夹视图下 5 张照常全部出现；点击全屏轮播时请求必带 tucked=hide，不把截图播上大屏
       await p.goto(`${baseUrl}/?view=folders`);
       await p.locator(".title", { hasText: "5 张" }).waitFor();
+      const ssReqPromise = p.waitForRequest(req => req.url().includes("/api/v1/photos?") && req.url().includes("tucked=hide"));
+      await p.getByRole("button", { name: "播放" }).click();
+      const ssReq = await ssReqPromise;
+      assert.ok(new URL(ssReq.url()).searchParams.get("tucked") === "hide");
+      await p.locator(".slideshow").waitFor();
+      await p.keyboard.press("Escape");
+      await p.locator(".slideshow").waitFor({ state: "detached" });
+
+      // 筛选只看截图后切换视图与搜索都保留 tucked=only
+      await p.goto(`${baseUrl}/?tucked=only`);
+      await p.locator(".title", { hasText: "1 张" }).waitFor();
+      await p.getByRole("radio", { name: "文件夹" }).click();
+      await p.waitForFunction(() => new URL(location.href).searchParams.get("tucked") === "only");
+      await p.getByRole("radio", { name: "时间线" }).click();
+      await p.waitForFunction(() => new URL(location.href).searchParams.get("tucked") === "only");
 
       // 设置里关闭“把截图和证件收起来” -> 照片墙 5 张，筛选里不显示“截图和证件”
       await p.getByRole("link", { name: "设置" }).click();

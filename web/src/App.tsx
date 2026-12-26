@@ -621,6 +621,19 @@ function PhotoLibrary({ filters, playFilters, byMonth, flat, compact, hideYears,
   const inTodoAlbum = !!(album && todoAlbumId && album.id === todoAlbumId);
   const put = async (a: Album) => { act(null); try { const r = await api.addToAlbum(a.id, ids); say(t.addedTo(r.added, a.title)); setPicked(new Set()); reloadAlbums(); } catch (e) { say((e as Error).message); } };
   const none = source.state === "ready" && !source.total;
+  const checkingPersonTucked = Boolean(person && none && !filters.tucked && !Object.keys(filters).some(k => k !== "person_id" && filters[k] !== undefined));
+  const [personTucked, setPersonTucked] = useState<boolean | null>(null);
+  useEffect(() => {
+    if (!checkingPersonTucked || !person) { setPersonTucked(null); return; }
+    const stop = new AbortController();
+    setPersonTucked(null);
+    api.photos({ person_id: person, tucked: "only", limit: 1 }, stop.signal).then(
+      r => { if (!stop.signal.aborted) setPersonTucked((r.total ?? 0) > 0); },
+      () => { if (!stop.signal.aborted) setPersonTucked(false); },
+    );
+    return () => stop.abort();
+  }, [checkingPersonTucked, person]);
+  const emptyText = personTucked ? [t.emptyPersonTucked, ""] : empty;
   const hasYears = byMonth && !flat && !hideYears && new Set(source.sections.map(s => s.key.slice(0, 4))).size >= 2;
   useEffect(() => {
     if (!byMonth || flat || hideYears) onRailChange?.(false);
@@ -640,7 +653,7 @@ function PhotoLibrary({ filters, playFilters, byMonth, flat, compact, hideYears,
     {title && <header className="title">{title}{shownTotal !== undefined && shownTotal > 0 && <span className="soft num">{shownHasVideos ? t.items(shownTotal) : t.count(shownTotal)}</span>}{endContent}</header>}
     {belowTitle}
     {source.state === "failed" && <div className="empty"><h2>{failText}</h2><Button variant="secondary" onClick={() => void source.start()}>{t.retry}</Button></div>}
-    {none && !hideEmpty && <div className="empty"><h2>{empty[0]}</h2><p>{empty[1]}</p>{emptyAction}</div>}
+    {none && !hideEmpty && (!checkingPersonTucked || personTucked !== null) && <div className="empty"><h2>{emptyText[0]}</h2>{emptyText[1] && <p>{emptyText[1]}</p>}{emptyAction}</div>}
     {source.state === "ready" && !none && <Wall source={source} picked={picked} label={t.photos} flat={flat} compact={compact} hideYears={hideYears} readonly={readonly} onYearChange={onYearChange} onOpen={openPhoto} onPick={pick} onStar={starOne} />}
     {source.state === "ready" && source.lessSimilar > 0 && <p className="less"><Button variant="secondary" onClick={() => source.showLessSimilar()}>{t.lessSimilar(source.lessSimilar)}</Button></p>}
     {!readonly && picked.size > 0 && !photo && !play && <div className="bar" role="toolbar" aria-label={t.selected(picked.size)}><b>{t.selected(picked.size)}</b>
