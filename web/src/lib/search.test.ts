@@ -58,6 +58,19 @@ describe("searchUrl / exitSearchUrl / withoutScopeUrl / withPlainUrl", () => {
     expect(exitSearchUrl("/search", new URLSearchParams(u6.split("?")[1]))).toBe("/?tucked=only");
   });
 
+  it("keeps year / month view when changing or clearing the search", () => {
+    const u1 = searchUrl("北京", "/", new URLSearchParams("by=year&raw=1"));
+    expect(u1).toBe(`/search?q=${encodeURIComponent("北京")}&raw=1&by=year`);
+    expect(exitSearchUrl("/search", new URLSearchParams(u1.split("?")[1]))).toBe("/?raw=1&by=year");
+    expect(searchUrl("海边", "/search", new URLSearchParams("q=北京&by=month&plain=北京"))).toBe(`/search?q=${encodeURIComponent("海边")}&by=month`);
+    expect(searchUrl("", "/search", new URLSearchParams("q=北京&person=3&by=month"))).toBe("/people/3?by=month");
+    expect(exitSearchUrl("/search", new URLSearchParams("q=猫&starred=1&by=year"))).toBe("/starred?by=year");
+    // 相册、旅行和文件夹没有年 / 月；不认识的值不带过去
+    expect(exitSearchUrl("/search", new URLSearchParams("q=猫&album=9&by=year"))).toBe("/albums/9");
+    expect(exitSearchUrl("/search", new URLSearchParams("q=猫&view=folders&by=year"))).toBe("/?view=folders");
+    expect(searchUrl("猫", "/", new URLSearchParams("by=week"))).toBe(`/search?q=${encodeURIComponent("猫")}`);
+  });
+
   it("preserves tucked filter when building folder and view switch urls", async () => {
     vi.stubGlobal("document", { documentElement: { lang: "" } });
     vi.stubGlobal("navigator", { language: "zh-CN" });

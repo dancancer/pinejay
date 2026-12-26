@@ -4657,10 +4657,22 @@ make_photo(root / "new.jpg", seed=20, taken="2005-01-01T00:01:00", size=(180, 12
     await page.getByRole("radio", { name: "年", exact: true }).click();
     await page.getByRole("button", { name: "2005年8月，260 张" }).waitFor();
     assert.equal(await page.locator(".overview section").count(), 1);
+    // 改搜索词、清空搜索都还停在“年”
+    const checked = async name => assert.equal(await page.getByRole("radio", { name, exact: true }).getAttribute("aria-checked"), "true", `应停在“${name}”`);
+    await page.getByRole("searchbox").fill("2004");
+    await page.keyboard.press("Enter");
+    await page.getByRole("button", { name: "2004年12月，1 张" }).waitFor();
+    await checked("年");
+    await page.getByRole("button", { name: "清除" }).click();
+    await page.waitForFunction(() => location.pathname === "/" && new URL(location.href).searchParams.get("by") === "year");
+    await page.getByRole("button", { name: "2005年8月，260 张" }).waitFor();
+    await checked("年");
     await page.route("**/api/v1/library", async r => { const res = await r.fetch(), body = await res.json(); body.features.semantic_search = "ready"; await r.fulfill({ response: res, json: body }); });
-    await page.goto(`${address.url}/search?q=${encodeURIComponent("海边")}`);
+    // 按画面找没有先后，带过来的 by 要从网址里去掉
+    await page.goto(`${address.url}/search?q=${encodeURIComponent("海边")}&by=year`);
     await page.locator(".library .empty").waitFor();
     assert.equal(await page.getByRole("radio", { name: "年", exact: true }).count(), 0);
+    await page.waitForFunction(() => !new URL(location.href).searchParams.has("by"));
     await page.unroute("**/api/v1/library");
   } finally {
     if (fid !== null) await req(`/api/v1/folders/${fid}`, { method: "DELETE" });

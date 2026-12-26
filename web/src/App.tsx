@@ -474,9 +474,12 @@ function SearchPage({ q, text, scope, scopeName, narrowed, any, by, zoom, ...sha
   }, [text, plainKey, reqKey]);
 
   const ready = understood?.key === reqKey ? understood.data : null;
-  if (!ready) return <div className="library"><header className="title"><h1>{text}</h1></header></div>;
+  const plan = ready ? buildSearch(ready, scope, narrowed, smart) : null;
+  // 按画面找没有先后，年 / 月不适用，网址里也别留着
+  const dropBy = !!plan && !plan.byMonth && !!by;
+  useEffect(() => { if (dropBy) setParams({ by: null }, true); }, [dropBy]);
+  if (!ready || !plan) return <div className="library"><header className="title"><h1>{text}</h1></header></div>;
 
-  const plan = buildSearch(ready, scope, narrowed, smart);
   const revertHint = smart ? t.asPicture : t.asPlainWord;
   const clearScope = () => go(withoutScopeUrl(q));
   const chips = (scope || plan.parts.length > 0) ? <div className="search-chips" role="group" aria-label={t.filter}>
