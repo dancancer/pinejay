@@ -207,7 +207,7 @@
 | `folder_id` | 照片文件夹编号，指定后会包含多余副本。未传 `dir` 时默认包含全部子目录；传 `include_subfolders=false` 则只看该文件夹根目录的直接照片 |
 | `dir` | 照片文件夹内的相对子目录（支持 `/` 或 Windows `\`，空字符串表示根目录），指定后会包含多余副本。默认只看这一层的直接照片，配合 `include_subfolders=true` 可包含更深层的子目录 |
 | `include_subfolders` | 布尔值，需与 `folder_id` 或 `dir` 一起使用。控制是否包含更深层的子目录 |
-| `person_id` | 人物编号 |
+| `person_id` | 人物编号；可重复传递（或自动相册 `filters` 里传整数数组），筛选这些人同时出现的照片 |
 | `include_copies` | 布尔值，为 `true` 时连内容相同的副本、连拍副张和压缩小图也一起列出 |
 | `camera` | 相机完整名称，取值见 `facets.cameras` |
 | `lens` | 镜头完整名称，取值见 `facets.lenses` |
@@ -401,6 +401,7 @@
 | --- | --- |
 | `GET /people` | 可传 `hidden=true` 看隐藏人物。返回 `{"people": [{"id", "name", "hidden", "photos", "face_url"}]}`，起过名字的在前，其余按张数降序；头像只从已有预览图的照片里挑选，暂无可用预览时 `face_url` 为 `null` |
 | `GET /people/{id}` | 返回单个人物对象 |
+| `GET /people/{id}/together` | 返回最常与 `{id}` 同时出现的已命名人物（最多 6 个），按合照张数降序：`{"people": [{"id", "name", "photos", "face_url"}]}`。可重复传 `with` 参数叠加更多人物编号，统计所有选中人物都在同一张照片里的其余同框人物。家人登录时按可见文件夹过滤，隐藏文件夹中的照片不计入张数 |
 | `GET /people/{id}/face` | 返回 240 像素见方的 JPEG 头像。传入正确的 `v` 参数时允许长期缓存（`immutable`），支持 `ETag` 和 304，否则不缓存 |
 | `PATCH /people/{id}` | 可改 `name` 和 `hidden`。`name` 最多 80 字，传 `null` 清除。如果与其他人物重名，返回 409 `name_taken` 并在 `details.person_id` 给出对方编号 |
 | `POST /people/{id}/merge` | 传 `{"person_ids": […]}` 将指定人物并入 `{id}`，名字优先保留 `{id}` 的。返回更新后的人物对象 |

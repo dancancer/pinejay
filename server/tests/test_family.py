@@ -44,6 +44,7 @@ COVERED_FAMILY_ROUTES = {
     ("GET", "/folders/{id:int}/children"),
     ("GET", "/people"),
     ("GET", "/people/{id:int}"),
+    ("GET", "/people/{id:int}/together"),
     ("GET", "/people/{id:int}/face"),
 }
 
@@ -423,8 +424,13 @@ def test_hidden_folder_completely_invisible_to_family(library, tmp_path):
     assert f"v={vis_face_id}" in people_json["people"][0]["face_url"]
     assert fam.get("/api/v1/people", params={"hidden": "true"}).json()["people"] == []
     assert fam.get(f"/api/v1/people/{p_sec_only}").status_code == 404
+    assert fam.get(f"/api/v1/people/{p_sec_only}/together").status_code == 404
     assert fam.get(f"/api/v1/people/{p_sec_only}/face").status_code == 404
     assert fam.get(f"/api/v1/people/{p_both}").json()["photos"] == 1
+    assert owner.get(f"/api/v1/people/{p_both}/together").json()["people"][0]["id"] == p_sec_only
+    together_fam = fam.get(f"/api/v1/people/{p_both}/together").json()
+    payloads.append(together_fam)
+    assert together_fam["people"] == []
     face_r = fam.get(f"/api/v1/people/{p_both}/face")
     assert face_r.status_code == 200 and f"face-{p_both}-{vis_face_id}" in face_r.headers["etag"]
 

@@ -253,9 +253,15 @@
       .library { padding: 0 0 40px; }
       .library:has(> .title) { padding-top: 0; }
       .library > .title { padding: 6px 14px; gap: 8px 12px; }
+      .library:has(> .memories, > .together) > .title { margin-bottom: 10px; }
       .library.has-years > .title { padding-right: 58px; }
       .here .title { padding-left: 14px; padding-right: 48px; }
       .search-chips { padding: 0 14px; margin-bottom: 14px; }
+      .memories-head { padding: 0 14px; }
+      .memories-bar { margin-left: 12px; }
+      .memories-row { padding: 2px 14px 6px; scroll-padding-inline: 14px; }
+      .together-selected, .together-label { padding: 0 14px; }
+      .together-row { padding: 1px 14px 4px; scroll-padding-inline: 14px; }
       .folder-path, .folder-note { padding-left: 14px; padding-right: 14px; }
       .folder-grid { padding: 0 14px; }
       .title h1 { font-size: 26px; }

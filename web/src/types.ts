@@ -102,6 +102,7 @@ export interface Trip { title: string; from: string; to: string; photos: number;
 export interface CopyPlace { photo_id: number; path: string; name: string; files: number; bytes: number }
 export interface CopyGroups { groups: { photo: Photo; kept: CopyPlace; copies: CopyPlace[] }[]; total: number; photos: number; bytes: number }
 export interface Person { id: number; name: string | null; hidden: boolean; photos: number; face_url: string | null }
+export interface TogetherPerson { id: number; name: string; photos: number; face_url: string | null }
 export interface Folder { id: number; path?: string; name: string; exclude?: string[]; family_hidden?: boolean; photos: number; has_videos?: boolean; cover_photo_id?: number | null; cover_thumb_url?: string | null; status: "pending" | "online" | "offline" | "suspicious"; message?: string | null }
 export interface FolderChild { name: string; dir: string; photos: number; direct_photos: number; has_children: boolean; has_videos?: boolean; cover_photo_id: number | null; cover_thumb_url: string | null }
 export interface FolderChildren { folder_id: number; dir: string; status: Folder["status"]; photos: number; direct_photos: number; has_videos?: boolean; children: FolderChild[] }
@@ -132,7 +133,7 @@ export interface Facet { value: string | number; count: number }
 export interface Library { photos: number; videos?: number; copies: number; todo_album_id: number | null; features: { semantic_search: "ready" | "preparing" | "off" | "not_installed"; vision: "ready" | "off"; people: "ready" | "off" | "not_installed"; auto_adjust: "ready" | "off" | "not_installed"; place_names: boolean | string; metadata_reader: string } }
 
 /** 与接口的筛选参数同名；数组表示可重复的参数。 */
-export type Filters = Record<string, string | number | boolean | string[] | undefined>;
+export type Filters = Record<string, string | number | boolean | string[] | number[] | undefined>;
 export type UnderstandKind = "person" | "place" | "year" | "camera" | "file";
 export interface UnderstandPart { text: string; kind: UnderstandKind; label: string; filters: Filters }
 export interface UnderstandResult { parts: UnderstandPart[]; rest: string }

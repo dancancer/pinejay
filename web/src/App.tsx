@@ -39,6 +39,7 @@ const SignIn = lazy(() => import("./views/Settings").then(m => ({ default: m.Sig
 const Copies = lazy(() => import("./views/Copies").then(m => ({ default: m.Copies })));
 const People = lazy(() => import("./views/People").then(m => ({ default: m.People })));
 const PersonTitle = lazy(() => import("./views/People").then(m => ({ default: m.PersonTitle })));
+const TogetherBar = lazy(() => import("./views/People").then(m => ({ default: m.TogetherBar })));
 const dark = matchMedia("(prefers-color-scheme: dark)");
 
 function useTheme() {
@@ -275,7 +276,24 @@ function PhotoPage({ path, q, albumId, personId, similarId, text, scope, scopeNa
     const orderControl = showOrder ? <OrderSwitch value={order} options={isAuto ? AUTO_ALBUM_ORDERS : MANUAL_ALBUM_ORDERS} onChange={v => setParams({ order: v, photo: null }, true)} /> : null;
     return <PhotoLibrary {...shared} byMonth={order !== "album"} sort={order} filters={{ ...narrowed, album_id: albumId }} album={isAuto ? undefined : album} title={album ? <AlbumTitle album={album} todoAlbumId={shared.todoAlbumId} onTodoAlbumChange={shared.onTodoAlbumChange} readonly={shared.readonly} reload={shared.reloadAlbums} put={shared.putAlbum} /> : null} titleEnd={orderControl} hideTitleEndWhenEmpty={!any} empty={any ? [t.emptySearch, t.emptyFilterHint] : [t.emptyAlbum, shared.readonly ? "" : t.emptyAlbumHint]} />;
   }
-  if (personId) return <PhotoLibrary key={merged} {...shared} byMonth filters={{ ...narrowed, person_id: personId }} person={personId} title={<PersonTitle id={personId} readonly={shared.readonly} onMerged={() => again(n => n + 1)} />} empty={any ? [t.emptySearch, t.emptyFilterHint] : [t.noPreview, ""]} />;
+  if (personId) {
+    const withIds = [...new Set(q.getAll("with").map(Number).filter(n => Number.isSafeInteger(n) && n > 0 && n !== personId))];
+    const allPersonIds = [personId, ...withIds];
+    const setWithIds = (nextIds: number[]) => {
+      const next = new URLSearchParams(q);
+      next.delete("with");
+      next.delete("photo");
+      for (const id of nextIds) next.append("with", String(id));
+      const qs = next.toString();
+      go(qs ? `/people/${personId}?${qs}` : `/people/${personId}`);
+    };
+    const personFilter = allPersonIds.length === 1 ? personId : allPersonIds;
+    const below = <Suspense><TogetherBar personId={personId} withIds={withIds} refreshKey={merged}
+      onAdd={id => setWithIds([...withIds, id])}
+      onRemove={id => setWithIds(withIds.filter(x => x !== id))}
+      keep={withIds.length > 0 ? title => keep(title, { person_id: personFilter }) : undefined} /></Suspense>;
+    return <PhotoLibrary key={`${merged}:${withIds.join(",")}`} {...shared} byMonth filters={{ ...narrowed, person_id: personFilter }} person={withIds.length ? undefined : personId} title={<PersonTitle id={personId} readonly={shared.readonly} onMerged={() => again(n => n + 1)} />} belowTitle={below} empty={any || withIds.length ? [t.emptySearch, t.emptyFilterHint] : [t.noPreview, ""]} />;
+  }
   if (path === "/search") return <SearchPage {...shared} q={q} text={text} scope={scope} scopeName={scopeName} narrowed={narrowed} any={any} />;
   const viewMode = q.get("view") === "folders" ? "folders" : "timeline";
   const viewSwitch = <PhotosViewSwitch value={viewMode} onChange={v => go(photosViewUrl(v, q))} />;

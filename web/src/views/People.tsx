@@ -1,14 +1,14 @@
-import { EyeOff, GitMerge, Pencil, UserRound } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { EyeOff, GitMerge, Pencil, UserRound, X } from "lucide-react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { ErrorMsg } from "@/components/ErrorMsg";
 import { Button } from "@/components/ui/button";
 import { api, ApiError } from "../api";
 import { Ask, Dialog, NameAlbum } from "../Dialog";
-import { t } from "../i18n";
+import { lang, t } from "../i18n";
 import { go, useAsync } from "../lib/hooks";
-import type { Library, Person, Scan } from "../types";
+import type { Library, Person, Scan, TogetherPerson } from "../types";
 
-const Face = ({ p }: { p: Person }) => <span className="face">{p.face_url ? <img src={p.face_url} alt="" loading="lazy" onError={e => { e.currentTarget.style.visibility = "hidden"; }} /> : <UserRound size={34} strokeWidth={1.4} />}</span>;
+const Face = ({ p }: { p: { face_url: string | null } }) => <span className="face">{p.face_url ? <img src={p.face_url} alt="" loading="lazy" onError={e => { e.currentTarget.style.visibility = "hidden"; }} /> : <UserRound size={34} strokeWidth={1.4} />}</span>;
 
 export function People({ library, scan, readonly, changed }: { library: Library | undefined; scan: Scan | null; readonly?: boolean; changed(): void }) {
   const state = library?.features.people, [hidden, showHidden] = useState(false), [error, fail] = useState("");
@@ -62,4 +62,95 @@ function Choose({ except, onChoose, onNo }: { except: number; onChoose(p: Person
       ))}
     </ul>
   </Dialog>;
+}
+
+/** 人物页里的同框区：展示已叠加的人（可移出或存成自动相册），以及最常一起出现的最多 6 位已命名人物。 */
+export function TogetherBar({
+  personId,
+  withIds,
+  refreshKey,
+  onAdd,
+  onRemove,
+  keep,
+}: {
+  personId: number;
+  withIds: number[];
+  refreshKey: number;
+  onAdd(id: number): void;
+  onRemove(id: number): void;
+  keep?(defaultTitle: string): ReactNode;
+}) {
+  const withKey = withIds.join(",");
+  const [others, setOthers] = useState<TogetherPerson[]>([]);
+  const [selected, setSelected] = useState<Person[]>([]);
+  const [main, setMain] = useState<Person | null>(null);
+
+  useEffect(() => {
+    let live = true;
+    void api.person(personId).then(p => { if (live) setMain(p); }, () => { if (live) setMain(null); });
+    return () => { live = false; };
+  }, [personId, refreshKey]);
+
+  useEffect(() => {
+    const stop = new AbortController();
+    api.personTogether(personId, withIds, stop.signal).then(
+      list => { if (!stop.signal.aborted) setOthers(list); },
+      () => { if (!stop.signal.aborted) setOthers([]); },
+    );
+    return () => stop.abort();
+  }, [personId, withKey, refreshKey]);
+
+  useEffect(() => {
+    if (!withIds.length) { setSelected([]); return; }
+    let live = true;
+    void Promise.all(withIds.map(id => api.person(id).catch(() => null))).then(res => {
+      if (live) setSelected(res.filter((x): x is Person => x !== null));
+    });
+    return () => { live = false; };
+  }, [withKey, refreshKey]);
+
+  if (!withIds.length && !others.length) return null;
+
+  const allNames = [main?.name, ...selected.map(p => p.name)].filter((n): n is string => Boolean(n));
+  const defaultTitle = lang === "en"
+    ? (allNames.length === 2 ? `${allNames[0]} & ${allNames[1]}` : allNames.join(", "))
+    : allNames.join("、");
+
+  return (
+    <section className="together" aria-label={withIds.length ? t.togetherMore : t.togetherWith}>
+      {withIds.length > 0 && (
+        <div className="together-selected">
+          {selected.map(p => {
+            const label = p.name ?? t.whoIsThis;
+            return (
+              <span key={p.id} className="together-chip">
+                <Face p={p} />
+                <span>{label}</span>
+                <button type="button" aria-label={t.removePerson(label)} title={t.removePerson(label)} onClick={() => onRemove(p.id)}>
+                  <X size={14} aria-hidden="true" />
+                </button>
+              </span>
+            );
+          })}
+          {keep?.(defaultTitle)}
+        </div>
+      )}
+      {others.length > 0 && (
+        <div className="together-group">
+          <span className="together-label">{withIds.length ? t.togetherMore : t.togetherWith}</span>
+          <div className="together-row" role="list">
+            {others.map(p => (
+              <button key={p.id} type="button" role="listitem" className="together-card" onClick={() => onAdd(p.id)}>
+                <Face p={p} />
+                <span className="together-info">
+                  <b title={p.name}>{p.name}</b>
+                  <span className="soft num">{t.togetherCount(p.photos)}</span>
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+    </section>
+  );
 }
