@@ -2,8 +2,10 @@
 import csv
 import io
 import json
+import os
 import shutil
 import subprocess
+import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
@@ -17,10 +19,7 @@ from .conftest import make_photo
 
 
 def _find_exiftool() -> str | None:
-    if found := shutil.which("exiftool"):
-        return found
-    candidate = Path("desktop/build/server/exiftool/exiftool")
-    return str(candidate) if candidate.is_file() else None
+    return shutil.which(os.environ.get("PINEJAY_EXIFTOOL") or "exiftool")
 
 
 def test_export_zip_csv_xmp_and_exiftool_readback(library, client, tmp_path):
@@ -122,34 +121,63 @@ def test_export_zip_csv_xmp_and_exiftool_readback(library, client, tmp_path):
     readme = zf.read("说明.txt").decode("utf-8")
     assert "Lightroom" in readme and "digiKam" in readme
 
-    # 解开 zip 用真实 exiftool 读一遍生成的 XMP，所有字段都必须读得出来
-    exiftool = _find_exiftool()
-    assert exiftool is not None, "未找到 exiftool，无法验证 XMP 可读性"
+    # 解开 zip 校验 XMP XML 结构；环境装有 exiftool 时同步用 exiftool 读回全部字段
     extracted = tmp_path / "unzipped"
     zf.extractall(extracted)
     xmp1 = extracted / "xmp/photos/京都 🌸/IMG_0001.xmp"
     xmp2 = extracted / "xmp/photos/普通/IMG_0002.JPG.xmp"
 
-    out = subprocess.check_output([exiftool, "-j", "-charset", "utf8", str(xmp1), str(xmp2)], text=True)
-    parsed = json.loads(out)
-    d1, d2 = parsed[0], parsed[1]
-
-    assert d1["Rating"] == 5
-    assert set(d1["Subject"]) == {"京都行, 2024", "小明"}
-    assert d1["PersonInImage"] == "小明" or d1["PersonInImage"] == ["小明"]
-    assert d1["Description"] == '晴天 & 樱花 <"真美">'
-    assert d1["DateTimeOriginal"] == "2024:05:01 18:30:00"
-    assert d1["DateCreated"] == "2024:05:01 18:30:00"
-    assert d1["Country"] == "日本" and d1["State"] == "京都府" and d1["City"] == "京都"
-    assert "35 deg" in d1["GPSLatitude"] and "135 deg" in d1["GPSLongitude"]
+    ns = {
+        "rdf": "http://www.w3.org/1999/02/22-rdf-syntax-ns#",
+        "xmp": "http://ns.adobe.com/xap/1.0/",
+        "dc": "http://purl.org/dc/elements/1.1/",
+        "exif": "http://ns.adobe.com/exif/1.0/",
+        "photoshop": "http://ns.adobe.com/photoshop/1.0/",
+        "Iptc4xmpExt": "http://iptc.org/std/Iptc4xmpExt/2008-02-29/",
+    }
+    desc1 = ET.fromstring(xmp1.read_bytes()).find(".//rdf:Description", ns)
+    desc2 = ET.fromstring(xmp2.read_bytes()).find(".//rdf:Description", ns)
+    assert desc1 is not None and desc2 is not None
+    assert desc1.findtext("xmp:Rating", namespaces=ns) == "5"
+    assert {el.text for el in desc1.findall("dc:subject/rdf:Bag/rdf:li", ns)} == {"京都行, 2024", "小明"}
+    assert [el.text for el in desc1.findall("Iptc4xmpExt:PersonInImage/rdf:Bag/rdf:li", ns)] == ["小明"]
+    assert desc1.findtext("dc:description/rdf:Alt/rdf:li", namespaces=ns) == '晴天 & 樱花 <"真美">'
+    assert desc1.findtext("exif:DateTimeOriginal", namespaces=ns) == "2024-05-01T18:30:00"
+    assert desc1.findtext("photoshop:DateCreated", namespaces=ns) == "2024-05-01T18:30:00"
+    assert desc1.findtext("photoshop:Country", namespaces=ns) == "日本"
+    assert desc1.findtext("photoshop:State", namespaces=ns) == "京都府"
+    assert desc1.findtext("photoshop:City", namespaces=ns) == "京都"
+    assert desc1.findtext("exif:GPSLatitude", namespaces=ns) == "35,0.696000N"
+    assert desc1.findtext("exif:GPSLongitude", namespaces=ns) == "135,46.086000E"
 
     # p2 的时间和地点都是推测的，绝不能写入 XMP；只应有相册、人名、说明
-    assert "Rating" not in d2
-    assert "DateTimeOriginal" not in d2 and "DateCreated" not in d2
-    assert "Country" not in d2 and "City" not in d2 and "GPSLatitude" not in d2
-    assert d2["Description"] == "=SUM(A1:A2)"
-    assert '=王, "小"\n红' in (d2["PersonInImage"] if isinstance(d2["PersonInImage"], list) else [d2["PersonInImage"]])
-    assert "京都行, 2024" in (d2["Subject"] if isinstance(d2["Subject"], list) else [d2["Subject"]])
+    assert desc2.find("xmp:Rating", ns) is None
+    assert desc2.find("exif:DateTimeOriginal", ns) is None and desc2.find("photoshop:DateCreated", ns) is None
+    assert desc2.find("photoshop:Country", ns) is None and desc2.find("photoshop:City", ns) is None and desc2.find("exif:GPSLatitude", ns) is None
+    assert desc2.findtext("dc:description/rdf:Alt/rdf:li", namespaces=ns) == "=SUM(A1:A2)"
+    assert [el.text for el in desc2.findall("Iptc4xmpExt:PersonInImage/rdf:Bag/rdf:li", ns)] == ['=王, "小"\n红']
+    assert {el.text for el in desc2.findall("dc:subject/rdf:Bag/rdf:li", ns)} == {"京都行, 2024", '=王, "小"\n红'}
+
+    if exiftool := _find_exiftool():
+        out = subprocess.check_output([exiftool, "-j", "-charset", "utf8", str(xmp1), str(xmp2)], text=True)
+        parsed = json.loads(out)
+        d1, d2 = parsed[0], parsed[1]
+
+        assert d1["Rating"] == 5
+        assert set(d1["Subject"]) == {"京都行, 2024", "小明"}
+        assert d1["PersonInImage"] == "小明" or d1["PersonInImage"] == ["小明"]
+        assert d1["Description"] == '晴天 & 樱花 <"真美">'
+        assert d1["DateTimeOriginal"] == "2024:05:01 18:30:00"
+        assert d1["DateCreated"] == "2024:05:01 18:30:00"
+        assert d1["Country"] == "日本" and d1["State"] == "京都府" and d1["City"] == "京都"
+        assert "35 deg" in d1["GPSLatitude"] and "135 deg" in d1["GPSLongitude"]
+
+        assert "Rating" not in d2
+        assert "DateTimeOriginal" not in d2 and "DateCreated" not in d2
+        assert "Country" not in d2 and "City" not in d2 and "GPSLatitude" not in d2
+        assert d2["Description"] == "=SUM(A1:A2)"
+        assert '=王, "小"\n红' in (d2["PersonInImage"] if isinstance(d2["PersonInImage"], list) else [d2["PersonInImage"]])
+        assert "京都行, 2024" in (d2["Subject"] if isinstance(d2["Subject"], list) else [d2["Subject"]])
 
 
 def test_stream_zip_supports_zip64_entry_count(monkeypatch):
