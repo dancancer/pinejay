@@ -182,7 +182,7 @@ function SmallVideoDialog({ folderId, dir, onClose, returnFocus }: { folderId: n
     {est && !nothing && !est.selected && <p className="soft small">{t.smallWhere}</p>}
     <ErrorMsg>{error}</ErrorMsg>
     <DialogFooter className="mt-2">
-      <Button variant="secondary" onClick={onClose}>{t.cancel}</Button>
+      <Button variant="secondary" onClick={onClose}>{est && (nothing || est.selected) ? t.close : t.cancel}</Button>
       {est && !nothing && !est.selected && <Button disabled={busy} onClick={() => void start()}>{t.smallStart}</Button>}
     </DialogFooter>
   </Dialog>;

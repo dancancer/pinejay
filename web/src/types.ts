@@ -24,7 +24,7 @@ export interface VideoInfo {
   parts: VideoPart[];
   original?: { size: number; parts: VideoPart[] } | null;
   /** 只给主人：放不动的视频能不能提前生成小视频、排队了没有 */
-  small?: { state: "none" | "queued" | "working" | "failed"; message?: string } | null;
+  small?: { state: "none" | "queued" | "working" | "paused" | "failed"; message?: string } | null;
 }
 export interface SmallFolder { folder_id: number; dir: string; name: string; total: number; done: number; failed: number; unread: number; bytes: number }
 export interface SmallVideos {

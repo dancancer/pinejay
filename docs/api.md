@@ -332,7 +332,7 @@
 - `album_ids` 为所属相册编号数组。
 - `people` 为画面中认出的人物列表 `[{"id", "name"}]`，从左到右排列。未开启人物功能时为空数组。
 - `problems` 为该照片各步骤的失败记录 `[{"stage", "attempts", "message"}]`。
-- 仅主人：视频已读出信息但放不了时，`video` 里多一个 `small`：`{"state": "none"}`（还没选它所在的文件夹，可以生成）、`"queued"`、`"working"` 或 `{"state": "failed", "message"}`；生成好以后 `playable` 变为 `true`，不再有 `small`。家人和分享链接没有这个字段。
+- 仅主人：视频已读出信息但放不了时，`video` 里多一个 `small`：`{"state": "none"}`（还没选它所在的文件夹，可以生成）、`"queued"`、`"working"`、`"paused"`（已暂停生成）或 `{"state": "failed", "message"}`；生成好以后 `playable` 变为 `true`，不再有 `small`。家人和分享链接没有这个字段。
 
 ### `PATCH /photos/{id}`
 

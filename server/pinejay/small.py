@@ -192,7 +192,8 @@ def overview(store, current: dict | None = None) -> dict:
 def photo_state(store, photo_id: int, folder_id: int, photo_dir: str, current: dict | None) -> dict | None:
     """看大图时给主人看的一句话：可以生成 / 正在排队 / 正在生成 / 没能生成。"""
     conn = store.conn
-    sel = settings.load(conn).small_video_dirs
+    s = settings.load(conn)
+    sel = s.small_video_dirs
     mine = jobs(conn, [{"folder_id": folder_id, "dir": ""}], photo_id)[0]
     if not mine:
         return None
@@ -202,7 +203,7 @@ def photo_state(store, photo_id: int, folder_id: int, photo_dir: str, current: d
         return {"state": "none"}
     if current and current.get("state") == "working" and current.get("fingerprint") in {j["fingerprint"] for j in mine}:
         return {"state": "working"}
-    return {"state": "queued"}
+    return {"state": "paused" if s.small_video_paused else "queued"}
 
 
 def estimate(store, folder_id, raw_dir, measure: bool = False, stop=lambda: False) -> dict:

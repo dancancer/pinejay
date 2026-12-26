@@ -238,6 +238,9 @@ def test_same_content_once_rename_keeps_it_delete_and_redo(library):
         assert cl.get(f"/api/v1/photos/{pid}/video").status_code == 404
         cl.post("/api/v1/small-videos/folders", json={"folder_id": library.folder_id, "dir": "c"})
         assert cl.get(f"/api/v1/photos/{pid}").json()["video"]["small"] == {"state": "queued"}
+        settings.update(store, {"small_video_paused": True})
+        assert cl.get(f"/api/v1/photos/{pid}").json()["video"]["small"] == {"state": "paused"}
+        settings.update(store, {"small_video_paused": False})
     assert _drain(store).count("done") == 2
     with client_for(store) as cl:
         assert cl.get(f"/api/v1/photos/{pid}").json()["video"]["playable"] is True

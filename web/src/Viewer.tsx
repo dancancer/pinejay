@@ -399,7 +399,7 @@ export function Viewer({ id, source, canFindSimilar, singleFolder, todoAlbumId, 
   const downloadFiles = p?.files ? (p.video ? p.files.filter(f => f.kind === "video") : p.files) : null;
   // 只有主人拿得到 small：放不动的视频在“下载原文件”之外再说一句能不能生成小视频
   const smallState = readonly ? null : p?.video?.small ?? null;
-  const smallNote = !smallState ? null : smallState.state === "queued" ? t.smallQueued : smallState.state === "working" ? t.smallWorking : smallState.state === "failed" ? t.smallFailedOne(smallState.message ?? "") : t.smallCan;
+  const smallNote = !smallState ? null : smallState.state === "queued" ? t.smallQueued : smallState.state === "working" ? t.smallWorking : smallState.state === "paused" ? t.smallPausedOne : smallState.state === "failed" ? t.smallFailedOne(smallState.message ?? "") : t.smallCan;
   const originalLabel = originalOnly && vid?.original ? t.playOriginal(size(vid.original.size)) : null;
   const originalTitle = originalOnly && vid?.original ? t.playOriginalHint(size(vid.original.size)) : null;
   return <div ref={box} className={showInfo ? "viewer with-info" : "viewer"} role="dialog" aria-modal="true" aria-label={t.photos} tabIndex={-1}>

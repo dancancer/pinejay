@@ -3041,7 +3041,7 @@ synth("3ok.mp4", 240, "320x180", "h264")
           await p.screenshot({ path: join(shotDir, `dialog-${look}-${theme}-${kind}.png`) });
           await p.keyboard.press("Escape");
           await p.locator(".tile .open").first().click();
-          await p.locator(".vnotice", { hasText: "正在排队" }).waitFor();
+          await p.locator(".vnotice", { hasText: "已暂停生成小视频" }).waitFor();
           await p.waitForTimeout(200);
           await p.screenshot({ path: join(shotDir, `viewer-${look}-${theme}-${kind}.png`) });
           await p.goto(`${address.url}/settings`);
