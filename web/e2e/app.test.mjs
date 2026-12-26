@@ -4536,8 +4536,9 @@ make_photo(root / "new.jpg", seed=20, taken="2005-01-01T00:01:00", size=(180, 12
     assert.equal(added.status, 201, JSON.stringify(added));
     fid = added.body.id;
     for (let i = 0; ; i++) {
-      const s = (await req("/api/v1/scan")).body;
-      if (!s.running && s.progress.preview.done >= s.progress.preview.total) break;
+      // 刚加完文件夹时扫描可能还没开始，先等 273 张都进库
+      const s = (await req("/api/v1/scan")).body, { total } = (await req(`/api/v1/photos/timeline?folder_id=${fid}`)).body;
+      if (total === 273 && !s.running && s.progress.preview.done >= s.progress.preview.total) break;
       assert.ok(i < 300, "扫描超时");
       await page.waitForTimeout(100);
     }
