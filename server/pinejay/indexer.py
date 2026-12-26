@@ -10,7 +10,7 @@ import threading
 import time
 from datetime import datetime, timedelta
 
-from . import adjust, clock, content, copies, edits, embed, folders, geo, meta, models, people, places, preview, relief, scan, search, similar, settings, trips, tuck, userdata, vision
+from . import adjust, clock, content, copies, edits, embed, folders, geo, meta, models, people, places, preview, relief, scan, search, similar, settings, small, trips, tuck, userdata, vision
 from .store import now
 from .vision import ModelUnavailable
 
@@ -28,6 +28,7 @@ VIDEO_STEP_BATCH = 20
 DERIVE_EVERY = 60      # 整理期间每隔这么多秒统一校正一次时间和地点
 MODEL_RETRY = 120      # 模型连不上时，过这么多秒再试
 RELIEF_EVERY = 600     # 每隔这么多秒看一次缺不缺地形：上次没下成的再试，被删掉的重新下
+SMALL_WAIT = {"done": 0, "busy": 5, "stopped": 1}  # 生成小视频的各种结果之后等多久再看；其余（没活、满了、没连上）等 60 秒或被叫醒
 
 
 class Context:
@@ -173,6 +174,8 @@ class Indexer:
         self.files = Lane("pinejay-files", self._files_loop)
         self.insight = Lane("pinejay-insight", self._insight_loop)
         self.relief = Lane("pinejay-relief", self._relief_loop)
+        self.small = Lane("pinejay-small", self._small_loop)
+        self._small: dict = {"state": "idle"}  # 小视频现在在做哪个，或者为什么停着
         self._lock = threading.Lock()
         self._state = {"files": {"stage": None}, "video": {"stage": None}, "insight": {"stage": None}}
         self._accept: set[int] = set()
@@ -193,13 +196,14 @@ class Indexer:
         self.files.thread.start()
         self.insight.thread.start()
         self.relief.thread.start()
+        self.small.thread.start()
         threading.Thread(target=self._guard, args=(lambda: places.warmup(self.store.cfg.places_file),),
                          name="pinejay-places", daemon=True).start()
 
     def close(self, timeout: float = 5) -> bool:
         """返回是否都停干净了；等模型回复的请求可能还卡着，由调用方决定是否强行退出。"""
         self.closing.set()
-        lanes = (self.files, self.insight, self.relief)
+        lanes = (self.files, self.insight, self.relief, self.small)
         for lane in lanes:
             lane.stop.set()
             lane.wake.set()
@@ -238,6 +242,10 @@ class Indexer:
             self._relief_problem, self._relief_busy = None, True
             self.relief.stop.set()  # 正在下载时先停下，按新的设置重来；下了一半的留着接着下
             self.relief.wake.set()
+        if {"small_video_paused", "small_video_limit_gb", "small_video_dirs"} & set(keys):
+            if "small_video_paused" in keys:
+                self.small.stop.set()  # 暂停要马上停下；没做完的那个以后重来
+            self.small.wake.set()
         self.insight.wake.set()
 
     def _due(self, minutes: int) -> datetime | None:
@@ -290,7 +298,8 @@ class Indexer:
                "embed": step("embed", seen("embeddings", embed.MODELS[s.semantic_model].name), s.semantic_enabled and embed.installed()),
                "vision": step("vision", seen("vision"), s.vision_ready),
                "people": step("people", seen("face_scans"), s.people_enabled),
-               "adjust": {"done": adjusted, "total": raws, "failed": failed.get("adjust", 0), "enabled": s.auto_adjust}}
+               "adjust": {"done": adjusted, "total": raws, "failed": failed.get("adjust", 0), "enabled": s.auto_adjust},
+               "small": {"failed": failed.get(small.STAGE, 0)}}  # 没能生成的小视频也进“问题”列表
         self._counts = (time.monotonic(), out)
         return out
 
@@ -371,6 +380,46 @@ class Indexer:
                 if not did:
                     break
             self._report("video", stage=None)
+            self.small.wake.set()  # 扫出了新视频，选中的文件夹里的自动排队
+
+    # ---------- 小视频 ----------
+
+    def small_status(self) -> dict:
+        with self._lock:
+            return dict(self._small)
+
+    def stop_small(self, fingerprints=None) -> None:
+        """正在做的那个被删或取消了就停下；fingerprints 为 None 表示不管做哪个都停。"""
+        with self._lock:
+            fp = self._small.get("fingerprint")
+        if fingerprints is None or fp in fingerprints:
+            self.small.stop.set()
+        self.small.wake.set()
+
+    def _others_busy(self) -> bool:
+        # 扫描、预览、读视频信息和看图模型有活时让路
+        with self._lock:
+            return any(self._state[k]["stage"] is not None for k in ("files", "video", "insight"))
+
+    def _small_control(self) -> str:
+        if self.closing.is_set() or self.small.stop.is_set():
+            return "stop"
+        return "wait" if self._others_busy() else "go"
+
+    def _small_report(self, **kw) -> None:
+        with self._lock:
+            if kw.get("state"):
+                self._small = {**kw, "started_at": self._small.get("started_at") if self._small.get("fingerprint") == kw.get("fingerprint") else now()}
+
+    def _small_loop(self) -> None:
+        while not self.closing.is_set():
+            self.small.wake.clear()
+            self.small.stop.clear()
+            result = self._guard(lambda: small.work(self.store, self._small_control, self._small_report), "error")
+            with self._lock:
+                self._small = {"state": result if result != "done" else "idle"}
+            if result != "done":
+                self.small.wake.wait(SMALL_WAIT.get(result, 60))
 
     def _insight_loop(self) -> None:
         ctx = None

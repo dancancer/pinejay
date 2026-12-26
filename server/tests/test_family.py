@@ -306,8 +306,8 @@ def test_route_table_enforces_owner_by_default_and_covers_all_family_routes(libr
     assert public_routes == EXPECTED_PUBLIC_ROUTES
     assert family_routes == COVERED_FAMILY_ROUTES | PERMISSION_ROUTES.keys(), f"路由表与覆盖清单不一致：{family_routes ^ COVERED_FAMILY_ROUTES}"
     assert set(owner_routes) == {(method, path) for method, paths in {
-        "GET": "/roles /tokens /photos/{id:int}/clock /files/{id:int}/edit /edits/changes /edits/{fingerprint:str}/snapshots /edits/{fingerprint:str}/snapshots/{snapshot_id:int} /shares /folders/browse /scan /copies /problems /settings /clock-rules /backups",
-        "POST": "/roles /tokens /photos/tuck /photos/{id:int}/clock /edits/import /edits/{fingerprint:str}/snapshots /albums/{id:int}/shares /folders /folders/{id:int}/check /folders/{id:int}/exclude /scan/stop /people/{id:int}/merge /people/{id:int}/remove /problems/retry /settings/vision/test /backups",
+        "GET": "/small-videos /small-videos/estimate /roles /tokens /photos/{id:int}/clock /files/{id:int}/edit /edits/changes /edits/{fingerprint:str}/snapshots /edits/{fingerprint:str}/snapshots/{snapshot_id:int} /shares /folders/browse /scan /copies /problems /settings /clock-rules /backups",
+        "POST": "/small-videos/folders /small-videos/folders/remove /small-videos/clear /roles /tokens /photos/tuck /photos/{id:int}/clock /edits/import /edits/{fingerprint:str}/snapshots /albums/{id:int}/shares /folders /folders/{id:int}/check /folders/{id:int}/exclude /scan/stop /people/{id:int}/merge /people/{id:int}/remove /problems/retry /settings/vision/test /backups",
         "PUT": "/password /edits/{fingerprint:str} /edits/{fingerprint:str}/render /clock-rules",
         "PATCH": "/roles/{id:int} /folders/{id:int} /settings",
         "DELETE": "/roles/{id:int} /tokens/{id:int} /edits/{fingerprint:str} /albums/{id:int} /shares/{id:int} /folders/{id:int}",

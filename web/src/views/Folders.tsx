@@ -1,10 +1,17 @@
-import { ChevronRight } from "lucide-react";
+import { ChevronRight, MoreHorizontal } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { ErrorMsg } from "@/components/ErrorMsg";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { DialogFooter } from "@/components/ui/dialog";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { api } from "../api";
+import { Dialog } from "../Dialog";
 import { t } from "../i18n";
 import { readHistoryView, saveHistoryView } from "../lib/hooks";
+import { size } from "../lib/size";
 import { useLookSpec } from "../looks";
-import type { Folder, FolderChild } from "../types";
+import type { Folder, FolderChild, SmallEstimate } from "../types";
 
 const FILTER_KEYS = ["media", "camera", "lens", "raw", "edited", "tucked", "from", "to"] as const;
 const BATCH = 80;
@@ -123,4 +130,60 @@ export function SubfolderGrid({ items, onOpen }: { items: FolderChild[]; onOpen(
     </ul>
     {shown < items.length && <div ref={sentinel} className="folder-more" aria-hidden="true" />}
   </>;
+}
+
+/** 文件夹页右上角的“…”：给当前这一层（含下级）生成小视频。只给主人。 */
+export function FolderSmallAction({ folderId, dir, name }: { folderId: number; dir: string; name: string }) {
+  const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  return <>
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button ref={trigger} variant="ghost" size="icon" className="size-9" aria-label={t.folderActions(name)} title={t.moreActions}><MoreHorizontal className="size-4" /></Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        <DropdownMenuItem onSelect={() => setOpen(true)}>{t.smallMake}</DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+    {open && <SmallVideoDialog folderId={folderId} dir={dir} onClose={() => setOpen(false)} returnFocus={trigger.current} />}
+  </>;
+}
+
+/** 选之前先说清：多少个、多长、多大、按这台电脑的速度要多久（测不了就不说）。 */
+function SmallVideoDialog({ folderId, dir, onClose, returnFocus }: { folderId: number; dir: string; onClose(): void; returnFocus?: HTMLElement | null }) {
+  const [est, setEst] = useState<SmallEstimate | null>(null), [measuring, setMeasuring] = useState(false);
+  const [error, fail] = useState(""), [busy, setBusy] = useState(false);
+  useEffect(() => {
+    const stop = new AbortController();
+    api.smallEstimate(folderId, dir, false, stop.signal).then(first => {
+      setEst(first);
+      if (!first.videos || first.selected) return;
+      setMeasuring(true);
+      return api.smallEstimate(folderId, dir, true, stop.signal).then(full => setEst(full)).finally(() => { if (!stop.signal.aborted) setMeasuring(false); });
+    }).catch((e: Error) => { if (!stop.signal.aborted) fail(e.message); });
+    return () => stop.abort();
+  }, [folderId, dir]);
+  const start = async () => {
+    setBusy(true);
+    try { await api.smallSelect(folderId, dir); onClose(); } catch (e) { fail((e as Error).message); setBusy(false); }
+  };
+  const nothing = est && !est.videos && !est.done && !est.unread;
+  return <Dialog title={t.smallMake} onClose={onClose} returnFocus={returnFocus}>
+    <p className="soft">{t.smallMakeHint}</p>
+    {est && !nothing && <ul className="grid gap-1 text-[15px] num" aria-live="polite">
+      {est.videos > 0 && <li>{t.smallCount(est.videos, t.smallSpan(est.duration))}</li>}
+      {est.videos > 0 && <li>{t.smallSpace(size(est.bytes))}</li>}
+      {est.videos > 0 && !est.selected && <li className={measuring ? "soft" : undefined}>{measuring ? t.smallMeasuring : est.seconds != null ? t.smallTime(t.smallSpan(est.seconds)) : t.smallNoTime}</li>}
+      {est.done > 0 && <li className="soft">{t.smallDone(est.done)}</li>}
+      {est.unread > 0 && <li className="soft">{t.smallUnread(est.unread)}</li>}
+    </ul>}
+    {nothing && <p>{t.smallNothing}</p>}
+    {est?.selected && <p>{t.smallAlready}</p>}
+    {est && !nothing && !est.selected && <p className="soft small">{t.smallWhere}</p>}
+    <ErrorMsg>{error}</ErrorMsg>
+    <DialogFooter className="mt-2">
+      <Button variant="secondary" onClick={onClose}>{est && (nothing || est.selected) ? t.close : t.cancel}</Button>
+      {est && !nothing && !est.selected && <Button disabled={busy} onClick={() => void start()}>{t.smallStart}</Button>}
+    </DialogFooter>
+  </Dialog>;
 }

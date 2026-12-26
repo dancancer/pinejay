@@ -425,6 +425,9 @@ export function Viewer({ id, source, openRawlab, canFindSimilar, singleFolder, t
     : (playFailed || playParts.length === 0) ? t.videoNotPlayable
     : null;
   const downloadFiles = p?.files ? (p.video ? p.files.filter(f => f.kind === "video") : p.files) : null;
+  // 只有主人拿得到 small：放不动的视频在“下载原文件”之外再说一句能不能生成小视频
+  const smallState = readonly ? null : p?.video?.small ?? null;
+  const smallNote = !smallState ? null : smallState.state === "queued" ? t.smallQueued : smallState.state === "working" ? t.smallWorking : smallState.state === "paused" ? t.smallPausedOne : smallState.state === "failed" ? t.smallFailedOne(smallState.message ?? "") : t.smallCan;
   const originalLabel = originalOnly && vid?.original ? t.playOriginal(size(vid.original.size)) : null;
   const originalTitle = originalOnly && vid?.original ? t.playOriginalHint(size(vid.original.size)) : null;
   return <div ref={box} className={showInfo ? "viewer with-info" : "viewer"} role="dialog" aria-modal="true" aria-label={t.photos} tabIndex={-1}>
@@ -462,7 +465,7 @@ export function Viewer({ id, source, openRawlab, canFindSimilar, singleFolder, t
             <button type="button" className="vplay" aria-label={originalLabel ?? t.playVideo} title={originalTitle ?? t.playVideoHint} onClick={() => { setPartIdx(0); setPlaying(true); }}><Play className="size-8 translate-x-0.5" fill="currentColor" /></button>
             {originalLabel && <p className="vplay-hint num" aria-hidden="true" onClick={() => { setPartIdx(0); setPlaying(true); }}>{originalLabel}</p>}
           </div>}
-          {videoNotice && <p className="vnotice" role="status">{videoNotice}</p>}
+          {(videoNotice || smallNote) && <p className="vnotice" role="status">{videoNotice}{smallNote && <span className="block">{smallNote}{smallState?.state === "none" && p && <button type="button" className="ml-1.5 py-0.5 font-medium underline underline-offset-2" onClick={() => go(folderUrl(p.folder.id, p.folder.dir))}>{t.smallGo}</button>}</span>}</p>}
         </>}
       <Button variant="ghost" size="icon" className="turn left size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15 disabled:opacity-0 max-[760px]:hidden" aria-label={t.previous} disabled={!ends.prev} onClick={() => void move(-1)}><ChevronLeft className="size-[30px]" /></Button>
       <Button variant="ghost" size="icon" className="turn right size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15 disabled:opacity-0 max-[760px]:hidden" aria-label={t.next} disabled={!ends.next} onClick={() => void move(1)}><ChevronRight className="size-[30px]" /></Button>

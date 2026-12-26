@@ -1,5 +1,5 @@
 import { lang } from "./i18n";
-import type { Trip, Album, FamilyRole, Permission, Backups, ClockRule, ClockScope, Problems, SessionInfo, SettingsData, Share, Token, Facets, Filters, Folder, FolderChildren, Library, MapPoint, MemoriesData, MonthCount, CopyGroups, Person, PhotoDetail, PhotoPage, PlaceCandidate, Scan, TogetherPerson, UnderstandResult } from "./types";
+import type { Trip, Album, FamilyRole, Permission, Backups, ClockRule, ClockScope, Problems, SessionInfo, SettingsData, Share, SmallEstimate, SmallVideos, Token, Facets, Filters, Folder, FolderChildren, Library, MapPoint, MemoriesData, MonthCount, CopyGroups, Person, PhotoDetail, PhotoPage, PlaceCandidate, Scan, TogetherPerson, UnderstandResult } from "./types";
 import type { UploadResult } from "./lib/uploads";
 
 export class ApiError extends Error {
@@ -146,4 +146,9 @@ export const api = {
   createToken: (name: string) => call<{ name: string; token: string }>("POST", "/tokens", { name }),
   deleteToken: (id: number) => call<void>("DELETE", `/tokens/${id}`),
   testVision: (model?: string) => call<{ models: string[] }>("POST", "/settings/vision/test", model ? { model } : {}),
+  smallVideos: () => get<SmallVideos>("/small-videos"),
+  smallEstimate: (folder_id: number, dir: string, measure = false, signal?: AbortSignal) => get<SmallEstimate>(`/small-videos/estimate${query({ folder_id, dir, ...(measure && { measure: true }) })}`, signal),
+  smallSelect: (folder_id: number, dir: string) => call<SmallVideos>("POST", "/small-videos/folders", { folder_id, dir }),
+  smallUnselect: (folder_id: number, dir: string) => call<SmallVideos>("POST", "/small-videos/folders/remove", { folder_id, dir }),
+  smallClear: () => call<SmallVideos>("POST", "/small-videos/clear", {}),
 };
