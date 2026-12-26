@@ -1,5 +1,5 @@
 import { useCan } from "./lib/permissions";
-import { Aperture, ChevronDown, ChevronLeft, ChevronRight, Copy, Download, Eye, EyeOff, File, Film, Images, Info, ListTodo, MapPin, MessageSquareText, MoreHorizontal, Play, ScanSearch, SlidersHorizontal, Star, UsersRound, X, ZoomIn, ZoomOut } from "lucide-react";
+import { Aperture, ChevronDown, ChevronLeft, ChevronRight, Copy, Download, Eye, EyeOff, File, Film, Images, Info, ListTodo, MapPin, MessageSquareText, MoreHorizontal, Play, ScanSearch, SlidersHorizontal, SquarePen, Star, UsersRound, X, ZoomIn, ZoomOut } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { ErrorMsg } from "@/components/ErrorMsg";
@@ -89,9 +89,9 @@ export const formatEditTime = (iso: string) => {
   return `${t.day(d)} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 };
 
-interface Props { id: number; source: PhotoSource; canFindSimilar?: boolean; singleFolder?: boolean; todoAlbumId?: number | null; readonly?: boolean; onMove(id: number): void; onClose(): void; onStar(p: { id: number; starred: boolean }): void; onTodo(id: number, on: boolean): Promise<number | null>; onTuck?(id: number, tucked: boolean): Promise<void> }
+interface Props { openRawlab?(ids: number[]): void; id: number; source: PhotoSource; canFindSimilar?: boolean; singleFolder?: boolean; todoAlbumId?: number | null; readonly?: boolean; onMove(id: number): void; onClose(): void; onStar(p: { id: number; starred: boolean }): void; onTodo(id: number, on: boolean): Promise<number | null>; onTuck?(id: number, tucked: boolean): Promise<void> }
 
-export function Viewer({ id, source, canFindSimilar, singleFolder, todoAlbumId, readonly, onMove, onClose, onStar, onTodo, onTuck }: Props) {
+export function Viewer({ id, source, openRawlab, canFindSimilar, singleFolder, todoAlbumId, readonly, onMove, onClose, onStar, onTodo, onTuck }: Props) {
   const can = useCan();
   const box = useRef<HTMLDivElement>(null), stage = useRef<HTMLDivElement>(null), pic = useRef<HTMLImageElement>(null), videoEl = useRef<HTMLVideoElement>(null);
   const from = useRef(document.activeElement as HTMLElement | null);
@@ -136,6 +136,30 @@ export function Viewer({ id, source, canFindSimilar, singleFolder, todoAlbumId, 
     api.photo(id, stop.signal).then(setDetail, () => { if (!stop.signal.aborted) setFailed(true); });
     return () => stop.abort();
   }, [id]);
+
+  // 切到 Mac 应用时，浏览器可能只失去焦点，标签页依然可见。
+  useEffect(() => {
+    if (!openRawlab || !p || vid) return;
+    const stop = new AbortController();
+    let loading = false;
+    const refresh = () => {
+      if (document.hidden || loading) return;
+      loading = true;
+      api.photo(id, stop.signal).then(d => {
+        if (stop.signal.aborted) return;
+        if (d.preview_url !== p.preview_url) { setZoom(FIT); setViewOriginal(false); }
+        setDetail(d);
+        source.patch([id], { edited: d.edited, small_url: d.small_url, thumb_url: d.thumb_url, preview_url: d.preview_url, color: d.color, width: d.width, height: d.height });
+      }, () => {}).finally(() => { loading = false; });
+    };
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      stop.abort();
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [id, source, p, !!openRawlab, vid]);
 
   // 切到别的照片、换段或关掉大图时立刻停播并清掉 src 断开下载
   useEffect(() => {
@@ -221,8 +245,9 @@ export function Viewer({ id, source, canFindSimilar, singleFolder, todoAlbumId, 
     else v.pause();
   };
 
-  const act = useRef({ move, star, onClose, zoomBy, resetZoom, togglePlay });
-  act.current = { move, star, onClose, zoomBy, resetZoom, togglePlay };
+  const edit = openRawlab && p && !vid ? () => openRawlab([id]) : undefined;
+  const act = useRef({ move, star, onClose, zoomBy, resetZoom, togglePlay, edit });
+  act.current = { move, star, onClose, zoomBy, resetZoom, togglePlay, edit };
   useEffect(() => {
     const back = from.current;
     box.current?.focus();
@@ -247,6 +272,7 @@ export function Viewer({ id, source, canFindSimilar, singleFolder, todoAlbumId, 
         else return;
       }
       else if (e.key.toLowerCase() === "s" && can("star")) a.star();
+      else if (e.key.toLowerCase() === "r" && !e.repeat) a.edit?.();
       else if (e.key.toLowerCase() === "i") setInfo(v => !v);
       else if (e.key === "+" || e.key === "=") a.zoomBy(1.4);
       else if (e.key === "-" || e.key === "_") a.zoomBy(1 / 1.4);
@@ -412,6 +438,7 @@ export function Viewer({ id, source, canFindSimilar, singleFolder, todoAlbumId, 
         {can("download") && <DownloadButton available={shown?.available ?? true} files={downloadFiles} isVideo={!!vid} edited={!vid && (p?.edited ?? shown?.edited ?? false)} render={vid ? null : (p?.render ?? null)} />}
         {!readonly && <Button variant="ghost" size="icon" className="size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15 aria-pressed:bg-white/25 aria-pressed:ring-1 aria-pressed:ring-white/45" aria-label={inTodo ? t.removeFromTodo : t.addToTodo} title={inTodo ? t.removeFromTodo : t.addToTodo} aria-pressed={inTodo} disabled={!p || todoBusy} onClick={() => void toggleTodo()}><ListTodo className="size-6" /></Button>}
         {can("star") && <Button variant="ghost" size="icon" className="star size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15" aria-label={shown?.starred ? t.unstar : t.star} title={`${shown?.starred ? t.unstar : t.star}  S`} aria-pressed={!!shown?.starred} onClick={star}><Star className="size-6" /></Button>}
+        {edit && <Button variant="ghost" size="icon" className="size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15" aria-label={t.openRawlab} title={`${t.openRawlab}  R`} onClick={edit}><SquarePen className="size-6" /></Button>}
         {!readonly && onTuck && <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button variant="ghost" size="icon" className="size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15" aria-label={t.moreActions} title={t.moreActions}><MoreHorizontal className="size-6" /></Button>

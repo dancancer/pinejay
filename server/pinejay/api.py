@@ -168,6 +168,9 @@ class Views:
         albums_count = conn.execute("SELECT COUNT(*) FROM u.albums").fetchone()[0] if acc.is_owner else len(userdata.albums(conn, access=acc))
         return {
             "version": __version__, "platform": sys.platform, "library_id": self.store.library_uuid(),
+            "rawlab_connected": acc.is_owner and bool(conn.execute(
+                "SELECT EXISTS(SELECT 1 FROM u.edits) OR EXISTS(SELECT 1 FROM u.sessions WHERE name LIKE 'RawLab%')"
+            ).fetchone()[0]),
             "photos": photos, "videos": videos, "tucked": tucked_count, "first_taken_at": first, "last_taken_at": last,
             "copies": copies_count,
             "starred": search.count(conn, {"starred": True}, access=acc), "albums": albums_count,
