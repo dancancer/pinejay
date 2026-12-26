@@ -27,6 +27,7 @@ def test_memories_ranking_filters_burst_offline_and_determinism(library, tmp_pat
     # 2022-06-15：一叠连拍，其中封面和一张副张都加星（copies.SHOWN 都会放出来），往年今天仍只取 1 张
     make_photo(library.root / "y22/b1.jpg", seed=10, taken="2022-06-15T09:00:01")
     make_photo(library.root / "y22/b2.jpg", seed=11, taken="2022-06-15T09:00:02")
+    make_photo(library.root / "y22/soon.jpg", seed=12, taken="2022-06-15T09:20:00")  # 不是连拍，但离得太近，也不再挑
     # 2021-06-15：仅来自文件夹名/文件时间的照片，绝不能算
     make_photo(library.root / "2021-06-15/by_folder.jpg", seed=20, taken=None)
     # 今年（2026-06-15）不进入往年今天

@@ -2,7 +2,7 @@
 import calendar
 import re
 from collections import defaultdict
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 from . import copies, search
 from .access import OWNER, Access
@@ -11,6 +11,7 @@ DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 RELIABLE_SRC = ("camera", "clock", "zone", "manual")
 BAD_DEFECTS = ("|失焦模糊|", "|抖动模糊|", "|误拍|")
 PER_YEAR = 2
+APART = timedelta(hours=1)  # 同一年的两张要隔开，免得挑出几乎一样的
 CHUNK_YEARS = 30
 
 
@@ -56,7 +57,7 @@ def _fetch_candidates(conn, windows: list[tuple[int, str, str]], access: Access)
     f_sql, f_args = access.folder_clause("p")
     extra = f" AND {f_sql}" if f_sql else ""
     src_in = ",".join(f"'{s}'" for s in RELIABLE_SRC)
-    branch = (f"SELECT ? AS anchor_year, p.id, p.like_of, p.like_kind "
+    branch = (f"SELECT ? AS anchor_year, p.id, p.taken_at "
               f"FROM photos p "
               f"WHERE p.taken_at >= ? AND p.taken_at < ? AND p.taken_src IN ({src_in}) "
               f"AND {copies.SHOWN}{extra}")
@@ -133,16 +134,14 @@ def _pick(conn, windows: list[tuple[int, str, str]], access: Access) -> list[tup
             ),
             reverse=True,
         )
-        seen_bursts: set[int] = set()
-        picked = 0
+        times: list[datetime] = []
         for cand, _ in ranked:
-            burst_key = cand["like_of"] if cand["like_kind"] == "burst" and cand["like_of"] else cand["id"]
-            if burst_key in seen_bursts:
+            at = datetime.fromisoformat(cand["taken_at"][:19])
+            if any(abs(at - t) < APART for t in times):
                 continue
-            seen_bursts.add(burst_key)
+            times.append(at)
             chosen.append((y, cand["id"]))
-            picked += 1
-            if picked >= PER_YEAR:
+            if len(times) >= PER_YEAR:
                 break
     return chosen
 
