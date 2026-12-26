@@ -21,7 +21,7 @@ from . import places
 log = logging.getLogger(__name__)
 
 LIBRARY_VERSION = 10
-USER_VERSION = 8
+USER_VERSION = 9
 PREVIEWS_VERSION = 1
 
 PREVIEWS_SCHEMA = """
@@ -181,6 +181,14 @@ LIBRARY_UPGRADES = {2: ADJUSTMENTS_V2, 3: FACES, 4: "ALTER TABLE photos ADD COLU
                     8: "ALTER TABLE photos ADD COLUMN is_video INTEGER NOT NULL DEFAULT 0;\nALTER TABLE meta ADD COLUMN apple_id TEXT;\n" + VIDEOS,
                     9: "ALTER TABLE photos ADD COLUMN tucked INTEGER NOT NULL DEFAULT 0;\n",
                     10: SCAN_REPORTS}
+ROLES = """
+CREATE TABLE roles(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE,
+  password TEXT NOT NULL, can TEXT NOT NULL, created_at TEXT NOT NULL
+);
+ALTER TABLE sessions ADD COLUMN role_id INTEGER REFERENCES roles(id) ON DELETE CASCADE;
+ALTER TABLE albums ADD COLUMN description TEXT;
+"""
 USER_UPGRADES = {
     2: "ALTER TABLE marks ADD COLUMN keep_original INTEGER;",
     3: PEOPLE,
@@ -190,6 +198,12 @@ USER_UPGRADES = {
     7: "ALTER TABLE sessions ADD COLUMN role TEXT NOT NULL DEFAULT 'owner';\n"
        "ALTER TABLE folders ADD COLUMN family_hidden INTEGER NOT NULL DEFAULT 0;\n" + SHARES,
     8: "ALTER TABLE marks ADD COLUMN tucked INTEGER;",
+    9: ROLES + """
+       INSERT INTO roles(name,password,can,created_at)
+       SELECT '家人',value,'["upload","download"]',datetime('now') FROM kv WHERE key='family_password';
+       DELETE FROM kv WHERE key='family_password';
+       DELETE FROM sessions WHERE role='family';
+       """,
 }
 
 LIBRARY_SCHEMA = """
@@ -340,7 +354,7 @@ CREATE TABLE sessions(          -- 只存令牌的摘要；name 非空的是给�
   role TEXT NOT NULL DEFAULT 'owner'
 );
 CREATE TABLE kv(key TEXT PRIMARY KEY, value TEXT);
-""" + PEOPLE + EDITS + RENDERS + SHARES
+""" + PEOPLE + EDITS + RENDERS + SHARES + ROLES
 
 # 某一步失败达到这个次数后不再自动重试，要用户在界面上点重试
 MAX_ATTEMPTS = 3

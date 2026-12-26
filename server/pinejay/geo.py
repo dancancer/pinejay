@@ -86,23 +86,55 @@ def refresh(store, only: int | None = None) -> dict:
         conn = store.conn
         names = places.load(store.cfg.places_file)
         manual = {i: json.loads(v) for i, v in userdata.corrections(conn, "place").items()}
+        hidden = {r[0] for r in conn.execute("SELECT id FROM u.folders WHERE removed_at IS NULL AND family_hidden=1")}
         where, one = ("WHERE p.id=?", (only,)) if only is not None else ("", ())
         shots = conn.execute(
-            f"""SELECT p.id, p.taken_at, p.taken_src, m.utc_at, m.gps_lat, m.gps_lon, v.content_id IS NOT NULL AS seen, {PRIVATE} AS private
+            f"""SELECT p.id, p.folder_id, p.taken_at, p.taken_src, m.utc_at, m.gps_lat, m.gps_lon, v.content_id IS NOT NULL AS seen, {PRIVATE} AS private
                 FROM photos p LEFT JOIN meta m ON m.photo_id=p.id LEFT JOIN vision v ON v.content_id=p.content_id
                 {where}""", one).fetchall()
         days = {r["day"]: r for r in conn.execute("SELECT * FROM geo_days WHERE status='agreed'")}
+        if days:
+            cand = days.keys() if only is None else ({r["taken_at"][:10] for r in shots if r["folder_id"] not in hidden} & days.keys())
+            f_sql = f" AND folder_id NOT IN ({','.join('?' * len(hidden))})" if hidden else ""
+            f_args = tuple(hidden)
+            visible_days = {
+                d: days[d] for d in cand
+                if conn.execute(
+                    f"SELECT 1 FROM photos WHERE taken_at >= ? AND taken_at < ? AND substr(taken_at,1,10)=? "
+                    f"AND taken_src NOT IN ('manual','folder','file'){f_sql} LIMIT 1",
+                    (d, f"{d}\uffff", d, *f_args),
+                ).fetchone()
+            }
+        else:
+            visible_days = days
         near_by, args = "", ()
         if only is not None and shots and shots[0]["utc_at"]:
-            near_by = "AND utc_at BETWEEN strftime('%Y-%m-%dT%H:%M:%S', ?, '-3 hours') AND strftime('%Y-%m-%dT%H:%M:%S', ?, '+3 hours')"
+            near_by = "AND m.utc_at BETWEEN strftime('%Y-%m-%dT%H:%M:%S', ?, '-3 hours') AND strftime('%Y-%m-%dT%H:%M:%S', ?, '+3 hours')"
             args = (shots[0]["utc_at"],) * 2
-        anchors = sorted((_seconds(r["utc_at"]), r["photo_id"], r["gps_lat"], r["gps_lon"]) for r in conn.execute(
-            f"SELECT photo_id, utc_at, gps_lat, gps_lon FROM meta WHERE utc_at IS NOT NULL AND gps_lat IS NOT NULL {near_by}", args))
-        times = [a[0] for a in anchors]
+        if hidden:
+            anchors = sorted(
+                (_seconds(r["utc_at"]), r["photo_id"], r["gps_lat"], r["gps_lon"], r["folder_id"] in hidden)
+                for r in conn.execute(
+                    f"""SELECT m.photo_id, m.utc_at, m.gps_lat, m.gps_lon, p.folder_id
+                        FROM meta m JOIN photos p ON p.id=m.photo_id
+                        WHERE m.utc_at IS NOT NULL AND m.gps_lat IS NOT NULL {near_by}""", args)
+            )
+            vis_anchors = [a for a in anchors if not a[4]]
+            times, vis_times = [a[0] for a in anchors], [a[0] for a in vis_anchors]
+        else:
+            anchors = sorted(
+                (_seconds(r["utc_at"]), r["photo_id"], r["gps_lat"], r["gps_lon"])
+                for r in conn.execute(
+                    f"SELECT m.photo_id, m.utc_at, m.gps_lat, m.gps_lon FROM meta m WHERE m.utc_at IS NOT NULL AND m.gps_lat IS NOT NULL {near_by}", args)
+            )
+            vis_anchors = anchors
+            times = vis_times = [a[0] for a in anchors]
 
         wanted = {}
         for r in shots:
-            day = days.get(r["taken_at"][:10]) if r["taken_src"] not in ("folder", "file") else None
+            is_hidden = r["folder_id"] in hidden
+            day_map = days if is_hidden else visible_days
+            day = day_map.get(r["taken_at"][:10]) if r["taken_src"] not in ("folder", "file") else None
             if r["id"] in manual:
                 wanted[r["id"]] = manual_values(manual[r["id"]], names)
                 continue
@@ -113,8 +145,9 @@ def refresh(store, only: int | None = None) -> dict:
             if not r["utc_at"] or r["private"]:
                 continue
             t = _seconds(r["utc_at"])
-            i = bisect.bisect(times, t)
-            near = min(anchors[max(0, i - 1):i + 1], key=lambda a: abs(a[0] - t), default=None)
+            anc, tms = (anchors, times) if is_hidden else (vis_anchors, vis_times)
+            i = bisect.bisect(tms, t)
+            near = min(anc[max(0, i - 1):i + 1], key=lambda a: abs(a[0] - t), default=None)
             if near and abs(near[0] - t) <= NEARBY_SECONDS:
                 wanted[r["id"]] = ("nearby", near[2], near[3], *_named(near[2:4], names, day), str(near[1]), int(abs(near[0] - t)))
             # 没看过的还不知道是不是证件或截图，先不写推测的地点
@@ -129,7 +162,8 @@ def refresh(store, only: int | None = None) -> dict:
             with store.tx() as c:
                 c.executemany(f"INSERT OR REPLACE INTO places(photo_id, {', '.join(VALUES)}) VALUES({','.join('?' * (len(VALUES) + 1))})", changed)
                 c.executemany("DELETE FROM places WHERE photo_id=?", gone)
-        return {"changed": len(changed) + len(gone)}
+        ids = [i for i, *_ in changed] + [i for (i,) in gone]
+        return {"changed": len(ids), "ids": ids}
 
 
 def manual_values(place: dict, names) -> tuple:

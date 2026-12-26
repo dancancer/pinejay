@@ -16,6 +16,8 @@ from functools import lru_cache
 from importlib import resources
 from pathlib import Path
 
+from .access import OWNER, Access
+
 log = logging.getLogger(__name__)
 
 UNKNOWN = (None, None, None)
@@ -349,11 +351,11 @@ def display_name(country: str | None, province: str | None, city: str | None) ->
     return ", ".join(reversed(parts)) if language.get() == "en" else " ".join(parts)
 
 
-def suggest(conn, q: str, names: Places | Builtin | None = None, limit: int = 8) -> list[dict]:
-    """根据输入给出地点候选：优先照片库里已有的，再从附带地名数据补全，最多 limit 条。"""
+def suggest(conn, q: str, names: Places | Builtin | None = None, limit: int = 8, access: Access = OWNER) -> list[dict]:
+    """根据输入给出地点候选：优先照片库里已有（而且看得到）的，再从附带地名数据补全，最多 limit 条。"""
     from . import search
     library = [((r.get("country"), r.get("province"), r.get("city")), r["count"])
-               for r in search.vocab_data(conn).get("places", ())]
+               for r in (search._places_vocab(conn, access) if access.has_hidden else search.vocab_data(conn).get("places", ()))]
     text = _plain(q.strip())
     raw_terms = [t for t in _SEP.split(text) if t]
     terms = [short(t) for t in raw_terms]

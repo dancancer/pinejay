@@ -13,7 +13,7 @@ from typing import NamedTuple
 
 from PIL import Image, ImageDraw, ImageFont
 
-from . import copies, edits, geo, people, places, scan, settings, similar, tuck, video, vocab
+from . import copies, edits, geo, people, places, scan, settings, similar, small, tuck, video, vocab
 from .access import OWNER, Access
 from .errors import ApiError
 from .store import split_tags
@@ -350,9 +350,9 @@ def _video_infos(conn, video_ids: list[int]) -> dict[int, dict]:
         return {}
     marks = ",".join("?" * len(video_ids))
     rows = conn.execute(
-        f"""SELECT f.photo_id, f.id AS file_id, f.rel_path, f.kind, f.role, f.size,
+        f"""SELECT f.photo_id, f.id AS file_id, f.rel_path, f.kind, f.role, f.size, c.fingerprint,
                    v.duration_s, v.width, v.height, v.fps, v.codec, v.audio, v.hdr, v.log, v.bitrate, v.playable
-            FROM files f LEFT JOIN videos v ON v.content_id=f.content_id
+            FROM files f LEFT JOIN videos v ON v.content_id=f.content_id LEFT JOIN contents c ON c.id=f.content_id
             WHERE f.photo_id IN ({marks}) AND f.kind IN ('video', 'proxy')
             ORDER BY f.photo_id, f.role<>'primary', f.rel_path""", video_ids,
     ).fetchall()
@@ -365,6 +365,7 @@ def _video_infos(conn, video_ids: list[int]) -> dict[int, dict]:
         )
     }
     out: dict[int, dict] = {}
+    small_dir = small.root_of(conn)
     for pid in video_ids:
         group = by_photo.get(pid, [])
         segments = [r for r in group if r["kind"] == "video"]
@@ -374,7 +375,7 @@ def _video_infos(conn, video_ids: list[int]) -> dict[int, dict]:
         status = "ready" if codec else ("failed" if pid in failed_ids else "pending")
         seg_items = []
         for idx, seg in enumerate(segments):
-            chosen = _pick_playable(seg, proxies, len(segments))
+            chosen = _pick_playable(seg, proxies, len(segments)) or (seg if small.ready(small_dir, seg["fingerprint"]) else None)
             dur = seg["duration_s"] if seg["duration_s"] is not None else (chosen["duration_s"] if chosen else None)
             seg_items.append((idx, dur, chosen, seg))
         playable = status == "ready" and bool(seg_items) and all(c is not None for _, _, c, _ in seg_items)
@@ -911,9 +912,17 @@ def page(conn, f: dict, sort: str, cursor: str | None, limit: int, include_file:
     source, first = _source(where, keys), []
     if sort == "album":
         # 两份标记对应同一张照片时只出现一次
-        source += """ JOIN (SELECT l.photo_id, MIN(i.position) AS position FROM u.album_items i
-                      JOIN u.links l ON l.mark_id=i.mark_id WHERE i.album_id=? GROUP BY 1) a ON a.photo_id=p.id"""
+        # 家人的游标只包含可见的顺序，不能从位置空档数出藏了几张。
         first = [f["album_id"]]
+        position, visible = "MIN(i.position)", ""
+        if access.is_family:
+            position = "ROW_NUMBER() OVER (ORDER BY MIN(i.position), l.photo_id)"
+            restriction, ids = access.folder_clause("ap")
+            if restriction:
+                visible = f" AND l.photo_id IN (SELECT ap.id FROM photos ap WHERE {restriction})"
+                first.extend(ids)
+        source += f""" JOIN (SELECT l.photo_id, {position} AS position FROM u.album_items i
+                       JOIN u.links l ON l.mark_id=i.mark_id WHERE i.album_id=?{visible} GROUP BY 1) a ON a.photo_id=p.id"""
     after = []
     if cursor:
         after = _decode(cursor, sort, len(keys))
@@ -1278,8 +1287,8 @@ def video_file(conn, photo_id: int, part: int = 0, source: str | None = None, ac
     if not row["is_video"]:
         raise ApiError("not_playable", "这不是视频，无法播放", 404, {"photo_id": photo_id})
     rows = conn.execute(
-        """SELECT f.id AS file_id, f.rel_path, f.kind, f.role, v.duration_s, v.playable
-           FROM files f LEFT JOIN videos v ON v.content_id=f.content_id
+        """SELECT f.id AS file_id, f.rel_path, f.kind, f.role, v.duration_s, v.playable, c.fingerprint
+           FROM files f LEFT JOIN videos v ON v.content_id=f.content_id LEFT JOIN contents c ON c.id=f.content_id
            WHERE f.photo_id=? AND f.kind IN ('video', 'proxy')
            ORDER BY f.role<>'primary', f.rel_path""", (photo_id,),
     ).fetchall()
@@ -1294,6 +1303,11 @@ def video_file(conn, photo_id: int, part: int = 0, source: str | None = None, ac
         chosen = seg
     else:
         chosen = _pick_playable(segments[part], proxies, len(segments))
+        if chosen is None and (made := small.ready(small.root_of(conn), segments[part]["fingerprint"])):
+            # 后台生成好的小视频：路径和权限已经按原视频查过，看不到原视频的走不到这里
+            st = made.stat()
+            name = scan.split_name(segments[part]["rel_path"])[2] + ".mp4"
+            return OriginalFile(made, name, st, f'"small-{made.stem}-{st.st_size}-{st.st_mtime_ns}"'), "video/mp4"
         if chosen is None:
             raise ApiError("not_playable", "这个视频太大或格式特殊，浏览器放不了，可以下载原文件", 404, {"photo_id": photo_id, "part": part})
     found = original_file(conn, chosen["file_id"])

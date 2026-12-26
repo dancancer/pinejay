@@ -23,6 +23,7 @@ import type { Folder, Library, Scan } from "../types";
 import { Care, Clock, Connections, Vision, VisionAdvanced } from "./More";
 import { ScanChanges } from "./ScanChanges";
 import { FamilyAndSharesSection } from "./Sharing";
+import { SmallVideosSection } from "./SmallVideos";
 
 declare global { interface Window { pinejayDesktop?: { chooseFolder(): Promise<string | null> } } }
 
@@ -234,6 +235,7 @@ export function SignIn({ onDone }: { onDone(): void }) {
 
 const SETTINGS_SECTIONS = [
   ["set-folders", () => t.folders],
+  ["set-small", () => t.smallTitle],
   ["set-family", (mode: string) => mode === "password" ? t.familyAndShares : t.shareListTitle],
   ["set-smart", () => t.smart],
   ["set-people", () => t.people],
@@ -360,7 +362,9 @@ export function Settings({ look, setLook, theme, setTheme, palette, setPalette, 
           {scan?.insight.preview_problem && <p className="note">{lang === "zh" ? scan.insight.preview_problem : t.previewMigratePaused}</p>}
           <ErrorMsg>{error || (!dialog ? addError : "")}</ErrorMsg></div></section>
         <Separator />
-        <FamilyAndSharesSection mode={mode} />
+        <SmallVideosSection />
+        <Separator />
+        <FamilyAndSharesSection mode={mode} inbox={folders?.find(f => f.id === settings?.inbox_folder_id)} />
         <Separator />
         <section id="set-smart" className="set"><h2>{t.smart}</h2><div className="set-body"><p className="soft">{t.smartHint}</p>
           <SwitchRow id="sw-semantic" checked={!!settings?.semantic_enabled} disabled={!settings || sem === "not_installed"} onChange={v => void run(api.saveSettings({ semantic_enabled: v }).then(reread))} title={t.semantic}>

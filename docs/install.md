@@ -115,6 +115,15 @@ docker compose up -d --build
 
 开始分析后，设置里会写明用的是显卡还是处理器；显卡用不了时会自动改用处理器，并说明原因。
 
+### 用显卡生成小视频（可选）
+
+“生成能流畅播放的小视频”会先用显卡试一小段，能用就用显卡，不能用自动改用处理器（只用少量线程、低优先级，不会让看照片变卡）。Mac 桌面版直接用系统的 VideoToolbox，不用设置。Docker 里要把显卡交给容器，并且镜像里的 ffmpeg 要支持对应的编码器：
+
+- **Intel / AMD 核显（VAAPI）**：在 `compose.yaml` 的 `pinejay` 服务下加上 `devices: ["/dev/dri:/dev/dri"]`，宿主机要装好核显驱动（如 Intel 的 `intel-media-va-driver`）。
+- **NVIDIA**：按上一节装好 NVIDIA Container Toolkit，用 `compose.gpu.yaml` 启动；容器里能运行 `nvidia-smi` 即可。
+
+不给显卡也能用，只是慢一些：在一台 M 系列 Mac 上，一段 4K 60 帧 30 秒的视频用显卡约 7 秒，只用处理器（3 个线程）约 36 秒；NAS 的处理器通常更慢。
+
 ## 升级说明
 
 - 本版本会将 `library.db` 升级到版本 7，并在后台自动把旧版 `previews/` 目录里的 JPEG 预览迁入单个 `previews.db` 文件（每张核对无误后才删除旧文件）。升级期间照片照常可看，已有的星标、相册、人脸与模型结果都会保留。
