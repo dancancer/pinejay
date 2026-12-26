@@ -10,7 +10,7 @@ import pytest
 from PIL import Image
 from starlette.testclient import TestClient
 
-from pinejay import access, api, app, auth, copies, edits, embed, folders, geo, people, scan, search, settings, shares, similar, trips, userdata
+from pinejay import access, api, app, auth, copies, edits, embed, folders, geo, people, places, scan, search, settings, shares, similar, trips, userdata
 from pinejay.indexer import Indexer
 from pinejay.store import Store, now
 
@@ -665,17 +665,18 @@ def test_family_duplicates_borrowed_places_and_oracle_hardening(library, tmp_pat
     fam_ids = {p["id"] for p in fam.get("/api/v1/photos", params={"limit": 100}).json()["photos"]}
     assert dup_vis in fam_ids and dup_sec not in fam_ids
 
-    # 2) 借来的地点：主人保留精确坐标与来源；家人无论从可见还是隐藏借来都统一去来源且坐标截到两位小数
-    for pid, exp_lat, exp_lon in ((near_vis, 39.9, 116.41), (near_sec, 29.65, 91.17)):
-        od = owner.get(f"/api/v1/photos/{pid}").json()["place"]
-        assert od["source"] == "nearby" and od["from_photo_id"] is not None and od["minutes_apart"] is not None
-        fd = fam.get(f"/api/v1/photos/{pid}").json()["place"]
-        assert fd["source"] == "nearby"
-        assert fd["from_photo_id"] is None and fd["minutes_apart"] is None
-        assert (fd["lat"], fd["lon"]) == (exp_lat, exp_lon)
-    # 地图上家人看到的 nearby 点坐标也取到小数点后两位
+    # 2) 借来的地点：可见照片只从可见文件夹借（主人保留精确坐标与来源，家人去来源且截到两位小数）；不从隐藏文件夹借
+    od = owner.get(f"/api/v1/photos/{near_vis}").json()["place"]
+    assert od["source"] == "nearby" and od["from_photo_id"] is not None and od["minutes_apart"] is not None
+    fd = fam.get(f"/api/v1/photos/{near_vis}").json()["place"]
+    assert fd["source"] == "nearby" and fd["from_photo_id"] is None and fd["minutes_apart"] is None
+    assert (fd["lat"], fd["lon"]) == (39.9, 116.41)
+    assert owner.get(f"/api/v1/photos/{near_sec}").json()["place"] is None
+    assert fam.get(f"/api/v1/photos/{near_sec}").json()["place"] is None
+    # 地图上家人看到的可见 nearby 点坐标取到小数点后两位，且不出现原本靠近隐藏照片的那张
     pts = {pt["photo_id"]: pt for pt in fam.get("/api/v1/photos/map", params={"zoom": 14}).json()["points"]}
-    assert (pts[near_sec]["lat"], pts[near_sec]["lon"]) == (29.65, 91.17)
+    assert (pts[near_vis]["lat"], pts[near_vis]["lon"]) == (39.9, 116.41)
+    assert near_sec not in pts
 
     # 3) 4 条小漏洞防护验证
     # 3a) folders/{id}/children：非法 media 时隐藏文件夹与不存在编号统一返回 400
@@ -950,6 +951,160 @@ def test_album_sharing_video_permissions_and_sidecar_blocking(library, monkeypat
     r_vid_dl = anon.get(f"/api/v1/shared/{s_dl['token']}/files/{fid_of('mix/DJI_0001.MP4')}")
     assert r_vid_dl.status_code == 200 and r_vid_dl.content == b"DJI-MP4-ORIGINAL-DATA"
     assert f"video-{dji_pid}.mp4" in r_vid_dl.headers["content-disposition"]
+
+
+def test_geo_refresh_isolates_hidden_nearby_and_geo_days_and_toggles_both_ways(library, tmp_path):
+    """可见照片的 nearby 与 geo_days 都不借隐藏文件夹；隐藏照片可自由借；切换“不给家人看”双向即时重算。"""
+    secret_root = tmp_path / "SecretGeo"
+    secret_root.mkdir()
+    secret_fid = folders.add(library.store, str(secret_root), name="私密地点")
+
+    # 1) nearby：
+    # - 2024-06-01：隐藏文件夹有拉萨 GPS，可见照片 vis_only_near_hid 距其 10 分钟；隐藏无 GPS 照片 hid_near_hid 距其 15 分钟
+    # - 2024-06-02：隐藏文件夹有拉萨 GPS（10:00），可见文件夹有杭州 GPS（10:40），可见无 GPS 照片 vis_both（10:05）应跳过更近的隐藏锚点改借杭州；隐藏无 GPS 照片 hid_near_vis（10:45）可借可见杭州
+    make_photo(secret_root / "hid_lhasa_1.jpg", seed=801, taken="2024-06-01T10:00:00", gps=(29.6525, 91.1721))
+    make_photo(library.root / "vis_only_near_hid.jpg", seed=802, taken="2024-06-01T10:10:00")
+    make_photo(secret_root / "hid_near_hid.jpg", seed=803, taken="2024-06-01T10:15:00")
+
+    make_photo(secret_root / "hid_lhasa_2.jpg", seed=804, taken="2024-06-02T10:00:00", gps=(29.6525, 91.1721))
+    make_photo(library.root / "vis_hz_gps.jpg", seed=805, taken="2024-06-02T10:40:00", gps=(30.25, 120.17))
+    make_photo(library.root / "vis_both.jpg", seed=806, taken="2024-06-02T10:05:00")
+    make_photo(secret_root / "hid_near_vis.jpg", seed=807, taken="2024-06-02T10:45:00")
+
+    # 2) geo_days（model）：
+    # - 2024-07-01 只有隐藏照片（京都）；2024-07-02 有可见的相机原始时间照片（成都）
+    # - vis_probe 是另一天的可见无 GPS 照片，用来验证家人手改时间到 2024-07-01 借不到京都，改到 2024-07-02 可用成都
+    make_photo(secret_root / "hid_kyoto.jpg", seed=808, taken="2024-07-01T09:00:00")
+    make_photo(library.root / "vis_chengdu_cam.jpg", seed=809, taken="2024-07-02T09:00:00")
+    make_photo(library.root / "vis_probe.jpg", seed=810, taken="2024-08-10T12:00:00")
+    library.index()
+
+    vis_only_near_hid = library.id("vis_only_near_hid.jpg")
+    hid_near_hid = library.id("hid_near_hid.jpg")
+    vis_both = library.id("vis_both.jpg")
+    hid_near_vis = library.id("hid_near_vis.jpg")
+    hid_kyoto = library.id("hid_kyoto.jpg")
+    vis_chengdu_cam = library.id("vis_chengdu_cam.jpg")
+    vis_probe = library.id("vis_probe.jpg")
+
+    tn = now()
+    with library.store.tx() as c:
+        for pid in (hid_kyoto, vis_chengdu_cam, vis_probe):
+            cid = c.execute("SELECT content_id FROM photos WHERE id=?", (pid,)).fetchone()[0]
+            c.execute("INSERT OR REPLACE INTO vision(content_id, model, prompt_ver, created_at, description) VALUES(?, 'm', 'p1', ?, '街景')", (cid, tn))
+        c.execute(
+            "INSERT INTO geo_days(day, status, shots, attempts, model, prompt_ver, created_at, country, province, city, lat, lon, raw) "
+            "VALUES('2024-07-01', 'agreed', 6, 1, 'm', 'p1', ?, '日本', '京都府', '京都', 35.0116, 135.7681, '{}')",
+            (tn,),
+        )
+        c.execute(
+            "INSERT INTO geo_days(day, status, shots, attempts, model, prompt_ver, created_at, country, province, city, lat, lon, raw) "
+            "VALUES('2024-07-02', 'agreed', 6, 1, 'm', 'p1', ?, '中国', '四川省', '成都', 30.5728, 104.0668, '{}')",
+            (tn,),
+        )
+    geo.refresh(library.store)
+    search.refresh_texts(library.store)
+
+    built = _pw_app(library.store)
+    auth.save_role(library.store, {"name": "家人", "password": FAMILY_PW, "can": ["info"]})
+    owner = _login(built, OWNER_PW)
+    fam = _login(built, FAMILY_PW)
+
+    # 隐藏前：vis_only_near_hid 与 vis_both 都借了更近的拉萨；先把 vis_probe 手改到 2024-07-01 时也能拿到京都（此时 secret_fid 尚未隐藏）
+    assert owner.get(f"/api/v1/photos/{vis_only_near_hid}").json()["place"]["city"] == "拉萨"
+    assert owner.get(f"/api/v1/photos/{vis_both}").json()["place"]["city"] == "拉萨"
+    r_probe = fam.patch(f"/api/v1/photos/{vis_probe}", json={"taken_at": "2024-07-01T15:00:00"})
+    assert r_probe.status_code == 200 and r_probe.json()["place"]["city"] == "京都"
+
+    # 方向一：勾选“不给家人看” -> 立即重算地点、搜索词和词表
+    assert owner.patch(f"/api/v1/folders/{secret_fid}", json={"family_hidden": True}).status_code == 200
+    assert fam.get(f"/api/v1/photos/{vis_only_near_hid}").json()["place"] is None
+    assert owner.get(f"/api/v1/photos/{vis_only_near_hid}").json()["place"] is None
+    assert fam.get(f"/api/v1/photos/{vis_both}").json()["place"]["city"] == "杭州"
+    assert fam.get(f"/api/v1/photos/{vis_probe}").json()["place"] is None
+    # 隐藏照片依然可以借隐藏锚点、可见锚点以及隐藏日的 geo_days
+    assert owner.get(f"/api/v1/photos/{hid_near_hid}").json()["place"]["city"] == "拉萨"
+    assert owner.get(f"/api/v1/photos/{hid_near_vis}").json()["place"]["city"] == "杭州"
+    assert owner.get(f"/api/v1/photos/{hid_kyoto}").json()["place"]["city"] == "京都"
+    # 家人侧搜索、筛选项、understand 均搜不到拉萨与京都
+    for secret_city in ("拉萨", "京都"):
+        assert fam.get("/api/v1/photos", params={"q": secret_city}).json()["total"] == 0
+        assert fam.get("/api/v1/photos", params={"place": secret_city}).json()["total"] == 0
+        assert fam.get("/api/v1/photos/understand", params={"q": secret_city}).json()["parts"] == []
+        assert all(p.get("city") != secret_city for p in fam.get("/api/v1/photos/facets").json()["places"])
+
+    # 家人在隐藏状态下把照片时间手改到只有隐藏照片的 2024-07-01（单张 geo.refresh(only=...)）同样借不到京都
+    r_try_secret_day = fam.patch(f"/api/v1/photos/{vis_probe}", json={"taken_at": "2024-07-01T18:00:00"})
+    assert r_try_secret_day.status_code == 200 and r_try_secret_day.json()["place"] is None
+    # 改到有可见非手改照片的 2024-07-02 则正常获得成都，再改回 2024-07-01 立即清空
+    r_try_vis_day = fam.patch(f"/api/v1/photos/{vis_probe}", json={"taken_at": "2024-07-02T18:00:00"})
+    assert r_try_vis_day.status_code == 200 and r_try_vis_day.json()["place"]["city"] == "成都"
+    assert fam.patch(f"/api/v1/photos/{vis_probe}", json={"taken_at": "2024-07-01T18:00:00"}).json()["place"] is None
+
+    # 单张重算与全量重算结果完全一致
+    full_places = [tuple(r) for r in library.store.conn.execute("SELECT * FROM places ORDER BY photo_id")]
+    for pid, *_ in full_places:
+        library.store.conn.execute("DELETE FROM places WHERE photo_id=?", (pid,))
+        geo.refresh(library.store, only=pid)
+    assert [tuple(r) for r in library.store.conn.execute("SELECT * FROM places ORDER BY photo_id")] == full_places
+
+    # 方向二：取消勾选“不给家人看” -> 立即恢复从该文件夹借地点与按天推测，再勾回再次清除
+    assert owner.patch(f"/api/v1/folders/{secret_fid}", json={"family_hidden": False}).status_code == 200
+    assert fam.get(f"/api/v1/photos/{vis_only_near_hid}").json()["place"]["city"] == "拉萨"
+    assert fam.get(f"/api/v1/photos/{vis_both}").json()["place"]["city"] == "拉萨"
+    assert fam.get(f"/api/v1/photos/{vis_probe}").json()["place"]["city"] == "京都"
+    assert fam.get("/api/v1/photos", params={"q": "拉萨"}).json()["total"] >= 3
+    assert fam.get("/api/v1/photos", params={"q": "京都"}).json()["total"] >= 2
+
+    assert owner.patch(f"/api/v1/folders/{secret_fid}", json={"family_hidden": True}).status_code == 200
+    assert fam.get(f"/api/v1/photos/{vis_only_near_hid}").json()["place"] is None
+    assert fam.get(f"/api/v1/photos/{vis_both}").json()["place"]["city"] == "杭州"
+    assert fam.get(f"/api/v1/photos/{vis_probe}").json()["place"] is None
+    assert fam.get("/api/v1/photos", params={"q": "拉萨"}).json()["total"] == 0
+    assert fam.get("/api/v1/photos", params={"q": "京都"}).json()["total"] == 0
+
+
+def test_geo_refresh_70k_performance(library, tmp_path):
+    """7 万张照片（含隐藏文件夹、GPS 锚点与 100 天 geo_days）重算地点耗时平稳。"""
+    secret_root = tmp_path / "hidden70k_geo"
+    secret_root.mkdir()
+    sec_fid = folders.add(library.store, str(secret_root), name="隐藏")
+    folders.update(library.store, sec_fid, {"family_hidden": True})
+    vis_fid = library.folder_id
+    places.load(library.store.cfg.places_file)
+
+    t0 = datetime(2018, 1, 1)
+    tn = now()
+    p_rows, m_rows, c_rows, v_rows = [], [], [], []
+    for i in range(1, 70_001):
+        dt = (t0 + timedelta(minutes=i * 37)).isoformat()
+        fid = sec_fid if i % 14 == 0 else vis_fid
+        p_rows.append((i, fid, "d", f"p{i:06d}", tn, dt, "camera", i))
+        c_rows.append((i, f"{i:032x}", tn))
+        has_gps = i % 3 == 0
+        lat, lon = (39.9042, 116.4074) if (has_gps and fid == vis_fid) else ((29.6525, 91.1721) if has_gps else (None, None))
+        m_rows.append((i, "s", "basic", dt, "camera", dt, lat, lon))
+        if i % 5 == 0:
+            v_rows.append((i, "m", "p1", tn, "风景"))
+    d_rows = [
+        ((t0 + timedelta(days=d * 15)).strftime("%Y-%m-%d"), "agreed", 10, 1, "m", "p1", tn, "中国", "北京市", "北京", 39.9, 116.4, "{}")
+        for d in range(100)
+    ]
+    with library.store.tx() as c:
+        c.executemany("INSERT INTO contents(id, fingerprint, added_at) VALUES(?,?,?)", c_rows)
+        c.executemany("INSERT INTO photos(id, folder_id, dir, stem, added_at, taken_at, taken_src, content_id) VALUES(?,?,?,?,?,?,?,?)", p_rows)
+        c.executemany("INSERT INTO meta(photo_id, sig, reader, auto_at, auto_src, utc_at, gps_lat, gps_lon) VALUES(?,?,?,?,?,?,?,?)", m_rows)
+        c.executemany("INSERT INTO vision(content_id, model, prompt_ver, created_at, description) VALUES(?,?,?,?,?)", v_rows)
+        c.executemany("INSERT INTO geo_days(day, status, shots, attempts, model, prompt_ver, created_at, country, province, city, lat, lon, raw) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", d_rows)
+
+    geo.refresh(library.store)
+    runs = []
+    for _ in range(3):
+        s = time.process_time()
+        geo.refresh(library.store)
+        runs.append((time.process_time() - s) * 1000)
+    median_ms = sorted(runs)[1]
+    assert median_ms < 800.0, f"7 万张照片 geo.refresh 过慢：{median_ms:.1f}ms"
 
 
 def test_family_70k_performance_overhead_under_10ms(library, tmp_path):

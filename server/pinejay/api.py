@@ -841,6 +841,14 @@ class Views:
             self.indexer.trigger()
         if "family_hidden" in data:
             copies.refresh(self.store)
+            if changed_ids := geo.refresh(self.store)["ids"]:
+                if len(changed_ids) <= 200:
+                    for pid in changed_ids:
+                        search.refresh_texts(self.store, pid)
+                    search.refresh_vocab(self.store, places_only=True)
+                else:
+                    search.refresh_texts(self.store)
+                trips.refresh(self.store)
             self.indexer.refresh_similar()
         return self._folder(request.path_params["id"])
 
