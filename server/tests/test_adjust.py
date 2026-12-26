@@ -182,7 +182,7 @@ def test_databases_from_the_first_version_are_upgraded(library, cfg):
             c.execute("PRAGMA user_version=1")
         c.close()
     library.store = Store(cfg)
-    assert library.store.conn.execute("PRAGMA user_version").fetchone()[0] == 9
+    assert library.store.conn.execute("PRAGMA user_version").fetchone()[0] == 10
     assert library.store.conn.execute("PRAGMA u.user_version").fetchone()[0] == 8
     assert library.id("a.jpg")
     assert library.store.conn.execute("SELECT COUNT(*) FROM adjustments").fetchone()[0] == 0

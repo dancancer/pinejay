@@ -138,14 +138,14 @@ VIDEOS = """CREATE TABLE videos(            -- 视频技术参数，挂在内容
 );
 CREATE INDEX photos_video ON photos(taken_at, id) WHERE is_video=1;
 """
-SCAN_REPORTS = """CREATE TABLE scan_reports(      -- 最近 10 次有变化的扫描报告，可以随 library.db 重建
+SCAN_REPORTS = """CREATE TABLE IF NOT EXISTS scan_reports(      -- 最近 10 次有变化的扫描报告，可以随 library.db 重建
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   created_at TEXT NOT NULL,
   initial INTEGER NOT NULL DEFAULT 0,
   counts TEXT NOT NULL,
   omitted TEXT NOT NULL DEFAULT '{}'
 );
-CREATE TABLE scan_report_items(
+CREATE TABLE IF NOT EXISTS scan_report_items(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   report_id INTEGER NOT NULL REFERENCES scan_reports(id) ON DELETE CASCADE,
   change TEXT NOT NULL,
@@ -158,8 +158,8 @@ CREATE TABLE scan_report_items(
   from_rel_path TEXT,
   photo_id INTEGER
 );
-CREATE INDEX scan_report_items_report ON scan_report_items(report_id, change, id);
-CREATE TABLE scan_pending(      -- 本轮扫描尚未结算的变化，避免停掉再开或中途退出造成遗漏/重复
+CREATE INDEX IF NOT EXISTS scan_report_items_report ON scan_report_items(report_id, change, id);
+CREATE TABLE IF NOT EXISTS scan_pending(      -- 本轮扫描尚未结算的变化，避免停掉再开或中途退出造成遗漏/重复
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   kind TEXT NOT NULL,
   initial INTEGER NOT NULL DEFAULT 0,
@@ -170,7 +170,7 @@ CREATE TABLE scan_pending(      -- 本轮扫描尚未结算的变化，避免停
   content_id INTEGER,
   count INTEGER NOT NULL DEFAULT 1
 );
-CREATE INDEX scan_pending_kind ON scan_pending(kind, file_id);
+CREATE INDEX IF NOT EXISTS scan_pending_kind ON scan_pending(kind, file_id);
 """
 LIBRARY_UPGRADES = {2: ADJUSTMENTS_V2, 3: FACES, 4: "ALTER TABLE photos ADD COLUMN copy_of INTEGER;\n" + COPIES,
                     5: "".join(f"ALTER TABLE {x};\n" for x in ("contents ADD COLUMN look BLOB", "contents ADD COLUMN sharp REAL",
