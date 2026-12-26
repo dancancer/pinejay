@@ -61,6 +61,7 @@ const zh = {
   memoriesToday: "往年今天", memoriesNearby: "往年这几天", yearsAgo: (n: number) => `${n} 年前`, memoriesHide: "收起", memoriesShow: "展开",
   togetherWith: "常一起出现", togetherMore: "再加一个人", togetherCount: (n: number) => `一起 ${n.toLocaleString("zh-CN")} 张`, removePerson: (n: string) => `去掉 ${n}`,
   tuckOn: "把截图和证件收起来", tuckHint: "手机截图、病历、合同、小票默认不出现在照片墙、地图、旅行和人物里，在文件夹、相册和搜索里照常能找到。", tuckedFilter: "截图和证件", tuckedCount: (n: number) => `收起了 ${n.toLocaleString("zh-CN")} 张`, tuckedHide: "收起", tuckedOnly: "只看这些", tuckedAll: "和照片混在一起", tuck: "收起来", untuck: "放回照片墙", tuckedDone: "已收起", untuckedDone: "已放回照片墙",
+  emptyPersonTucked: "这个人的照片都收起来了，可以在筛选里看截图和证件",
   play: "播放", ssLabel: "全屏轮播", ssPause: "暂停", ssResume: "继续播放", ssSettings: "播放设置", ssExit: "退出播放", ssOrder: "播放顺序", ssOrderList: "按列表顺序", ssOrderRandom: "随机", ssInterval: "每张停留", ssSeconds: (n: number) => `${n} 秒`, ssShowCaption: "显示日期和地点", ssPlayVideo: "也放视频", ssPlayVideoHint: "静音播放，放完接着下一张", ssOffline: "网络已断开，恢复后继续", ssEmpty: "没有可以播放的照片",
 };
 type Words = { [K in keyof typeof zh]: (typeof zh)[K] extends (...a: infer A) => string ? (...a: A) => string : (typeof zh)[K] extends string ? string : (typeof zh)[K] };
@@ -127,6 +128,7 @@ const en: Words = {
   memoriesToday: "On this day", memoriesNearby: "Around this day", yearsAgo: n => `${n} ${n === 1 ? "year" : "years"} ago`, memoriesHide: "Hide", memoriesShow: "Show",
   togetherWith: "Often together", togetherMore: "Add another person", togetherCount: n => `${n.toLocaleString("en")} together`, removePerson: n => `Remove ${n}`,
   tuckOn: "Hide screenshots and documents", tuckHint: "Screenshots, medical records, contracts and receipts stay out of the photo wall, map, trips and people. You can still find them in folders, albums and search.", tuckedFilter: "Screenshots & documents", tuckedCount: n => `${n.toLocaleString("en")} hidden`, tuckedHide: "Hide", tuckedOnly: "Only these", tuckedAll: "Mix in", tuck: "Hide from wall", untuck: "Put back on wall", tuckedDone: "Hidden from wall", untuckedDone: "Put back on wall",
+  emptyPersonTucked: "All photos of this person are hidden. You can view screenshots and documents in Filter.",
   play: "Play", ssLabel: "Slideshow", ssPause: "Pause", ssResume: "Resume", ssSettings: "Playback settings", ssExit: "Exit slideshow", ssOrder: "Order", ssOrderList: "In order", ssOrderRandom: "Shuffle", ssInterval: "Interval", ssSeconds: n => `${n}s`, ssShowCaption: "Show date and place", ssPlayVideo: "Play videos too", ssPlayVideoHint: "Muted, continues when finished", ssOffline: "Offline, waiting to reconnect", ssEmpty: "No photos to play",
 };
 export const lang = navigator.language.toLowerCase().startsWith("zh") ? "zh" : "en";

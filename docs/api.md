@@ -199,7 +199,7 @@
 | `added_since` | 入库日期下限，格式 `YYYY-MM-DD` |
 | `starred` | 布尔值，是否只看星标或未加星标的照片 |
 | `edited` | 布尔值，是否只看用 RawLab 手动修过或未修过的照片 |
-| `tucked` | 截图和证件筛选，可取 `hide`（默认，收起）、`only`（只看收起的）或 `all`（和照片混在一起）。按文件夹、相册、文字或一句话搜索时默认不收起 |
+| `tucked` | 截图和证件筛选，可取 `hide`（默认，收起）、`only`（只看收起的）或 `all`（和照片混在一起）。按文件夹、普通相册、文字或一句话搜索时默认不收起；自动相册未写 `tucked` 时按 `hide`，写了 `only`/`all` 时按指定值 |
 | `has_raw` | 布尔值，是否包含 RAW 文件 |
 | `media` | 媒体类型，可取 `photo` 或 `video`，只看照片或只看视频 |
 | `has_place` | 布尔值，是否有地点记录 |
@@ -349,7 +349,7 @@
 | --- | --- |
 | `GET /places` | 查询参数 `q` 为地名关键词，中英文均可；为空时返回库里最常用的地点。返回 `{"places": [{"country", "province", "city", "name"}]}`，最多 8 条。结合照片库已有地点与附带地名数据；`country`、`province`、`city` 可直接传给 `PATCH /photos/{id}` 的 `place`，`name` 按 `Accept-Language` 返回展示用的地名 |
 | `POST /photos/star` | 传 `{"photo_ids": […], "starred": bool}`，最多 10000 张，全部成功或全部回滚 |
-| `POST /photos/tuck` | 仅主人。传 `{"photo_ids": […], "tucked": bool}`，批量收起或放回照片墙，最多 10000 张 |
+| `POST /photos/tuck` | 仅主人。传 `{"photo_ids": […], "tucked": bool}`，批量收起或放回照片墙（作用于整叠连拍与重复副本），最多 10000 张 |
 | `GET /photos/{id}/small` | 返回长边 320 像素的 WebP（旧图转换完成前可能临时返回旧版 JPEG）。可传 `view=original`、`view=adjusted` 或 `view=edited`，不传时按“手动修图成片 → 自动修图 → 原图”的顺序返回。传入正确的 `v` 参数时允许长期缓存，支持 `ETag` 和 304 |
 | `GET /photos/{id}/thumb` | 返回长边 480 像素的 WebP，参数和缓存行为同上 |
 | `GET /photos/{id}/preview` | 返回长边 1600 像素的 AVIF；当请求头 `Accept` 不含 `image/avif` 时临时转为 JPEG，响应始终带 `Vary: Accept`，参数和缓存行为同上 |

@@ -34,12 +34,12 @@ def _item(r) -> dict:
 
 def has_videos(conn, album_id: int) -> bool:
     """判断这本相册里当前是否包含视频，决定分享窗口要不要显示“可以播放视频”选项。"""
-    from . import search
+    from . import search, tuck
 
     if conn.execute("SELECT 1 FROM u.albums WHERE id=?", (album_id,)).fetchone() is None:
         return False
     f = search._opened(conn, {"album_id": album_id})
-    where, args = search.build_where(f)
+    where, args = search.build_where(f, tuck_enabled=tuck.enabled(conn))
     return conn.execute(
         f"SELECT 1 FROM {search._source(where)} WHERE ({where}) AND p.is_video=1 LIMIT 1",
         args,
@@ -48,7 +48,7 @@ def has_videos(conn, album_id: int) -> bool:
 
 def hidden_count(conn, album_id: int) -> int:
     """统计这本相册里当前有多少张属于“不给家人看”文件夹的照片。"""
-    from . import search
+    from . import search, tuck
 
     hidden = [r[0] for r in conn.execute("SELECT id FROM u.folders WHERE removed_at IS NULL AND family_hidden=1")]
     if not hidden:
@@ -56,7 +56,7 @@ def hidden_count(conn, album_id: int) -> int:
     if conn.execute("SELECT 1 FROM u.albums WHERE id=?", (album_id,)).fetchone() is None:
         return 0
     f = search._opened(conn, {"album_id": album_id})
-    where, args = search.build_where(f)
+    where, args = search.build_where(f, tuck_enabled=tuck.enabled(conn))
     marks = ",".join("?" * len(hidden))
     return conn.execute(
         f"SELECT COUNT(*) FROM {search._source(where)} WHERE ({where}) AND p.folder_id IN ({marks})",
@@ -124,10 +124,10 @@ def resolve(conn, token: str):
 
 def photo_in_album(conn, share, photo_id: int) -> bool:
     """实时核对照片此刻是否仍在这本相册里（自动相册按当前条件现算）。"""
-    from . import search
+    from . import search, tuck
 
     if share["album_filters"]:
-        where, args = search.build_where({"inside": json.loads(share["album_filters"])})
+        where, args = search.build_where({"inside": json.loads(share["album_filters"])}, tuck_enabled=tuck.enabled(conn))
         row = conn.execute(
             f"SELECT 1 FROM {search._source(where)} WHERE p.id=? AND ({where}) LIMIT 1",
             [photo_id, *args],
@@ -252,7 +252,7 @@ def summary(conn, token: str) -> dict:
 
 def page(store, token: str, cursor: str | None, limit: int) -> dict:
     """只返回分享页显示需要的极简字段：编号、宽高、日期、是否视频、平均色、图片地址。"""
-    from . import search
+    from . import search, tuck
 
     conn = store.conn
     share = resolve(conn, token)
@@ -261,7 +261,7 @@ def page(store, token: str, cursor: str | None, limit: int) -> dict:
     sort = "newest" if share["album_filters"] else "album"
     f = search._opened(conn, {"album_id": share["album_id"]})
     keys, direction = search.SORTS[sort]
-    where, args = search.build_where(f)
+    where, args = search.build_where(f, tuck_enabled=tuck.enabled(conn))
     source, first = search._source(where, keys), []
     if sort == "album":
         source += """ JOIN (SELECT l.photo_id, MIN(i.position) AS position FROM u.album_items i

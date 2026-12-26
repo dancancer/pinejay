@@ -392,6 +392,7 @@ class Store:
             bound = c.execute("SELECT value FROM u.kv WHERE key='library_id'").fetchone()
             if bound is None or bound[0] != library_id:
                 c.execute("DELETE FROM u.links")
+                c.execute("DELETE FROM main.state WHERE key='tuck_ready'")
                 c.execute("INSERT OR REPLACE INTO u.kv(key, value) VALUES('library_id', ?)", (library_id,))
                 return True
             return False

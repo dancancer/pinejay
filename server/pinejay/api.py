@@ -294,8 +294,6 @@ class Views:
             if {"taken_at", "place"} & set(fields):
                 geo.refresh(store, only=pid)
                 search.refresh_vocab(store, places_only=True)
-            if "tucked" in data:
-                trips.refresh(store)
             search.refresh_texts(store, pid)
         return search.detail(store.conn, pid)
 
@@ -318,7 +316,6 @@ class Views:
     def tuck(self, request, data):
         ids, tucked = id_list(only(data, "photo_ids", "tucked"), "photo_ids"), boolean(data, "tucked")
         userdata.set_tuck(self.store, ids, tucked)
-        trips.refresh(self.store)
         return {"photo_ids": ids, "tucked": tucked}
 
     # ---------- RawLab 编辑与文件指纹 ----------
@@ -785,6 +782,7 @@ class Views:
         if set(data) - {"family_hidden"}:
             self.indexer.trigger()
         if "family_hidden" in data:
+            copies.refresh(self.store)
             self.indexer.refresh_similar()
         return self._folder(request.path_params["id"])
 

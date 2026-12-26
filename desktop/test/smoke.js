@@ -52,4 +52,10 @@ app.whenReady().then(run).then(
   console.log(code ? "smoke: failed" : "smoke: ok");
   app.exit(code);
 });
-app.on("quit", () => rmSync(data, { recursive: true, force: true }));
+app.on("quit", () => {
+  try {
+    rmSync(data, { recursive: true, force: true });
+  } catch {
+    // Windows 上 Electron 退出前还占着这个目录，删不掉时不能抛错，否则会弹框卡住
+  }
+});

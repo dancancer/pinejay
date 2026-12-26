@@ -60,9 +60,9 @@ def derive(store) -> None:
     """重新校正时间、确定地点、更新搜索文字。手动修正撤销后也用它恢复自动结果。"""
     edits.sync_locations(store)
     edits.rebuild_missing_renders(store)
-    copies.refresh(store)
+    copies.refresh(store, refresh_tuck=False)
+    tuck.refresh(store, refresh_trips=False, refresh_similar=False)
     similar.refresh(store)
-    tuck.refresh(store)
     clock.run(store)
     geo.refresh(store)
     search.refresh_texts(store)
@@ -119,6 +119,9 @@ def index_once(store, accept_missing=(), stop: threading.Event | None = None, re
                 userdata.relink(store)
             # 改了时区设置或时钟规则时没有文件变化，也要重算；没有可改的几乎不花时间
             derive(store)
+        elif worked:
+            # 扫描中途被停止时，已经读出参数的照片也要算完收起标记
+            tuck.refresh(store)
         result["stopped"] = ctx.stopped()
     finally:
         ctx.close()
@@ -448,7 +451,8 @@ class Indexer:
 
     def _run_similar_refresh(self) -> None:
         with self.store.derive_lock:
-            copies.refresh(self.store)
+            copies.refresh(self.store, refresh_tuck=False)
+            tuck.refresh(self.store, refresh_similar=False)
             similar.refresh(self.store)
 
     @staticmethod

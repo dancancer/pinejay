@@ -7,7 +7,7 @@ export type SearchScope =
   | { kind: "trip"; from: string; to: string }
   | { kind: "folder"; id: number; dir: string };
 
-const FILTER_KEYS = ["media", "camera", "lens", "raw", "edited", "from", "to"] as const;
+const FILTER_KEYS = ["media", "camera", "lens", "raw", "edited", "tucked", "from", "to"] as const;
 const TRIP_RE = /^(\d{4}-\d{2}-\d{2})\.\.(\d{4}-\d{2}-\d{2})$/;
 
 function positiveInt(raw: string | null): number {

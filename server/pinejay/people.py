@@ -438,17 +438,18 @@ def together(conn, person_id: int, with_ids: list[int] = (), limit: int = 6, acc
 
 
 def in_photo(conn, content_id: int | None, access: Access = OWNER) -> list[dict]:
-    if not access.has_hidden:
+    if access.is_owner:
         return [dict(r) for r in conn.execute(
             """SELECT k.id, k.name, MIN(a.x) AS x FROM faces a JOIN u.people k ON k.id=a.person_id
                WHERE a.content_id=? AND k.hidden=0 GROUP BY k.id ORDER BY x""", (content_id,))]
     f_sql, f_args = access.folder_clause("p")
+    extra = f" AND {f_sql}" if f_sql else ""
     shown = tuck.shown(conn)
     return [dict(r) for r in conn.execute(
         f"""SELECT k.id, k.name, MIN(a.x) AS x FROM faces a JOIN u.people k ON k.id=a.person_id
             WHERE a.content_id=? AND k.hidden=0
               AND EXISTS (SELECT 1 FROM faces a2 JOIN photos p ON p.content_id=a2.content_id
-                          WHERE a2.person_id=k.id AND {shown} AND {f_sql})
+                          WHERE a2.person_id=k.id AND {shown}{extra})
             GROUP BY k.id ORDER BY x""", [content_id, *f_args])]
 
 
