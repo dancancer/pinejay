@@ -2,6 +2,7 @@
 import asyncio
 import errno
 import http.client
+import io
 import json
 import os
 import subprocess
@@ -14,6 +15,7 @@ from datetime import datetime
 from pathlib import Path
 
 import pytest
+from PIL import Image, ImageEnhance
 
 from pinejay import app as app_mod
 from pinejay import auth, folders, settings, uploads
@@ -194,6 +196,59 @@ def test_already_in_library_is_skipped(box, tmp_path):
     box.index()
     box.inbox.rename(tmp_path / "unplugged")
     assert ask(on_disk=True)
+
+
+def heic_in_library(box, tmp_path, name="IMG_4384.HEIC"):
+    """库里放一张 iPhone 拍的 HEIC，返回它的画面和拍摄信息。"""
+    import pillow_heif
+    pillow_heif.register_heif_opener()
+    with Image.open(make_photo(tmp_path / "made/phone.jpg", seed=77, make="Apple", model="iPhone 14 Pro Max", size=(1280, 960))) as im:
+        exif = im.getexif()
+        exif.get_ifd(0x8769)
+        im.save(box.root / name, format="HEIF", quality=90, exif=exif.tobytes())
+    box.index()
+    # 没有 exiftool 时，这样造出来的 HEIC 读不出拍摄信息（iPhone 自己存的读得出），直接填上
+    with box.store.tx() as c:
+        c.execute("""UPDATE meta SET make='Apple', model='iPhone 14 Pro Max', camera_at='2024-05-01T10:00:00'
+                     WHERE photo_id=(SELECT id FROM photos WHERE stem=?)""", (name.partition(".")[0].casefold(),))
+    with Image.open(box.root / name) as im:
+        return im.convert("RGB"), exif
+
+
+def as_jpeg(im, exif, quality=95) -> bytes:
+    out = io.BytesIO()
+    im.save(out, "JPEG", quality=quality, exif=exif.tobytes())
+    return out.getvalue()
+
+
+def test_jpeg_the_iphone_made_from_a_heic_in_the_library_is_skipped(box, tmp_path):
+    im, exif = heic_in_library(box, tmp_path)
+    assert send(box.client, as_jpeg(im, exif), "IMG_4384.jpeg").json() == {"status": "exists"}
+    assert list(box.inbox.iterdir()) == []
+    # 原图刚被删掉：这张 JPEG 就是唯一的一份了，要存
+    (box.root / "IMG_4384.HEIC").unlink()
+    assert send(box.client, as_jpeg(im, exif), "IMG_4384.jpeg").json()["status"] == "saved"
+
+
+@pytest.mark.parametrize("change", ["brighter", "retouched", "cropped", "another name", "another second", "another phone", "no info"])
+def test_jpeg_that_only_resembles_a_heic_in_the_library_is_kept(box, tmp_path, change):
+    im, exif = heic_in_library(box, tmp_path)
+    name = "IMG_4384.jpeg"
+    if change == "brighter":
+        im = ImageEnhance.Brightness(im).enhance(1.05)
+    elif change == "retouched":
+        im.paste((255, 0, 255), (600, 400, 612, 412))
+    elif change == "cropped":
+        im = im.crop((0, 0, 1280, 720))
+    elif change == "another name":
+        name = "IMG_4385.jpeg"
+    elif change == "another second":
+        exif.get_ifd(0x8769)[0x9003] = "2024:05:01 10:00:01"
+    elif change == "another phone":
+        exif[0x0110] = "iPhone 15"
+    else:
+        exif = Image.Exif()
+    assert send(box.client, as_jpeg(im, exif), name).json()["status"] == "saved"
 
 
 def test_choosing_the_same_photo_again_before_the_scan(box, tmp_path):

@@ -4,6 +4,7 @@
 两部手机又都有 IMG_0001，所以每一批单独放一个文件夹。
 """
 import errno
+import logging
 import os
 import re
 import secrets
@@ -15,9 +16,11 @@ from contextlib import contextmanager, suppress
 from datetime import datetime
 from pathlib import Path
 
-from . import content
+from . import content, meta
 from .errors import ApiError
 from .scan import BATCH_DIR, PHOTO_KINDS, VIDEO_EXT
+
+log = logging.getLogger(__name__)
 
 PREFIX, SUFFIX = ".pinejay-upload-", ".part"  # 以点开头，扫描会跳过
 MAX_BYTES = 8 * 2 ** 30
@@ -115,6 +118,44 @@ def on_disk(conn, fingerprint: str) -> bool:
            WHERE c.fingerprint=?""", (fingerprint,)))
 
 
+def _shrunk(path: Path):
+    from PIL import Image, ImageOps
+    with Image.open(path) as im:
+        return ImageOps.exif_transpose(im).convert("RGB").reduce(8)
+
+
+def _from_heic(conn, path: Path, stem: str) -> bool:
+    """iPhone 默认先把 HEIC 转成 JPEG 再交给网页，指纹对不上，但库里可能早就有原图了。
+
+    同名、同机型、同一秒拍的 HEIC 才拿来比画面。只转过格式的几乎没有差别；在手机上调过色、擦掉过东西的差得多，那是另一张，要存。
+    拿不准就存：重复一张不要紧，漏掉一张就找不回来了。"""
+    from PIL import ImageChops, ImageStat
+    try:
+        shot = meta.read_basic(path)
+        at, model = meta.parse_datetime(shot["DateTimeOriginal"]), shot["Model"]
+        if not at or not model:
+            return False
+        for r in conn.execute(
+                """SELECT d.path, f.rel_path FROM photos p JOIN meta m ON m.photo_id=p.id
+                   JOIN files f ON f.photo_id=p.id AND f.kind='heif' JOIN u.folders d ON d.id=f.folder_id
+                   WHERE p.stem=? AND m.camera_at=? AND m.model=?""", (stem.casefold(), at, str(model).strip())):
+            import pillow_heif
+            pillow_heif.register_heif_opener()
+            original = Path(r["path"], r["rel_path"])
+            if not original.is_file():
+                continue
+            a, b = _shrunk(original), _shrunk(path)
+            if a.size != b.size:
+                continue
+            apart = ImageChops.difference(a, b)
+            # iOS 27 转出来的平均差 0.4、最大差 5；提亮 3% 平均差就到 1.7，擦掉 12 像素见方的一块最大差有 54
+            if max(ImageStat.Stat(apart).mean) < 1 and max(high for _, high in apart.getextrema()) < 16:
+                return True
+    except Exception as exc:  # 文件坏了或读到一半磁盘断开，都当作没认出来，照常存
+        log.debug("没法和库里的 HEIC 比对 %s: %s", path, exc)
+    return False
+
+
 def _claim(folder: Path, stem: str, ext: str) -> Path:
     """占住一个没人用的文件名。RAW 和同名的 JPEG 或 HEIC 是一对，名字不变；其余主名相同的是另一张照片，要改名才不会被合并。"""
     taken, partners = set(), {}
@@ -203,7 +244,7 @@ class Upload:
         if (hit := recent.get(fingerprint)) and hit[0].is_file():
             # 回复在路上丢了，网页又传了一遍：还是同一张，照旧说存好了
             return hit[2] if hit[1] == source else {"status": "exists"}
-        if on_disk(self.box.store.conn, fingerprint):
+        if on_disk(self.box.store.conn, fingerprint) or ext.lower() in ("jpg", "jpeg") and _from_heic(self.box.store.conn, self.temp, stem):
             return {"status": "exists"}
         path = _claim(self.folder, stem, ext)
         try:
