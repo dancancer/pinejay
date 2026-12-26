@@ -2587,7 +2587,7 @@ test("待修清单：大图与多选自动建待修相册、相册页置顶标�
     await page.waitForFunction(() => document.querySelectorAll(".tile").length === 1);
 
     await page.getByRole("button", { name: "改名" }).click();
-    const nameInput = page.getByRole("dialog").locator("input");
+    const nameInput = page.getByRole("dialog").getByLabel("相册名称");
     await nameInput.fill("本周精修");
     await page.getByRole("dialog").getByRole("button", { name: "保存" }).click();
     await page.locator("h1", { hasText: "本周精修" }).waitFor();
