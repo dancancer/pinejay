@@ -72,12 +72,13 @@ export function Ask({ title, text, yes, onYes, onNo, returnFocus }: { title: str
   );
 }
 
-export function NameAlbum({ title, value = "", label = t.albumName, yes, onYes, onNo, returnFocus }: { title: string; value?: string; label?: string; yes: string; onYes(name: string): void; onNo(): void; returnFocus?: HTMLElement | null }) {
-  const [name, set] = useState(value);
+export function NameAlbum({ title, value = "", label = t.albumName, description, yes, onYes, onNo, returnFocus }: { title: string; value?: string; label?: string; yes: string; description?: string; onYes(name: string, description?: string): void; onNo(): void; returnFocus?: HTMLElement | null }) {
+  const [name, set] = useState(value), [note, setNote] = useState(description);
   return (
     <Dialog title={title} onClose={onNo} returnFocus={returnFocus}>
-      <form onSubmit={e => { e.preventDefault(); if (name.trim()) onYes(name.trim()); }}>
+      <form onSubmit={e => { e.preventDefault(); if (name.trim()) onYes(name.trim(), note); }}>
         <Input autoFocus aria-label={label} placeholder={label} value={name} onChange={e => set(e.target.value)} maxLength={200} />
+        {description !== undefined && <Input className="mt-3" aria-label={t.albumDescription} placeholder={t.albumDescription} value={note} onChange={e => setNote(e.target.value)} maxLength={5000} />}
         <DialogFooter className="mt-5">
           <Button type="button" variant="secondary" onClick={onNo}>{t.cancel}</Button>
           <Button type="submit" disabled={!name.trim()}>{yes}</Button>

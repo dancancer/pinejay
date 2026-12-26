@@ -15,7 +15,7 @@ import { lang, t } from "../i18n";
 import { copyText, selectElementText } from "../lib/copy";
 import { go, useAsync } from "../lib/hooks";
 import { isLanHost, isLoopbackHost, shareFullUrl } from "../lib/share";
-import type { Album, Share } from "../types";
+import { permissions, type Permission, type Album, type Share, type FamilyRole, type Folder } from "../types";
 
 const formatDay = (iso: string) => new Date(iso).toLocaleDateString(lang === "zh" ? "zh-CN" : "en");
 
@@ -133,48 +133,90 @@ export function ShareAlbumDialog({ album, onClose, returnFocus }: { album: Album
   </Dialog>;
 }
 
-/** 设置里的“家人与分享”一节：NAS 密码版管理家人密码；所有版本都能查看和收回有效分享链接。 */
-export function FamilyAndSharesSection({ mode }: { mode: string }) {
-  const isPassword = mode === "password";
-  const { data: fam, reload: reloadFam } = useAsync(() => isPassword ? api.familyPassword() : Promise.resolve(null), [isPassword]);
-  const { data: shareList, reload: reloadShares } = useAsync(() => api.shares(), []);
-  const [editingPw, setEditingPw] = useState(false);
-  const [disablingPw, setDisablingPw] = useState(false);
-  const [pw, setPw] = useState("");
-  const [pwError, setPwError] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [manualCopyId, setManualCopyId] = useState<number | null>(null);
-  const codeRefs = useRef<Map<number, HTMLElement>>(new Map());
-
-  const savePw = async () => {
+function RoleDialog({ role, initialName, inbox, close, saved }: {
+  role?: FamilyRole; initialName: string; inbox?: Folder; close(): void; saved(): void;
+}) {
+  const [name, setName] = useState(role?.name ?? initialName);
+  const [password, setPassword] = useState("");
+  const [can, setCan] = useState<Permission[]>(role?.can ?? ["upload", "download"]);
+  const [busy, setBusy] = useState(false), [error, fail] = useState("");
+  const save = async () => {
     setBusy(true);
-    setPwError("");
     try {
-      await api.setFamilyPassword(pw);
-      setEditingPw(false);
-      setPw("");
-      reloadFam();
-      toast(t.familyPasswordSaved);
+      await api.saveRole(role?.id, { name: name.trim(), can, password: password || undefined });
+      saved();
+      toast(t.roleSaved);
     } catch (e) {
       const a = e as ApiError;
-      setPwError(a.code === "same_password" ? t.familyPasswordSame : a.code === "weak_password" ? t.familyPasswordWeak : a.message);
-    } finally {
+      fail(a.code === "same_password" ? t.roleSame : a.code === "role_name_taken" ? t.roleTaken : a.code === "role_limit" ? t.roleLimit : a.message);
       setBusy(false);
     }
   };
+  const warning = !inbox ? t.inboxMissing : inbox.family_hidden ? t.inboxHidden : "";
+  return <Dialog wide title={role ? t.roleEdit : t.roleAdd} onClose={close}>
+    <form className="grid gap-4" onSubmit={e => { e.preventDefault(); void save(); }}>
+      <div className="grid gap-2">
+        <Label htmlFor="role-name">{t.roleName}</Label>
+        <Input id="role-name" autoFocus autoComplete="off" required maxLength={40} value={name} onChange={e => setName(e.target.value)} />
+        <Label htmlFor="role-password" className="mt-1">{t.password}</Label>
+        <Input id="role-password" type="password" autoComplete="new-password" required={!role} minLength={8} maxLength={1024}
+          aria-describedby="pw-hint" value={password} onChange={e => setPassword(e.target.value)} />
+        <p className="text-sm text-muted-foreground" id="pw-hint">{role ? t.roleKeep : t.rolePassword}</p>
+      </div>
+      <div className="divide-y border-y">{permissions.map(key =>
+        <Label key={key} className="flex cursor-pointer items-start gap-3 py-2.5">
+          <Checkbox className="mt-0.5" checked={can.includes(key)} aria-label={t[`role_${key}`]}
+            onCheckedChange={on => setCan(prev => on ? [...prev, key] : prev.filter(p => p !== key))} />
+          <span className="grid gap-1 leading-5">{t[`role_${key}`]}
+            <span className="text-muted-foreground font-normal">{t[`hint_${key}`]}</span>
+            {key === "upload" && warning && <span className="text-destructive">{warning}</span>}
+          </span>
+        </Label>)}</div>
+      <p className="text-sm text-muted-foreground">{t.roleShared}</p>
+      <ErrorMsg>{error}</ErrorMsg>
+      <DialogFooter>
+        <Button type="button" variant="secondary" onClick={close}>{t.cancel}</Button>
+        <Button type="submit" disabled={busy || !name.trim() || ((!role || !!password) && password.length < 8)}>{t.save}</Button>
+      </DialogFooter>
+    </form>
+  </Dialog>;
+}
 
-  const disablePw = async () => {
-    setDisablingPw(false);
-    setError("");
-    try {
-      await api.disableFamilyPassword();
-      reloadFam();
-      toast(t.familyPasswordDisabled);
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  };
+function Roles({ inbox }: { inbox?: Folder }) {
+  const { data, reload, error } = useAsync(api.roles, []);
+  const [editing, edit] = useState<FamilyRole | "new" | null>(null);
+  const [deleting, remove] = useState<FamilyRole | null>(null);
+  const [failure, fail] = useState("");
+  return <div className="mb-6">
+    <h3 className="text-[16px] font-semibold">{t.familyRoles}</h3>
+    <p className="soft mt-1">{t.rolesHint}</p>
+    {data && !data.length && <p className="mt-2 text-sm">{t.rolesEmpty}</p>}
+    <ul className="my-3 divide-y">{data?.map(role => <li key={role.id} className="flex flex-wrap items-center gap-2 py-3">
+      <div className="min-w-0 flex-1 basis-44">
+        <b className="break-all">{role.name}</b>
+        <p className="soft text-sm">{[t.roleView, ...role.can.map(key => t[`role_${key}`])].join(t.roleJoin)}</p>
+      </div>
+      <div className="flex gap-1">
+        <Button size="sm" variant="secondary" onClick={() => edit(role)}>{t.roleEdit}</Button>
+        <Button size="sm" variant="ghost" onClick={() => remove(role)}>{t.roleDelete}</Button>
+      </div>
+    </li>)}</ul>
+    {data && (data.length < 10 ? <Button variant={data.length ? "secondary" : "default"} onClick={() => edit("new")}>{t.roleAdd}</Button> : <p className="soft">{t.roleLimit}</p>)}
+    <p className="soft mt-2 text-sm">{t.roleShared}</p>
+    <ErrorMsg>{error ? t.loadFailed : failure}</ErrorMsg>
+    {editing && <RoleDialog role={editing === "new" ? undefined : editing} initialName={data?.length ? "" : t.roleDefault}
+      inbox={inbox} close={() => edit(null)} saved={() => { edit(null); reload(); }} />}
+    {deleting && <Ask title={t.roleDelete} text={t.roleDeleteAsk(deleting.name)} yes={t.roleDelete} onNo={() => remove(null)}
+      onYes={() => { remove(null); fail(""); void api.deleteRole(deleting.id).then(reload, (e: Error) => fail(e.message)); }} />}
+  </div>;
+}
+
+export function FamilyAndSharesSection({ mode, inbox }: { mode: string; inbox?: Folder }) {
+  const isPassword = mode === "password";
+  const { data: shareList, reload: reloadShares } = useAsync(() => api.shares(), []);
+  const [error, setError] = useState("");
+  const [manualCopyId, setManualCopyId] = useState<number | null>(null);
+  const codeRefs = useRef<Map<number, HTMLElement>>(new Map());
 
   const revoke = async (s: Share) => {
     setError("");
@@ -190,17 +232,7 @@ export function FamilyAndSharesSection({ mode }: { mode: string }) {
   return <section id="set-family" className="set">
     <h2>{isPassword ? t.familyAndShares : t.shareListTitle}</h2>
     <div className="set-body">
-      {isPassword && <div className="mb-6">
-        <h3 className="text-[16px] font-semibold">{t.familyPassword}</h3>
-        <p className="soft mt-1">{t.familyPasswordHint}</p>
-        <p className="mt-2 text-sm">{fam?.enabled ? t.familyPasswordOn : t.familyPasswordOff}</p>
-        <div className="acts">
-          <Button variant={fam?.enabled ? "secondary" : "default"} onClick={() => { setPw(""); setPwError(""); setEditingPw(true); }}>
-            {fam?.enabled ? t.familyPasswordChange : t.familyPasswordSet}
-          </Button>
-          {fam?.enabled && <Button variant="secondary" onClick={() => setDisablingPw(true)}>{t.familyPasswordDisable}</Button>}
-        </div>
-      </div>}
+      {isPassword && <Roles inbox={inbox} />}
 
       <div>
         {isPassword && <h3 className="text-[16px] font-semibold">{t.shareListTitle}</h3>}
@@ -230,19 +262,5 @@ export function FamilyAndSharesSection({ mode }: { mode: string }) {
       </div>
       <ErrorMsg>{error}</ErrorMsg>
     </div>
-
-    {editingPw && <Dialog title={fam?.enabled ? t.familyPasswordChange : t.familyPasswordSet} onClose={() => setEditingPw(false)}>
-      <form onSubmit={e => { e.preventDefault(); void savePw(); }}>
-        <Label htmlFor="family-pw-input" className="mb-1.5 block text-muted-foreground font-normal">{t.password}</Label>
-        <Input id="family-pw-input" type="password" autoComplete="new-password" placeholder={t.familyPasswordPlaceholder} value={pw} onChange={e => setPw(e.target.value)} autoFocus required minLength={8} />
-        <ErrorMsg>{pwError}</ErrorMsg>
-        <DialogFooter className="mt-5">
-          <Button type="button" variant="secondary" onClick={() => setEditingPw(false)}>{t.cancel}</Button>
-          <Button type="submit" disabled={busy || pw.length < 8}>{t.save}</Button>
-        </DialogFooter>
-      </form>
-    </Dialog>}
-
-    {disablingPw && <Ask title={t.familyPasswordDisable} text={t.familyPasswordDisableAsk} yes={t.familyPasswordDisable} onNo={() => setDisablingPw(false)} onYes={() => void disablePw()} />}
   </section>;
 }

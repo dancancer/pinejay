@@ -1,6 +1,9 @@
 export type TakenSource = "camera" | "manual" | "clock" | "zone" | "folder" | "file";
 export type SessionRole = "owner" | "family";
-export interface SessionInfo { authenticated: boolean; mode: "token" | "password"; role?: SessionRole | null }
+export const permissions = ["upload", "download", "star", "albums", "info"] as const;
+export type Permission = typeof permissions[number];
+export interface FamilyRole { id: number; name: string; can: Permission[]; created_at: string }
+export interface SessionInfo { authenticated: boolean; mode: "token" | "password"; role?: SessionRole | null; can: Permission[]; role_name?: string }
 export interface Share { id: number; token: string; url: string; album_id: number; album_title: string; allow_download: boolean; allow_video?: boolean; created_at: string; expires_at: string | null; hidden_photos?: number }
 export interface SharedVideo { status?: "ready" | "pending" | "failed"; duration: number | null; playable: boolean; blocked?: boolean; parts: VideoPart[]; original?: { size: number; parts: VideoPart[] } | null }
 export interface SharedDownload { id: number; kind: string; ext: string; size: number; url: string }
@@ -98,7 +101,7 @@ export interface PhotoPage { photos: Photo[]; next_cursor: string | null; total?
 export interface MemoryItem { year: number; years_ago: number; photo: Photo }
 export interface MemoriesData { date: string; mode: "exact" | "nearby" | "empty"; items: MemoryItem[] }
 export interface MonthCount { month: string; count: number }
-export interface Album { id: number; title: string; photos: number; not_found: number; cover_photo_id: number | null; cover_url?: string | null; cover_chosen: boolean; filters: Filters | null }
+export interface Album { id: number; description?: string; title: string; photos: number; not_found: number; cover_photo_id: number | null; cover_url?: string | null; cover_chosen: boolean; filters: Filters | null }
 export interface Trip { title: string; from: string; to: string; photos: number; cover_photo_id: number; cover_url?: string | null }
 export interface CopyPlace { photo_id: number; path: string; name: string; files: number; bytes: number }
 export interface CopyGroups { groups: { photo: Photo; kept: CopyPlace; copies: CopyPlace[] }[]; total: number; photos: number; bytes: number }

@@ -16,7 +16,7 @@ const uploader = new Uploader({
     for (const f of files) prints.push(await fingerprint(f).catch(() => "")); // 读不出来的留给上传时报错
     const asked = [...new Set(prints.filter(Boolean))];
     const matches = asked.length ? await api.inLibrary(asked) : {};
-    return prints.map(p => !!matches[p]?.length);
+    return prints.map(p => { const hit = matches[p]; return Array.isArray(hit) ? hit.length > 0 : !!hit; });
   },
   put: putUpload,
   alive: () => api.health().then(() => true, () => false),
