@@ -122,7 +122,7 @@ docker compose up -d --build
 - **Intel / AMD 核显（VAAPI）**：在 `compose.yaml` 的 `pinejay` 服务下加上 `devices: ["/dev/dri:/dev/dri"]`，宿主机要装好核显驱动（如 Intel 的 `intel-media-va-driver`）。
 - **NVIDIA**：按上一节装好 NVIDIA Container Toolkit，用 `compose.gpu.yaml` 启动；容器里能运行 `nvidia-smi` 即可。
 
-不给显卡也能用，只是慢一些：一段 4K 60 帧的视频，处理器大约要视频时长的几倍。
+不给显卡也能用，只是慢一些：在一台 M 系列 Mac 上，一段 4K 60 帧 30 秒的视频用显卡约 7 秒，只用处理器（3 个线程）约 36 秒；NAS 的处理器通常更慢。
 
 ## 升级说明
 
