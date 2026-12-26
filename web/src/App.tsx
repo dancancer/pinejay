@@ -24,6 +24,7 @@ import { parseOrder, PhotoSource, type Order } from "./lib/source";
 import { readLook, readPalette, readTheme, resolveTheme, saveLook, savePalette, saveTheme, syncThemeColor, themeColor, yearHue, type Look, type Palette, type Theme } from "./lib/theme";
 import { cn } from "./lib/utils";
 import { LOOK_SPECS, LookContext } from "./looks";
+import { UploadBar, UploadButton } from "./Uploads";
 import type { Album, Facets, Filters, Folder, FolderChildren, Photo, Scan, SessionRole, UnderstandPart, UnderstandResult } from "./types";
 import { span, Albums } from "./views/Albums";
 import { FolderBreadcrumbs, FolderRoots, folderUrl, photosViewUrl, SubfolderGrid } from "./views/Folders";
@@ -149,7 +150,8 @@ function Main({ mode, role, look, setLook, theme, now, palette, setTheme, setPal
         : !readonly && path === "/copies" ? <div className="scroll" data-scroll><Copies /></div>
         : path === "/people" ? <div className="scroll" data-scroll><People {...{ library, scan, readonly, changed }} /></div>
         : path === "/albums" ? <div className="scroll" data-scroll><AlbumsPage albums={albums} todoAlbumId={todoAlbumId} readonly={readonly} error={albumsError} reload={reloadAlbums} put={putAlbum} /></div>
-        : <div className="scroll" data-scroll><PhotoPage key={path} {...{ path, q, albumId, personId, similarId, text, smart, singleFolder, readonly, scope, scopeName, photo, play, folders, albums, albumsError, reloadAlbums, putAlbum, todoAlbumId, onTodoAlbumChange, onTuckChange: changed, scan, onYearChange: setActiveYear, onRailChange: setHasRail }} /></div>}</Suspense></Guard>
+        : <div className="scroll" data-scroll><PhotoPage key={path} {...{ path, q, albumId, personId, similarId, text, smart, singleFolder, readonly, scope, scopeName, photo, play, folders, albums, albumsError, reloadAlbums, putAlbum, todoAlbumId, onTodoAlbumChange, onTuckChange: changed, scan, canUpload: !readonly && !!library?.inbox_folder_id, onYearChange: setActiveYear, onRailChange: setHasRail }} /></div>}</Suspense></Guard>
+      {!readonly && <UploadBar onScan={changed} />}
     </main>
     {showBoard && <div className="rail-board" aria-hidden="true" />}
   </div>;
@@ -264,7 +266,7 @@ function FilterPanel({ q, n, tuckRev, libraryTucked }: { q: URLSearchParams; n: 
 }
 
 interface Shared { photo: number; play?: boolean; albums: Album[] | undefined; albumsError?: unknown; reloadAlbums(): void; putAlbum(a: Album): void; todoAlbumId: number | null; onTodoAlbumChange(id: number | null): void; onTuckChange?(): void; scan: Scan | null; smart: boolean; singleFolder?: boolean; readonly?: boolean; onYearChange?(year: string | null): void; onRailChange?(hasRail: boolean): void }
-function PhotoPage({ path, q, albumId, personId, similarId, text, scope, scopeName, folders, ...shared }: Shared & { path: string; q: URLSearchParams; albumId: number; personId: number; similarId: number; text: string; scope: SearchScope | null; scopeName: string | null; folders: Folder[] | undefined }) {
+function PhotoPage({ path, q, albumId, personId, similarId, text, scope, scopeName, folders, canUpload, ...shared }: Shared & { canUpload: boolean; path: string; q: URLSearchParams; albumId: number; personId: number; similarId: number; text: string; scope: SearchScope | null; scopeName: string | null; folders: Folder[] | undefined }) {
   const narrowed: Filters = { media: q.get("media") ?? undefined, camera: q.get("camera") ?? undefined, lens: q.get("lens") ?? undefined, has_raw: q.get("raw") === "1" || undefined, edited: q.get("edited") === "1" || undefined, tucked: q.get("tucked") ?? undefined, date_from: q.get("from") ?? undefined, date_to: q.get("to") ?? undefined };
   const any = Object.values(narrowed).some(Boolean), album = shared.albums?.find(a => a.id === albumId);
   const [merged, again] = useState(0); // 合并后照片变多了，重新取一遍
@@ -314,7 +316,7 @@ function PhotoPage({ path, q, albumId, personId, similarId, text, scope, scopeNa
   }
   if (path === "/search") return <SearchPage {...shared} q={q} text={text} scope={scope} scopeName={scopeName} narrowed={narrowed} any={any} />;
   const viewMode = q.get("view") === "folders" ? "folders" : "timeline";
-  const viewSwitch = <PhotosViewSwitch value={viewMode} onChange={v => go(photosViewUrl(v, q))} />;
+  const viewSwitch = <>{canUpload && <UploadButton />}<PhotosViewSwitch value={viewMode} onChange={v => go(photosViewUrl(v, q))} /></>;
   if (viewMode === "folders") return <FolderPage {...shared} q={q} folders={folders} narrowed={narrowed} any={any} viewSwitch={viewSwitch} keep={keep} />;
   const showMemories = !any;
   const memStrip = showMemories ? <MemoriesStrip scan={shared.scan} readonly={shared.readonly} onLoaded={onMemLoaded} onOpen={openMemory} /> : null;
@@ -447,7 +449,7 @@ function FolderLevel({ q, folders, active, dir, narrowed, any, viewSwitch, keep,
     belowTitle={below}
     hideEmpty={data.children.length > 0}
     hidePlay={data.photos === 0}
-    empty={[t.emptyFolder, offline ? t.folderOfflineNotice : t.emptyFolderHint]} />;
+    empty={!offline && shared.scan?.running ? [t.working_scan, ""] : [t.emptyFolder, offline ? t.folderOfflineNotice : t.emptyFolderHint]} />;
 }
 
 const partLabel = (p: UnderstandPart) => ({ person: t.tagPerson, place: t.tagPlace, year: t.tagYear, camera: t.tagCamera, file: t.tagFile }[p.kind](p.label));

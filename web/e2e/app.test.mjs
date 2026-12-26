@@ -2,7 +2,7 @@
 import http from "node:http";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -4406,4 +4406,95 @@ conn.close()
     rmSync(mDir, { recursive: true, force: true });
   }
   assert.deepEqual(errors, []);
+});
+
+test("从手机传照片：设好收件箱，选 5 张（1 张已有、1 张先失败一次），传完能看到这一批（真服务端）", async () => {
+  const work = mkdtempSync(join(tmpdir(), "pinejay-upload-e2e-"));
+  const dirs = Object.fromEntries(["photos", "phone", "inbox", "locked", "data"].map(n => [n, join(work, n)]));
+  let upServer = null;
+  try {
+    mkdirSync(dirs.inbox);
+    mkdirSync(dirs.locked, { mode: 0o555 });
+    execFileSync("uv", ["run", "python", "-c", `
+import shutil, sys
+from pathlib import Path
+from tests.conftest import make_photo
+photos, phone = Path(sys.argv[1]), Path(sys.argv[2])
+for i in range(3):
+    make_photo(photos / f"{i}.jpg", seed=500 + i, taken=f"2024-05-0{i + 1}T10:00:00")
+for i in range(4):
+    make_photo(phone / f"IMG_000{i}.jpg", seed=600 + i, taken=f"2026-11-0{i + 1}T10:00:00", size=(1600, 1200))
+shutil.copyfile(photos / "1.jpg", phone / "IMG_0009.jpg")
+`, dirs.photos, dirs.phone], { cwd: SERVER });
+    execFileSync("uv", ["run", "pinejay", "--data-dir", dirs.data, "add-folder", dirs.photos], { cwd: SERVER });
+    execFileSync("uv", ["run", "pinejay", "--data-dir", dirs.data, "scan"], { cwd: SERVER });
+    upServer = spawn("uv", ["run", "pinejay", "--data-dir", dirs.data, "serve", "--desktop"], { cwd: SERVER, stdio: ["pipe", "pipe", "ignore"], env: { ...process.env, PINEJAY_RELIEF_URL: "http://127.0.0.1:1/" } });
+    const { url, token } = await new Promise(resolve => upServer.stdout.once("data", d => resolve(JSON.parse(String(d).split("\n")[0]))));
+
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, locale: "zh-CN" });
+    const p = await context.newPage(), problems = [];
+    p.on("pageerror", e => problems.push(e.message));
+    try {
+      // 用桌面版的选文件夹接口代替在网页里一层层点进临时目录
+      await p.addInitScript(() => { window.pinejayDesktop = { chooseFolder: async () => sessionStorage.getItem("pick") }; });
+      await p.goto(`${url}/open?token=${token}`);
+      await p.locator(".tile img").first().waitFor();
+      assert.equal(await p.getByRole("button", { name: "上传" }).count(), 0, "没设收件箱时不该有上传按钮");
+
+      // 不能写的文件夹：说清怎么办，也不会顺带加进库里
+      await p.goto(`${url}/settings`);
+      const choose = async path => { await p.evaluate(v => sessionStorage.setItem("pick", v), path); await p.getByRole("button", { name: "选文件夹" }).click(); };
+      await choose(dirs.locked);
+      await p.getByText(/没法往这个文件夹里存照片.*:ro/).waitFor();
+      assert.equal(await p.locator(".folders > li").count(), 1);
+      await choose(dirs.inbox);
+      await p.getByRole("button", { name: "停用" }).waitFor();
+      await p.locator(".folders > li").nth(1).waitFor();
+
+      await p.getByRole("link", { name: "照片", exact: true }).click();
+      await p.getByRole("button", { name: "上传" }).waitFor();
+      const puts = [];
+      await p.route("**/api/v1/uploads?*", async route => {
+        const name = new URL(route.request().url()).searchParams.get("name");
+        puts.push(name);
+        if (name === "IMG_0002.jpg" && puts.filter(n => n === name).length === 1) await route.abort("connectionreset");
+        else await route.continue();
+      });
+      const pick = () => p.locator('input[type="file"]').setInputFiles(["0", "1", "2", "3", "9"].map(i => join(dirs.phone, `IMG_000${i}.jpg`)));
+      await pick();
+      const bar = p.locator(".upload-bar");
+      await bar.waitFor();
+      // 换到别的页面不中断，也不挡住底部导航
+      await p.getByRole("link", { name: "星标" }).click();
+      await bar.getByText("传好 4 张，1 张库里已有，跳过").waitFor();
+      assert.deepEqual([...puts].sort(), ["IMG_0000.jpg", "IMG_0001.jpg", "IMG_0002.jpg", "IMG_0002.jpg", "IMG_0003.jpg"]);
+      const layout = await p.evaluate(() => ({ bar: document.querySelector(".upload-bar").getBoundingClientRect().bottom, nav: document.querySelector(".side").getBoundingClientRect().top, over: document.documentElement.scrollWidth - innerWidth }));
+      assert.ok(layout.bar <= layout.nav && layout.over <= 0, JSON.stringify(layout));
+
+      await bar.getByRole("button", { name: "看这次传的" }).click();
+      await p.locator(".title", { hasText: "4 张" }).waitFor();
+      await p.locator(".tile img").nth(3).waitFor();
+      assert.equal(await p.locator(".tile").count(), 4);
+      assert.equal(await bar.count(), 0);
+      const batches = readdirSync(dirs.inbox);
+      assert.equal(batches.length, 1);
+      assert.match(batches[0], /^\d{4}-\d\d-\d\d \d\d\.\d\d\.\d\d$/);
+      assert.deepEqual(readdirSync(join(dirs.inbox, batches[0])).sort(), ["IMG_0000.jpg", "IMG_0001.jpg", "IMG_0002.jpg", "IMG_0003.jpg"]);
+      assert.deepEqual(readdirSync(dirs.photos).sort(), ["0.jpg", "1.jpg", "2.jpg"], "原来的照片文件夹不能变");
+
+      // 再选一遍同样的，一张都不重复传
+      await pick();
+      await bar.getByText("5 张库里已有，跳过").waitFor();
+      assert.equal(puts.length, 5);
+      assert.equal(await bar.getByRole("button", { name: "看这次传的" }).count(), 0);
+      assert.deepEqual(problems, []);
+    } finally {
+      await context.close();
+    }
+  } finally {
+    const gone = upServer && new Promise(resolve => upServer.once("exit", resolve));
+    upServer?.stdin.end();
+    await gone;
+    rmSync(work, { recursive: true, force: true });
+  }
 });

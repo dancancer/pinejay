@@ -83,6 +83,7 @@
   .swatch-dot { background: var(--swatch, var(--primary)); }
 
   /* 骨架共用 */
+  .app:has(.upload-bar) { --upload-h: 64px; } /* 固定在底部的工具条和年份条要让开上传进度 */
   .app { display: grid; grid-template: minmax(0, 1fr) / 208px minmax(0, 1fr); height: 100%; }
   .side { display: flex; flex-direction: column; background: var(--sidebar); color: var(--sidebar-foreground); }
   .side > :is(a, button):not(.brand) { display: flex; align-items: center; padding: 0 12px; border-radius: 8px; color: var(--sidebar-foreground); transition: background-color .16s ease-out, color .16s ease-out; }
@@ -147,7 +148,11 @@
 
   .empty { display: grid; justify-items: center; gap: 8px; text-align: center; color: var(--muted-foreground); }
   .empty h2 { color: var(--foreground); }
-  .bar { position: fixed; z-index: 20; bottom: 26px; transform: translateX(-50%); display: flex; flex-wrap: wrap; align-items: center; gap: 8px; width: max-content; max-width: calc(100vw - 236px); border-radius: 12px; border: 1px solid var(--border); background: var(--popover); box-shadow: var(--shade); }
+  .bar { position: fixed; z-index: 20; bottom: calc(26px + var(--upload-h, 0px)); transform: translateX(-50%); display: flex; flex-wrap: wrap; align-items: center; gap: 8px; width: max-content; max-width: calc(100vw - 236px); border-radius: 12px; border: 1px solid var(--border); background: var(--popover); box-shadow: var(--shade); }
+  .upload-bar { flex: none; display: flex; align-items: center; gap: 10px; height: 64px; padding: 0 16px; border-top: 1px solid var(--border); background: var(--popover); font-size: 14px; line-height: 1.35; }
+  .upload-bar p { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+  .upload-list { max-height: 240px; overflow-y: auto; display: grid; gap: 10px; font-size: 13px; }
+  .upload-list b { display: block; font-weight: 600; }
   .bar b { font-weight: 600; white-space: nowrap; font-variant-numeric: tabular-nums; }
   .bar > button:last-child { margin-left: auto; }
   .less { margin: 26px 0 0; text-align: center; }
@@ -410,6 +415,10 @@
     .ss-caption.lifted { bottom: calc(84px + env(safe-area-inset-bottom)); }
   }
 
+  /* 窄屏上标题右边一行放不下时，上传按钮只留图标 */
+  @media (max-width: 380px) { .upload-button span { display: none; } }
+  @media (max-width: 430px) { :lang(en) .upload-button span { display: none; } }
+
   @media (max-width: 720px) {
     .library > .title { flex-wrap: wrap; gap: 6px 12px; padding-bottom: 8px; }
   }
@@ -423,7 +432,7 @@
     .top { grid-template-columns: minmax(0, 1fr) auto; }
     .top .search { grid-column: 1; }
     .tile { border-radius: 0; }
-    .bar { left: 8px; right: 8px; bottom: calc(70px + env(safe-area-inset-bottom)); transform: none; width: auto; max-width: none; flex-wrap: wrap; gap: 6px; padding: 8px 10px 8px 12px; }
+    .bar { left: 8px; right: 8px; bottom: calc(70px + var(--upload-h, 0px) + env(safe-area-inset-bottom)); transform: none; width: auto; max-width: none; flex-wrap: wrap; gap: 6px; padding: 8px 10px 8px 12px; }
     .viewer.with-info { grid-template: minmax(0, 56fr) minmax(0, 44fr) / minmax(0, 1fr); }
     .viewer.with-info:has(.details input:focus, .details textarea:focus) { grid-template: minmax(0, 32fr) minmax(0, 68fr) / minmax(0, 1fr); }
     .viewer.with-info:has(.details input:focus, .details textarea:focus) .stage > img,
@@ -461,9 +470,14 @@
 .mapbox .maplibregl-ctrl-attrib a { color: inherit; }
 [data-theme="dark"] .mapbox .maplibregl-ctrl-attrib-button { filter: invert(1); }
 [data-sonner-toast] { --y: translateY(0) !important; transition: opacity .14s !important; }
+body:has(.upload-bar):has(.bar) [data-sonner-toaster] { --offset-bottom: 160px !important; }
 @media (max-width: 760px) {
   body:has(.bar) [data-sonner-toaster] {
     --offset-bottom: calc(176px + env(safe-area-inset-bottom)) !important;
     --mobile-offset-bottom: calc(176px + env(safe-area-inset-bottom)) !important;
+  }
+  body:has(.upload-bar):has(.bar) [data-sonner-toaster] {
+    --offset-bottom: calc(240px + env(safe-area-inset-bottom)) !important;
+    --mobile-offset-bottom: calc(240px + env(safe-area-inset-bottom)) !important;
   }
 }

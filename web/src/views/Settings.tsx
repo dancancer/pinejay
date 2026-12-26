@@ -1,4 +1,4 @@
-import { Check, ChevronRight, Folder as FolderIcon, FolderPlus, HardDrive, MoreHorizontal, X } from "lucide-react";
+import { Check, ChevronRight, Folder as FolderIcon, FolderInput, FolderPlus, HardDrive, MoreHorizontal, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ErrorMsg } from "@/components/ErrorMsg";
 import { Badge } from "@/components/ui/badge";
@@ -40,6 +40,7 @@ function folderError(e: unknown): string {
     if (e.code === "folder_overlaps") return t.folderOverlaps(String(e.details.name || e.details.path || ""));
     if (e.code === "folder_contains_data") return t.folderContainsData;
     if (e.code === "folder_not_found") return t.folderNotFound;
+    if (e.code === "folder_not_writable") return t.folderNotWritable;
   }
   return (e as Error).message;
 }
@@ -54,6 +55,34 @@ export function useAddFolder(done: () => void) {
     if (path) await add(path);
   };
   return { start, error, dialog: browsing ? <Browse onChoose={add} onClose={() => browse(false)} error={error} /> : null };
+}
+
+/** 从手机传来的照片放在哪。选的文件夹不在库里就顺带加进来；不能写就不加，保持原样。 */
+function Inbox({ folders, current, onDone }: { folders: Folder[]; current: number | null; onDone(): void }) {
+  const [browsing, browse] = useState(false), [error, fail] = useState(""), [busy, work] = useState(false);
+  const button = useRef<HTMLButtonElement>(null), folder = folders.find(f => f.id === current);
+  const save = async (id: number | null) => { await api.saveSettings({ inbox_folder_id: id }); onDone(); };
+  const choose = async (path: string) => {
+    work(true); fail("");
+    try {
+      const known = folders.find(f => f.path === path), { id } = known ?? await api.addFolder(path);
+      try { await save(id); } catch (e) { if (!known) await api.removeFolder(id).catch(() => {}); throw e; }
+      browse(false);
+    } catch (e) { fail(folderError(e)); } finally { work(false); }
+  };
+  const start = async () => {
+    fail("");
+    if (!window.pinejayDesktop) { browse(true); return; }
+    const path = await window.pinejayDesktop.chooseFolder();
+    if (path) await choose(path);
+  };
+  return <div className="form grid gap-1.5"><Label>{t.inbox}</Label><p className="soft small">{t.inboxHint}</p>
+    {folder && <p className="path">{folder.path}</p>}
+    <div className="flex flex-wrap gap-2"><Button ref={button} variant="secondary" disabled={busy} onClick={() => void start()}><FolderInput className="size-4" />{folder ? t.inboxChange : t.inboxChoose}</Button>
+      {folder && <Button variant="secondary" disabled={busy} onClick={() => void save(null).catch((e: Error) => fail(e.message))}>{t.inboxOff}</Button>}</div>
+    {!browsing && <ErrorMsg>{error}</ErrorMsg>}
+    {browsing && <Browse title={t.inboxTitle} initialPath={folder?.path} busy={busy} error={error} onChoose={p => void choose(p)} onClose={() => { browse(false); fail(""); }} returnFocus={button.current} />}
+  </div>;
 }
 
 function Browse({ title = t.addFolder, initialPath, startAtParent = false, root, onChoose, onClose, error, chooseLabel = t.chooseHere, busy = false, returnFocus }: {
@@ -325,6 +354,7 @@ export function Settings({ look, setLook, theme, setTheme, palette, setPalette, 
                 {([30, 360, 1440, 0] as const).map(n => <SelectItem key={n} value={String(n)}>{t[`every_${n}`]}</SelectItem>)}
               </SelectContent>
             </Select></div></div>
+          {settings && folders && <Inbox folders={folders} current={settings.inbox_folder_id} onDone={() => { reread(); again(); }} />}
           {scan?.insight.preview_problem && <p className="note">{lang === "zh" ? scan.insight.preview_problem : t.previewMigratePaused}</p>}
           <ErrorMsg>{error || (!dialog ? addError : "")}</ErrorMsg></div></section>
         <Separator />
