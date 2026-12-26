@@ -15,7 +15,7 @@ from starlette.requests import ClientDisconnect, Request
 from starlette.responses import FileResponse, JSONResponse, MalformedRangeHeader, RangeNotSatisfiable, Response
 from starlette.routing import Route
 
-from . import __version__, access, adjust, auth, clock, copies, edits, embed, folders, geo, models, people, places, preview, relief, search, settings, shares, trips, tuck, userdata, vision
+from . import __version__, access, adjust, auth, clock, copies, edits, embed, folders, geo, memories, models, people, places, preview, relief, search, settings, shares, trips, tuck, userdata, vision
 from .errors import ApiError
 from .indexer import FILE_STEPS
 
@@ -234,6 +234,9 @@ class Views:
 
     def timeline(self, request):
         return search.timeline(self.store.conn, search.parse_filters(request.query_params), access=self._access(request))
+
+    def memories(self, request):
+        return memories.on_this_day(self.store.conn, request.query_params.get("date"), access=self._access(request))
 
     def facets(self, request):
         return search.facets(self.store.conn, access=self._access(request))
@@ -707,6 +710,19 @@ class Views:
     def person(self, request):
         return self._person(request.path_params["id"], self._access(request))
 
+    def person_together(self, request):
+        raw = [v.strip() for v in request.query_params.getlist("with") if v.strip()]
+        with_ids = []
+        for v in raw:
+            try:
+                n = int(v)
+            except ValueError:
+                raise search.bad("with", "应为人物编号") from None
+            if n <= 0 or n >= 2 ** 63:
+                raise search.bad("with", "值超出范围")
+            with_ids.append(n)
+        return {"people": people.together(self.store.conn, request.path_params["id"], with_ids, access=self._access(request))}
+
     def update_person(self, request, data):
         if "hidden" in only(data, "name", "hidden"):
             boolean(data, "hidden")
@@ -1000,6 +1016,7 @@ def routes(store, indexer, checker: auth.Auth) -> list[Route]:
         *table("/library", GET=family(read(v.library))),
         *table("/photos", GET=family(read(v.photos))),
         *table("/photos/timeline", GET=family(read(v.timeline))),
+        *table("/photos/memories", GET=family(read(v.memories))),
         *table("/photos/facets", GET=family(read(v.facets))),
         *table("/photos/understand", GET=family(read(v.understand))),
         *table("/photos/map", GET=family(read(v.map))),
@@ -1050,6 +1067,7 @@ def routes(store, indexer, checker: auth.Auth) -> list[Route]:
         *table("/copies", GET=read(v.copies)),
         *table("/people", GET=family(read(v.people))),
         *table("/people/{id:int}", GET=family(read(v.person)), PATCH=write(v.update_person)),
+        *table("/people/{id:int}/together", GET=family(read(v.person_together))),
         *table("/people/{id:int}/merge", POST=write(v.merge_people)),
         *table("/people/{id:int}/remove", POST=write(v.not_person)),
         *table("/people/{id:int}/face", GET=family(v.person_face)),

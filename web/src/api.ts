@@ -1,5 +1,5 @@
 import { lang } from "./i18n";
-import type { Trip, Album, Backups, ClockRule, ClockScope, Problems, SessionInfo, SettingsData, Share, Token, Facets, Filters, Folder, FolderChildren, Library, MapPoint, MonthCount, CopyGroups, Person, PhotoDetail, PhotoPage, PlaceCandidate, Scan, UnderstandResult } from "./types";
+import type { Trip, Album, Backups, ClockRule, ClockScope, Problems, SessionInfo, SettingsData, Share, Token, Facets, Filters, Folder, FolderChildren, Library, MapPoint, MemoriesData, MonthCount, CopyGroups, Person, PhotoDetail, PhotoPage, PlaceCandidate, Scan, TogetherPerson, UnderstandResult } from "./types";
 
 export class ApiError extends Error {
   constructor(readonly code: string, message: string, readonly status: number, readonly details: Record<string, unknown> = {}) {
@@ -56,6 +56,7 @@ export const api = {
   library: () => get<Library>("/library"),
 
   timeline: (f: Filters, signal?: AbortSignal) => get<{ total: number; has_videos?: boolean; months: MonthCount[] }>(`/photos/timeline${query(f)}`, signal),
+  memories: (date: string, signal?: AbortSignal) => get<MemoriesData>(`/photos/memories${query({ date })}`, signal),
   photos: (f: Filters, signal?: AbortSignal) => get<PhotoPage>(`/photos${query(f)}`, signal),
   photo: (id: number, signal?: AbortSignal) => get<PhotoDetail>(`/photos/${id}`, signal),
   edit: (id: number, change: Record<string, unknown>) => call<PhotoDetail>("PATCH", `/photos/${id}`, change),
@@ -82,6 +83,7 @@ export const api = {
   copies: (offset: number) => get<CopyGroups>(`/copies${query({ offset })}`),
   people: (hidden: boolean) => get<{ people: Person[] }>(`/people${query({ hidden })}`).then(r => r.people),
   person: (id: number) => get<Person>(`/people/${id}`),
+  personTogether: (id: number, withIds: number[] = [], signal?: AbortSignal) => get<{ people: TogetherPerson[] }>(`/people/${id}/together${withIds.length ? query({ with: withIds }) : ""}`, signal).then(r => r.people),
   editPerson: (id: number, change: { name?: string | null; hidden?: boolean }) => call<Person>("PATCH", `/people/${id}`, change),
   mergePeople: (id: number, person_ids: number[]) => call<Person>("POST", `/people/${id}/merge`, { person_ids }),
   notPerson: (id: number, photo_ids: number[]) => call<Person>("POST", `/people/${id}/remove`, { photo_ids }),

@@ -4194,3 +4194,216 @@ store.close()
   }
   assert.deepEqual(errors, []);
 });
+
+test("往年今天与人物同框：首页回忆条收起记住与大图独立翻页、人物页同框叠加与存成自动相册及双主题深浅桌面手机截图", async () => {
+  const mDir = mkdtempSync(join(tmpdir(), "pinejay-memories-e2e-"));
+  const req = (path, init) => page.evaluate(async ([p, opt]) => {
+    const r = await fetch(p, { credentials: "same-origin", headers: opt?.body ? { "Content-Type": "application/json" } : {}, ...opt });
+    return { status: r.status, body: r.status === 204 ? null : await r.json().catch(() => null) };
+  }, [path, init]);
+  const waitIdle = async () => {
+    for (let i = 0; i < 120; i++) {
+      const s = (await req("/api/v1/scan")).body;
+      if (!s.running && !s.video?.running && s.last_finished) return;
+      await page.waitForTimeout(100);
+    }
+    throw new Error("扫描超时");
+  };
+  let folderId = null;
+  let createdAlbumId = null;
+  let seededPeopleIds = [];
+  try {
+    // 合成当前设备本地月日在往年（1 年前、3 年前、5 年前）的照片，用于“往年今天”和“同框”
+    const now = new Date();
+    const pad = n => String(n).padStart(2, "0");
+    const yNow = now.getFullYear(), mm = pad(now.getMonth() + 1), dd = pad(now.getDate());
+    execFileSync("uv", ["run", "python", "-c", `
+import sys
+from pathlib import Path
+from tests.conftest import make_photo
+
+root, y_now, mm, dd = Path(sys.argv[1]), int(sys.argv[2]), sys.argv[3], sys.argv[4]
+# 闰年 02-29 若往年非闰年则落到 02-28
+def day_for(y):
+    if mm == "02" and dd == "29" and not (y % 4 == 0 and (y % 100 != 0 or y % 400 == 0)):
+        return f"{y}-02-28"
+    return f"{y}-{mm}-{dd}"
+
+make_photo(root / "m1.jpg", seed=701, taken=f"{day_for(y_now - 1)}T10:00:00", gps=(30.25, 120.17), size=(320, 240))
+make_photo(root / "m2.jpg", seed=702, taken=f"{day_for(y_now - 1)}T15:00:00", gps=(30.25, 120.17), size=(320, 240))
+make_photo(root / "m3.jpg", seed=703, taken=f"{day_for(y_now - 3)}T11:30:00", gps=(35.01, 135.77), size=(320, 240))
+make_photo(root / "m4.jpg", seed=704, taken=f"{day_for(y_now - 5)}T09:15:00", gps=(39.90, 116.40), size=(320, 240))
+`, mDir, String(yNow), mm, dd], { cwd: SERVER });
+
+    const added = await req("/api/v1/folders", { method: "POST", body: JSON.stringify({ path: mDir, name: "往年与同框" }) });
+    assert.equal(added.status, 201, JSON.stringify(added));
+    folderId = added.body.id;
+    await waitIdle();
+
+    // 1. 首页顶部显示“往年今天”，写出“1 年前”“3 年前”和地点；点开大图只在这排左右翻；可收起并记住；加筛选后隐藏
+    await home();
+    await page.evaluate(() => localStorage.removeItem("memories"));
+    await page.reload();
+    const memSection = page.locator("section.memories");
+    await memSection.waitFor();
+    await memSection.locator(".memories-title", { hasText: "往年今天" }).waitFor();
+    const cards = memSection.locator(".memory-card");
+    const cardCount = await cards.count();
+    assert.ok(cardCount >= 4, `往年今天至少应有 4 张，实际 ${cardCount}`);
+    await memSection.locator(".memory-meta", { hasText: "1 年前" }).first().waitFor();
+    await memSection.locator(".memory-meta", { hasText: "3 年前" }).first().waitFor();
+
+    // 点开第一张进入大图，向后翻到这一排末尾后“下一张”禁用（不会翻出这排）
+    await cards.first().click();
+    await page.locator(".viewer").waitFor();
+    for (let i = 1; i < cardCount; i++) {
+      await page.keyboard.press("ArrowRight");
+      await page.waitForTimeout(80);
+    }
+    assert.equal(await page.locator(".turn.right").isDisabled(), true, "往年今天大图翻到这一排末尾应停住");
+    await page.keyboard.press("Escape");
+    await page.locator(".viewer").waitFor({ state: "detached" });
+
+    // 收起后只剩一行小字，刷新后仍然记住收起，再点展开恢复卡片
+    await memSection.locator(".memories-toggle", { hasText: "收起" }).click();
+    await page.locator("section.memories.collapsed .memories-bar").waitFor();
+    assert.equal(await page.locator(".memory-card").count(), 0);
+    await page.reload();
+    await page.locator("section.memories.collapsed .memories-bar").waitFor();
+    await page.locator("section.memories.collapsed .memories-bar").click();
+    await page.locator(".memory-card").first().waitFor();
+
+    // 加上筛选条件后，首页“往年今天”不再显示
+    await page.goto(`${address.url}/?raw=1`);
+    await page.waitForTimeout(200);
+    assert.equal(await page.locator("section.memories").count(), 0);
+
+    // 2. 同框：写入 3 位已命名人物与 1 位未命名人物的人脸数据，测同框列表、叠加第三人、不列未命名、存成自动相册
+    const seeded = JSON.parse(execFileSync("uv", ["run", "python", "-c", `
+import json, sqlite3, sys
+import numpy as np
+from pathlib import Path
+from pinejay.store import now
+
+data_dir, fid = Path(sys.argv[1]), int(sys.argv[2])
+conn = sqlite3.connect(data_dir / "library.db")
+conn.execute("ATTACH DATABASE ? AS u", (str(data_dir / "user.db"),))
+cids = [r[0] for r in conn.execute("SELECT content_id FROM photos WHERE folder_id=? ORDER BY id", (fid,))]
+assert len(cids) == 4, cids
+vec = np.ones(128, dtype=np.float32).tobytes()
+p1 = conn.execute("INSERT INTO u.people(name, hidden, created_at) VALUES('小满', 0, ?)", (now(),)).lastrowid
+p2 = conn.execute("INSERT INTO u.people(name, hidden, created_at) VALUES('阿青', 0, ?)", (now(),)).lastrowid
+p3 = conn.execute("INSERT INTO u.people(name, hidden, created_at) VALUES('朵朵', 0, ?)", (now(),)).lastrowid
+p4 = conn.execute("INSERT INTO u.people(name, hidden, created_at) VALUES(NULL, 0, ?)", (now(),)).lastrowid
+for cid in cids:
+    conn.execute("INSERT INTO faces(content_id, x, y, w, h, score, vec, person_id) VALUES(?, 0.1, 0.1, 0.15, 0.15, 0.95, ?, ?)", (cid, vec, p1))
+for cid in cids[:3]:
+    conn.execute("INSERT INTO faces(content_id, x, y, w, h, score, vec, person_id) VALUES(?, 0.3, 0.1, 0.15, 0.15, 0.95, ?, ?)", (cid, vec, p2))
+for cid in cids[:2]:
+    conn.execute("INSERT INTO faces(content_id, x, y, w, h, score, vec, person_id) VALUES(?, 0.5, 0.1, 0.15, 0.15, 0.95, ?, ?)", (cid, vec, p3))
+for cid in cids:
+    conn.execute("INSERT INTO faces(content_id, x, y, w, h, score, vec, person_id) VALUES(?, 0.7, 0.1, 0.15, 0.15, 0.95, ?, ?)", (cid, vec, p4))
+conn.commit()
+conn.close()
+print(json.dumps({"p1": p1, "p2": p2, "p3": p3, "p4": p4}))
+`, join(dir, "data"), String(folderId)], { cwd: SERVER, encoding: "utf8" }).trim());
+    seededPeopleIds = [seeded.p1, seeded.p2, seeded.p3, seeded.p4];
+
+    await page.goto(`${address.url}/people/${seeded.p1}`);
+    const tog = page.locator("section.together");
+    await tog.waitFor();
+    // 只列已命名的阿青（一起 3 张）和朵朵（一起 2 张），不列未命名
+    assert.equal(await tog.locator(".together-card").count(), 2);
+    await tog.locator(".together-card", { hasText: "阿青" }).locator(".soft", { hasText: "一起 3 张" }).waitFor();
+    await tog.locator(".together-card", { hasText: "朵朵" }).locator(".soft", { hasText: "一起 2 张" }).waitFor();
+
+    // 点阿青：看两人都在的 3 张照片，可再加朵朵
+    await tog.locator(".together-card", { hasText: "阿青" }).click();
+    await page.locator(".together-chip", { hasText: "阿青" }).waitFor();
+    await page.locator(".title", { hasText: "3 张" }).waitFor();
+    await tog.locator(".together-card", { hasText: "朵朵" }).locator(".soft", { hasText: "一起 2 张" }).waitFor();
+
+    // 再点朵朵：看三人都在的 2 张照片
+    await tog.locator(".together-card", { hasText: "朵朵" }).click();
+    await page.locator(".together-chip", { hasText: "朵朵" }).waitFor();
+    await page.locator(".title", { hasText: "2 张" }).waitFor();
+
+    // 存成自动相册（条件为三个人都在）
+    await tog.getByRole("button", { name: "存成自动相册" }).click();
+    const dlg = page.locator('[role="dialog"]');
+    await dlg.waitFor();
+    await dlg.getByRole("button", { name: "新建" }).click();
+    await page.waitForURL(/\/albums\/\d+/);
+    createdAlbumId = Number(page.url().split("/").at(-1));
+    await page.locator(".title", { hasText: "2 张" }).waitFor();
+
+    // 3. 拍双主题 × 深浅 × 电脑和手机宽度截图，并确认手机宽度无横向溢出
+    if (process.env.MEMORIES_SHOT) {
+      const shotDir = process.env.MEMORIES_SHOT;
+      mkdirSync(shotDir, { recursive: true });
+      const state = await page.context().storageState();
+      for (const look of ["tabs", "calendar"]) {
+        for (const theme of ["light", "dark"]) {
+          for (const [kind, vp] of [["desktop", { width: 1280, height: 800 }], ["mobile", { width: 390, height: 844 }]]) {
+            const ctx = await browser.newContext({ viewport: vp, locale: "zh-CN", storageState: state });
+            const p = await ctx.newPage();
+            try {
+              await p.addInitScript(([l, th]) => { localStorage.setItem("look", l); localStorage.setItem("theme", th); localStorage.setItem("memories", "on"); }, [look, theme]);
+              await p.goto(`${address.url}/`);
+              await p.locator("section.memories .memory-card img").first().waitFor();
+              await p.waitForTimeout(250);
+              const ov1 = await p.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+              assert.ok(ov1 <= 0, `memories-${look}-${theme}-${kind} 横向溢出 ${ov1}px`);
+              await p.screenshot({ path: join(shotDir, `memories-${look}-${theme}-${kind}.png`) });
+
+              await p.goto(`${address.url}/people/${seeded.p1}`);
+              await p.locator("section.together .together-card").first().waitFor();
+              await p.waitForTimeout(250);
+              const ov2 = await p.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+              assert.ok(ov2 <= 0, `together-${look}-${theme}-${kind} 横向溢出 ${ov2}px`);
+              await p.screenshot({ path: join(shotDir, `together-${look}-${theme}-${kind}.png`) });
+            } finally {
+              await ctx.close();
+            }
+          }
+        }
+      }
+      // 另拍收起态与同框已选两人态截图
+      const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: "zh-CN", storageState: state });
+      const p = await ctx.newPage();
+      try {
+        await p.addInitScript(() => { localStorage.setItem("look", "tabs"); localStorage.setItem("theme", "light"); localStorage.setItem("memories", "off"); });
+        await p.goto(`${address.url}/`);
+        await p.locator("section.memories.collapsed").waitFor();
+        await p.waitForTimeout(200);
+        await p.screenshot({ path: join(shotDir, "memories-collapsed-tabs-light-desktop.png") });
+        await p.goto(`${address.url}/people/${seeded.p1}?with=${seeded.p2}`);
+        await p.locator(".together-chip", { hasText: "阿青" }).waitFor();
+        await p.waitForTimeout(200);
+        await p.screenshot({ path: join(shotDir, "together-selected-tabs-light-desktop.png") });
+      } finally {
+        await ctx.close();
+      }
+    }
+  } finally {
+    if (createdAlbumId) await req(`/api/v1/albums/${createdAlbumId}`, { method: "DELETE" }).catch(() => {});
+    if (seededPeopleIds.length) {
+      execFileSync("uv", ["run", "python", "-c", `
+import sqlite3, sys
+from pathlib import Path
+data_dir = Path(sys.argv[1])
+ids = [int(x) for x in sys.argv[2:]]
+marks = ",".join("?" * len(ids))
+conn = sqlite3.connect(data_dir / "library.db")
+conn.execute("ATTACH DATABASE ? AS u", (str(data_dir / "user.db"),))
+conn.execute(f"DELETE FROM faces WHERE person_id IN ({marks})", ids)
+conn.execute(f"DELETE FROM u.people WHERE id IN ({marks})", ids)
+conn.commit()
+conn.close()
+`, join(dir, "data"), ...seededPeopleIds.map(String)], { cwd: SERVER });
+    }
+    if (folderId !== null) await req(`/api/v1/folders/${folderId}`, { method: "DELETE" });
+    rmSync(mDir, { recursive: true, force: true });
+  }
+  assert.deepEqual(errors, []);
+});

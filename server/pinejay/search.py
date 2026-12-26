@@ -90,6 +90,15 @@ def parse_filters(query) -> dict:
         if key in LISTS:
             out[key] = values
             continue
+        if key == "person_id":
+            try:
+                nums = list(dict.fromkeys(int(v) for v in values))
+            except ValueError:
+                raise bad(key, "值不对") from None
+            if any(abs(n) >= 2 ** 63 for n in nums):
+                raise bad(key, "值超出范围")
+            out[key] = nums[0] if len(nums) == 1 else nums
+            continue
         raw = values[-1]
         try:
             if key in BOOLS:
@@ -216,7 +225,15 @@ def build_where(f: dict, access: Access = OWNER, *, tuck_enabled: bool = False) 
     if "album_id" in f:
         add("p.id IN (SELECT l.photo_id FROM u.album_items i JOIN u.links l ON l.mark_id=i.mark_id WHERE i.album_id=?)", f["album_id"])
     if "person_id" in f:
-        add("p.content_id IN (SELECT content_id FROM faces WHERE person_id=?)", f["person_id"])
+        raw_pids = f["person_id"]
+        pids = list(dict.fromkeys(raw_pids if isinstance(raw_pids, list) else [raw_pids]))
+        if not pids or any(type(pid) is not int or abs(pid) >= 2 ** 63 for pid in pids):
+            raise bad("person_id", "值不对")
+        if len(pids) == 1:
+            add("p.content_id IN (SELECT content_id FROM faces WHERE person_id=?)", pids[0])
+        else:
+            inter = " INTERSECT ".join("SELECT content_id FROM faces WHERE person_id=?" for _ in pids)
+            add(f"p.content_id IN ({inter})", *pids)
     for key, sql in {"iso_min": "m.iso >= ?", "iso_max": "m.iso <= ?", "aperture_max": "m.fnumber <= ?",
                      "focal_min": "COALESCE(m.focal35_mm, m.focal_mm) >= ?", "focal_max": "COALESCE(m.focal35_mm, m.focal_mm) <= ?",
                      "shutter_min": "m.exposure_s >= ?", "shutter_max": "m.exposure_s <= ?", "min_aesthetic": "v.aesthetic >= ?"}.items():

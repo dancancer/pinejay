@@ -36,6 +36,17 @@ export class PhotoSource {
 
   constructor(private backend: Backend, readonly filters: Filters, readonly byMonth: boolean, readonly pageSize: number = DEFAULT_PAGE) {}
 
+  /** 用现成的照片列表构造只读数据源（供“往年今天”大图左右翻页）。 */
+  static fromList(photos: Photo[]): PhotoSource {
+    const empty: Backend = { timeline: async () => ({ total: 0, months: [] }), photos: async () => ({ photos: [], next_cursor: null }) };
+    const src = new PhotoSource(empty, {}, false);
+    src.sections = photos.length ? [{ ...section("", photos.length), photos: [...photos], done: true }] : [];
+    src.total = photos.length;
+    src.hasVideos = photos.some(p => !!p.video);
+    src.state = "ready";
+    return src;
+  }
+
   subscribe = (fn: () => void) => { this.listeners.add(fn); return () => { this.listeners.delete(fn); }; };
   snapshot = () => this.version;
   private changed() { this.version++; this.listeners.forEach(fn => fn()); }

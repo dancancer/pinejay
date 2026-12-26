@@ -26,6 +26,7 @@ COVERED_FAMILY_ROUTES = {
     ("GET", "/library"),
     ("GET", "/photos"),
     ("GET", "/photos/timeline"),
+    ("GET", "/photos/memories"),
     ("GET", "/photos/facets"),
     ("GET", "/photos/understand"),
     ("GET", "/photos/map"),
@@ -43,6 +44,7 @@ COVERED_FAMILY_ROUTES = {
     ("GET", "/folders/{id:int}/children"),
     ("GET", "/people"),
     ("GET", "/people/{id:int}"),
+    ("GET", "/people/{id:int}/together"),
     ("GET", "/people/{id:int}/face"),
 }
 
@@ -324,6 +326,13 @@ def test_hidden_folder_completely_invisible_to_family(library, tmp_path):
     payloads.append(tl_json)
     assert tl_json["total"] == len(vis_ids)
 
+    # 往年今天：可见日期能查到，隐藏文件夹日期零泄漏
+    mem_vis = fam.get("/api/v1/photos/memories", params={"date": "2025-03-01"}).json()
+    mem_sec = fam.get("/api/v1/photos/memories", params={"date": "2025-06-01"}).json()
+    payloads.extend([mem_vis, mem_sec])
+    assert mem_vis["mode"] == "exact" and all(it["photo"]["id"] in vis_ids for it in mem_vis["items"])
+    assert mem_sec["items"] == [] and mem_sec["mode"] == "empty"
+
     facets_json = fam.get("/api/v1/photos/facets").json()
     payloads.append(facets_json)
     assert not any("SecretCam" in c["value"] for c in facets_json["cameras"])
@@ -415,8 +424,13 @@ def test_hidden_folder_completely_invisible_to_family(library, tmp_path):
     assert f"v={vis_face_id}" in people_json["people"][0]["face_url"]
     assert fam.get("/api/v1/people", params={"hidden": "true"}).json()["people"] == []
     assert fam.get(f"/api/v1/people/{p_sec_only}").status_code == 404
+    assert fam.get(f"/api/v1/people/{p_sec_only}/together").status_code == 404
     assert fam.get(f"/api/v1/people/{p_sec_only}/face").status_code == 404
     assert fam.get(f"/api/v1/people/{p_both}").json()["photos"] == 1
+    assert owner.get(f"/api/v1/people/{p_both}/together").json()["people"][0]["id"] == p_sec_only
+    together_fam = fam.get(f"/api/v1/people/{p_both}/together").json()
+    payloads.append(together_fam)
+    assert together_fam["people"] == []
     face_r = fam.get(f"/api/v1/people/{p_both}/face")
     assert face_r.status_code == 200 and f"face-{p_both}-{vis_face_id}" in face_r.headers["etag"]
 

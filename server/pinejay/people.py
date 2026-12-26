@@ -5,6 +5,7 @@
 """
 import importlib.util
 import io
+import json
 import logging
 import threading
 from collections import Counter, defaultdict
@@ -283,6 +284,7 @@ def update(store, person_id: int, changes: dict) -> None:
 def merge(store, person_id: int, others: list[int]) -> None:
     with store.tx() as c:
         target = _require(c, person_id)
+        merged: set[int] = set()
         for other in dict.fromkeys(others):
             if other == person_id:
                 continue
@@ -293,6 +295,22 @@ def merge(store, person_id: int, others: list[int]) -> None:
             c.execute("UPDATE faces SET person_id=? WHERE person_id=?", (person_id, other))
             c.execute("UPDATE OR REPLACE u.person_faces SET person_id=? WHERE person_id=? AND belongs=1", (person_id, other))
             c.execute("DELETE FROM u.people WHERE id=?", (other,))
+            merged.add(other)
+        if merged:
+            # 如果有自动相册按人物筛选引用了被并掉的人，一并改到保留的人物上
+            for aid, raw_f in c.execute("SELECT id, filters FROM u.albums WHERE filters IS NOT NULL").fetchall():
+                flt = json.loads(raw_f)
+                if "person_id" not in flt:
+                    continue
+                val = flt["person_id"]
+                if isinstance(val, list):
+                    nxt = list(dict.fromkeys(person_id if x in merged else x for x in val))
+                    if nxt != val:
+                        flt["person_id"] = nxt[0] if len(nxt) == 1 else nxt
+                        c.execute("UPDATE u.albums SET filters=? WHERE id=?", (json.dumps(flt, ensure_ascii=False), aid))
+                elif val in merged:
+                    flt["person_id"] = person_id
+                    c.execute("UPDATE u.albums SET filters=? WHERE id=?", (json.dumps(flt, ensure_ascii=False), aid))
         remember(c, [person_id])
 
 
@@ -357,6 +375,66 @@ def listing(conn, hidden: bool = False, only: int | None = None, access: Access 
     ).fetchall()
     return [{"id": r["id"], "name": r["name"], "hidden": bool(r["hidden"]), "photos": r["photos"],
              "face_url": r["face_id"] and f"/api/v1/people/{r['id']}/face?v={r['face_id']}"} for r in rows]
+
+
+def together(conn, person_id: int, with_ids: list[int] = (), limit: int = 6, access: Access = OWNER) -> list[dict]:
+    """列出最常和指定人物（可叠加多位）同时出现的已命名人物，最多 limit 个。"""
+    row = _require(conn, person_id)
+    if access.is_family and row["hidden"]:
+        raise ApiError("not_found", "没有这个人物", 404)
+    f_sql, f_args = access.folder_clause("p")
+    extra = f" AND {f_sql}" if f_sql else ""
+    shown = tuck.shown(conn)
+    if access.is_family:
+        seen = conn.execute(
+            f"SELECT 1 FROM faces a JOIN photos p ON p.content_id=a.content_id WHERE a.person_id=? AND {shown}{extra} LIMIT 1",
+            [person_id, *f_args],
+        ).fetchone()
+        if seen is None:
+            raise ApiError("not_found", "没有这个人物", 404)
+
+    selected = list(dict.fromkeys([person_id, *(i for i in with_ids if i != person_id)]))
+    if access.is_family and len(selected) > 1:
+        others = selected[1:]
+        marks = ",".join("?" * len(others))
+        valid = conn.execute(f"SELECT COUNT(*) FROM u.people WHERE id IN ({marks}) AND hidden=0", others).fetchone()[0]
+        if valid != len(others):
+            return []
+
+    if len(selected) == 1:
+        shared_sql = "SELECT DISTINCT content_id FROM faces WHERE person_id=?"
+    else:
+        shared_sql = " INTERSECT ".join("SELECT content_id FROM faces WHERE person_id=?" for _ in selected)
+    excl = ",".join("?" * len(selected))
+    rows = conn.execute(
+        f"""WITH shared_c AS ({shared_sql}),
+                 visible_p AS (
+                     SELECT p.id AS photo_id, p.content_id
+                     FROM shared_c sc
+                     JOIN photos p ON p.content_id=sc.content_id
+                     WHERE {shown}{extra}
+                 )
+            SELECT k.id, k.name, COUNT(DISTINCT vp.photo_id) AS photos
+            FROM visible_p vp
+            JOIN faces f ON f.content_id=vp.content_id
+            JOIN u.people k ON k.id=f.person_id
+            WHERE k.hidden=0 AND k.name IS NOT NULL AND k.id NOT IN ({excl})
+            GROUP BY k.id
+            HAVING photos > 0
+            ORDER BY photos DESC, k.id
+            LIMIT ?""",
+        [*selected, *f_args, *selected, limit],
+    ).fetchall()
+    if not rows:
+        return []
+    face_sql, face_args = _best_face_sql(conn, "?", access)
+    out = []
+    for r in rows:
+        f_row = conn.execute(face_sql, [r["id"], *face_args]).fetchone()
+        fid = f_row[0] if f_row else None
+        out.append({"id": r["id"], "name": r["name"], "photos": r["photos"],
+                    "face_url": fid and f"/api/v1/people/{r['id']}/face?v={fid}"})
+    return out
 
 
 def in_photo(conn, content_id: int | None, access: Access = OWNER) -> list[dict]:
