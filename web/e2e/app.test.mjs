@@ -4618,6 +4618,16 @@ make_photo(root / "new.jpg", seed=20, taken="2005-01-01T00:01:00", size=(180, 12
           assert.equal(await p.locator(".years [aria-current]").textContent(), y, `${where} 点了 ${y} 年，亮着的不是它`);
         }
         assert.notEqual(await seen('.overview [data-key="2004-12"] h2'), null, `${where} 年份条没跳到 2004 年`);
+        // 跳转落点只挡一次：滚走再滚回落点，亮着的要跟着画面走
+        const newest = await p.locator(".years button").first().textContent();
+        await p.locator(".years button").first().click();
+        await p.waitForTimeout(150);
+        const landing = await p.evaluate(() => document.querySelector("[data-scroll]").scrollTop);
+        await p.evaluate(() => document.querySelector('.overview [data-key="2005-08"]').scrollIntoView());
+        await p.waitForFunction(() => document.querySelector(".years [aria-current]")?.textContent === "2005");
+        await p.evaluate(y => { document.querySelector("[data-scroll]").scrollTop = y; }, landing);
+        await p.waitForTimeout(150);
+        assert.equal(await p.locator(".years [aria-current]").textContent(), newest, `${where} 滚回跳转落点后高亮卡在旧年份`);
         await p.getByRole("link", { name: "照片", exact: true }).click();
         await by(null);
         await p.locator(".tile").first().waitFor();

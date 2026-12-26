@@ -104,6 +104,8 @@ export function Overview({ source, by, label, onYearChange }: { source: PhotoSou
     let frame = 0;
     const mark = () => {
       if (Math.abs(sc.scrollTop - stay.current) < 2) return;
+      // 滚离落点就作废，否则以后滚回这个位置时高亮会卡在旧年份
+      stay.current = -9;
       const all = [...box.current!.children] as HTMLElement[], line = sc.getBoundingClientRect().top + 60;
       const end = sc.scrollTop > 0 && sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 2;
       setCurrent((end ? all.at(-1) : all.findLast(el => el.getBoundingClientRect().top <= line) ?? all[0])?.dataset.key ?? "");
