@@ -99,6 +99,7 @@
   "version": "0.1.0",
   "platform": "darwin",
   "library_id": "3f9a…",
+  "rawlab_connected": true,
   "photos": 1234,
   "videos": 120,
   "first_taken_at": "2020-01-01T10:00:00",
@@ -121,6 +122,7 @@
 
 字段说明如下：
 
+- `rawlab_connected` 表示有 RawLab 设备令牌或有过编辑记录，家人始终为 `false`。
 - `library_id` 是保存在 `user.db` 里的长期图库编号，重建 `library.db` 或从备份恢复后都保持不变，供 RawLab 识别图库。
 - `todo_album_id` 是待修清单对应的普通相册编号，未指定或相册被删除后为 `null`。
 - `inbox_folder_id` 是收件箱（从手机传来的照片存进哪个照片文件夹）的编号，没设时为 `null`，家人看到的始终是 `null`。
