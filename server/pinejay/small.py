@@ -317,17 +317,19 @@ def command(ffmpeg: str, src: Path, dst: str, info: dict, encoder: str, *, start
     return cmd + ["-f", "mp4" if dst != "-" else "null", dst]
 
 
-def _low_priority() -> dict:
+def _low_priority(cmd: list[str]) -> tuple[list[str], dict]:
     if sys.platform == "win32":
-        return {"creationflags": subprocess.BELOW_NORMAL_PRIORITY_CLASS}
-    return {"preexec_fn": lambda: os.nice(10)}
+        return cmd, {"creationflags": subprocess.BELOW_NORMAL_PRIORITY_CLASS}
+    # 不用 preexec_fn：服务是多线程的，fork 之后在子进程里跑 Python 有卡死的风险。nice 会直接换成 ffmpeg，进程号不变，照样能挂起
+    return (["nice", "-n", "10", *cmd] if shutil.which("nice") else cmd), {}
 
 
 def run(cmd: list[str], control, timeout: float, errlog: Path) -> None:
     """跑一次 ffmpeg。control() 返回 go / wait / stop：wait 时把进程挂起让路（Windows 上不能挂起，只能停掉以后重来）。
     超时只算真正在跑的时间。"""
+    cmd, options = _low_priority(cmd)
     with open(errlog, "wb") as err:
-        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err, **_low_priority())
+        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err, **options)
     can_suspend = hasattr(signal, "SIGSTOP")
     suspended, active, last = False, 0.0, time.monotonic()
     try:
