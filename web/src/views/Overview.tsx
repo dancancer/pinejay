@@ -22,13 +22,13 @@ function Thumb({ p }: { p?: Highlight }) {
 function YearBlock({ year, months }: { year: string; months: Section[] }) {
   return <section data-key={year} data-hue={yearHue(year) ?? undefined}>
     <h2><span className="ov-year digits">{year}</span><span className="soft num">{t.count(months.reduce((n, s) => n + s.count, 0))}</span></h2>
-    <ol>{MONTHS.map(m => {
+    <div className="ov-grid"><ol>{MONTHS.map(m => {
       const s = months.find(x => x.key.endsWith(m)), name = t.monthShort(day(`${year}-${m}-01`));
       if (!s) return <li key={m} className="blank" aria-hidden="true"><Thumb /><span className="ov-month"><b className="digits">{name}</b></span></li>;
       return <li key={m}><button type="button" aria-label={t.monthCount(t.month(year, m), s.count)} onClick={() => setParams({ by: "month", photo: null }, false, { month: s.key })}>
         <Thumb p={s.picks?.[0]} /><span className="ov-month"><b className="digits">{name}</b><span className="soft num">{s.count.toLocaleString()}</span></span>
       </button></li>;
-    })}</ol>
+    })}</ol></div>
   </section>;
 }
 
@@ -37,12 +37,12 @@ function MonthBlock({ s, onOpen }: { s: Section; onOpen(p: Highlight): void }) {
   const name = [<span key="y" className="ov-year digits">{year}{lang === "zh" && <span className="ov-nian">年</span>}</span>, <span key="m" className="ov-name digits">{t.monthShort(day(`${s.key}-01`))}</span>];
   return <section data-key={s.key} data-hue={yearHue(year) ?? undefined}>
     <h2><span className="sr">{t.month(year, s.key.slice(5))}</span><span className="ov-title" aria-hidden="true">{lang === "zh" ? name : name.reverse()}</span><span className="soft num">{t.count(s.count)}</span></h2>
-    <ol>{s.picks?.map(p => {
+    <div className="ov-grid"><ol>{s.picks?.map(p => {
       const d = day(p.taken_at);
       return <li key={p.id}><button type="button" aria-label={[t.day(d), p.video && t.video].filter(Boolean).join(lang === "en" ? ", " : "，")} onClick={() => onOpen(p)}>
         <Thumb p={p} /><span className="ov-day num" aria-hidden="true">{t.dayNo(d.getDate())}</span>
       </button></li>;
-    })}</ol>
+    })}</ol></div>
   </section>;
 }
 

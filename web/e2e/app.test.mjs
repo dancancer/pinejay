@@ -4668,3 +4668,45 @@ make_photo(root / "new.jpg", seed=20, taken="2005-01-01T00:01:00", size=(180, 12
   }
   assert.deepEqual(errors, []);
 });
+
+test("按年看：五位数张数在两套主题、手机到宽屏各种宽度下都不出格，几列按格子实际能用的宽度定", async () => {
+  const state = await page.context().storageState();
+  for (const look of ["tabs", "calendar"]) for (const width of [360, 390, 1280, 1512, 1600, 1920]) {
+    const phone = width < 760, where = `${look} ${width}`;
+    const ctx = await browser.newContext({ viewport: { width, height: 900 }, locale: "zh-CN", storageState: state, ...(phone && { isMobile: true, hasTouch: true }) });
+    await ctx.addInitScript(l => localStorage.setItem("look", l), look);
+    const p = await ctx.newPage();
+    try {
+      // 真服务端的结果，只把每月张数改成五位数
+      await p.route("**/api/v1/photos/highlights?*", async r => {
+        const res = await r.fetch(), body = await res.json();
+        for (const m of body.months) m.count = 88888;
+        await r.fulfill({ response: res, json: body });
+      });
+      await p.goto(`${address.url}/?by=year`);
+      await p.getByRole("button", { name: /88,888 张/ }).first().waitFor();
+      const got = await p.evaluate(() => {
+        document.querySelector(".overview").classList.remove("lazy");   // 屏幕外的也排出来量
+        const out = [], cols = new Set(), cells = [];
+        for (const li of document.querySelectorAll(".overview li")) {
+          const r = li.getBoundingClientRect(), ol = li.parentElement;
+          cols.add(getComputedStyle(ol).gridTemplateColumns.split(" ").length);
+          cells.push(Math.round(r.width));
+          for (const x of li.querySelectorAll(".ov-month > *")) {
+            const b = x.getBoundingClientRect();
+            if (b.left < r.left - 0.5 || b.right > r.right + 0.5) out.push(`${li.closest("section").dataset.key} ${x.textContent} 超出 ${Math.round(Math.max(r.left - b.left, b.right - r.right))}px`);
+          }
+        }
+        return { out, cols: [...cols], cell: Math.min(...cells), grid: Math.round(document.querySelector(".ov-grid").clientWidth), wrapped: [...document.querySelectorAll(".ov-month")].filter(m => m.children.length === 2 && m.children[1].getBoundingClientRect().top >= m.children[0].getBoundingClientRect().bottom - 1).length };
+      });
+      assert.deepEqual(got.out, [], `${where} 张数出格`);
+      assert.equal(got.cols.length, 1, `${where} 各年列数不一致`);
+      if (!phone) assert.equal(got.wrapped, 0, `${where} 电脑上张数不该挤到第二行`);
+      const [cols] = got.cols;
+      assert.equal(cols, phone ? 4 : got.grid >= 1180 ? 12 : 6, `${where} 列数不对：格子区 ${got.grid}px`);
+      assert.equal(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, `${where} 横向滚动`);
+    } finally {
+      await ctx.close();
+    }
+  }
+});
