@@ -197,3 +197,25 @@ def test_together_cooccurrence_multi_person_auto_album_merge_and_limit(library):
         assert by_id[named[1]] == 6
         assert named[6] not in by_id
 
+
+
+def test_tucked_photos_stay_out_of_memories_and_together(library):
+    make_photo(library.root / "keep.jpg", seed=1, taken="2023-06-15T10:00:00")
+    make_photo(library.root / "away.jpg", seed=2, taken="2023-06-15T14:00:00")
+    library.index()
+    keep, away = library.id("keep.jpg"), library.id("away.jpg")
+    vec = bytes(128 * 4)
+    with library.store.tx() as c:
+        a, b = (c.execute("INSERT INTO u.people(name, hidden, created_at) VALUES(?, 0, ?)", (n, now())).lastrowid for n in ("甲", "乙"))
+        for pid in (keep, away):
+            for person in (a, b):
+                c.execute("INSERT INTO faces(content_id, x, y, w, h, score, vec, person_id) SELECT content_id, 0.1, 0.1, 0.1, 0.1, 0.9, ?, ? FROM photos WHERE id=?", (vec, person, pid))
+
+    with client_for(library.store) as c:
+        days = lambda: {it["photo"]["id"] for it in c.get("/api/v1/photos/memories?date=2026-06-15").json()["items"]}
+        both = lambda: [p["photos"] for p in c.get(f"/api/v1/people/{a}/together").json()["people"]]
+        assert days() == {keep, away} and both() == [2]
+        assert c.post("/api/v1/photos/tuck", json={"photo_ids": [away], "tucked": True}).status_code == 200
+        assert days() == {keep} and both() == [1]
+        assert c.post("/api/v1/photos/tuck", json={"photo_ids": [away], "tucked": False}).status_code == 200
+        assert days() == {keep, away} and both() == [2]
