@@ -131,7 +131,7 @@ export interface Token { id: number; name: string; created_at: string; seen_at: 
 export interface MapPoint { count: number; lat: number; lon: number; inferred: boolean; photo_id: number; thumb_url?: string | null; bbox: string }
 export interface Facets { cameras: Facet[]; lenses: Facet[]; years: Facet[]; tucked?: number }
 export interface Facet { value: string | number; count: number }
-export interface Library { photos: number; videos?: number; tucked?: number; copies: number; todo_album_id: number | null; inbox_folder_id: number | null; features: { semantic_search: "ready" | "preparing" | "off" | "not_installed"; vision: "ready" | "off"; people: "ready" | "off" | "not_installed"; auto_adjust: "ready" | "off" | "not_installed"; place_names: boolean | string; metadata_reader: string } }
+export interface Library { library_id: string; rawlab_connected: boolean; photos: number; videos?: number; tucked?: number; copies: number; todo_album_id: number | null; inbox_folder_id: number | null; features: { semantic_search: "ready" | "preparing" | "off" | "not_installed"; vision: "ready" | "off"; people: "ready" | "off" | "not_installed"; auto_adjust: "ready" | "off" | "not_installed"; place_names: boolean | string; metadata_reader: string } }
 
 /** 与接口的筛选参数同名；数组表示可重复的参数。 */
 export type Filters = Record<string, string | number | boolean | string[] | number[] | undefined>;

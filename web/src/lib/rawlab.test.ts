@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { rawlabLink } from "./rawlab";
+import { canOpenRawlab, rawlabLink } from "./rawlab";
 
 const library = "0123456789abcdef0123456789abcdef";
 const prefix = `rawlab://pinejay/open?library=${library}&photos=`;
@@ -17,4 +17,11 @@ test("整条拒绝无效编号和超量选择", () => {
   expect(rawlabLink(library, [])).toBeNull();
   expect(rawlabLink(library, ids)).toBe(prefix + ids.join(","));
   expect(rawlabLink(library, [...ids, 501])).toBeNull();
+});
+
+test("Mac 浏览器可用，iPad 桌面模式、手机和其他电脑不可用", () => {
+  expect(canOpenRawlab({ platform: "MacIntel", maxTouchPoints: 0 })).toBe(true);
+  expect(canOpenRawlab({ platform: "MacIntel", maxTouchPoints: 5 })).toBe(false);
+  for (const platform of ["iPhone", "iPad", "Linux armv8l", "Win32"])
+    expect(canOpenRawlab({ platform, maxTouchPoints: 0 })).toBe(false);
 });

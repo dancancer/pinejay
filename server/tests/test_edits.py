@@ -480,6 +480,7 @@ def test_delete_edited_raw_copy_back_and_remove_readd_folder(env, tmp_path):
 
 def test_initial_import_and_lookup_copies(env):
     c = env.client
+    assert c.get("/api/v1/library").json()["rawlab_connected"] is False
     (env.root / "z").mkdir()
     shutil.copy2(env.root / "a/one.jpg", env.root / "z/dup_one.jpg")
     env.index()
@@ -497,6 +498,7 @@ def test_initial_import_and_lookup_copies(env):
     ]})
     assert res.status_code == 200
     body = res.json()
+    assert c.get("/api/v1/library").json()["rawlab_connected"] is True
     assert [x["fingerprint"] for x in body["imported"]] == [fp3, ZERO_FP]
     skipped = {(x["fingerprint"], x["reason"]): x for x in body["skipped"]}
     assert skipped[(fp1, "exists")]["cleared"] is False and skipped[(fp2, "exists")]["cleared"] is True and skipped[(fp3, "exists")]["version"] == 1
