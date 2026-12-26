@@ -475,6 +475,11 @@
 | `POST /folders/{id}/exclude` | 传 `{"path"}`（完整路径），服务端解析真实路径并校验在该文件夹之下后加入 `exclude`，触发扫描并返回更新后的文件夹 |
 | `DELETE /folders/{id}` | 从松鸦中移除文件夹，不碰磁盘文件，保留星标和相册记录，返回 204 |
 | `GET /folders/browse` | 传查询参数 `path`，列出服务端该目录下的子目录，用于 NAS 版网页选择文件夹；传 `parent=true` 时从 `path` 最近一个还存在的上级目录开始。桌面版用 `window.pinejayDesktop.chooseFolder()` |
+| `POST /folders/compare` | 启动两个文件夹的只读内容比较，返回 202。`left` 和 `right` 各传 `{"folder_id", "dir"}` 或 `{"path"}`。两边为同一文件夹或互相包含时返回 400；已有任务运行时返回 409 |
+| `GET /folders/compare` | 查询当前或最近一次比较任务的状态、进度与统计（`only_left`、`only_right`、`different_path`、`same_path`、`unreadable`），结果只保存在内存中 |
+| `POST /folders/compare/cancel` | 取消正在进行的文件夹比较 |
+| `GET /folders/compare/items` | 分页返回比较明细；查询参数 `group`（`only_left` / `only_right` / `unreadable`）、`offset`、`limit`（默认 200，最大 5000） |
+| `GET /folders/compare/csv` | 下载带 UTF-8 BOM 的比较结果 CSV |
 | `GET /folders/{id}/children` | 按层级列出已添加的照片文件夹某一层下的直接子文件夹，不查磁盘（离线文件夹照常返回）。可选查询参数 `dir`（相对子目录，兼容 Windows `\`，默认空字符串表示根目录）和 `media`（`photo` 或 `video`）。返回 `{"folder_id", "dir", "status", "photos", "direct_photos", "has_videos", "children": [{"name", "dir", "photos", "direct_photos", "has_children", "has_videos", "cover_photo_id", "cover_thumb_url"}]}`，张数含该层及更深层的全部条目（按文件夹规则包含重复和连拍副张），不含 `exclude` 排除的子目录 |
 
 ## 上传照片
@@ -553,6 +558,8 @@
 | `GET /scan` | 查询当前整理状态和各步骤进度 |
 | `POST /scan` | 立即触发一轮扫描，返回 202。仅主人可以传入 `{"accept_missing": [文件夹编号]}` 表示确认 `suspicious` 或变空文件夹里的照片确实已被删除 |
 | `POST /scan/stop` | 停止当前文件扫描，已处理的结果保留，返回 202 |
+| `GET /scan/reports` | 返回最近 10 次有变化的扫描报告摘要 `{"reports": [{"id", "created_at", "initial", "counts", "omitted", "omitted_total"}]}`。`counts` 按 `added` / `moved` / `missing` 分组，每组分别统计 `raw`、`jpeg`、`video`、`total` |
+| `GET /scan/reports/{id}` | 返回单次扫描变化明细；支持查询参数 `change`（`added` / `moved` / `missing`）、`offset`、`limit`（默认 200，最大 5000）。首次扫描文件夹只记数量不逐条列；单次最多保留 5000 条，`omitted` 标出未列出的数量 |
 | `GET /problems` | 查询参数 `limit` 范围 1 到 1000，默认 100。返回 `{"problems": [{"photo_id", "stage", "attempts", "message", "updated_at", "folder_id", "rel_path"}], "total"}` |
 | `POST /problems/retry` | 可传 `{"stage"}`，可选值为 `identify`、`meta`、`preview`、`similar`、`adjust`、`people`、`embed`、`vision` 或 `small`（没能生成的小视频）。清除失败记录并重试，返回 `{"cleared": n}`。同一照片在同一步失败 3 次后不再自动重试 |
 
@@ -608,3 +615,4 @@
 | `POST /settings/vision/test` | 使用已保存的 `vision_base_url` 和密钥请求模型列表，返回 `{"models": […]}`。传入 `{"model": "名称"}` 时改为发一张纯色小图试用这个模型。失败时返回 502 `model_unreachable`，`details.reason` 为 `certificate`、`refused`、`not_found`、`busy`、`timeout`、`no_answer` 或 `rejected` |
 | `GET /backups` | 返回备份目录路径和已有备份文件列表 `{"folder", "backups": [{"name", "size"}]}` |
 | `POST /backups` | 立即备份 `user.db`，返回 `201 {"name"}` |
+| `GET /backups/export` | 流式打包导出全部整理结果（`application/zip`，不落盘大临时文件）：含带 BOM 的 `照片.csv`、`相册.csv`、整理过照片的 `xmp/` 附属文件（仅写入用户改过的时间与地点）以及 `说明.txt` |

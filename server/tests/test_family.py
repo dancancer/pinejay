@@ -306,21 +306,24 @@ def test_route_table_enforces_owner_by_default_and_covers_all_family_routes(libr
     assert public_routes == EXPECTED_PUBLIC_ROUTES
     assert family_routes == COVERED_FAMILY_ROUTES | PERMISSION_ROUTES.keys(), f"路由表与覆盖清单不一致：{family_routes ^ COVERED_FAMILY_ROUTES}"
     assert set(owner_routes) == {(method, path) for method, paths in {
-        "GET": "/small-videos /small-videos/estimate /roles /tokens /photos/{id:int}/clock /files/{id:int}/edit /edits/changes /edits/{fingerprint:str}/snapshots /edits/{fingerprint:str}/snapshots/{snapshot_id:int} /shares /folders/browse /scan /copies /problems /settings /clock-rules /backups",
-        "POST": "/small-videos/folders /small-videos/folders/remove /small-videos/clear /roles /tokens /photos/tuck /photos/{id:int}/clock /edits/import /edits/{fingerprint:str}/snapshots /albums/{id:int}/shares /folders /folders/{id:int}/check /folders/{id:int}/exclude /scan/stop /people/{id:int}/merge /people/{id:int}/remove /problems/retry /settings/vision/test /backups",
+        "GET": "/small-videos /small-videos/estimate /roles /tokens /photos/{id:int}/clock /files/{id:int}/edit /edits/changes /edits/{fingerprint:str}/snapshots /edits/{fingerprint:str}/snapshots/{snapshot_id:int} /shares /folders/browse /folders/compare /folders/compare/items /folders/compare/csv /scan /scan/reports /scan/reports/{id:int} /copies /problems /settings /clock-rules /backups /backups/export",
+        "POST": "/small-videos/folders /small-videos/folders/remove /small-videos/clear /roles /tokens /photos/tuck /photos/{id:int}/clock /edits/import /edits/{fingerprint:str}/snapshots /albums/{id:int}/shares /folders /folders/compare /folders/compare/cancel /folders/{id:int}/check /folders/{id:int}/exclude /scan/stop /people/{id:int}/merge /people/{id:int}/remove /problems/retry /settings/vision/test /backups",
         "PUT": "/password /edits/{fingerprint:str} /edits/{fingerprint:str}/render /clock-rules",
         "PATCH": "/roles/{id:int} /folders/{id:int} /settings",
         "DELETE": "/roles/{id:int} /tokens/{id:int} /edits/{fingerprint:str} /albums/{id:int} /shares/{id:int} /folders/{id:int}",
     }.items() for path in paths.split()}
 
-    # 逐条验证：没标 family/public 的接口，家人访问一律 403
-    for method, path in owner_routes:
-        url = "/api/v1" + _sample_path(path)
-        kw = {"json": {}} if method in ("POST", "PUT", "PATCH") else {}
-        if path == "/uploads":  # 正文就是照片，类型不对时先被 415 拦下
-            kw = {"content": b"x", "headers": {"Content-Type": "application/octet-stream"}}
-        resp = fam.request(method, url, **kw)
-        assert resp.status_code == 403, f"家人访问 {method} {path} 应为 403，实际 {resp.status_code}: {resp.text}"
+    # 逐条验证：没标 family/public 的接口，家人（哪怕给了全部权限）访问一律 403
+    auth.save_role(library.store, {"name": "全权家人", "password": FAMILY_PW2, "can": list(access.PERMISSIONS)})
+    full_fam = _login(built, FAMILY_PW2)
+    for client_fam in (fam, full_fam):
+        for method, path in owner_routes:
+            url = "/api/v1" + _sample_path(path)
+            kw = {"json": {}} if method in ("POST", "PUT", "PATCH") else {}
+            if path == "/uploads":  # 正文就是照片，类型不对时先被 415 拦下
+                kw = {"content": b"x", "headers": {"Content-Type": "application/octet-stream"}}
+            resp = client_fam.request(method, url, **kw)
+            assert resp.status_code == 403, f"家人访问 {method} {path} 应为 403，实际 {resp.status_code}: {resp.text}"
 
     # PUT /edits/{fingerprint}/render 用 image/jpeg 上传时家人同样必须 403
     assert fam.put(

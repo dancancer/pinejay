@@ -239,7 +239,7 @@ def test_v6_upgrade_preserves_ai_results_faces_stars_and_preview_sha(library, cf
 
     # 重新打开：自动升到最新版并建 previews.db，再跑完整转换
     library.store = Store(cfg)
-    assert library.store.conn.execute("PRAGMA user_version").fetchone()[0] == 9
+    assert library.store.conn.execute("PRAGMA user_version").fetchone()[0] == 10
     ctx = Context(library.store, threading.Event())
     try:
         while preview.migrate(ctx, limit=16):

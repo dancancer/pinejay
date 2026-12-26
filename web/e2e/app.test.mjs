@@ -3590,8 +3590,10 @@ for i in range(3):
         assert.equal(await famPage.getByRole("button", { name: "改名" }).count(), 0);
         assert.equal(await famPage.getByRole("button", { name: "删除相册" }).count(), 0);
 
-        // 手动访问 /settings 自动跳回首页
+        // 手动访问 /settings 和 /compare 自动跳回首页
         await famPage.goto(`${nasUrl}/settings`);
+        await famPage.waitForURL(u => u.pathname === "/");
+        await famPage.goto(`${nasUrl}/compare`);
         await famPage.waitForURL(u => u.pathname === "/");
         await famPage.locator(".tile img").first().waitFor();
 
@@ -3697,8 +3699,10 @@ for i in range(3):
           const status = await mobile.evaluate(async () => (await fetch("/api/v1/uploads?name=x.jpg&batch=2026-12-26%2020.30.45",
             { method: "PUT", headers: { "Content-Type": "application/octet-stream" }, body: "x" })).status);
           assert.equal(status, 403);
-          await mobile.reload();
+          await mobile.goto(`${nasUrl}/compare`);
+          await mobile.waitForURL(u => u.pathname === "/");
           await mobile.locator(".tile img").nth(1).waitFor();
+          assert.equal(await mobile.getByRole("link", { name: "设置" }).count(), 0);
           assert.equal(await mobile.locator(".upload-button").count(), 0);
           // 现在只剩整理相册，多选和排序仍可用，星标、待修、收起、分享和删除都不可用。
           assert.equal(await mobile.locator(".tile .fav").count(), 0);
@@ -4916,4 +4920,187 @@ shutil.copyfile(photos / "1.jpg", phone / "IMG_0009.jpg")
     await gone;
     rmSync(work, { recursive: true, force: true });
   }
+});
+
+test("扫描后说清变化：设置里看到一行摘要，点开按三类看明细且新照片能点开看", async () => {
+  const work = mkdtempSync(join(tmpdir(), "pinejay-scan-changes-"));
+  const photosDir = join(work, "photos"), dataDir = join(work, "data");
+  let srv;
+  try {
+    execFileSync("uv", ["run", "python", "-c", `
+import sys
+from pathlib import Path
+from tests.conftest import make_photo
+root = Path(sys.argv[1])
+make_photo(root / "keep.jpg", seed=1, taken="2024-05-01T10:00:00")
+make_photo(root / "to_move.jpg", seed=2, taken="2024-05-02T10:00:00")
+make_photo(root / "to_delete.jpg", seed=3, taken="2024-05-03T10:00:00")
+`, photosDir], { cwd: SERVER });
+    execFileSync("uv", ["run", "pinejay", "--data-dir", dataDir, "add-folder", photosDir], { cwd: SERVER });
+    execFileSync("uv", ["run", "pinejay", "--data-dir", dataDir, "scan"], { cwd: SERVER });
+    srv = spawn("uv", ["run", "pinejay", "--data-dir", dataDir, "serve", "--desktop"], {
+      cwd: SERVER, stdio: ["pipe", "pipe", "ignore"], env: { ...process.env, PINEJAY_RELIEF_URL: "http://127.0.0.1:1/" },
+    });
+    const info = await new Promise(resolve => srv.stdout.once("data", d => resolve(JSON.parse(String(d).split("\n")[0]))));
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: "zh-CN" });
+    const p = await context.newPage();
+    const problems = [];
+    p.on("pageerror", e => problems.push(e.message));
+    try {
+      await p.goto(`${info.url}/open?token=${info.token}`);
+      await p.locator(".tile img").first().waitFor();
+      await p.goto(`${info.url}/settings`);
+      // 首次扫描记录：只记数量
+      await p.locator(".scan-changes-bar").getByText(/新发现 3/).waitFor();
+
+      // 制造新增、改名移动、删除
+      execFileSync("uv", ["run", "python", "-c", `
+import os, sys
+from pathlib import Path
+from tests.conftest import make_photo
+root = Path(sys.argv[1])
+make_photo(root / "brand_new.jpg", seed=9, taken="2024-05-09T10:00:00")
+(root / "brand_new.arw").write_bytes(b"RAW-BYTES" * 50)
+os.rename(root / "to_move.jpg", root / "moved_here.jpg")
+(root / "to_delete.jpg").unlink()
+`, photosDir], { cwd: SERVER });
+
+      await p.getByRole("button", { name: "现在检查新照片" }).click();
+      await p.locator(".scan-changes-bar").getByText(/新发现 2.*换了位置 1.*没找到 1/).waitFor({ timeout: 15000 });
+      await p.locator(".scan-changes-bar").getByRole("button", { name: "查看清单" }).click();
+
+      const dlg = p.getByRole("dialog", { name: "扫描变化记录" });
+      await dlg.waitFor();
+      // 默认落到“没找到”：写出原来的位置
+      await dlg.getByText(/to_delete\.jpg/).waitFor();
+      // 切到“换了位置”：写出从哪到哪
+      await dlg.getByRole("radio", { name: /换了位置/ }).click();
+      await dlg.getByText(/to_move\.jpg/).waitFor();
+      await dlg.getByText(/moved_here\.jpg/).waitFor();
+      // 切到“新发现”：RAW 与 JPEG 分开数，点开新照片进入大图
+      await dlg.getByRole("radio", { name: /新发现/ }).click();
+      await dlg.getByText(/RAW 1 · JPEG \/ HEIC 1/).waitFor();
+      await dlg.locator("button.scan-report-row", { hasText: "brand_new.jpg" }).click();
+      await p.locator(".viewer").waitFor();
+      assert.deepEqual(problems, []);
+    } finally {
+      await context.close();
+    }
+  } finally {
+    const gone = srv && new Promise(resolve => srv.once("exit", resolve));
+    srv?.stdin.end();
+    await gone;
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test("比较两个文件夹：拒绝同一目录，按内容比出差异并下载带 BOM 的 CSV", async () => {
+  const work = mkdtempSync(join(tmpdir(), "pinejay-compare-"));
+  const leftDir = join(work, "old_disk"), rightDir = join(work, "new_disk"), dataDir = join(work, "data");
+  let srv;
+  try {
+    execFileSync("uv", ["run", "python", "-c", `
+import shutil, sys
+from pathlib import Path
+from tests.conftest import make_photo
+left, right = Path(sys.argv[1]), Path(sys.argv[2])
+make_photo(left / "same.jpg", seed=1, taken="2024-05-01T10:00:00")
+make_photo(left / "renamed_src.jpg", seed=2, taken="2024-05-02T10:00:00")
+make_photo(left / "missing_on_new.jpg", seed=3, taken="2024-05-03T10:00:00", size=(300, 200))
+right.mkdir(parents=True, exist_ok=True)
+shutil.copy2(left / "same.jpg", right / "same.jpg")
+shutil.copy2(left / "renamed_src.jpg", right / "renamed_dst.jpg")
+make_photo(right / "extra_on_new.jpg", seed=4, taken="2024-05-04T10:00:00", size=(150, 120))
+`, leftDir, rightDir], { cwd: SERVER });
+    execFileSync("uv", ["run", "pinejay", "--data-dir", dataDir, "add-folder", leftDir], { cwd: SERVER });
+    execFileSync("uv", ["run", "pinejay", "--data-dir", dataDir, "scan"], { cwd: SERVER });
+    srv = spawn("uv", ["run", "pinejay", "--data-dir", dataDir, "serve", "--desktop"], {
+      cwd: SERVER, stdio: ["pipe", "pipe", "ignore"], env: { ...process.env, PINEJAY_RELIEF_URL: "http://127.0.0.1:1/" },
+    });
+    const info = await new Promise(resolve => srv.stdout.once("data", d => resolve(JSON.parse(String(d).split("\n")[0]))));
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: "zh-CN" });
+    const p = await context.newPage();
+    const problems = [];
+    p.on("pageerror", e => problems.push(e.message));
+    try {
+      await p.goto(`${info.url}/open?token=${info.token}`);
+      await p.locator(".tile img").first().waitFor();
+      await p.goto(`${info.url}/settings`);
+      await p.getByRole("button", { name: "比较两个文件夹" }).click();
+      await p.getByRole("heading", { name: "比较两个文件夹" }).waitFor();
+
+      // 先选同一个文件夹，应直接报错不运行
+      await p.locator("#compare-left").selectOption({ label: "old_disk" });
+      await p.locator("#compare-right").selectOption({ label: "old_disk" });
+      await p.getByRole("button", { name: "开始比较" }).click();
+      await p.getByText(/同一个文件夹/).waitFor();
+
+      // 右边改为通过浏览选择 new_disk（用文件夹选择弹窗走 GET /folders/browse）
+      await p.locator("section.compare-card").nth(1).getByRole("button", { name: "选择其他文件夹" }).click();
+      const browseDlg = p.getByRole("dialog", { name: "右边文件夹" });
+      await browseDlg.waitFor();
+      await browseDlg.getByRole("button", { name: "上一级" }).click();
+      await browseDlg.getByRole("button", { name: "new_disk" }).click();
+      await browseDlg.getByRole("button", { name: "就用这个文件夹" }).click();
+
+      await p.getByRole("button", { name: "开始比较" }).click();
+      await p.getByText("右边没找到这 1 个文件").waitFor({ timeout: 15000 });
+      await p.getByText("左边没找到这 1 个文件").waitFor();
+      await p.getByText(/另有 1 个文件两边都有，但位置或名字不同/).waitFor();
+      await p.getByText(/missing_on_new\.jpg/).waitFor();
+      // 文案检查：不能出现“已安全备份”，且必须说明不是逐字节
+      const bodyText = await p.locator(".compare-result").innerText();
+      assert.ok(!bodyText.includes("已安全备份"));
+      assert.ok(bodyText.includes("不是逐字节"));
+
+      await p.getByRole("radio", { name: /只在右边/ }).click();
+      await p.getByText(/extra_on_new\.jpg/).waitFor();
+
+      // 下载 CSV 并校验 UTF-8 BOM
+      const csvBytes = await p.evaluate(async () => {
+        const r = await fetch("/api/v1/folders/compare/csv");
+        return Array.from(new Uint8Array(await r.arrayBuffer()));
+      });
+      assert.deepEqual(csvBytes.slice(0, 3), [0xef, 0xbb, 0xbf]);
+      assert.deepEqual(problems, []);
+    } finally {
+      await context.close();
+    }
+  } finally {
+    const gone = srv && new Promise(resolve => srv.once("exit", resolve));
+    srv?.stdin.end();
+    await gone;
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test("导出整理结果：设置备份区可下载 zip，内含照片和相册 CSV、XMP 和说明", async () => {
+  // 先通过真实接口给第一张照片加星标并写说明，确保单独跑这条测试也能产出 xmp/
+  const firstId = await page.evaluate(async () => {
+    const r = await (await fetch("/api/v1/photos?limit=1")).json();
+    const id = r.photos[0].id;
+    await fetch("/api/v1/photos/star", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ photo_ids: [id], starred: true }) });
+    return id;
+  });
+  assert.ok(firstId > 0);
+  await page.goto(`${address.url}/settings`);
+  const link = page.locator("#set-backup").getByRole("link", { name: "导出整理结果" });
+  await link.waitFor();
+  assert.equal(await link.getAttribute("href"), "/api/v1/backups/export");
+  const dlPromise = page.waitForEvent("download");
+  await link.click();
+  const dl = await dlPromise;
+  assert.match(dl.suggestedFilename(), /^pinejay-export-\d{8}\.zip$/);
+  const savePath = join(dir, "exported.zip");
+  await dl.saveAs(savePath);
+  const listing = execFileSync("uv", ["run", "python", "-c", `
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as zf:
+    assert zf.testzip() is None
+    print("\\n".join(zf.namelist()))
+`, savePath], { cwd: SERVER, encoding: "utf-8" });
+  assert.ok(listing.includes("照片.csv"));
+  assert.ok(listing.includes("相册.csv"));
+  assert.ok(listing.includes("说明.txt"));
+  assert.ok(listing.includes("xmp/"));
 });

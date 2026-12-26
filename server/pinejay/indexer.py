@@ -10,7 +10,7 @@ import threading
 import time
 from datetime import datetime, timedelta
 
-from . import adjust, clock, content, copies, edits, embed, folders, geo, meta, models, people, places, preview, relief, scan, search, similar, settings, small, trips, tuck, userdata, vision
+from . import adjust, clock, content, copies, edits, embed, folders, geo, meta, models, people, places, preview, relief, scan, scan_report, search, similar, settings, small, trips, tuck, userdata, vision
 from .store import now
 from .vision import ModelUnavailable
 
@@ -120,6 +120,7 @@ def index_once(store, accept_missing=(), stop: threading.Event | None = None, re
                 userdata.relink(store)
             # 改了时区设置或时钟规则时没有文件变化，也要重算；没有可改的几乎不花时间
             derive(store)
+            scan_report.finalize_if_ready(store, ctx.since)
         elif worked:
             # 扫描中途被停止时，已经读出参数的照片也要算完收起标记
             tuck.refresh(store)
@@ -154,6 +155,8 @@ def index_video_batch(store, stop: threading.Event, report=lambda **kw: None, *,
         if done and not paused():
             userdata.relink(store)
             derive(store)
+        if not paused():
+            scan_report.finalize_if_ready(store, ctx.since)
         return done
     finally:
         ctx.close()

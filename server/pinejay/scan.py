@@ -6,6 +6,7 @@ from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
 
+from . import scan_report
 from .store import now
 
 log = logging.getLogger(__name__)
@@ -204,7 +205,9 @@ def run(store, folder: dict, accept_missing: bool = False) -> dict:
     """扫描一个照片文件夹。文件夹连不上，或看起来像没挂好时，保留原有记录，不当成删除。"""
     fid, root = folder["id"], Path(folder["path"])
     known = {r["rel_path"]: r for r in store.conn.execute(
-        "SELECT id, rel_path, size, mtime FROM files WHERE folder_id=?", (fid,))}
+        "SELECT id, rel_path, size, mtime, kind, content_id FROM files WHERE folder_id=?", (fid,))}
+    prev_state = store.conn.execute("SELECT files FROM folder_state WHERE folder_id=?", (fid,)).fetchone()
+    is_initial = not known and (prev_state is None or prev_state["files"] is None)
     unchanged = {"added": 0, "changed": 0, "removed": 0, "files": len(known)}
     if not root.is_dir():
         with store.tx() as c:
@@ -254,16 +257,21 @@ def run(store, folder: dict, accept_missing: bool = False) -> dict:
         # 扫描大文件夹要好几分钟，期间用户可能已把它移除或换了位置，这时结果作废
         if not c.execute("SELECT 1 FROM u.folders WHERE id=? AND path=? AND removed_at IS NULL", (fid, folder["path"])).fetchone():
             return dict(unchanged, status="removed", files=0)
+        added_rows = []
         for rel, size, mtime in found:
             row = known.get(rel)
             if row is None:
                 d, name, _, ext = split_name(rel)
-                c.execute("INSERT INTO files(folder_id, rel_path, dir, name, ext, kind, size, mtime) VALUES(?,?,?,?,?,?,?,?)",
-                          (fid, rel, d, name, ext, KINDS[ext], size, mtime))
+                kind = KINDS[ext]
+                file_id = c.execute("INSERT INTO files(folder_id, rel_path, dir, name, ext, kind, size, mtime) VALUES(?,?,?,?,?,?,?,?)",
+                                    (fid, rel, d, name, ext, kind, size, mtime)).lastrowid
+                added_rows.append((file_id, rel, kind))
                 added += 1
             elif row["size"] != size or abs(row["mtime"] - mtime) > 0.001:
                 c.execute("UPDATE files SET size=?, mtime=?, content_id=NULL WHERE id=?", (size, mtime, row["id"]))
                 changed += 1
+        if added_rows or lost:
+            scan_report.record_scan(c, fid, initial=is_initial, added_rows=added_rows, lost_rows=lost, exclude=folder["exclude"])
         forget_files(c, [r["id"] for r in lost])
         if added or changed or lost:
             _regroup(c, fid)

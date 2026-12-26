@@ -1,3 +1,4 @@
+import { Download } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { ErrorMsg } from "@/components/ErrorMsg";
 import { Button } from "@/components/ui/button";
@@ -153,7 +154,12 @@ export function Care({ scan, changed }: { scan: Scan | null; changed(): void }) 
     <Separator />
     <section id="set-backup" className="set"><h2>{t.backup}</h2><div className="set-body"><p className="soft">{t.backupHint}</p>
       {backups && <p className="mt-2 num">{last ? t.backupLast(t.day(new Date(+last[1]!, +last[2]! - 1, +last[3]!)), `${last[4]}:${last[5]}`, backups.backups.length) : t.backupNone}</p>}{backups && <p className="soft path small">{backups.folder}</p>}
-      <div className="acts"><Button variant="secondary" onClick={() => run(api.makeBackup(), again)}>{t.backupNow}</Button></div><ErrorMsg>{error}</ErrorMsg></div></section></>;
+      <div className="acts">
+        <Button variant="secondary" onClick={() => run(api.makeBackup(), again)}>{t.backupNow}</Button>
+        <Button variant="secondary" asChild><a href="/api/v1/backups/export" download><Download className="size-4" />{t.exportResults}</a></Button>
+      </div>
+      <p className="soft small mt-2">{t.exportResultsHint}</p>
+      <ErrorMsg>{error}</ErrorMsg></div></section></>;
 }
 
 export function Connections() {

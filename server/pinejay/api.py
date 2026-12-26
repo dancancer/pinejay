@@ -12,10 +12,10 @@ from urllib.parse import quote
 from starlette.datastructures import QueryParams
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect, Request
-from starlette.responses import FileResponse, JSONResponse, MalformedRangeHeader, RangeNotSatisfiable, Response
+from starlette.responses import FileResponse, JSONResponse, MalformedRangeHeader, RangeNotSatisfiable, Response, StreamingResponse
 from starlette.routing import Route
 
-from . import __version__, access, adjust, auth, clock, copies, edits, embed, folders, geo, memories, models, people, places, preview, relief, search, settings, shares, small, trips, tuck, uploads, userdata, vision
+from . import __version__, access, adjust, auth, clock, compare, copies, edits, embed, export, folders, geo, memories, models, people, places, preview, relief, scan_report, search, settings, shares, small, trips, tuck, uploads, userdata, vision
 from .errors import ApiError
 from .indexer import FILE_STEPS
 
@@ -80,6 +80,7 @@ def query_int(query, name: str, default: int) -> int:
 class Views:
     def __init__(self, store, indexer, checker: auth.Auth):
         self.store, self.indexer, self.auth = store, indexer, checker
+        self.comparer = compare.Comparer(store)
         self.vectors = embed.VectorIndex()
         self.inbox = uploads.Inbox(store)
 
@@ -891,6 +892,25 @@ class Views:
         q = request.query_params
         return folders.children(self.store.conn, request.path_params["id"], q.get("dir") or "", q.get("media") or None, access=self._access(request))
 
+    def compare_status(self, request):
+        return self.comparer.status()
+
+    def compare_start(self, request, data):
+        only(data, "left", "right")
+        return self.comparer.start(data.get("left"), data.get("right")), 202
+
+    def compare_cancel(self, request, data):
+        return self.comparer.cancel()
+
+    def compare_items(self, request):
+        q = request.query_params
+        return self.comparer.items(q.get("group") or "", query_int(q, "offset", 0), query_int(q, "limit", 200))
+
+    async def compare_csv(self, request):
+        name, data = await run_in_threadpool(self.comparer.csv_bytes)
+        return Response(data, media_type="text/csv; charset=utf-8",
+                        headers={"Content-Disposition": _attachment(name), "Cache-Control": "no-store"})
+
     def scan_status(self, request):
         return self.indexer.status()
 
@@ -904,6 +924,19 @@ class Views:
     def stop_scan(self, request, data):
         self.indexer.halt()
         return self.indexer.status(), 202
+
+    def scan_reports(self, request):
+        return {"reports": scan_report.list_reports(self.store.conn)}
+
+    def scan_report_detail(self, request):
+        q = request.query_params
+        return scan_report.get_report(
+            self.store.conn,
+            request.path_params["id"],
+            change=q.get("change") or None,
+            offset=query_int(q, "offset", 0),
+            limit=query_int(q, "limit", 200),
+        )
 
     def problems(self, request):
         rows = self.store.conn.execute(
@@ -989,6 +1022,13 @@ class Views:
 
     def make_backup(self, request, data):
         return {"name": userdata.backup(self.store.cfg).name}, 201
+
+    async def export_archive(self, request):
+        return StreamingResponse(
+            export.stream_zip(self.store),
+            media_type="application/zip",
+            headers={"Content-Disposition": _attachment(export.filename()), "Cache-Control": "no-store"},
+        )
 
 
 def token_name(value) -> str:
@@ -1184,12 +1224,18 @@ def routes(store, indexer, checker: auth.Auth) -> list[Route]:
         *table("/shared/{token:str}/files/{id:int}", GET=public(v.shared_file)),
         *table("/folders", GET=family(read(v.folders)), POST=write(v.add_folder)),
         *table("/folders/browse", GET=read(v.browse)),
+        *table("/folders/compare", GET=read(v.compare_status), POST=write(v.compare_start)),
+        *table("/folders/compare/cancel", POST=write(v.compare_cancel)),
+        *table("/folders/compare/items", GET=read(v.compare_items)),
+        *table("/folders/compare/csv", GET=v.compare_csv),
         *table("/folders/{id:int}", PATCH=write(v.update_folder), DELETE=read(v.remove_folder)),
         *table("/folders/{id:int}/children", GET=family(read(v.folder_children))),
         *table("/folders/{id:int}/check", POST=write(v.check_folder)),
         *table("/folders/{id:int}/exclude", POST=write(v.exclude_folder)),
         *table("/scan", GET=read(v.scan_status), POST=family(write(v.start_scan), "upload")),
         *table("/scan/stop", POST=write(v.stop_scan)),
+        *table("/scan/reports", GET=read(v.scan_reports)),
+        *table("/scan/reports/{id:int}", GET=read(v.scan_report_detail)),
         *table("/copies", GET=read(v.copies)),
         *table("/people", GET=family(read(v.people))),
         *table("/people/{id:int}", GET=family(read(v.person)), PATCH=family(write(v.update_person), "info")),
@@ -1208,6 +1254,7 @@ def routes(store, indexer, checker: auth.Auth) -> list[Route]:
         *table("/settings/vision/test", POST=write(v.test_vision)),
         *table("/clock-rules", GET=read(v.get_rules), PUT=write(v.put_rules)),
         *table("/backups", GET=read(v.backups), POST=write(v.make_backup)),
+        *table("/backups/export", GET=v.export_archive),
     ]
 
 

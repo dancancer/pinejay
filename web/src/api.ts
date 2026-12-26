@@ -1,5 +1,5 @@
 import { lang } from "./i18n";
-import type { Trip, Album, FamilyRole, Permission, Backups, ClockRule, ClockScope, Problems, SessionInfo, SettingsData, Share, SmallEstimate, SmallVideos, Token, Facets, Filters, Folder, FolderChildren, Library, MapPoint, MemoriesData, MonthCount, CopyGroups, Person, PhotoDetail, PhotoPage, PlaceCandidate, Scan, TogetherPerson, UnderstandResult } from "./types";
+import type { Trip, Album, FamilyRole, Permission, Backups, ClockRule, ClockScope, CompareGroup, CompareItemsPage, CompareSideInput, CompareStatus, Problems, SessionInfo, SettingsData, Share, SmallEstimate, SmallVideos, Token, Facets, Filters, Folder, FolderChildren, Library, MapPoint, MemoriesData, MonthCount, CopyGroups, Person, PhotoDetail, PhotoPage, PlaceCandidate, Scan, ScanChangeKind, ScanReportDetail, ScanReportSummary, TogetherPerson, UnderstandResult } from "./types";
 import type { UploadResult } from "./lib/uploads";
 
 export class ApiError extends Error {
@@ -126,12 +126,18 @@ export const api = {
   addExclude: (id: number, path: string) => call<Folder>("POST", `/folders/${id}/exclude`, { path }),
   removeFolder: (id: number) => call<unknown>("DELETE", `/folders/${id}`),
   browse: (path?: string, parent?: boolean) => get<{ path: string; parent: string | null; folders: { name: string; path: string }[] }>(`/folders/browse${query({ path, ...(parent && { parent: true }) })}`),
+  compareStatus: () => get<CompareStatus>("/folders/compare"),
+  startCompare: (left: CompareSideInput, right: CompareSideInput) => call<CompareStatus>("POST", "/folders/compare", { left, right }),
+  cancelCompare: () => call<CompareStatus>("POST", "/folders/compare/cancel", {}),
+  compareItems: (group: CompareGroup, offset = 0, limit = 100) => get<CompareItemsPage>(`/folders/compare/items${query({ group, offset, limit })}`),
 
   health: () => call<unknown>("GET", "/health", undefined, AbortSignal.timeout(5000)),
   inLibrary: (fingerprints: string[]) => call<{ matches: Record<string, unknown[] | boolean> }>("POST", "/files/lookup", { fingerprints, on_disk: true }).then(r => r.matches),
 
   scan: () => get<Scan>("/scan"),
   startScan: (accept_missing?: number[]) => call<unknown>("POST", "/scan", accept_missing ? { accept_missing } : {}),
+  scanReports: () => get<{ reports: ScanReportSummary[] }>("/scan/reports").then(r => r.reports),
+  scanReport: (id: number, change?: ScanChangeKind, offset = 0, limit = 100) => get<ScanReportDetail>(`/scan/reports/${id}${query({ change, offset, limit })}`),
   settings: () => get<SettingsData>("/settings"),
   saveSettings: (change: Record<string, unknown>) => call<SettingsData>("PATCH", "/settings", change),
   clockScopes: (id: number) => get<{ scopes: ClockScope[] }>(`/photos/${id}/clock`).then(r => r.scopes),

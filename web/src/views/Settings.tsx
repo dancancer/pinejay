@@ -21,6 +21,7 @@ import { size } from "../lib/size";
 import { LOOKS, PALETTES, type Look, type Palette, type Theme } from "../lib/theme";
 import type { Folder, Library, Scan } from "../types";
 import { Care, Clock, Connections, Vision, VisionAdvanced } from "./More";
+import { ScanChanges } from "./ScanChanges";
 import { FamilyAndSharesSection } from "./Sharing";
 import { SmallVideosSection } from "./SmallVideos";
 
@@ -86,7 +87,7 @@ function Inbox({ folders, current, onDone }: { folders: Folder[]; current: numbe
   </div>;
 }
 
-function Browse({ title = t.addFolder, initialPath, startAtParent = false, root, onChoose, onClose, error, chooseLabel = t.chooseHere, busy = false, returnFocus }: {
+export function Browse({ title = t.addFolder, initialPath, startAtParent = false, root, onChoose, onClose, error, chooseLabel = t.chooseHere, busy = false, returnFocus }: {
   title?: string; initialPath?: string; startAtParent?: boolean; root?: string; onChoose(path: string): void; onClose(): void; error: string; chooseLabel?: string; busy?: boolean; returnFocus?: HTMLElement | null;
 }) {
   const [picked, setPicked] = useState<string | undefined>();
@@ -347,7 +348,8 @@ export function Settings({ look, setLook, theme, setTheme, palette, setPalette, 
                 <DropdownMenuItem variant="destructive" onSelect={() => { setDialogReturn(menuBtns.current[f.id] ?? null); remove(f); }}>{t.removeFolder}</DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu></li>)}</ul>
-          <div className="acts"><Button onClick={() => void start()}><FolderPlus className="size-4" />{t.addFolder}</Button><Button variant="secondary" disabled={scanning || !folders?.length} onClick={() => void run(api.startScan())}>{t.scanNow}</Button></div>
+          <div className="acts"><Button onClick={() => void start()}><FolderPlus className="size-4" />{t.addFolder}</Button><Button variant="secondary" disabled={scanning || !folders?.length} onClick={() => void run(api.startScan())}>{t.scanNow}</Button><Button variant="secondary" onClick={() => go("/compare")}>{t.compareTitle}</Button></div>
+          <ScanChanges refreshKey={`${lastFinishedAt}:${scan?.video?.running ? 1 : 0}`} />
           <div className="form"><div className="grid gap-1.5"><Label htmlFor="scan-every">{t.scanEvery}</Label>
             <Select disabled={!settings} value={String(settings?.scan_interval_minutes ?? 30)} onValueChange={v => void run(api.saveSettings({ scan_interval_minutes: +v }).then(reread))}>
               <SelectTrigger id="scan-every" className="w-full"><SelectValue /></SelectTrigger>
