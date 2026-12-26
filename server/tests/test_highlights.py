@@ -1,10 +1,13 @@
 """按年、按月的代表照片（GET /photos/highlights）测试。"""
 import itertools
 
-from pinejay import access, edits, folders, highlights, userdata
+from starlette.testclient import TestClient
+
+from pinejay import access, app, auth, edits, folders, highlights, userdata
+from pinejay.indexer import Indexer
 from pinejay.store import now
 
-from .conftest import client_for
+from .conftest import BASE, client_for
 
 SERIAL = itertools.count(1)
 
@@ -135,13 +138,29 @@ def test_family_never_sees_or_counts_hidden_folders(library, tmp_path):
     folders.update(library.store, secret, {"family_hidden": True})
     seen = shot(library, "2024-03-01T10:00:00", aesthetic=1)
     hidden = [shot(library, "2024-03-02T10:00:00", aesthetic=5, folder=secret), shot(library, "2024-04-02T10:00:00", folder=secret)]
-    conn = library.store.conn
-    fam = access.for_session(conn, {"role": "family"})
+
+    auth.set_password(library.store, "owner-secret-1234")
+    auth.save_role(library.store, {"name": "家人", "password": "family-pass-5678", "can": list(access.PERMISSIONS)})
+    built = app.build(library.store, Indexer(library.store), token=None)
+
+    def login(pw: str) -> TestClient:
+        c = TestClient(built, base_url=BASE, raise_server_exceptions=False, headers={"Origin": BASE})
+        assert c.post("/api/v1/session", json={"password": pw}).status_code == 200
+        return c
+
+    fam_c = login("family-pass-5678")
+    owner_c = login("owner-secret-1234")
     for by in ("year", "month"):
-        got = highlights.highlights(conn, {}, by, fam)
-        assert got["total"] == 1 and [(m["month"], m["count"], [p["id"] for p in m["photos"]]) for m in got["months"]] == [("2024-03", 1, [seen])]
-        mine = highlights.highlights(conn, {}, by)
+        got = fam_c.get("/api/v1/photos/highlights", params={"by": by}).json()
+        assert got["total"] == 1
+        assert [(m["month"], m["count"], [p["id"] for p in m["photos"]]) for m in got["months"]] == [("2024-03", 1, [seen])]
+        mine = owner_c.get("/api/v1/photos/highlights", params={"by": by}).json()
         assert mine["total"] == 3 and hidden[0] in [p["id"] for p in mine["months"][1]["photos"]]
+    # 日视图的时间线与照片列表同样不含隐藏文件夹
+    tl = fam_c.get("/api/v1/photos/timeline").json()
+    assert tl["total"] == 1 and tl["months"] == [{"month": "2024-03", "count": 1}]
+    day = fam_c.get("/api/v1/photos").json()
+    assert day["total"] == 1 and [p["id"] for p in day["photos"]] == [seen]
 
 
 def test_on_this_day_scores_the_same_without_scanning_and_leaves_mmap_alone(library):
