@@ -51,6 +51,11 @@ class Settings:
     todo_album_id: int | None = None
     # 收件箱：从手机传来的照片存进哪个照片文件夹，见 uploads.py；为空表示没开，或那个文件夹已被移除
     inbox_folder_id: int | None = None
+    # 提前生成 720p 小视频的文件夹：[{folder_id, dir}]，dir 为空表示整个照片文件夹；默认一个都不选，见 small.py
+    small_video_dirs: list = field(default_factory=list)
+    # 小视频最多占多少 GB，满了就停下
+    small_video_limit_gb: int = 50
+    small_video_paused: bool = False
 
     @property
     def vision_host(self) -> str:
@@ -100,6 +105,12 @@ def _validate(key: str, value):
         if type(value) is not int or not 0 < value < 2 ** 63:
             raise _bad(key, "应为相册编号或 null" if key == "todo_album_id" else "应为照片文件夹编号或 null")
         return value
+    if key == "small_video_dirs":
+        ok = isinstance(value, list) and len(value) <= 1000 and all(
+            isinstance(v, dict) and set(v) == {"folder_id", "dir"} and type(v["folder_id"]) is int and isinstance(v["dir"], str) for v in value)
+        if not ok:
+            raise _bad(key, "应为 [{folder_id, dir}] 列表")
+        return value
     kind = type(getattr(Settings(), key))
     if kind is float and isinstance(value, int) and not isinstance(value, bool):
         value = float(value)
@@ -107,7 +118,7 @@ def _validate(key: str, value):
         raise _bad(key, f"类型应为 {kind.__name__}")
     if kind is str:
         value = value.strip()
-    limits = {"vision_concurrency": (1, 32), "vision_timeout": (5, 3600)}
+    limits = {"vision_concurrency": (1, 32), "vision_timeout": (5, 3600), "small_video_limit_gb": (1, 100000)}
     if key in limits and not limits[key][0] <= value <= limits[key][1]:
         raise _bad(key, f"应在 {limits[key][0]}~{limits[key][1]} 之间")
     if key == "scan_interval_minutes" and value and not 5 <= value <= 10080:

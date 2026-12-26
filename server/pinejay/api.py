@@ -15,7 +15,7 @@ from starlette.requests import ClientDisconnect, Request
 from starlette.responses import FileResponse, JSONResponse, MalformedRangeHeader, RangeNotSatisfiable, Response
 from starlette.routing import Route
 
-from . import __version__, access, adjust, auth, clock, copies, edits, embed, folders, geo, memories, models, people, places, preview, relief, search, settings, shares, trips, tuck, uploads, userdata, vision
+from . import __version__, access, adjust, auth, clock, copies, edits, embed, folders, geo, memories, models, people, places, preview, relief, search, settings, shares, small, trips, tuck, uploads, userdata, vision
 from .errors import ApiError
 from .indexer import FILE_STEPS
 
@@ -260,7 +260,12 @@ class Views:
         return {"places": places.suggest(self.store.conn, q, places.load(self.store.cfg.places_file))}
 
     def photo(self, request):
-        return search.detail(self.store.conn, request.path_params["id"], access=self._access(request))
+        out = search.detail(self.store.conn, request.path_params["id"], access=self._access(request))
+        vid = out.get("video")
+        if self._access(request).is_owner and vid and vid["status"] == "ready" and not vid["playable"]:
+            # 只给主人：这个视频能不能生成小视频、排队了没有
+            vid["small"] = small.photo_state(self.store, out["id"], out["folder"]["id"], out["folder"]["dir"], self.indexer.small_status())
+        return out
 
     def update_photo(self, request, data):
         pid = request.path_params["id"]
@@ -856,12 +861,38 @@ class Views:
 
     def retry(self, request, data):
         stage = only(data, "stage").get("stage")
-        if stage is not None and stage not in (*(n for n, _ in FILE_STEPS), "adjust", "people", "embed", "vision"):
+        if stage is not None and stage not in (*(n for n, _ in FILE_STEPS), "adjust", "people", "embed", "vision", small.STAGE):
             raise ApiError("invalid_request", "没有这个步骤", details={"field": "stage"})
         with self.store.tx() as c:
             n = c.execute("DELETE FROM errors WHERE ? IS NULL OR stage=?", (stage, stage)).rowcount
         self.indexer.trigger()
         return {"cleared": n}
+
+    # ---------- 小视频 ----------
+
+    def small_videos(self, request):
+        return small.overview(self.store, self.indexer.small_status())
+
+    def small_estimate(self, request):
+        q = request.query_params
+        measure = q.get("measure") == "true"
+        return small.estimate(self.store, query_int(q, "folder_id", 0), q.get("dir") or "", measure, self.indexer.closing.is_set)
+
+    def small_select(self, request, data):
+        only(data, "folder_id", "dir")
+        small.select(self.store, data.get("folder_id"), data.get("dir"))
+        self.indexer.stop_small(set())
+        return self.small_videos(request)
+
+    def small_unselect(self, request, data):
+        only(data, "folder_id", "dir")
+        self.indexer.stop_small(small.unselect(self.store, data.get("folder_id"), data.get("dir")))
+        return self.small_videos(request)
+
+    def small_clear(self, request, data):
+        self.indexer.stop_small()
+        small.clear(self.store)
+        return self.small_videos(request)
 
     # ---------- 设置 ----------
 
@@ -1103,6 +1134,11 @@ def routes(store, indexer, checker: auth.Auth) -> list[Route]:
         *table("/people/{id:int}/face", GET=family(v.person_face)),
         *table("/problems", GET=read(v.problems)),
         *table("/problems/retry", POST=write(v.retry)),
+        *table("/small-videos", GET=read(v.small_videos)),
+        *table("/small-videos/estimate", GET=read(v.small_estimate)),
+        *table("/small-videos/folders", POST=write(v.small_select)),
+        *table("/small-videos/folders/remove", POST=write(v.small_unselect)),
+        *table("/small-videos/clear", POST=write(v.small_clear)),
         *table("/settings", GET=read(v.get_settings), PATCH=write(v.update_settings)),
         *table("/settings/vision/test", POST=write(v.test_vision)),
         *table("/clock-rules", GET=read(v.get_rules), PUT=write(v.put_rules)),

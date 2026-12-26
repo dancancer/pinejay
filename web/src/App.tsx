@@ -28,7 +28,7 @@ import { LOOK_SPECS, LookContext } from "./looks";
 import { UploadBar, UploadButton } from "./Uploads";
 import type { Album, Facets, Filters, Folder, FolderChildren, Photo, Scan, SessionRole, UnderstandPart, UnderstandResult } from "./types";
 import { span, Albums } from "./views/Albums";
-import { FolderBreadcrumbs, FolderRoots, folderUrl, photosViewUrl, SubfolderGrid } from "./views/Folders";
+import { FolderBreadcrumbs, FolderRoots, FolderSmallAction, folderUrl, photosViewUrl, SubfolderGrid } from "./views/Folders";
 import { MemoriesStrip } from "./views/Memories";
 import { ShareAlbumDialog } from "./views/Sharing";
 import { Wall } from "./Wall";
@@ -453,7 +453,7 @@ function FolderLevel({ q, folders, active, dir, narrowed, any, viewSwitch, keep,
   return <PhotoLibrary key={levelKey} {...shared} byMonth={false} flat hideYears sort="name" filters={filters}
     playFilters={playFilters}
     title={<h1>{t.photos}</h1>}
-    titleEnd={viewSwitch}
+    titleEnd={!shared.readonly && data.has_videos ? <>{viewSwitch}<FolderSmallAction folderId={active.id} dir={dir} name={dir ? dir.split("/").at(-1)! : active.name} /></> : viewSwitch}
     totalOverride={data.photos}
     hasVideosOverride={data.has_videos}
     belowTitle={below}
