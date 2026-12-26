@@ -63,6 +63,7 @@ docker compose up -d --build
 | `PINEJAY_PASSWORD` | 网页登录密码，至少 8 个字符 | 无（必填） |
 | `PHOTOS_DIR` | 照片目录路径，容器内只读挂载到 `/photos` | `/path/to/photos`（要修改） |
 | `DATA_DIR` | 数据库、小图和每日备份目录 | `./data` |
+| `INBOX_DIR` | 从手机传来的照片放在哪，见下面的“从手机传照片”（按需添加） | 空 |
 | `PUID` | 运行容器的用户 ID，要能读照片、写数据目录（终端运行 `id` 查看） | `1000` |
 | `PGID` | 运行容器的组 ID（终端运行 `id` 查看） | `1000` |
 | `TZ` | 无时区信息照片采用的时区，中国一般设为 `Asia/Shanghai` | `UTC` |
@@ -71,6 +72,21 @@ docker compose up -d --build
 
 > [!WARNING]
 > `DATA_DIR` 必须放在 NAS 本机硬盘上，不要放在网络共享目录，因为 SQLite 在网络盘上的文件锁不可靠。不要把 8686 端口直接开放到公网，外网查看照片请先通过 VPN 连回家庭网络。
+
+### 从手机传照片
+
+照片目录是只读的，要另外准备一个能写的文件夹：
+
+1. 新建一个空文件夹，归运行容器的用户（`PUID` 和 `PGID`）所有。不要建在 `PHOTOS_DIR` 里面，否则同一张照片会收录两遍。
+
+```sh
+mkdir -p /path/to/inbox
+```
+
+2. 在 `.env` 里写上 `INBOX_DIR=/path/to/inbox`，再把 `compose.yaml` 里 `${INBOX_DIR}:/inbox` 那一行开头的 `# ` 去掉。
+3. 运行 `docker compose up -d`，然后到“设置 -> 照片文件夹 -> 从手机传照片”选 `/inbox`。
+
+提示不能存照片时，检查这个文件夹的所有者，以及挂载那一行末尾有没有多写 `:ro`。
 
 ### 用显卡分析画面
 

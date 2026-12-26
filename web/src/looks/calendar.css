@@ -157,7 +157,7 @@
     .gap span { display: none; }
 
     /* 右侧年份条：从第一行照片上缘（y=100）铺到底部留 24 */
-    .years { position: fixed; z-index: 5; right: 14px; top: calc(100px + env(safe-area-inset-top)); bottom: calc(24px + env(safe-area-inset-bottom)); display: flex; flex-direction: column; justify-content: space-between; align-items: center; overflow-y: auto; scrollbar-width: none; touch-action: none; }
+    .years { position: fixed; z-index: 5; right: 14px; top: calc(100px + env(safe-area-inset-top)); bottom: calc(24px + var(--upload-h, 0px) + env(safe-area-inset-bottom)); display: flex; flex-direction: column; justify-content: space-between; align-items: center; overflow-y: auto; scrollbar-width: none; touch-action: none; }
     .years button { flex: 0 1 28px; min-height: 24px; min-width: 50px; padding: 0 9px; border-radius: 999px; font-family: var(--font-digits); font-size: 15px; font-weight: 500; line-height: 1; color: var(--muted-foreground); font-variant-numeric: tabular-nums; transition: background-color .15s ease-out, color .15s ease-out; }
     .years button:not([aria-current]):hover { color: var(--foreground); }
     .years [aria-current] { background: var(--cal-red-fill); color: var(--cal-red-foreground); font-weight: 600; }
@@ -269,7 +269,7 @@
       .day-bar { padding-left: 14px; padding-right: 14px; }
       .page { padding: 0 16px 40px; }
       .bar, .library.has-years .bar { left: 8px; right: 8px; max-width: none; }
-      .years { right: 2px; top: calc(74px + env(safe-area-inset-top)); bottom: calc(74px + env(safe-area-inset-bottom)); }
+      .years { right: 2px; top: calc(74px + env(safe-area-inset-top)); bottom: calc(74px + var(--upload-h, 0px) + env(safe-area-inset-bottom)); }
       .years button { flex: 1; min-height: 0; min-width: 0; max-height: 26px; padding: 0 6px; font-size: 12px; }
       .years button:not([aria-current]) { color: transparent; text-shadow: none; }
       .years [aria-current] { font-size: 12px; color: var(--cal-red-foreground); }

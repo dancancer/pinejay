@@ -5,6 +5,7 @@
 | 内容 | 来源 | 许可 | 获取方式 |
 | --- | --- | --- | --- |
 | 界面组件 shadcn/ui | [shadcn-ui/ui](https://github.com/shadcn-ui/ui) | MIT | 代码放在仓库 `web/src/components/ui/` 中 |
+| 指纹算法库 `@noble/hashes`（只用其中的 BLAKE2b） | [paulmillr/noble-hashes](https://github.com/paulmillr/noble-hashes) | MIT | 随界面打包，上传前用来认出库里已有的照片 |
 | Barlow Condensed 数字子集字体 `barlow-digits.woff2` | [jpt/barlow](https://github.com/jpt/barlow) | SIL Open Font License 1.1（许可全文见 `web/public/fonts/barlow-OFL.txt`） | 随界面打包在 `web/public/fonts/`，仅在选用“年份标签”主题时按需加载 |
 | Inter 数字子集字体 `inter-digits.woff2` | [rsms/inter](https://github.com/rsms/inter) | SIL Open Font License 1.1（许可全文见 `web/public/fonts/inter-OFL.txt`） | 随界面打包在 `web/public/fonts/`，仅在选用“挂历”主题时按需加载 |
 | YuNet 找脸模型 `face_detection_yunet_2023mar.onnx` | [opencv/face_detection_yunet](https://huggingface.co/opencv/face_detection_yunet) | MIT | 开启“人物”时下载，不在仓库里 |

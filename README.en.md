@@ -45,6 +45,7 @@ The rest of the documentation is in Chinese.
 | RawLab auto-adjust | Yes | No |
 | Browser access from other devices | No | Yes |
 | Read-only MCP query | Yes | Yes |
+| Upload photos from a phone browser | No | Yes |
 | Daily backup of stars, albums, and names | Yes | Yes |
 
 ## Screenshots

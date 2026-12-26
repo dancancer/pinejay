@@ -100,6 +100,7 @@ uv run pinejay serve --host 0.0.0.0 --port 8686
 ### 反向代理
 
 - 代理要原样传递 `Host`（Nginx 加 `proxy_set_header Host $http_host;`），否则修改类请求会因来源不符被拒绝。
+- 要从手机传照片时，Nginx 还要加 `client_max_body_size 8g;`（默认只让传 1 MB）和 `proxy_request_buffering off;`（不先把整个文件存到代理那里）。
 - 登录失败限速按连接来源计算，经过代理时所有人共用一个计数。
 
 ## 界面

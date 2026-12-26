@@ -12,6 +12,7 @@
     "e2e": "node --test e2e/app.test.mjs"
   },
   "dependencies": {
+    "@noble/hashes": "^2.5.1",
     "@tailwindcss/vite": "^4.3.5",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",

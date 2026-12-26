@@ -11,7 +11,7 @@ import sys
 import threading
 from pathlib import Path
 
-from . import __version__, auth, config, folders, userdata
+from . import __version__, auth, config, folders, uploads, userdata
 from .errors import ApiError
 from .store import IncompatibleDatabase, Store
 
@@ -105,6 +105,7 @@ def serve(cfg, args) -> int:
         # 首次启动时自动添加；用户在界面里移除过的不再加回来
         if str(Path(path).resolve()) not in {f["path"] for f in folders.rows(store.conn, include_removed=True)}:
             folders.add(store, path)
+    uploads.sweep(store.conn)
 
     sock = _listen(host, args.port)
     port = sock.getsockname()[1]

@@ -291,7 +291,7 @@
       .title h1 { font-size: 24px; }
 
       /* 手机保持右侧彩色细条 + 28px 触摸区布局 */
-      .years { right: 0; top: calc(60px + env(safe-area-inset-top)); bottom: calc(64px + env(safe-area-inset-bottom)); width: 28px; gap: 1px; align-items: flex-end; pointer-events: auto; }
+      .years { right: 0; top: calc(60px + env(safe-area-inset-top)); bottom: calc(64px + var(--upload-h, 0px) + env(safe-area-inset-bottom)); width: 28px; gap: 1px; align-items: flex-end; pointer-events: auto; }
       .year-tab { width: 10px; min-height: 12px; border-radius: 3px 0 0 3px; font-size: 13px; writing-mode: horizontal-tb; letter-spacing: 0; box-shadow: none; }
       .year-tab:not([aria-current]) span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
       .year-tab[aria-current] { width: 50px; min-height: 22px; padding: 0 6px; border-radius: 6px 0 0 6px; font-size: 13px; }

@@ -5,6 +5,7 @@ from dataclasses import asdict, dataclass, field, fields
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from . import uploads
 from .errors import ApiError
 
 KEY = "settings"
@@ -48,6 +49,8 @@ class Settings:
     guess_places: bool = False
     # 待修清单对应的普通相册编号；为空表示尚未指定或对应相册已被删除
     todo_album_id: int | None = None
+    # 收件箱：从手机传来的照片存进哪个照片文件夹，见 uploads.py；为空表示没开，或那个文件夹已被移除
+    inbox_folder_id: int | None = None
 
     @property
     def vision_host(self) -> str:
@@ -80,6 +83,9 @@ def load(conn) -> Settings:
     if s.todo_album_id is not None and not conn.execute(
             "SELECT 1 FROM u.albums WHERE id=? AND filters IS NULL", (s.todo_album_id,)).fetchone():
         s.todo_album_id = None
+    if s.inbox_folder_id is not None and not conn.execute(
+            "SELECT 1 FROM u.folders WHERE id=? AND removed_at IS NULL", (s.inbox_folder_id,)).fetchone():
+        s.inbox_folder_id = None
     return s
 
 
@@ -88,11 +94,11 @@ def _bad(key: str, why: str) -> ApiError:
 
 
 def _validate(key: str, value):
-    if key == "todo_album_id":
+    if key in ("todo_album_id", "inbox_folder_id"):
         if value is None:
             return None
         if type(value) is not int or not 0 < value < 2 ** 63:
-            raise _bad(key, "应为相册编号或 null")
+            raise _bad(key, "应为相册编号或 null" if key == "todo_album_id" else "应为照片文件夹编号或 null")
         return value
     kind = type(getattr(Settings(), key))
     if kind is float and isinstance(value, int) and not isinstance(value, bool):
@@ -130,6 +136,8 @@ def update(store, changes: dict) -> Settings:
     consent = changes.pop("vision_upload_consent", None)
     if unknown := set(changes) - (set(FIELDS) - {"vision_upload_host"}):
         raise ApiError("invalid_setting", f"没有这个设置项：{sorted(unknown)[0]}", details={"setting": sorted(unknown)[0]})
+    if (inbox := _validate("inbox_folder_id", changes.get("inbox_folder_id"))) is not None:
+        uploads.check_inbox(store.conn, inbox)  # 要碰磁盘，不能放在事务里
     with store.tx() as c:
         s = load(c)
         old_host = s.vision_host

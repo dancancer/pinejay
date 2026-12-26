@@ -207,6 +207,8 @@ def test_route_table_enforces_owner_by_default_and_covers_all_family_routes(libr
     for method, path in owner_routes:
         url = "/api/v1" + _sample_path(path)
         kw = {"json": {}} if method in ("POST", "PUT", "PATCH") else {}
+        if path == "/uploads":  # 正文就是照片，类型不对时先被 415 拦下
+            kw = {"content": b"x", "headers": {"Content-Type": "application/octet-stream"}}
         resp = fam.request(method, url, **kw)
         assert resp.status_code == 403, f"家人访问 {method} {path} 应为 403，实际 {resp.status_code}: {resp.text}"
 
