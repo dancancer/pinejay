@@ -17,7 +17,7 @@ from starlette.responses import JSONResponse, RedirectResponse, Response
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from . import api, auth, mcp_server, shares
+from . import api, auth, mcp_server, shares, uploads
 from .errors import ApiError
 
 log = logging.getLogger(__name__)
@@ -44,6 +44,10 @@ def _safe_log_path(path: str) -> str:
 
 def _is_render_upload(method: str, path: str) -> bool:
     return method == "PUT" and _RENDER_UPLOAD_RE.fullmatch(path) is not None
+
+
+def _is_upload(method: str, path: str) -> bool:
+    return method == "PUT" and path == "/api/v1/uploads"
 
 
 class JsonGzip:
@@ -158,6 +162,11 @@ class Gate:
                 raw_len = request.headers.get("content-length")
                 if raw_len and raw_len.isdigit() and int(raw_len) > MAX_RENDER_BODY:
                     raise ApiError("request_too_large", "修好的图不能超过 80 MB", 413)
+            elif _is_upload(method, path):
+                if has_body and ctype != "application/octet-stream":
+                    raise ApiError("unsupported_media_type", "照片应以 application/octet-stream 上传", 415)
+                if int(request.headers.get("content-length") or 0) > uploads.MAX_BYTES:
+                    raise uploads.too_large()
             elif has_body and ctype != "application/json":
                 # 网页表单能不经询问就跨站提交，但发不出这个类型
                 raise ApiError("unsupported_media_type", "请求内容应为 application/json", 415)
@@ -186,7 +195,8 @@ class Gate:
             return  # 没有 WebSocket 接口，一律不接
         started = False
         size = 0
-        max_body = MAX_RENDER_BODY if _is_render_upload(scope["method"], scope["path"]) else MAX_BODY
+        uploading = _is_upload(scope["method"], scope["path"])
+        max_body = uploads.MAX_BYTES if uploading else MAX_RENDER_BODY if _is_render_upload(scope["method"], scope["path"]) else MAX_BODY
 
         async def send_with_headers(message):
             nonlocal started
@@ -205,6 +215,8 @@ class Gate:
             nonlocal size
             message = await receive()
             size += len(message.get("body", b""))
+            if size > max_body and uploading:
+                raise uploads.too_large()
             if size > max_body:
                 raise ApiError("request_too_large", "修好的图不能超过 80 MB" if max_body == MAX_RENDER_BODY else "请求内容太大", 413)
             return message

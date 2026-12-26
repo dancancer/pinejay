@@ -1,0 +1,226 @@
+"""把手机、电脑上选的照片存进收件箱。
+
+照片文件夹里只有这里会写，而且只新建文件：不覆盖、不改动、不删除已有的。松鸦把同一文件夹里主名相同的文件当成一张照片，
+两部手机又都有 IMG_0001，所以每一批单独放一个文件夹。
+"""
+import errno
+import os
+import re
+import secrets
+import shutil
+import threading
+import time
+import unicodedata
+from contextlib import contextmanager, suppress
+from datetime import datetime
+from pathlib import Path
+
+from . import content
+from .errors import ApiError
+from .scan import BATCH_DIR, PHOTO_KINDS, VIDEO_EXT
+
+PREFIX, SUFFIX = ".pinejay-upload-", ".part"  # 以点开头，扫描会跳过
+MAX_BYTES = 8 * 2 ** 30
+KEEP_FREE = 2 ** 30
+CHECK_EVERY = 64 * 2 ** 20  # 每写这么多看一次磁盘还剩多少
+MAX_STEM = 180  # 字节。多数系统的文件名上限是 255 字节，留出加“ (2)”的位置
+KEEP_RECENT = 20_000
+RESERVED = re.compile(r"(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)", re.IGNORECASE)  # Windows 留给设备的名字
+
+
+def too_large() -> ApiError:
+    return ApiError("request_too_large", "单个文件不能超过 8 GB", 413, {"max_bytes": MAX_BYTES})
+
+
+def _disk_full() -> ApiError:
+    return ApiError("disk_full", "收件箱所在的磁盘空间不够了，清出一些再传", 507)
+
+
+def _not_writable(path: Path, exc: OSError) -> ApiError:
+    return ApiError("folder_not_writable", "没法往这个文件夹里存照片。请检查文件夹的权限；NAS 版还要给它单独加一条可写的挂载（不带 :ro），见安装说明",
+                    409, {"path": str(path), "reason": exc.strerror or type(exc).__name__})
+
+
+@contextmanager
+def _disk():
+    try:
+        yield
+    except OSError as exc:
+        if exc.errno in (errno.ENOSPC, errno.EDQUOT):
+            raise _disk_full() from exc
+        raise
+
+
+def _new_temp(folder: Path):
+    # 不用 tempfile：它在 Windows 上遇到不能写的文件夹会反复重试，建出来的文件也只有自己能读
+    path = folder / f"{PREFIX}{secrets.token_hex(8)}{SUFFIX}"
+    return path, open(path, "xb")
+
+
+def check_inbox(conn, folder_id: int) -> None:
+    """设成收件箱之前先真的写一次，免得选了一堆照片才发现存不进去。"""
+    row = conn.execute("SELECT path FROM u.folders WHERE id=? AND removed_at IS NULL", (folder_id,)).fetchone()
+    if row is None:
+        raise ApiError("not_found", "没有这个照片文件夹", 404, {"folder_id": folder_id})
+    root = Path(row["path"])
+    if not root.is_dir():
+        raise ApiError("folder_not_found", "找不到这个文件夹，可能是磁盘没有连接", details={"path": str(root)})
+    try:
+        path, f = _new_temp(root)
+        f.close()
+        path.unlink()
+    except OSError as exc:
+        raise _not_writable(root, exc) from exc
+
+
+def inbox(conn) -> tuple[int, Path] | None:
+    from . import settings
+    folder_id = settings.load(conn).inbox_folder_id
+    row = folder_id and conn.execute("SELECT path FROM u.folders WHERE id=?", (folder_id,)).fetchone()
+    return (folder_id, Path(row["path"])) if row else None
+
+
+def sweep(conn) -> None:
+    """清掉上次没传完就退出留下的半截文件。只在开始接受上传之前做。"""
+    found = inbox(conn)
+    if not found:
+        return
+    try:
+        folders = [found[1], *(d for d in found[1].iterdir() if BATCH_DIR.fullmatch(d.name) and d.is_dir() and not d.is_symlink())]
+        for folder in folders:
+            left = list(folder.glob(f"{PREFIX}*{SUFFIX}"))
+            for path in left:
+                path.unlink(missing_ok=True)
+            if left and folder != found[1] and not any(folder.iterdir()):
+                folder.rmdir()
+    except OSError:
+        pass  # 磁盘没连上或改成了只读，下次启动再清
+
+
+def clean_name(raw: str) -> tuple[str, str]:
+    """只留最后一段，去掉各系统不允许的字符；返回 (主名, 扩展名)。"""
+    name = unicodedata.normalize("NFC", raw).replace("\\", "/").rpartition("/")[2]
+    name = "".join(ch for ch in name if unicodedata.category(ch) not in ("Cc", "Cs") and ch not in '<>:"|?*').strip()
+    stem, dot, ext = name.rpartition(".")
+    if not dot or ext.lower() not in PHOTO_KINDS and ext.lower() not in VIDEO_EXT:
+        raise ApiError("unsupported_file", "松鸦不认识这种格式的文件", 415, {"name": name})
+    stem = stem.lstrip(".@# ").encode()[:MAX_STEM].decode(errors="ignore").rstrip(". ")
+    return f"_{stem}" if RESERVED.match(stem) else stem or "photo", ext
+
+
+def on_disk(conn, fingerprint: str) -> bool:
+    """库里有这份内容，而且文件还在。刚被删掉、还没重新扫描的不能算有，否则用户会以为已经存好；文件夹没连上时没法核对，按有算。"""
+    return any(os.path.isfile(os.path.join(r["path"], r["rel_path"])) or not os.path.isdir(r["path"]) for r in conn.execute(
+        """SELECT d.path, f.rel_path FROM contents c JOIN files f ON f.content_id=c.id JOIN u.folders d ON d.id=f.folder_id
+           WHERE c.fingerprint=?""", (fingerprint,)))
+
+
+def _claim(folder: Path, stem: str, ext: str) -> Path:
+    """占住一个没人用的文件名。RAW 和同名的 JPEG 或 HEIC 是一对，名字不变；其余主名相同的是另一张照片，要改名才不会被合并。"""
+    taken, partners = set(), {}
+    for name in os.listdir(folder):
+        other, _, kind = name.casefold().rpartition(".")
+        taken.add(name.casefold())
+        if kind in PHOTO_KINDS:
+            partners.setdefault(other, set()).add(PHOTO_KINDS[kind] == "raw")
+    kind = PHOTO_KINDS.get(ext.lower())
+    for n in range(1, len(taken) + 100):
+        name = f"{stem} ({n})" if n > 1 else stem
+        if f"{name}.{ext}".casefold() in taken or kind and (kind == "raw") in partners.get(name.casefold(), ()):
+            continue
+        path = folder / f"{name}.{ext}"
+        try:
+            open(path, "xb").close()  # 已经有了就报错，绝不覆盖
+            return path
+        except FileExistsError:
+            continue
+    raise ApiError("conflict", "这个文件夹里同名的文件太多了", 409)
+
+
+class Inbox:
+    """接收上传。同一份内容、同一个文件名可能同时传来，最后几步排队做。"""
+
+    def __init__(self, store):
+        self.store, self.lock = store, threading.Lock()
+        self.recent: dict[str, tuple[Path, tuple, dict]] = {}  # 刚存好、还没扫描进库的，按指纹记着，免得重复收
+
+    def begin(self, batch: str, name: str, modified: int | None, length: int | None) -> "Upload":
+        try:
+            datetime.strptime(batch if BATCH_DIR.fullmatch(batch) else "", "%Y-%m-%d %H.%M.%S")
+        except ValueError:
+            raise ApiError("invalid_parameter", "batch 应为 2026-12-26 20.30.45 这样的时间", details={"parameter": "batch"}) from None
+        stem, ext = clean_name(name)
+        found = inbox(self.store.conn)
+        if found is None:
+            raise ApiError("inbox_not_set", "还没有选收件箱，请先在“设置 -> 照片文件夹”里选一个", 409)
+        folder_id, root = found
+        if not root.is_dir():
+            raise ApiError("folder_offline", "收件箱文件夹没有连上，请检查磁盘", 503, {"path": str(root)})
+        if shutil.disk_usage(root).free - (length or 0) < KEEP_FREE:
+            raise _disk_full()
+        return Upload(self, folder_id, root / batch, (name, stem, ext), modified)
+
+
+class Upload:
+    def __init__(self, box: Inbox, folder_id: int, folder: Path, names: tuple[str, str, str], modified: int | None):
+        self.box, self.folder_id, self.folder, self.names, self.modified = box, folder_id, folder, names, modified
+        self.size = self.unchecked = 0
+        try:
+            with box.lock:  # 别的请求可能正要删掉空文件夹
+                folder.mkdir(exist_ok=True)
+                self.temp, self.file = _new_temp(folder)
+        except OSError as exc:
+            raise _not_writable(folder.parent, exc) from exc
+
+    def write(self, chunk: bytes) -> None:
+        self.size += len(chunk)
+        self.unchecked += len(chunk)
+        if self.size > MAX_BYTES:
+            raise too_large()
+        with _disk():
+            if self.unchecked >= CHECK_EVERY:
+                self.unchecked = 0
+                if shutil.disk_usage(self.folder).free < KEEP_FREE:
+                    raise _disk_full()
+            self.file.write(chunk)
+
+    def finish(self) -> dict:
+        if not self.size:
+            raise ApiError("empty_file", "这个文件是空的", 400)
+        with _disk():
+            self.file.flush()
+            os.fsync(self.file.fileno())
+            self.file.close()
+            fingerprint = content.fingerprint(self.temp)
+            if self.modified and self.modified <= time.time() * 1000:
+                os.utime(self.temp, ns=(self.modified * 1_000_000,) * 2)
+            with self.box.lock:
+                return self._keep(fingerprint)
+
+    def _keep(self, fingerprint: str) -> dict:
+        name, stem, ext = self.names
+        recent, source = self.box.recent, (self.folder, name)
+        if (hit := recent.get(fingerprint)) and hit[0].is_file():
+            # 回复在路上丢了，网页又传了一遍：还是同一张，照旧说存好了
+            return hit[2] if hit[1] == source else {"status": "exists"}
+        if on_disk(self.box.store.conn, fingerprint):
+            return {"status": "exists"}
+        path = _claim(self.folder, stem, ext)
+        try:
+            os.replace(self.temp, path)
+        except OSError:
+            path.unlink(missing_ok=True)
+            raise
+        result = {"status": "saved", "folder_id": self.folder_id, "dir": self.folder.name, "name": path.name}
+        recent[fingerprint] = path, source, result
+        if len(recent) > KEEP_RECENT:
+            del recent[next(iter(recent))]
+        return result
+
+    def discard(self) -> None:
+        """没存成就不留痕迹；存好以后临时文件已经改了名，什么也不会删。"""
+        with suppress(OSError):  # 磁盘满时关文件也会报错
+            self.file.close()
+        with self.box.lock, suppress(OSError):
+            self.temp.unlink(missing_ok=True)
+            self.folder.rmdir()  # 里面有照片时删不掉，正好

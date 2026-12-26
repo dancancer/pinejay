@@ -52,21 +52,22 @@
 
 | HTTP 状态码 | code |
 | --- | --- |
-| 400 | `invalid_request`、`invalid_parameter`、`invalid_cursor`、`invalid_setting`、`weak_password`、`same_password`、`folder_not_found`、`folder_contains_data` |
+| 400 | `invalid_request`、`invalid_parameter`、`invalid_cursor`、`invalid_setting`、`weak_password`、`same_password`、`folder_not_found`、`folder_contains_data`、`empty_file` |
 | 401 | `not_authenticated`、`wrong_password` |
 | 403 | `forbidden`、`cross_site_request`、`path_not_allowed` |
 | 404 | `not_found`、`photo_not_ready`、`file_missing`、`not_playable` |
 | 405 | `method_not_allowed` |
 | 413 | `request_too_large` |
-| 415 | `unsupported_media_type` |
-| 409 | `conflict`、`folder_overlaps`、`semantic_unavailable`、`photo_not_ready`、`upload_consent_required`、`name_taken`、`file_changed` |
+| 415 | `unsupported_media_type`、`unsupported_file` |
+| 409 | `conflict`、`folder_overlaps`、`semantic_unavailable`、`photo_not_ready`、`upload_consent_required`、`name_taken`、`file_changed`、`inbox_not_set`、`folder_not_writable` |
 | 421 | `host_not_allowed` |
 | 429 | `too_many_attempts` |
 | 500 | `internal_error` |
 | 502 | `model_unreachable` |
 | 503 | `folder_offline` |
+| 507 | `disk_full` |
 
-其中 404 的 `photo_not_ready` 表示缩略图、预览图或人物头像文件尚未准备好，409 的 `photo_not_ready` 表示用 `similar_to` 找相似时目标照片尚未生成图像向量。413 的请求体上限为 4 MB。421 表示使用了未在 `PINEJAY_ALLOWED_HOSTS` 中登记的外部域名访问。
+其中 404 的 `photo_not_ready` 表示缩略图、预览图或人物头像文件尚未准备好，409 的 `photo_not_ready` 表示用 `similar_to` 找相似时目标照片尚未生成图像向量。413 的请求体上限为 4 MB，上传照片和修图成片另有各自的上限。421 表示使用了未在 `PINEJAY_ALLOWED_HOSTS` 中登记的外部域名访问。
 
 ## 自带的与推测的信息
 
@@ -106,6 +107,7 @@
   "starred": 45,
   "albums": 6,
   "todo_album_id": 2,
+  "inbox_folder_id": 3,
   "features": {
     "semantic_search": "ready",
     "vision": "off",
@@ -121,6 +123,7 @@
 
 - `library_id` 是保存在 `user.db` 里的长期图库编号，重建 `library.db` 或从备份恢复后都保持不变，供 RawLab 识别图库。
 - `todo_album_id` 是待修清单对应的普通相册编号，未指定或相册被删除后为 `null`。
+- `inbox_folder_id` 是收件箱（从手机传来的照片存进哪个照片文件夹）的编号，没设时为 `null`，家人看到的始终是 `null`。
 - `photos` 不计入被折叠的重复照片、连拍副张和实况照片的附属视频，`videos` 是其中的视频数量，`copies` 是内容完全相同的多余副本数。
 - `features.semantic_search` 可取 `ready`、`preparing`、`off` 或 `not_installed`。
 - `features.vision` 可取 `ready` 或 `off`。
@@ -378,7 +381,7 @@
 | `GET /edits/{fingerprint}/snapshots/{snapshot_id}` | 读取指定快照完整内容（含 `fingerprint`、`state`、`unknown_slices`、`summary`） |
 | `GET /edits/changes` | 按递增序号分页查询变化，参数 `after`（默认 `0`）和 `limit`（1 到 500，默认 100）。每个指纹只出现一次，每条带 `files: [{"file_id", "photo_id"}]`（当前库里没有对应文件时为空数组）；返回 `{"epoch", "changes": [...], "next_after", "has_more", "latest_seq"}`。文件改名、换位置、硬盘插拔或重建索引都不发新序号，编号随时会变，要用时拿指纹查 `POST /files/lookup` |
 | `POST /edits/import` | 首次批量导入，传 `{"items": [{"fingerprint", "state", "unknown_slices"?, "summary"?}]}`（1 到 500 条，整批请求体须控制在 4 MB 以内）。指纹格式正确即写入（不要求文件已在库里），松鸦里已有记录的（含已清除的）一律跳过不覆盖，返回 `{"imported": [...], "skipped": [...]}` |
-| `POST /files/lookup` | 按内容指纹批量查照片和文件编号，传 `{"fingerprints": [...]}`（1 到 1000 个），返回 `{"matches": {"指纹": [{"photo_id", "file_id", "folder_id", "rel_path", "name", "kind", "role", "size"}]}, "pending": 0}`。命中的重复照片自动对应到主照片；`pending` 表示当前还有多少在线文件尚未算出指纹，客户端可据此决定是否稍后再查 |
+| `POST /files/lookup` | 按内容指纹批量查照片和文件编号，传 `{"fingerprints": [...], "on_disk"?}`（1 到 1000 个；`on_disk: true` 时再核对文件此刻是否还在磁盘上，刚被删掉、还没重新扫描的不算有，没连上的文件夹仍算有），返回 `{"matches": {"指纹": [{"photo_id", "file_id", "folder_id", "rel_path", "name", "kind", "role", "size"}]}, "pending": 0}`。命中的重复照片自动对应到主照片；`pending` 表示当前还有多少在线文件尚未算出指纹，客户端可据此决定是否稍后再查 |
 
 ## 相机时间校正
 
@@ -457,6 +460,21 @@
 | `DELETE /folders/{id}` | 从松鸦中移除文件夹，不碰磁盘文件，保留星标和相册记录，返回 204 |
 | `GET /folders/browse` | 传查询参数 `path`，列出服务端该目录下的子目录，用于 NAS 版网页选择文件夹；传 `parent=true` 时从 `path` 最近一个还存在的上级目录开始。桌面版用 `window.pinejayDesktop.chooseFolder()` |
 | `GET /folders/{id}/children` | 按层级列出已添加的照片文件夹某一层下的直接子文件夹，不查磁盘（离线文件夹照常返回）。可选查询参数 `dir`（相对子目录，兼容 Windows `\`，默认空字符串表示根目录）和 `media`（`photo` 或 `video`）。返回 `{"folder_id", "dir", "status", "photos", "direct_photos", "has_videos", "children": [{"name", "dir", "photos", "direct_photos", "has_children", "has_videos", "cover_photo_id", "cover_thumb_url"}]}`，张数含该层及更深层的全部条目（按文件夹规则包含重复和连拍副张），不含 `exclude` 排除的子目录 |
+
+## 上传照片
+
+只有主人能用。先用 `PATCH /settings` 把 `inbox_folder_id` 设成一个能写的照片文件夹（收件箱），再一个文件一个请求地传：
+
+`PUT /uploads?batch=2026-12-26 20.30.45&name=IMG_0001.HEIC&modified=1766752245000`
+
+- 请求头为 `Content-Type: application/octet-stream`，正文就是文件内容，单个文件上限 8 GB。
+- `batch` 必填，格式固定为 `年-月-日 时.分.秒`。每一批照片存进收件箱里以它命名的文件夹，同一批的请求都传同一个值，重试时也不变。
+- `name` 必填。只取最后一段，去掉各系统不允许的字符，扩展名必须是松鸦支持的照片或视频格式。同名的不覆盖，改存为 `IMG_0001 (2).HEIC`；RAW 和同名的 JPEG 或 HEIC 保留原名，配成一张。
+- `modified` 可选，文件修改时间的毫秒时间戳，晚于现在的不理。没有拍摄参数的照片靠它推测时间。
+
+存好时返回 `{"status": "saved", "folder_id", "dir", "name"}`，`dir` 和 `name` 是实际存放的位置；库里已有相同内容时不保存，返回 `{"status": "exists"}`。中途断开、出错或超限都不留下半截文件。磁盘空间不够（存完后剩余会少于 1 GB）返回 507 `disk_full`，文件夹没连上返回 503 `folder_offline`，不能写返回 409 `folder_not_writable`，没设收件箱返回 409 `inbox_not_set`。
+
+上传前可以先算好指纹，用 `POST /files/lookup`（带上 `on_disk: true`）查哪些已经有了，不用白传。指纹是 16 字节的 BLAKE2b，内容依次为十进制的文件字节数、一个英文冒号和文件数据；大于 256 KB 的文件只取三段各 64 KB：开头、从 `(字节数 - 65536) // 2` 开始的一段、结尾。上传不会自动触发扫描，传完后调用 `POST /scan`，照片才会马上出现。
 
 ## 扫描进度与失败重试
 
@@ -547,6 +565,7 @@
 | `vision_extra_body` | `{}` | 附加在请求体里的 JSON 对象 |
 | `guess_places` | `false` | 让视觉模型推测没有定位的照片的拍摄地点 |
 | `todo_album_id` | `null` | 待修清单对应的普通相册编号，传 `null` 取消指定。不能选自动相册（返回 409），相册不存在返回 404，相册被删除时自动变回 `null` |
+| `inbox_folder_id` | `null` | 收件箱对应的照片文件夹编号，传 `null` 关闭上传。设置时会当场试写一次，不能写返回 409 `folder_not_writable`，文件夹没连上返回 400 `folder_not_found`，编号不存在返回 404；文件夹被移除时自动变回 `null` |
 
 `GET /settings` 还会返回只读字段 `vision_remote` 和 `vision_upload_consent`。当 `vision_base_url` 不在本机或局域网内时 `vision_remote` 为 `true`。首次启用这样的外部模型时，如果尚未确认过，接口会返回 409 `upload_consent_required` 并在 `details.host` 给出主机名。界面提示用户照片会离开本地网络并获得同意后，在 `PATCH /settings` 请求里带上 `"vision_upload_consent": true` 重新提交。同意记录仅对当前主机名有效，换主机需要重新同意。
 

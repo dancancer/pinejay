@@ -29,6 +29,8 @@ DERIVATIVE_RE = re.compile(r"^(?P<parent>.+?)-(已增强|enhanced)(-.*)?$", re.I
 SKIP_PREFIXES = (".", "@", "#")
 
 DATE_DIR = re.compile(r"(?<!\d)(\d{4})[-_.]?(\d{2})[-_.]?(\d{2})(?!\d)")
+# 从手机传来的每一批放一个文件夹，见 uploads.py。名字是上传的时间，不能当成拍摄日期
+BATCH_DIR = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}\.[0-9]{2}\.[0-9]{2}")
 
 # 一次少掉一半以上的文件，多半是磁盘没挂好而不是用户删的；文件本来就很少时不做这个判断
 SUSPICIOUS_MIN = 20
@@ -176,6 +178,8 @@ def valid_datetime(y, mo, d, h=0, mi=0, s=0) -> str | None:
 def folder_date(rel_dir: str) -> str | None:
     # 离照片最近的目录优先
     for part in reversed(rel_dir.split("/")):
+        if BATCH_DIR.fullmatch(part):
+            continue
         for m in DATE_DIR.finditer(part):
             if found := valid_datetime(*m.groups()):
                 return found

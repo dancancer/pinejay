@@ -15,7 +15,7 @@ from starlette.requests import ClientDisconnect, Request
 from starlette.responses import FileResponse, JSONResponse, MalformedRangeHeader, RangeNotSatisfiable, Response
 from starlette.routing import Route
 
-from . import __version__, access, adjust, auth, clock, copies, edits, embed, folders, geo, memories, models, people, places, preview, relief, search, settings, shares, trips, tuck, userdata, vision
+from . import __version__, access, adjust, auth, clock, copies, edits, embed, folders, geo, memories, models, people, places, preview, relief, search, settings, shares, trips, tuck, uploads, userdata, vision
 from .errors import ApiError
 from .indexer import FILE_STEPS
 
@@ -79,6 +79,7 @@ class Views:
     def __init__(self, store, indexer, checker: auth.Auth):
         self.store, self.indexer, self.auth = store, indexer, checker
         self.vectors = embed.VectorIndex()
+        self.inbox = uploads.Inbox(store)
 
     def _access(self, request) -> access.Access:
         return access.for_session(self.store.conn, getattr(request.state, "session", None))
@@ -173,6 +174,7 @@ class Views:
             "copies": copies_count,
             "starred": search.count(conn, {"starred": True}, access=acc), "albums": albums_count,
             "todo_album_id": s.todo_album_id if acc.is_owner else None,
+            "inbox_folder_id": s.inbox_folder_id if acc.is_owner else None,
             "features": {
                 "semantic_search": self._semantic_state(s, embed.usable(self.store.cfg, conn)), "vision": "ready" if s.vision_ready else "off",
                 "people": "not_installed" if not people.installed() else "ready" if s.people_enabled else "off",
@@ -389,8 +391,30 @@ class Views:
         return result
 
     def lookup_files(self, request, data):
-        only(data, "fingerprints")
-        return edits.lookup_files(self.store.conn, data.get("fingerprints"))
+        only(data, "fingerprints", "on_disk")
+        found = edits.lookup_files(self.store.conn, data.get("fingerprints"))
+        if "on_disk" in data and boolean(data, "on_disk"):
+            found["matches"] = {fp: m if m and uploads.on_disk(self.store.conn, fp) else [] for fp, m in found["matches"].items()}
+        return found
+
+    async def upload(self, request):
+        q = request.query_params
+        if unknown := set(q.keys()) - {"batch", "name", "modified"}:
+            raise search.bad(sorted(unknown)[0], "没有这个参数")
+        modified = q.get("modified")
+        if modified is not None and not re.fullmatch(r"[0-9]{1,15}", modified):
+            raise search.bad("modified", "应为毫秒时间戳")
+        length = int(request.headers.get("content-length") or 0)
+        up = await run_in_threadpool(self.inbox.begin, q.get("batch", ""), q.get("name", ""), int(modified or 0), length)
+        try:
+            async for chunk in request.stream():
+                if chunk:
+                    await run_in_threadpool(up.write, chunk)
+            return JSONResponse(await run_in_threadpool(up.finish))
+        except ClientDisconnect:
+            return Response(status_code=499)
+        finally:
+            await run_in_threadpool(up.discard)
 
     async def put_render(self, request):
         if request.headers.get("content-type", "").split(";")[0].strip().lower() != "image/jpeg":
@@ -795,6 +819,8 @@ class Views:
         return self._folder(request.path_params["id"])
 
     def remove_folder(self, request):
+        if settings.load(self.store.conn).inbox_folder_id == request.path_params["id"]:
+            settings.update(self.store, {"inbox_folder_id": None})  # 不清掉的话，重新添加这个文件夹时又会变回收件箱
         folders.remove(self.store, request.path_params["id"])
         search.refresh_vocab(self.store)
 
@@ -1032,6 +1058,7 @@ def routes(store, indexer, checker: auth.Auth) -> list[Route]:
         *table("/files/{id:int}/original", GET=family(v.file_original)),
         *table("/files/{id:int}/edited", GET=family(v.file_edited)),
         *table("/files/lookup", POST=write(v.lookup_files)),
+        *table("/uploads", PUT=v.upload),
         *table("/files/{id:int}/edit", GET=read(v.get_edit)),
         *table("/edits/changes", GET=read(v.edit_changes)),
         *table("/edits/import", POST=write(v.import_edits)),
