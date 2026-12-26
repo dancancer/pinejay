@@ -4510,3 +4510,75 @@ shutil.copyfile(photos / "1.jpg", phone / "IMG_0009.jpg")
     rmSync(work, { recursive: true, force: true });
   }
 });
+
+test("扫描后说清变化：设置里看到一行摘要，点开按三类看明细且新照片能点开看", async () => {
+  const work = mkdtempSync(join(tmpdir(), "pinejay-scan-changes-"));
+  const photosDir = join(work, "photos"), dataDir = join(work, "data");
+  let srv;
+  try {
+    execFileSync("uv", ["run", "python", "-c", `
+import sys
+from pathlib import Path
+from tests.conftest import make_photo
+root = Path(sys.argv[1])
+make_photo(root / "keep.jpg", seed=1, taken="2024-05-01T10:00:00")
+make_photo(root / "to_move.jpg", seed=2, taken="2024-05-02T10:00:00")
+make_photo(root / "to_delete.jpg", seed=3, taken="2024-05-03T10:00:00")
+`, photosDir], { cwd: SERVER });
+    execFileSync("uv", ["run", "pinejay", "--data-dir", dataDir, "add-folder", photosDir], { cwd: SERVER });
+    execFileSync("uv", ["run", "pinejay", "--data-dir", dataDir, "scan"], { cwd: SERVER });
+    srv = spawn("uv", ["run", "pinejay", "--data-dir", dataDir, "serve", "--desktop"], {
+      cwd: SERVER, stdio: ["pipe", "pipe", "ignore"], env: { ...process.env, PINEJAY_RELIEF_URL: "http://127.0.0.1:1/" },
+    });
+    const info = await new Promise(resolve => srv.stdout.once("data", d => resolve(JSON.parse(String(d).split("\n")[0]))));
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: "zh-CN" });
+    const p = await context.newPage();
+    const problems = [];
+    p.on("pageerror", e => problems.push(e.message));
+    try {
+      await p.goto(`${info.url}/open?token=${info.token}`);
+      await p.locator(".tile img").first().waitFor();
+      await p.goto(`${info.url}/settings`);
+      // 首次扫描记录：只记数量
+      await p.locator(".scan-changes-bar").getByText(/新发现 3/).waitFor();
+
+      // 制造新增、改名移动、删除
+      execFileSync("uv", ["run", "python", "-c", `
+import os, sys
+from pathlib import Path
+from tests.conftest import make_photo
+root = Path(sys.argv[1])
+make_photo(root / "brand_new.jpg", seed=9, taken="2024-05-09T10:00:00")
+(root / "brand_new.arw").write_bytes(b"RAW-BYTES" * 50)
+os.rename(root / "to_move.jpg", root / "moved_here.jpg")
+(root / "to_delete.jpg").unlink()
+`, photosDir], { cwd: SERVER });
+
+      await p.getByRole("button", { name: "现在检查新照片" }).click();
+      await p.locator(".scan-changes-bar").getByText(/新发现 2.*换了位置 1.*没找到 1/).waitFor({ timeout: 15000 });
+      await p.locator(".scan-changes-bar").getByRole("button", { name: "查看清单" }).click();
+
+      const dlg = p.getByRole("dialog", { name: "扫描变化记录" });
+      await dlg.waitFor();
+      // 默认落到“没找到”：写出原来的位置
+      await dlg.getByText(/to_delete\.jpg/).waitFor();
+      // 切到“换了位置”：写出从哪到哪
+      await dlg.getByRole("radio", { name: /换了位置/ }).click();
+      await dlg.getByText(/to_move\.jpg/).waitFor();
+      await dlg.getByText(/moved_here\.jpg/).waitFor();
+      // 切到“新发现”：RAW 与 JPEG 分开数，点开新照片进入大图
+      await dlg.getByRole("radio", { name: /新发现/ }).click();
+      await dlg.getByText(/RAW 1 · JPEG \/ HEIC 1/).waitFor();
+      await dlg.locator("button.scan-report-row", { hasText: "brand_new.jpg" }).click();
+      await p.locator(".viewer").waitFor();
+      assert.deepEqual(problems, []);
+    } finally {
+      await context.close();
+    }
+  } finally {
+    const gone = srv && new Promise(resolve => srv.once("exit", resolve));
+    srv?.stdin.end();
+    await gone;
+    rmSync(work, { recursive: true, force: true });
+  }
+});

@@ -117,6 +117,24 @@ export interface Scan {
     semantic_download: { done: number; total: number } | null; semantic_device: { on: "gpu" | "cpu"; reason: string | null } | null };
   relief: { top: number; download: { done: number; total: number } | null; problem: string | null };
 }
+export type ScanChangeKind = "added" | "moved" | "missing";
+export type ScanCategory = "raw" | "jpeg" | "video";
+export interface ScanCountBucket { raw: number; jpeg: number; video: number; total: number }
+export interface ScanReportSummary {
+  id: number; created_at: string; initial: boolean;
+  counts: Record<ScanChangeKind, ScanCountBucket>;
+  omitted: Record<ScanChangeKind, number>;
+  omitted_total: number;
+}
+export interface ScanReportItem {
+  change: ScanChangeKind; category: ScanCategory;
+  folder_id: number; folder_name: string; rel_path: string;
+  from_folder_id: number | null; from_folder_name: string | null; from_rel_path: string | null;
+  photo_id: number | null; thumb_url: string | null;
+}
+export interface ScanReportDetail extends ScanReportSummary {
+  change: ScanChangeKind | null; total_listed: number; items: ScanReportItem[];
+}
 export type Stage = "identify" | "meta" | "preview" | "embed" | "vision" | "people" | "adjust";
 export interface SettingsData {
   scan_interval_minutes: number; home_timezone: string; camera_clock: "local" | "home"; analysis_paused: boolean;

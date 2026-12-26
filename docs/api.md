@@ -536,6 +536,8 @@
 | `GET /scan` | 查询当前整理状态和各步骤进度 |
 | `POST /scan` | 立即触发一轮扫描，返回 202。传入 `{"accept_missing": [文件夹编号]}` 表示确认 `suspicious` 或变空文件夹里的照片确实已被删除 |
 | `POST /scan/stop` | 停止当前文件扫描，已处理的结果保留，返回 202 |
+| `GET /scan/reports` | 返回最近 10 次有变化的扫描报告摘要 `{"reports": [{"id", "created_at", "initial", "counts", "omitted", "omitted_total"}]}`。`counts` 按 `added` / `moved` / `missing` 分组，每组分别统计 `raw`、`jpeg`、`video`、`total` |
+| `GET /scan/reports/{id}` | 返回单次扫描变化明细；支持查询参数 `change`（`added` / `moved` / `missing`）、`offset`、`limit`（默认 200，最大 5000）。首次扫描文件夹只记数量不逐条列；单次最多保留 5000 条，`omitted` 标出未列出的数量 |
 | `GET /problems` | 查询参数 `limit` 范围 1 到 1000，默认 100。返回 `{"problems": [{"photo_id", "stage", "attempts", "message", "updated_at", "folder_id", "rel_path"}], "total"}` |
 | `POST /problems/retry` | 可传 `{"stage"}`，可选值为 `identify`、`meta`、`preview`、`similar`、`adjust`、`people`、`embed` 或 `vision`。清除失败记录并重试，返回 `{"cleared": n}`。同一照片在同一步失败 3 次后不再自动重试 |
 

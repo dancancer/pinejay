@@ -15,7 +15,7 @@ from starlette.requests import ClientDisconnect, Request
 from starlette.responses import FileResponse, JSONResponse, MalformedRangeHeader, RangeNotSatisfiable, Response
 from starlette.routing import Route
 
-from . import __version__, access, adjust, auth, clock, copies, edits, embed, folders, geo, memories, models, people, places, preview, relief, search, settings, shares, trips, tuck, uploads, userdata, vision
+from . import __version__, access, adjust, auth, clock, copies, edits, embed, folders, geo, memories, models, people, places, preview, relief, scan_report, search, settings, shares, trips, tuck, uploads, userdata, vision
 from .errors import ApiError
 from .indexer import FILE_STEPS
 
@@ -843,6 +843,19 @@ class Views:
         self.indexer.halt()
         return self.indexer.status(), 202
 
+    def scan_reports(self, request):
+        return {"reports": scan_report.list_reports(self.store.conn)}
+
+    def scan_report_detail(self, request):
+        q = request.query_params
+        return scan_report.get_report(
+            self.store.conn,
+            request.path_params["id"],
+            change=q.get("change") or None,
+            offset=query_int(q, "offset", 0),
+            limit=query_int(q, "limit", 200),
+        )
+
     def problems(self, request):
         rows = self.store.conn.execute(
             """SELECT e.photo_id, e.stage, e.attempts, e.message, e.updated_at, p.folder_id, f.rel_path FROM errors e
@@ -1091,6 +1104,8 @@ def routes(store, indexer, checker: auth.Auth) -> list[Route]:
         *table("/folders/{id:int}/exclude", POST=write(v.exclude_folder)),
         *table("/scan", GET=read(v.scan_status), POST=write(v.start_scan)),
         *table("/scan/stop", POST=write(v.stop_scan)),
+        *table("/scan/reports", GET=read(v.scan_reports)),
+        *table("/scan/reports/{id:int}", GET=read(v.scan_report_detail)),
         *table("/copies", GET=read(v.copies)),
         *table("/people", GET=family(read(v.people))),
         *table("/people/{id:int}", GET=family(read(v.person)), PATCH=write(v.update_person)),
