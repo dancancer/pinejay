@@ -313,14 +313,17 @@ def test_route_table_enforces_owner_by_default_and_covers_all_family_routes(libr
         "DELETE": "/roles/{id:int} /tokens/{id:int} /edits/{fingerprint:str} /albums/{id:int} /shares/{id:int} /folders/{id:int}",
     }.items() for path in paths.split()}
 
-    # 逐条验证：没标 family/public 的接口，家人访问一律 403
-    for method, path in owner_routes:
-        url = "/api/v1" + _sample_path(path)
-        kw = {"json": {}} if method in ("POST", "PUT", "PATCH") else {}
-        if path == "/uploads":  # 正文就是照片，类型不对时先被 415 拦下
-            kw = {"content": b"x", "headers": {"Content-Type": "application/octet-stream"}}
-        resp = fam.request(method, url, **kw)
-        assert resp.status_code == 403, f"家人访问 {method} {path} 应为 403，实际 {resp.status_code}: {resp.text}"
+    # 逐条验证：没标 family/public 的接口，家人（哪怕给了全部权限）访问一律 403
+    auth.save_role(library.store, {"name": "全权家人", "password": FAMILY_PW2, "can": list(access.PERMISSIONS)})
+    full_fam = _login(built, FAMILY_PW2)
+    for client_fam in (fam, full_fam):
+        for method, path in owner_routes:
+            url = "/api/v1" + _sample_path(path)
+            kw = {"json": {}} if method in ("POST", "PUT", "PATCH") else {}
+            if path == "/uploads":  # 正文就是照片，类型不对时先被 415 拦下
+                kw = {"content": b"x", "headers": {"Content-Type": "application/octet-stream"}}
+            resp = client_fam.request(method, url, **kw)
+            assert resp.status_code == 403, f"家人访问 {method} {path} 应为 403，实际 {resp.status_code}: {resp.text}"
 
     # PUT /edits/{fingerprint}/render 用 image/jpeg 上传时家人同样必须 403
     assert fam.put(

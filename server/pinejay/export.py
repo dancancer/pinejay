@@ -61,7 +61,8 @@ README_TEXT = """松鸦（Pinejay）整理结果导出说明
    - 推测的：由松鸦根据文件夹名、文件时间、相邻照片或模型推测得出
 
 2. 相册.csv
-   记录每个手动相册里的照片顺序和所在位置（文件夹、相对位置）。
+   记录每个手动相册的相册名、说明、照片顺序和所在位置（文件夹、相对位置）；
+   还没有放照片的空相册也会保留一行，留住相册名和说明。
 
 3. xmp/
    按原来的文件夹结构，为整理过的照片（加过星标、放进相册、标了人名、写过说明、
@@ -339,13 +340,17 @@ def _open_readonly_conn(store) -> sqlite3.Connection:
     return conn
 
 
+class _Numeric(str):
+    """已格式化好的纯数字文本（如负经纬度），写入 CSV 时不走公式转义。"""
+
+
 def _csv_chunk_stream(header: list[str], rows_iter: Iterator[list]) -> Iterator[bytes]:
     buf = io.StringIO()
     buf.write("\ufeff")  # UTF-8 BOM
     writer = csv.writer(buf)
     writer.writerow(header)
     for row in rows_iter:
-        writer.writerow([compare.excel_safe(v) if isinstance(v, str) else v for v in row])
+        writer.writerow([compare.excel_safe(v) if type(v) is str else v for v in row])
         if buf.tell() >= CHUNK_BYTES:
             yield buf.getvalue().encode("utf-8")
             buf.seek(0)
@@ -426,8 +431,8 @@ def stream_zip(store) -> Iterator[bytes]:
                         r["taken_at"] or "",
                         TIME_SOURCE_LABELS.get(r["taken_src"], r["taken_src"] or ""),
                         _format_place(r["country"], r["province"], r["city"]),
-                        "" if r["lat"] is None else f"{r['lat']:.6f}",
-                        "" if r["lon"] is None else f"{r['lon']:.6f}",
+                        "" if r["lat"] is None else _Numeric(f"{r['lat']:.6f}"),
+                        "" if r["lon"] is None else _Numeric(f"{r['lon']:.6f}"),
                         PLACE_SOURCE_LABELS.get(r["place_source"], ""),
                     ]
 
@@ -439,15 +444,15 @@ def stream_zip(store) -> Iterator[bytes]:
             ),
         )
 
-        # 2. 相册.csv（手动相册按顺序导出；当前离线/未关联的照片回退到 mark_files 记住的位置）
+        # 2. 相册.csv（手动相册按顺序导出，含说明；空相册也保留一行；离线照片回退到 mark_files）
         def album_csv_rows():
             cur = conn.execute(
-                """SELECT a.id AS album_id, a.title,
+                """SELECT a.id AS album_id, a.title, a.description, ai.mark_id,
                           COALESCE(p.folder_id, (SELECT mf2.folder_id FROM u.mark_files mf2 WHERE mf2.mark_id=ai.mark_id LIMIT 1)) AS folder_id,
                           COALESCE(mf.rel_path, pf.rel_path,
                                    (SELECT mf2.rel_path FROM u.mark_files mf2 WHERE mf2.mark_id=ai.mark_id LIMIT 1), '') AS rel_path
                    FROM u.albums a
-                   JOIN u.album_items ai ON ai.album_id=a.id
+                   LEFT JOIN u.album_items ai ON ai.album_id=a.id
                    LEFT JOIN u.links l ON l.mark_id=ai.mark_id
                    LEFT JOIN photos p ON p.id=l.photo_id
                    LEFT JOIN files mf ON mf.id=p.meta_file_id
@@ -458,11 +463,16 @@ def stream_zip(store) -> Iterator[bytes]:
             seq_by_album: dict[int, int] = defaultdict(int)
             while batch := cur.fetchmany(BATCH_ROWS):
                 for r in batch:
+                    desc = r["description"] or ""
+                    if r["mark_id"] is None:
+                        yield [r["title"], desc, "", "", ""]
+                        continue
                     aid = r["album_id"]
                     seq_by_album[aid] += 1
                     fid = r["folder_id"]
                     yield [
                         r["title"],
+                        desc,
                         seq_by_album[aid],
                         folder_label.get(fid, f"#{fid}") if fid is not None else "",
                         r["rel_path"],
@@ -470,7 +480,7 @@ def stream_zip(store) -> Iterator[bytes]:
 
         yield from zipper.write_stream(
             "相册.csv",
-            _csv_chunk_stream(["相册名", "顺序", "文件夹", "相对位置"], album_csv_rows()),
+            _csv_chunk_stream(["相册名", "说明", "顺序", "文件夹", "相对位置"], album_csv_rows()),
         )
 
         # 3. xmp/：仅给整理过的照片生成，按原文件夹结构存放

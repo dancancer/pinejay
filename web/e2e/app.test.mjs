@@ -3590,8 +3590,10 @@ for i in range(3):
         assert.equal(await famPage.getByRole("button", { name: "改名" }).count(), 0);
         assert.equal(await famPage.getByRole("button", { name: "删除相册" }).count(), 0);
 
-        // 手动访问 /settings 自动跳回首页
+        // 手动访问 /settings 和 /compare 自动跳回首页
         await famPage.goto(`${nasUrl}/settings`);
+        await famPage.waitForURL(u => u.pathname === "/");
+        await famPage.goto(`${nasUrl}/compare`);
         await famPage.waitForURL(u => u.pathname === "/");
         await famPage.locator(".tile img").first().waitFor();
 
@@ -3697,8 +3699,10 @@ for i in range(3):
           const status = await mobile.evaluate(async () => (await fetch("/api/v1/uploads?name=x.jpg&batch=2026-12-26%2020.30.45",
             { method: "PUT", headers: { "Content-Type": "application/octet-stream" }, body: "x" })).status);
           assert.equal(status, 403);
-          await mobile.reload();
+          await mobile.goto(`${nasUrl}/compare`);
+          await mobile.waitForURL(u => u.pathname === "/");
           await mobile.locator(".tile img").nth(1).waitFor();
+          assert.equal(await mobile.getByRole("link", { name: "设置" }).count(), 0);
           assert.equal(await mobile.locator(".upload-button").count(), 0);
           // 现在只剩整理相册，多选和排序仍可用，星标、待修、收起、分享和删除都不可用。
           assert.equal(await mobile.locator(".tile .fav").count(), 0);

@@ -108,14 +108,14 @@ def test_export_zip_csv_xmp_and_exiftool_readback(library, client, tmp_path):
     assert r3["时间来源"] == "照片自带"
     assert r3["地点来源"] == "照片自带"
 
-    # 校验 相册.csv：带 BOM、顺序与手动相册一致（p2 在前，p1 在后）
+    # 校验 相册.csv：带 BOM、含说明列、顺序与手动相册一致（p2 在前，p1 在后）
     raw_albums_csv = zf.read("相册.csv")
     assert raw_albums_csv.startswith(b"\xef\xbb\xbf")
     alb_rows = list(csv.reader(io.StringIO(raw_albums_csv.decode("utf-8-sig"))))
-    assert alb_rows[0] == ["相册名", "顺序", "文件夹", "相对位置"]
-    assert [(row[0], row[1], row[3]) for row in alb_rows[1:]] == [
-        ("京都行, 2024", "1", "普通/IMG_0002.JPG"),
-        ("京都行, 2024", "2", "京都 🌸/IMG_0001.ARW"),
+    assert alb_rows[0] == ["相册名", "说明", "顺序", "文件夹", "相对位置"]
+    assert [(row[0], row[1], row[2], row[4]) for row in alb_rows[1:]] == [
+        ("京都行, 2024", "", "1", "普通/IMG_0002.JPG"),
+        ("京都行, 2024", "", "2", "京都 🌸/IMG_0001.ARW"),
     ]
 
     # 校验 说明.txt 包含 Lightroom 和 digiKam 指南
@@ -165,3 +165,52 @@ def test_stream_zip_supports_zip64_entry_count(monkeypatch):
     assert zf.testzip() is None
     assert len(zf.namelist()) == 5
     assert zf.read("f_4.txt") == b"hello-4"
+
+
+def test_export_negative_coords_and_album_description_and_empty_album(library, client):
+    """南半球、西半球负坐标直接写 6 位小数数字不被加单引号；说明列仍防公式；相册含说明列且保留空相册。"""
+    make_photo(library.root / "rio.jpg", seed=10, taken="2024-06-01T10:00:00", gps=(-21.94, -43.1729))
+    make_photo(library.root / "note.jpg", seed=11, taken="2024-06-02T10:00:00")
+    library.index()
+
+    p_rio = library.id("rio.jpg")
+    p_note = library.id("note.jpg")
+    userdata.set_field(library.store, p_rio, "description", "-负号开头说明")
+    userdata.set_field(library.store, p_note, "description", "=SUM(1,2)")
+
+    alb_with_desc = userdata.create_album(library.store, "南美之旅", [p_rio])
+    userdata.update_album(library.store, alb_with_desc, {"description": "2024 年冬天的里约"})
+    alb_empty = userdata.create_album(library.store, "待整理空相册", [])
+    userdata.update_album(library.store, alb_empty, {"description": "还没挑好照片"})
+    userdata.create_album(library.store, "无说明空相册", [])
+
+    resp = client.get("/api/v1/backups/export")
+    assert resp.status_code == 200
+    zf = zipfile.ZipFile(io.BytesIO(resp.content))
+    assert zf.testzip() is None
+
+    # 1) 照片.csv：负经纬度可直接 float()，不带单引号，保留 6 位小数；说明以 - / = 开头仍有单引号
+    photo_rows = list(csv.reader(io.StringIO(zf.read("照片.csv").decode("utf-8-sig"))))
+    header = photo_rows[0]
+    by_rel = {row[1]: dict(zip(header, row)) for row in photo_rows[1:]}
+
+    rio = by_rel["rio.jpg"]
+    assert rio["纬度"] == "-21.940000" and rio["经度"] == "-43.172900"
+    assert not rio["纬度"].startswith("'") and not rio["经度"].startswith("'")
+    assert float(rio["纬度"]) == pytest.approx(-21.94, abs=1e-6)
+    assert float(rio["经度"]) == pytest.approx(-43.1729, abs=1e-6)
+    assert rio["说明"] == "'-负号开头说明"
+    assert by_rel["note.jpg"]["说明"] == "'=SUM(1,2)"
+
+    # 2) 相册.csv：在相册名后有说明列；空相册出一行，顺序、文件夹、相对位置留空
+    alb_rows = list(csv.reader(io.StringIO(zf.read("相册.csv").decode("utf-8-sig"))))
+    assert alb_rows[0] == ["相册名", "说明", "顺序", "文件夹", "相对位置"]
+    assert alb_rows[1:] == [
+        ["南美之旅", "2024 年冬天的里约", "1", "photos", "rio.jpg"],
+        ["待整理空相册", "还没挑好照片", "", "", ""],
+        ["无说明空相册", "", "", "", ""],
+    ]
+
+    # 3) 说明.txt 提到了相册说明和空相册
+    readme = zf.read("说明.txt").decode("utf-8")
+    assert "相册名、说明" in readme and "空相册" in readme
