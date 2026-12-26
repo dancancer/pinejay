@@ -1,3 +1,4 @@
+import { useCan } from "../lib/permissions";
 import { EyeOff, GitMerge, Pencil, UserRound, X } from "lucide-react";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { ErrorMsg } from "@/components/ErrorMsg";
@@ -27,18 +28,19 @@ export function People({ library, scan, readonly, changed }: { library: Library 
 }
 
 export function PersonTitle({ id, readonly, onMerged }: { id: number; readonly?: boolean; onMerged(): void }) {
+  const can = useCan();
   const { data: p, reload } = useAsync(() => api.person(id), [id]);
   const [doing, act] = useState<"name" | "merge" | "hide" | null>(null), [error, fail] = useState(""), [same, setSame] = useState<{ id: number; text: string } | null>(null);
   const run = useCallback((work: Promise<unknown>, then: () => void = reload) => { act(null); fail(""); return work.then(then, (e: Error) => fail(e.message)); }, [reload]);
   if (!p) return null;
   const merge = (keep: number, other: number) => { setSame(null); void run(api.mergePeople(keep, [other]), () => keep === id ? onMerged() : go(`/people/${keep}`, true)); };
-  const name = (value: string) => { act(null); fail(""); api.editPerson(id, { name: value }).then(reload, (e: ApiError) => e.code === "name_taken" ? setSame({ id: e.details.person_id as number, text: value }) : fail(e.message)); };
-  return <><Face p={p} />{p.name ? <h1>{p.name}</h1> : readonly ? <h1>{t.whoIsThis}</h1> : <Button onClick={() => act("name")}>{t.nameThis}</Button>}
-    {!readonly && <span className="tools">
+  const name = (value: string) => { act(null); fail(""); api.editPerson(id, { name: value }).then(reload, (e: ApiError) => !readonly && e.code === "name_taken" ? setSame({ id: e.details.person_id as number, text: value }) : fail(e.message)); };
+  return <><Face p={p} />{p.name ? <h1>{p.name}</h1> : !can("info") ? <h1>{t.whoIsThis}</h1> : <Button onClick={() => act("name")}>{t.nameThis}</Button>}
+    {can("info") && <span className="tools">
       {p.name && <Button variant="ghost" size="icon" className="size-10 rounded-full" aria-label={t.rename} title={t.rename} onClick={() => act("name")}><Pencil className="size-[18px]" /></Button>}
-      <Button variant="ghost" size="icon" className="size-10 rounded-full" aria-label={t.mergePerson} title={t.mergePerson} onClick={() => act("merge")}><GitMerge className="size-[18px]" /></Button>
+      {!readonly && <><Button variant="ghost" size="icon" className="size-10 rounded-full" aria-label={t.mergePerson} title={t.mergePerson} onClick={() => act("merge")}><GitMerge className="size-[18px]" /></Button>
       {p.hidden ? <Button variant="secondary" onClick={() => void run(api.editPerson(id, { hidden: false }))}>{t.unhide}</Button>
-        : <Button variant="ghost" size="icon" className="size-10 rounded-full" aria-label={t.hidePerson} title={t.hidePerson} onClick={() => act("hide")}><EyeOff className="size-[18px]" /></Button>}
+        : <Button variant="ghost" size="icon" className="size-10 rounded-full" aria-label={t.hidePerson} title={t.hidePerson} onClick={() => act("hide")}><EyeOff className="size-[18px]" /></Button>}</>}
     </span>}
     <ErrorMsg>{error}</ErrorMsg>
     {doing === "name" && <NameAlbum title={p.name ? t.rename : t.whoIsThis} label={t.personName} value={p.name ?? ""} yes={t.save} onNo={() => act(null)} onYes={name} />}

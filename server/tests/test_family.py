@@ -1,4 +1,4 @@
-"""家人只读密码、隐藏文件夹零泄漏、路由权限表全覆盖与相册分享测试。"""
+"""家人角色、隐藏文件夹零泄漏、路由权限表全覆盖与相册分享测试。"""
 import io
 import json
 import sqlite3
@@ -10,7 +10,7 @@ import pytest
 from PIL import Image
 from starlette.testclient import TestClient
 
-from pinejay import access, api, app, auth, copies, edits, embed, folders, geo, people, scan, search, settings, shares, similar, trips, userdata
+from pinejay import access, api, app, auth, copies, edits, embed, folders, geo, people, places, scan, search, settings, shares, similar, trips, userdata
 from pinejay.indexer import Indexer
 from pinejay.store import Store, now
 
@@ -36,8 +36,7 @@ COVERED_FAMILY_ROUTES = {
     ("GET", "/photos/{id:int}/thumb"),
     ("GET", "/photos/{id:int}/preview"),
     ("GET", "/photos/{id:int}/video"),
-    ("GET", "/files/{id:int}/original"),
-    ("GET", "/files/{id:int}/edited"),
+
     ("GET", "/trips"),
     ("GET", "/albums"),
     ("GET", "/albums/{id:int}"),
@@ -47,6 +46,24 @@ COVERED_FAMILY_ROUTES = {
     ("GET", "/people/{id:int}"),
     ("GET", "/people/{id:int}/together"),
     ("GET", "/people/{id:int}/face"),
+}
+
+PERMISSION_ROUTES = {
+    ("GET", "/files/{id:int}/original"): ("download",),
+    ("GET", "/files/{id:int}/edited"): ("download",),
+    ("PUT", "/uploads"): ("upload",),
+    ("POST", "/scan"): ("upload",),
+    ("POST", "/files/lookup"): ("upload",),
+    ("POST", "/photos/star"): ("star",),
+    ("PATCH", "/photos/{id:int}"): ("info", "star"),
+    ("PATCH", "/people/{id:int}"): ("info",),
+    ("GET", "/places"): ("info",),
+    ("POST", "/albums"): ("albums",),
+    ("PATCH", "/albums/{id:int}"): ("albums",),
+    ("PUT", "/albums/order"): ("albums",),
+    ("POST", "/albums/{id:int}/photos"): ("albums",),
+    ("POST", "/albums/{id:int}/photos/remove"): ("albums",),
+    ("POST", "/albums/{id:int}/photos/move"): ("albums",),
 }
 
 EXPECTED_PUBLIC_ROUTES = {
@@ -105,25 +122,36 @@ def _upload_edit_and_render(owner: TestClient, store, photo_id: int, jpeg: bytes
 
 
 def test_family_password_lifecycle_and_shared_lockout(library, client):
-    # 桌面版（token 模式）没有家人密码接口
-    assert client.get("/api/v1/family-password").status_code == 404
-    assert client.put("/api/v1/family-password", json={"password": FAMILY_PW}).status_code == 404
-    assert client.delete("/api/v1/family-password").status_code == 404
-
+    assert client.get("/api/v1/roles").status_code == 404
+    assert client.post("/api/v1/roles", json={}).status_code == 404
     built = _pw_app(library.store)
     owner = _login(built, OWNER_PW)
-    assert owner.get("/api/v1/session").json() == {"authenticated": True, "mode": "password", "role": "owner"}
-    assert owner.get("/api/v1/family-password").json() == {"enabled": False}
+    assert owner.get("/api/v1/session").json() == {"authenticated": True, "mode": "password", "role": "owner", "can": list(access.PERMISSIONS)}
+    assert owner.get("/api/v1/roles").json() == {"roles": []}
 
-    # 不能和主人密码相同，也不能太短
-    assert owner.put("/api/v1/family-password", json={"password": OWNER_PW}).json()["error"]["code"] == "same_password"
-    assert owner.put("/api/v1/family-password", json={"password": "short"}).json()["error"]["code"] == "weak_password"
+    def create(password):
+        return owner.post("/api/v1/roles", json={"name": "家人", "password": password})
 
-    # 启用家人密码并登录
-    assert owner.put("/api/v1/family-password", json={"password": FAMILY_PW}).json() == {"enabled": True}
-    assert owner.get("/api/v1/family-password").json() == {"enabled": True}
+    assert create(OWNER_PW).json()["error"]["code"] == "same_password"
+    assert create("short").json()["error"]["code"] == "weak_password"
+    role = create(FAMILY_PW).json()
+    assert set(role) == {"name", "id", "can", "created_at"}
+    assert owner.get("/api/v1/roles").json() == {"roles": [role]}
+    path = f"/api/v1/roles/{role['id']}"
     fam = _login(built, FAMILY_PW)
-    assert fam.get("/api/v1/session").json() == {"authenticated": True, "mode": "password", "role": "family"}
+    assert fam.get("/api/v1/session").json() == {"authenticated": True, "mode": "password", "role": "family",
+                                                  "can": ["upload", "download"], "role_name": "家人"}
+    other = owner.post("/api/v1/roles", json={"name": "长辈", "password": "secret-222", "can": []}).json()
+    viewer = _login(built, "secret-222")
+    assert viewer.get("/api/v1/session").json()["can"] == []
+    for change in ({"name": " "}, {"name": "x"*41}, {"name": " 长辈 "}, {"can": ["delete"]}, {"can": "star"}):
+        assert owner.patch(path, json=change).status_code in (400, 409)
+    for pw in [OWNER_PW, "secret-222"]:
+        assert owner.patch(path, json={"password": pw}).json()["error"]["code"] == "same_password"
+    assert owner.patch(path, json={"name": "爱人", "can": ["star"], "password": ""}).status_code == 200
+    assert fam.get("/api/v1/session").json()["can"] == ["star"]
+    assert fam.get("/api/v1/session").json()["role_name"] == "爱人"
+    assert viewer.get("/api/v1/session").json()["role_name"] == other["name"]
 
     # 主人改密码也不能撞上家人密码
     assert owner.put("/api/v1/password", json={"current": OWNER_PW, "new": FAMILY_PW}).json()["error"]["code"] == "same_password"
@@ -146,19 +174,37 @@ def test_family_password_lifecycle_and_shared_lockout(library, client):
     assert e_bad.value.status == 403
 
     # 改家人密码后，已登录的家人立刻退出，主人不受影响
-    assert owner.put("/api/v1/family-password", json={"password": FAMILY_PW2}).status_code == 200
+    assert owner.patch(path, json={"password": FAMILY_PW2}).status_code == 200
     assert fam.get("/api/v1/library").status_code == 401
     assert owner.get("/api/v1/library").status_code == 200
 
-    # 用新密码登录，再停用家人密码 -> 立刻退出
+    # 用新密码登录，再删除家人角色 -> 立刻退出，GET /session 返回 200 authenticated: false（含残留会话或并发删角色竞态）
     fam2 = _login(built, FAMILY_PW2)
     assert fam2.get("/api/v1/library").status_code == 200
-    assert owner.delete("/api/v1/family-password").status_code == 204
-    assert owner.get("/api/v1/family-password").json() == {"enabled": False}
+    assert owner.delete(path).status_code == 204
+    assert owner.get("/api/v1/roles").json() == {"roles": [other]}
+    assert viewer.get("/api/v1/library").status_code == 200
     assert fam2.get("/api/v1/library").status_code == 401
+    assert fam2.get("/api/v1/session").status_code == 200
+    assert fam2.get("/api/v1/session").json() == {"authenticated": False, "mode": "password", "role": None, "can": []}
+
+    # 直接从 u.roles 删掉角色而保留 u.sessions 孤儿会话行时，GET /session 同样返回 200 authenticated: false
+    temp_role = owner.post("/api/v1/roles", json={"name": "临时", "password": "temp-role-pass"}).json()
+    fam_orphan = _login(built, "temp-role-pass")
+    assert fam_orphan.get("/api/v1/session").json()["authenticated"] is True
+    library.store.conn.execute("PRAGMA foreign_keys=OFF")
+    try:
+        with library.store.tx() as c:
+            c.execute("DELETE FROM u.roles WHERE id=?", (temp_role["id"],))
+    finally:
+        library.store.conn.execute("PRAGMA foreign_keys=ON")
+    assert library.store.conn.execute("SELECT COUNT(*) FROM u.sessions WHERE role_id=?", (temp_role["id"],)).fetchone()[0] == 1
+    r_orphan = fam_orphan.get("/api/v1/session")
+    assert r_orphan.status_code == 200
+    assert r_orphan.json() == {"authenticated": False, "mode": "password", "role": None, "can": []}
 
     # 试错锁定：家人密码成功不能清零失败计数——“错 4 次、家人登录一次”循环 5 轮必须触发 429 锁定
-    assert owner.put("/api/v1/family-password", json={"password": FAMILY_PW}).status_code == 200
+    assert create(FAMILY_PW).status_code == 201
     anon = TestClient(built, base_url=BASE, raise_server_exceptions=False, headers={"Origin": BASE})
     locked = False
     for round_i in range(5):
@@ -179,9 +225,66 @@ def test_family_password_lifecycle_and_shared_lockout(library, client):
     assert anon.post("/api/v1/session", json={"password": OWNER_PW}).status_code == 429
 
 
+def test_password_failures_reset_after_one_hour(library, monkeypatch):
+    """离上次输错或锁定结束满 1 小时后，试错次数从 0 重新算起。"""
+    monkeypatch.setattr(auth, "SCRYPT_LOG_N", 8)
+    clock = [1000.0]
+    monkeypatch.setattr(auth.time, "monotonic", lambda: clock[0])
+    built = _pw_app(library.store)
+    auth.save_role(library.store, {"name": "家人", "password": FAMILY_PW})
+    anon = TestClient(built, base_url=BASE, raise_server_exceptions=False, headers={"Origin": BASE})
+
+    # 连续输错 4 次（未锁定），满 1 小时后归零，再输错 4 次仍不锁定
+    for _ in range(4):
+        assert anon.post("/api/v1/session", json={"password": "wrong-pass"}).status_code == 401
+    clock[0] += 3600.0
+    for _ in range(4):
+        assert anon.post("/api/v1/session", json={"password": "wrong-pass"}).status_code == 401
+
+    # 未满 1 小时继续输错第 5 次 -> 触发 30 秒锁定（解锁时刻为 clock + 30）
+    clock[0] += 10.0
+    assert anon.post("/api/v1/session", json={"password": "wrong-pass"}).status_code == 401
+    assert anon.post("/api/v1/session", json={"password": FAMILY_PW}).status_code == 429
+
+    # 距上次输错已过 3610 秒、但距锁定结束只过 3599 秒（差 1 秒满 1 小时）：计数仍未清零，再错立即升为 60 秒锁定
+    clock[0] += 30.0 + 3599.0
+    assert anon.post("/api/v1/session", json={"password": "wrong-pass"}).status_code == 401
+    r_locked = anon.post("/api/v1/session", json={"password": FAMILY_PW})
+    assert r_locked.status_code == 429 and r_locked.json()["error"]["details"]["retry_after"] >= 60
+
+    # 距本次 60 秒锁定结束满 1 小时后，计数归零，再错 4 次都不锁且家人可正常登录
+    clock[0] += 60.0 + 3600.0
+    for _ in range(4):
+        assert anon.post("/api/v1/session", json={"password": "wrong-pass"}).status_code == 401
+    assert anon.post("/api/v1/session", json={"password": FAMILY_PW}).status_code == 200
+
+
+def test_family_login_interleaving_cannot_bypass_lockout(library, monkeypatch):
+    """知道家人密码的人反复穿插成功登录，也不能清零试错次数去穷举主人密码。"""
+    monkeypatch.setattr(auth, "SCRYPT_LOG_N", 8)
+    clock = [500.0]
+    monkeypatch.setattr(auth.time, "monotonic", lambda: clock[0])
+    built = _pw_app(library.store)
+    auth.save_role(library.store, {"name": "家人", "password": FAMILY_PW})
+    anon = TestClient(built, base_url=BASE, raise_server_exceptions=False, headers={"Origin": BASE})
+
+    for _ in range(4):
+        clock[0] += 60.0
+        assert anon.post("/api/v1/session", json={"password": "guess-owner-pw"}).status_code == 401
+        # 每次输错后都用正确的家人密码登录一次
+        assert anon.post("/api/v1/session", json={"password": FAMILY_PW}).status_code == 200
+
+    # 第 5 次猜错主人密码后立即进入锁定，后续无论猜密码、输家人密码还是主人密码均返回 429
+    clock[0] += 60.0
+    assert anon.post("/api/v1/session", json={"password": "guess-owner-pw-5"}).status_code == 401
+    assert anon.post("/api/v1/session", json={"password": "guess-owner-pw-6"}).status_code == 429
+    assert anon.post("/api/v1/session", json={"password": FAMILY_PW}).status_code == 429
+    assert anon.post("/api/v1/session", json={"password": OWNER_PW}).status_code == 429
+
+
 def test_route_table_enforces_owner_by_default_and_covers_all_family_routes(library):
     built = _pw_app(library.store)
-    auth.set_family_password(library.store, FAMILY_PW)
+    auth.save_role(library.store, {"name": "家人", "password": FAMILY_PW})
     fam = _login(built, FAMILY_PW)
 
     all_routes = api.routes(library.store, Indexer(library.store), auth.Auth(library.store, None))
@@ -196,22 +299,32 @@ def test_route_table_enforces_owner_by_default_and_covers_all_family_routes(libr
             if level == "public":
                 public_routes.add(key)
             elif level == "family":
+                assert r.endpoint.needs == PERMISSION_ROUTES.get(key, ())
                 family_routes.add(key)
             else:
                 owner_routes.append(key)
 
     assert public_routes == EXPECTED_PUBLIC_ROUTES
-    assert family_routes == COVERED_FAMILY_ROUTES, f"路由表与覆盖清单不一致：{family_routes ^ COVERED_FAMILY_ROUTES}"
-    assert len(owner_routes) > 30
+    assert family_routes == COVERED_FAMILY_ROUTES | PERMISSION_ROUTES.keys(), f"路由表与覆盖清单不一致：{family_routes ^ COVERED_FAMILY_ROUTES}"
+    assert set(owner_routes) == {(method, path) for method, paths in {
+        "GET": "/small-videos /small-videos/estimate /roles /tokens /photos/{id:int}/clock /files/{id:int}/edit /edits/changes /edits/{fingerprint:str}/snapshots /edits/{fingerprint:str}/snapshots/{snapshot_id:int} /shares /folders/browse /folders/compare /folders/compare/items /folders/compare/csv /scan /scan/reports /scan/reports/{id:int} /copies /problems /settings /clock-rules /backups /backups/export",
+        "POST": "/small-videos/folders /small-videos/folders/remove /small-videos/clear /roles /tokens /photos/tuck /photos/{id:int}/clock /edits/import /edits/{fingerprint:str}/snapshots /albums/{id:int}/shares /folders /folders/compare /folders/compare/cancel /folders/{id:int}/check /folders/{id:int}/exclude /scan/stop /people/{id:int}/merge /people/{id:int}/remove /problems/retry /settings/vision/test /backups",
+        "PUT": "/password /edits/{fingerprint:str} /edits/{fingerprint:str}/render /clock-rules",
+        "PATCH": "/roles/{id:int} /folders/{id:int} /settings",
+        "DELETE": "/roles/{id:int} /tokens/{id:int} /edits/{fingerprint:str} /albums/{id:int} /shares/{id:int} /folders/{id:int}",
+    }.items() for path in paths.split()}
 
-    # 逐条验证：没标 family/public 的接口，家人访问一律 403
-    for method, path in owner_routes:
-        url = "/api/v1" + _sample_path(path)
-        kw = {"json": {}} if method in ("POST", "PUT", "PATCH") else {}
-        if path == "/uploads":  # 正文就是照片，类型不对时先被 415 拦下
-            kw = {"content": b"x", "headers": {"Content-Type": "application/octet-stream"}}
-        resp = fam.request(method, url, **kw)
-        assert resp.status_code == 403, f"家人访问 {method} {path} 应为 403，实际 {resp.status_code}: {resp.text}"
+    # 逐条验证：没标 family/public 的接口，家人（哪怕给了全部权限）访问一律 403
+    auth.save_role(library.store, {"name": "全权家人", "password": FAMILY_PW2, "can": list(access.PERMISSIONS)})
+    full_fam = _login(built, FAMILY_PW2)
+    for client_fam in (fam, full_fam):
+        for method, path in owner_routes:
+            url = "/api/v1" + _sample_path(path)
+            kw = {"json": {}} if method in ("POST", "PUT", "PATCH") else {}
+            if path == "/uploads":  # 正文就是照片，类型不对时先被 415 拦下
+                kw = {"content": b"x", "headers": {"Content-Type": "application/octet-stream"}}
+            resp = client_fam.request(method, url, **kw)
+            assert resp.status_code == 403, f"家人访问 {method} {path} 应为 403，实际 {resp.status_code}: {resp.text}"
 
     # PUT /edits/{fingerprint}/render 用 image/jpeg 上传时家人同样必须 403
     assert fam.put(
@@ -284,7 +397,7 @@ def test_hidden_folder_completely_invisible_to_family(library, tmp_path):
 
     # 确认主人确实能看到全部（且主人的缓存 trips、search_vocab 已生成）
     built = _pw_app(library.store)
-    auth.set_family_password(library.store, FAMILY_PW)
+    auth.save_role(library.store, {"name": "家人", "password": FAMILY_PW})
     owner = _login(built, OWNER_PW)
     assert owner.get("/api/v1/trips").json()["trips"]  # 主人缓存里已有拉萨旅行
     assert any(a["id"] == sec_album for a in owner.get("/api/v1/albums").json()["albums"])
@@ -376,7 +489,12 @@ def test_hidden_folder_completely_invisible_to_family(library, tmp_path):
     assert vis_detail["copies"] == [] and vis_detail["edits"] == [] and vis_detail["problems"] == []
     assert all("fingerprint" not in f for f in vis_detail["files"])
     assert vis_detail["file"] is None or "fingerprint" not in vis_detail["file"]
-    assert fam.get(f"/api/v1/photos/{vis_pid}/small").status_code == 200
+    no_ver_small = fam.get(f"/api/v1/photos/{vis_pid}/small")
+    assert no_ver_small.status_code == 200 and "no-cache" in no_ver_small.headers["cache-control"]
+    ver_small_fam = fam.get(vis_detail["small_url"])
+    ver_small_owner = owner.get(vis_detail["small_url"])
+    assert ver_small_fam.status_code == 200 and "immutable" in ver_small_fam.headers["cache-control"]
+    assert ver_small_owner.status_code == 200 and "immutable" in ver_small_owner.headers["cache-control"]
     assert fam.get(f"/api/v1/photos/{vis_pid}/thumb").status_code == 200
     assert fam.get(f"/api/v1/photos/{vis_pid}/preview").status_code == 200
     assert fam.get(f"/api/v1/files/{vis_file_id}/original").status_code == 200
@@ -394,7 +512,7 @@ def test_hidden_folder_completely_invisible_to_family(library, tmp_path):
     assert all("fingerprint" not in f for f in vis_edited_detail["files"])
     assert "fingerprint" not in vis_edited_detail["file"]
     edited_img = fam.get(vis_edited_detail["preview_url"], headers={"Accept": "image/jpeg"})
-    assert edited_img.status_code == 200
+    assert edited_img.status_code == 200 and "immutable" in edited_img.headers["cache-control"]
     with Image.open(io.BytesIO(edited_img.content)) as im:
         r_px, g_px, b_px = im.convert("RGB").getpixel((5, 5))
         assert g_px > 200 and r_px < 50
@@ -441,6 +559,11 @@ def test_hidden_folder_completely_invisible_to_family(library, tmp_path):
     assert together_fam["people"] == []
     face_r = fam.get(f"/api/v1/people/{p_both}/face")
     assert face_r.status_code == 200 and f"face-{p_both}-{vis_face_id}" in face_r.headers["etag"]
+    assert "no-cache" in face_r.headers["cache-control"]
+    ver_face_fam = fam.get(people_json["people"][0]["face_url"])
+    ver_face_owner = owner.get(owner_both["face_url"])
+    assert ver_face_fam.status_code == 200 and "immutable" in ver_face_fam.headers["cache-control"]
+    assert ver_face_owner.status_code == 200 and "immutable" in ver_face_owner.headers["cache-control"]
 
     # 文件夹：隐藏文件夹消失且 404；可见文件夹不露服务器完整路径
     folders_json = fam.get("/api/v1/folders").json()
@@ -473,6 +596,20 @@ def test_hidden_folder_completely_invisible_to_family(library, tmp_path):
     dumped = json.dumps(payloads, ensure_ascii=False)
     for forbidden in ("SecretVaultDir", "私密卷", "SECRET_SHOT", "SecretCam", "VaultX9", "密友阿藏", "绝密相册", "拉萨", "西藏", "SECRET_DESC", "SECRET_LOOK", "secret_param", vis_edited_fp, sec_edited_fp, str(library.root), str(secret_root)):
         assert forbidden not in dumped, f"家人响应里意外泄露了 {forbidden}"
+
+    rid = auth.roles(library.store.conn)[0]["id"]
+    auth.save_role(library.store, {"can": ["info"]}, rid)
+    url = f"/api/v1/photos/{vis_edited_pid}"
+    result = fam.patch(url, json={"description": "可见说明"})
+    assert result.status_code == 200 and result.json() == fam.get(url).json()
+    assert str(library.root) not in result.text and vis_edited_fp not in result.text and "exposure" not in str(result.json()["edits"])
+    assert fam.patch(f"/api/v1/photos/{sec_pid}", json={"description": "不能改"}).status_code == 404
+    assert fam.patch(f"/api/v1/people/{p_sec_only}", json={"name": "不能改"}).status_code == 404
+    assert fam.patch(f"/api/v1/people/{p_both}", json={"hidden": True}).status_code == 403
+    assert fam.patch(f"/api/v1/people/{p_both}", json={"name": "密友阿藏"}).json()["name"] == "密友阿藏"
+    assert owner.patch(f"/api/v1/photos/{sec_pid}", json={"place": {"city": "秘密地名"}}).status_code == 200
+    assert "秘密地名" in owner.get("/api/v1/places?q=秘密").text
+    assert "秘密地名" not in fam.get("/api/v1/places?q=秘密").text
 
     # 家人退出登录正常且附带 Clear-Site-Data: "cache"
     logout_r = fam.delete("/api/v1/session")
@@ -536,7 +673,7 @@ def test_family_duplicates_borrowed_places_and_oracle_hardening(library, tmp_pat
     idx = Indexer(library.store)
     built = app.build(library.store, idx, token=None)
     auth.set_password(library.store, OWNER_PW)
-    auth.set_family_password(library.store, FAMILY_PW)
+    auth.save_role(library.store, {"name": "家人", "password": FAMILY_PW})
     owner = _login(built, OWNER_PW)
 
     # 勾选不给家人看 -> 后台重算 copies/similar 后，可见重复照片翻正为主照片
@@ -554,17 +691,18 @@ def test_family_duplicates_borrowed_places_and_oracle_hardening(library, tmp_pat
     fam_ids = {p["id"] for p in fam.get("/api/v1/photos", params={"limit": 100}).json()["photos"]}
     assert dup_vis in fam_ids and dup_sec not in fam_ids
 
-    # 2) 借来的地点：主人保留精确坐标与来源；家人无论从可见还是隐藏借来都统一去来源且坐标截到两位小数
-    for pid, exp_lat, exp_lon in ((near_vis, 39.9, 116.41), (near_sec, 29.65, 91.17)):
-        od = owner.get(f"/api/v1/photos/{pid}").json()["place"]
-        assert od["source"] == "nearby" and od["from_photo_id"] is not None and od["minutes_apart"] is not None
-        fd = fam.get(f"/api/v1/photos/{pid}").json()["place"]
-        assert fd["source"] == "nearby"
-        assert fd["from_photo_id"] is None and fd["minutes_apart"] is None
-        assert (fd["lat"], fd["lon"]) == (exp_lat, exp_lon)
-    # 地图上家人看到的 nearby 点坐标也取到小数点后两位
+    # 2) 借来的地点：可见照片只从可见文件夹借（主人保留精确坐标与来源，家人去来源且截到两位小数）；不从隐藏文件夹借
+    od = owner.get(f"/api/v1/photos/{near_vis}").json()["place"]
+    assert od["source"] == "nearby" and od["from_photo_id"] is not None and od["minutes_apart"] is not None
+    fd = fam.get(f"/api/v1/photos/{near_vis}").json()["place"]
+    assert fd["source"] == "nearby" and fd["from_photo_id"] is None and fd["minutes_apart"] is None
+    assert (fd["lat"], fd["lon"]) == (39.9, 116.41)
+    assert owner.get(f"/api/v1/photos/{near_sec}").json()["place"] is None
+    assert fam.get(f"/api/v1/photos/{near_sec}").json()["place"] is None
+    # 地图上家人看到的可见 nearby 点坐标取到小数点后两位，且不出现原本靠近隐藏照片的那张
     pts = {pt["photo_id"]: pt for pt in fam.get("/api/v1/photos/map", params={"zoom": 14}).json()["points"]}
-    assert (pts[near_sec]["lat"], pts[near_sec]["lon"]) == (29.65, 91.17)
+    assert (pts[near_vis]["lat"], pts[near_vis]["lon"]) == (39.9, 116.41)
+    assert near_sec not in pts
 
     # 3) 4 条小漏洞防护验证
     # 3a) folders/{id}/children：非法 media 时隐藏文件夹与不存在编号统一返回 400
@@ -841,6 +979,160 @@ def test_album_sharing_video_permissions_and_sidecar_blocking(library, monkeypat
     assert f"video-{dji_pid}.mp4" in r_vid_dl.headers["content-disposition"]
 
 
+def test_geo_refresh_isolates_hidden_nearby_and_geo_days_and_toggles_both_ways(library, tmp_path):
+    """可见照片的 nearby 与 geo_days 都不借隐藏文件夹；隐藏照片可自由借；切换“不给家人看”双向即时重算。"""
+    secret_root = tmp_path / "SecretGeo"
+    secret_root.mkdir()
+    secret_fid = folders.add(library.store, str(secret_root), name="私密地点")
+
+    # 1) nearby：
+    # - 2024-06-01：隐藏文件夹有拉萨 GPS，可见照片 vis_only_near_hid 距其 10 分钟；隐藏无 GPS 照片 hid_near_hid 距其 15 分钟
+    # - 2024-06-02：隐藏文件夹有拉萨 GPS（10:00），可见文件夹有杭州 GPS（10:40），可见无 GPS 照片 vis_both（10:05）应跳过更近的隐藏锚点改借杭州；隐藏无 GPS 照片 hid_near_vis（10:45）可借可见杭州
+    make_photo(secret_root / "hid_lhasa_1.jpg", seed=801, taken="2024-06-01T10:00:00", gps=(29.6525, 91.1721))
+    make_photo(library.root / "vis_only_near_hid.jpg", seed=802, taken="2024-06-01T10:10:00")
+    make_photo(secret_root / "hid_near_hid.jpg", seed=803, taken="2024-06-01T10:15:00")
+
+    make_photo(secret_root / "hid_lhasa_2.jpg", seed=804, taken="2024-06-02T10:00:00", gps=(29.6525, 91.1721))
+    make_photo(library.root / "vis_hz_gps.jpg", seed=805, taken="2024-06-02T10:40:00", gps=(30.25, 120.17))
+    make_photo(library.root / "vis_both.jpg", seed=806, taken="2024-06-02T10:05:00")
+    make_photo(secret_root / "hid_near_vis.jpg", seed=807, taken="2024-06-02T10:45:00")
+
+    # 2) geo_days（model）：
+    # - 2024-07-01 只有隐藏照片（京都）；2024-07-02 有可见的相机原始时间照片（成都）
+    # - vis_probe 是另一天的可见无 GPS 照片，用来验证家人手改时间到 2024-07-01 借不到京都，改到 2024-07-02 可用成都
+    make_photo(secret_root / "hid_kyoto.jpg", seed=808, taken="2024-07-01T09:00:00")
+    make_photo(library.root / "vis_chengdu_cam.jpg", seed=809, taken="2024-07-02T09:00:00")
+    make_photo(library.root / "vis_probe.jpg", seed=810, taken="2024-08-10T12:00:00")
+    library.index()
+
+    vis_only_near_hid = library.id("vis_only_near_hid.jpg")
+    hid_near_hid = library.id("hid_near_hid.jpg")
+    vis_both = library.id("vis_both.jpg")
+    hid_near_vis = library.id("hid_near_vis.jpg")
+    hid_kyoto = library.id("hid_kyoto.jpg")
+    vis_chengdu_cam = library.id("vis_chengdu_cam.jpg")
+    vis_probe = library.id("vis_probe.jpg")
+
+    tn = now()
+    with library.store.tx() as c:
+        for pid in (hid_kyoto, vis_chengdu_cam, vis_probe):
+            cid = c.execute("SELECT content_id FROM photos WHERE id=?", (pid,)).fetchone()[0]
+            c.execute("INSERT OR REPLACE INTO vision(content_id, model, prompt_ver, created_at, description) VALUES(?, 'm', 'p1', ?, '街景')", (cid, tn))
+        c.execute(
+            "INSERT INTO geo_days(day, status, shots, attempts, model, prompt_ver, created_at, country, province, city, lat, lon, raw) "
+            "VALUES('2024-07-01', 'agreed', 6, 1, 'm', 'p1', ?, '日本', '京都府', '京都', 35.0116, 135.7681, '{}')",
+            (tn,),
+        )
+        c.execute(
+            "INSERT INTO geo_days(day, status, shots, attempts, model, prompt_ver, created_at, country, province, city, lat, lon, raw) "
+            "VALUES('2024-07-02', 'agreed', 6, 1, 'm', 'p1', ?, '中国', '四川省', '成都', 30.5728, 104.0668, '{}')",
+            (tn,),
+        )
+    geo.refresh(library.store)
+    search.refresh_texts(library.store)
+
+    built = _pw_app(library.store)
+    auth.save_role(library.store, {"name": "家人", "password": FAMILY_PW, "can": ["info"]})
+    owner = _login(built, OWNER_PW)
+    fam = _login(built, FAMILY_PW)
+
+    # 隐藏前：vis_only_near_hid 与 vis_both 都借了更近的拉萨；先把 vis_probe 手改到 2024-07-01 时也能拿到京都（此时 secret_fid 尚未隐藏）
+    assert owner.get(f"/api/v1/photos/{vis_only_near_hid}").json()["place"]["city"] == "拉萨"
+    assert owner.get(f"/api/v1/photos/{vis_both}").json()["place"]["city"] == "拉萨"
+    r_probe = fam.patch(f"/api/v1/photos/{vis_probe}", json={"taken_at": "2024-07-01T15:00:00"})
+    assert r_probe.status_code == 200 and r_probe.json()["place"]["city"] == "京都"
+
+    # 方向一：勾选“不给家人看” -> 立即重算地点、搜索词和词表
+    assert owner.patch(f"/api/v1/folders/{secret_fid}", json={"family_hidden": True}).status_code == 200
+    assert fam.get(f"/api/v1/photos/{vis_only_near_hid}").json()["place"] is None
+    assert owner.get(f"/api/v1/photos/{vis_only_near_hid}").json()["place"] is None
+    assert fam.get(f"/api/v1/photos/{vis_both}").json()["place"]["city"] == "杭州"
+    assert fam.get(f"/api/v1/photos/{vis_probe}").json()["place"] is None
+    # 隐藏照片依然可以借隐藏锚点、可见锚点以及隐藏日的 geo_days
+    assert owner.get(f"/api/v1/photos/{hid_near_hid}").json()["place"]["city"] == "拉萨"
+    assert owner.get(f"/api/v1/photos/{hid_near_vis}").json()["place"]["city"] == "杭州"
+    assert owner.get(f"/api/v1/photos/{hid_kyoto}").json()["place"]["city"] == "京都"
+    # 家人侧搜索、筛选项、understand 均搜不到拉萨与京都
+    for secret_city in ("拉萨", "京都"):
+        assert fam.get("/api/v1/photos", params={"q": secret_city}).json()["total"] == 0
+        assert fam.get("/api/v1/photos", params={"place": secret_city}).json()["total"] == 0
+        assert fam.get("/api/v1/photos/understand", params={"q": secret_city}).json()["parts"] == []
+        assert all(p.get("city") != secret_city for p in fam.get("/api/v1/photos/facets").json()["places"])
+
+    # 家人在隐藏状态下把照片时间手改到只有隐藏照片的 2024-07-01（单张 geo.refresh(only=...)）同样借不到京都
+    r_try_secret_day = fam.patch(f"/api/v1/photos/{vis_probe}", json={"taken_at": "2024-07-01T18:00:00"})
+    assert r_try_secret_day.status_code == 200 and r_try_secret_day.json()["place"] is None
+    # 改到有可见非手改照片的 2024-07-02 则正常获得成都，再改回 2024-07-01 立即清空
+    r_try_vis_day = fam.patch(f"/api/v1/photos/{vis_probe}", json={"taken_at": "2024-07-02T18:00:00"})
+    assert r_try_vis_day.status_code == 200 and r_try_vis_day.json()["place"]["city"] == "成都"
+    assert fam.patch(f"/api/v1/photos/{vis_probe}", json={"taken_at": "2024-07-01T18:00:00"}).json()["place"] is None
+
+    # 单张重算与全量重算结果完全一致
+    full_places = [tuple(r) for r in library.store.conn.execute("SELECT * FROM places ORDER BY photo_id")]
+    for pid, *_ in full_places:
+        library.store.conn.execute("DELETE FROM places WHERE photo_id=?", (pid,))
+        geo.refresh(library.store, only=pid)
+    assert [tuple(r) for r in library.store.conn.execute("SELECT * FROM places ORDER BY photo_id")] == full_places
+
+    # 方向二：取消勾选“不给家人看” -> 立即恢复从该文件夹借地点与按天推测，再勾回再次清除
+    assert owner.patch(f"/api/v1/folders/{secret_fid}", json={"family_hidden": False}).status_code == 200
+    assert fam.get(f"/api/v1/photos/{vis_only_near_hid}").json()["place"]["city"] == "拉萨"
+    assert fam.get(f"/api/v1/photos/{vis_both}").json()["place"]["city"] == "拉萨"
+    assert fam.get(f"/api/v1/photos/{vis_probe}").json()["place"]["city"] == "京都"
+    assert fam.get("/api/v1/photos", params={"q": "拉萨"}).json()["total"] >= 3
+    assert fam.get("/api/v1/photos", params={"q": "京都"}).json()["total"] >= 2
+
+    assert owner.patch(f"/api/v1/folders/{secret_fid}", json={"family_hidden": True}).status_code == 200
+    assert fam.get(f"/api/v1/photos/{vis_only_near_hid}").json()["place"] is None
+    assert fam.get(f"/api/v1/photos/{vis_both}").json()["place"]["city"] == "杭州"
+    assert fam.get(f"/api/v1/photos/{vis_probe}").json()["place"] is None
+    assert fam.get("/api/v1/photos", params={"q": "拉萨"}).json()["total"] == 0
+    assert fam.get("/api/v1/photos", params={"q": "京都"}).json()["total"] == 0
+
+
+def test_geo_refresh_70k_performance(library, tmp_path):
+    """7 万张照片（含隐藏文件夹、GPS 锚点与 100 天 geo_days）重算地点耗时平稳。"""
+    secret_root = tmp_path / "hidden70k_geo"
+    secret_root.mkdir()
+    sec_fid = folders.add(library.store, str(secret_root), name="隐藏")
+    folders.update(library.store, sec_fid, {"family_hidden": True})
+    vis_fid = library.folder_id
+    places.load(library.store.cfg.places_file)
+
+    t0 = datetime(2018, 1, 1)
+    tn = now()
+    p_rows, m_rows, c_rows, v_rows = [], [], [], []
+    for i in range(1, 70_001):
+        dt = (t0 + timedelta(minutes=i * 37)).isoformat()
+        fid = sec_fid if i % 14 == 0 else vis_fid
+        p_rows.append((i, fid, "d", f"p{i:06d}", tn, dt, "camera", i))
+        c_rows.append((i, f"{i:032x}", tn))
+        has_gps = i % 3 == 0
+        lat, lon = (39.9042, 116.4074) if (has_gps and fid == vis_fid) else ((29.6525, 91.1721) if has_gps else (None, None))
+        m_rows.append((i, "s", "basic", dt, "camera", dt, lat, lon))
+        if i % 5 == 0:
+            v_rows.append((i, "m", "p1", tn, "风景"))
+    d_rows = [
+        ((t0 + timedelta(days=d * 15)).strftime("%Y-%m-%d"), "agreed", 10, 1, "m", "p1", tn, "中国", "北京市", "北京", 39.9, 116.4, "{}")
+        for d in range(100)
+    ]
+    with library.store.tx() as c:
+        c.executemany("INSERT INTO contents(id, fingerprint, added_at) VALUES(?,?,?)", c_rows)
+        c.executemany("INSERT INTO photos(id, folder_id, dir, stem, added_at, taken_at, taken_src, content_id) VALUES(?,?,?,?,?,?,?,?)", p_rows)
+        c.executemany("INSERT INTO meta(photo_id, sig, reader, auto_at, auto_src, utc_at, gps_lat, gps_lon) VALUES(?,?,?,?,?,?,?,?)", m_rows)
+        c.executemany("INSERT INTO vision(content_id, model, prompt_ver, created_at, description) VALUES(?,?,?,?,?)", v_rows)
+        c.executemany("INSERT INTO geo_days(day, status, shots, attempts, model, prompt_ver, created_at, country, province, city, lat, lon, raw) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", d_rows)
+
+    geo.refresh(library.store)
+    runs = []
+    for _ in range(3):
+        s = time.process_time()
+        geo.refresh(library.store)
+        runs.append((time.process_time() - s) * 1000)
+    median_ms = sorted(runs)[1]
+    assert median_ms < 800.0, f"7 万张照片 geo.refresh 过慢：{median_ms:.1f}ms"
+
+
 def test_family_70k_performance_overhead_under_10ms(library, tmp_path):
     """7 万张照片时，家人首页与时间线比主人多花不超过 10 毫秒。"""
     secret_root = tmp_path / "hidden70k"
@@ -859,7 +1151,7 @@ def test_family_70k_performance_overhead_under_10ms(library, tmp_path):
         c.executemany("INSERT INTO photos(folder_id, dir, stem, added_at, taken_at, taken_src) VALUES(?,?,?,?,?,?)", rows)
 
     conn = library.store.conn
-    fam_acc = api.access.for_session(conn, {"role": "family"})
+    fam_acc = access.Access("family", hidden_folders=frozenset({sec_fid}))
     # 预热缓存页
     search.timeline(conn, {}, access=api.access.OWNER)
     search.timeline(conn, {}, access=fam_acc)
@@ -885,12 +1177,14 @@ def test_family_70k_performance_overhead_under_10ms(library, tmp_path):
     assert fam_pg - owner_pg <= 10.0, f"7 万张首页家人比主人慢 {fam_pg - owner_pg:.2f}ms (owner={owner_pg:.2f}ms, family={fam_pg:.2f}ms)"
 
 
-@pytest.mark.parametrize("from_ver", [5, 6, 7])
-def test_user_db_upgrades_from_v5_and_v6_to_v7(library, cfg, from_ver):
+@pytest.mark.parametrize("from_ver", [5, 6, 7, 8])
+def test_upgrade_without_roles(library, cfg, from_ver):
     make_photo(library.root / "u.jpg")
     library.index()
     library.store.close()
-    downgrade = "ALTER TABLE marks DROP COLUMN tucked;"
+    downgrade = "ALTER TABLE sessions DROP COLUMN role_id; DROP TABLE roles; ALTER TABLE albums DROP COLUMN description; "
+    if from_ver < 8:
+        downgrade += "ALTER TABLE marks DROP COLUMN tucked;"
     if from_ver <= 6:
         downgrade = "DROP TABLE shares; ALTER TABLE sessions DROP COLUMN role; ALTER TABLE folders DROP COLUMN family_hidden; " + downgrade
     if from_ver == 5:
@@ -902,7 +1196,8 @@ def test_user_db_upgrades_from_v5_and_v6_to_v7(library, cfg, from_ver):
 
     library.store = Store(cfg)
     conn = library.store.conn
-    assert conn.execute("PRAGMA u.user_version").fetchone()[0] == 8
+    assert conn.execute("PRAGMA u.user_version").fetchone()[0] == 9
+    assert auth.roles(conn) == []
     assert conn.execute("SELECT COUNT(*) FROM u.renders").fetchone()[0] == 0
     assert conn.execute("SELECT COUNT(*) FROM u.shares").fetchone()[0] == 0
     assert "role" in [r[1] for r in conn.execute("PRAGMA u.table_info(sessions)")]
@@ -910,3 +1205,147 @@ def test_user_db_upgrades_from_v5_and_v6_to_v7(library, cfg, from_ver):
     assert "tucked" in [r[1] for r in conn.execute("PRAGMA u.table_info(marks)")]
     # 原有文件夹默认对家人可见
     assert conn.execute("SELECT family_hidden FROM u.folders WHERE id=?", (library.folder_id,)).fetchone()[0] == 0
+
+
+def test_migrate_family_password(library, cfg):
+    auth.set_password(library.store, OWNER_PW)
+    library.store.close()
+    with sqlite3.connect(cfg.user_db) as c:
+        c.executescript("ALTER TABLE sessions DROP COLUMN role_id; DROP TABLE roles; ALTER TABLE albums DROP COLUMN description; PRAGMA user_version=8;")
+        c.execute("INSERT INTO kv VALUES ('family_password',?)", (auth.hash_password(FAMILY_PW),))
+    library.store = Store(cfg)
+    assert not library.store.conn.execute("SELECT 1 FROM u.kv WHERE key='family_password'").fetchone()
+    fam = _login(app.build(library.store, Indexer(library.store), token=None), FAMILY_PW)
+    who = fam.get("/api/v1/session").json()
+    assert who["role_name"] == "家人" and who["can"] == ["upload", "download"]
+
+
+def test_limit_and_all_passwords_checked(library, monkeypatch):
+    monkeypatch.setattr(auth, "SCRYPT_LOG_N", 8)
+    built = _pw_app(library.store)
+    owner = _login(built, OWNER_PW)
+    for i in range(11):
+        r = owner.post("/api/v1/roles", json={"name": str(i), "password": f"password{i}"})
+        assert r.status_code == (201 if i < 10 else 400)
+    checked = []
+    verify = auth.verify_password
+    monkeypatch.setattr(auth, "verify_password", lambda p, h: checked.append(h) or verify(p, h))
+    for password in [OWNER_PW, "password0", "password9"]:
+        checked.clear()
+        _login(built, password)
+        assert len(set(checked)) == len(checked) == 11
+
+
+def test_permissions_on_every_route(library, monkeypatch):
+    monkeypatch.setattr(auth, "SCRYPT_LOG_N", 8)
+    store = library.store
+    built = _pw_app(store)
+    owner = _login(built, OWNER_PW)
+    share = shares.create(store, userdata.create_album(store, "公开", []), allow_download=True)["token"]
+    routes = api.routes(store, Indexer(store), auth.Auth(store, None))
+    # 每个请求都经过 Gate 和路由。空参数和不存在的编号可以报业务错误，不能跳过验权。
+    for mode in ["guest", "share", "none", *access.PERMISSIONS, "owner"]:
+        if mode in ("guest", "share"):
+            c = TestClient(built, base_url=BASE, headers={"Origin": BASE})
+            if mode == "share":
+                c.headers["Authorization"] = f"Bearer {share}"
+        elif mode == "owner":
+            c = owner
+        else:
+            auth.save_role(store, {"name": mode, "password": "password-" + mode, "can": [] if mode == "none" else [mode]})
+            c = _login(built, "password-" + mode)
+        for route in sorted(routes, key=lambda r: r.path == "/session" and "DELETE" in r.methods):
+            path = route.path
+            method, = route.methods - {"HEAD"}
+            key = method, path
+            url = "/api/v1" + _sample_path(path.replace("{token:str}", share).replace("{id:int}", "99999"))
+            kw = {"json": {}} if method in ("POST", "PATCH", "PUT") and path != "/uploads" else {}
+            r = c.request(method, url, **kw)
+            if key in EXPECTED_PUBLIC_ROUTES or mode == "owner":
+                allowed = r.status_code not in (401, 403)
+            elif mode in ("guest", "share"):
+                allowed = r.status_code == 401
+            elif key in COVERED_FAMILY_ROUTES or mode in PERMISSION_ROUTES.get(key, ()):
+                allowed = r.status_code not in (401, 403)
+            else:
+                allowed = r.status_code == 403
+            assert allowed and r.status_code < 500, (mode, key, r.status_code, r.text[:150])
+
+
+def test_hidden_album_slots_and_edits(library, tmp_path):
+    store = library.store
+    secret = tmp_path / "secret"
+    secret.mkdir()
+    fid = folders.add(store, str(secret))
+    for i in range(4):
+        make_photo((secret if i == 1 else library.root) / f"{i}.jpg", seed=i)
+    library.index()
+    a, hidden, b, d = [store.conn.execute("SELECT id FROM photos WHERE stem=?", (str(i),)).fetchone()[0] for i in range(4)]
+    folders.update(store, fid, {"family_hidden": True})
+    mix = userdata.create_album(store, "混合", [a, hidden, b, d])
+    private = userdata.create_album(store, "私密", [hidden])
+    other = userdata.create_album(store, "第二本", [b])
+    userdata.update_album(store, mix, {"cover_photo_id": hidden})
+    built = _pw_app(store)
+    role = auth.save_role(store, {"name": "家人", "password": FAMILY_PW, "can": ["albums", "star"]})
+    c = _login(built, FAMILY_PW)
+    base = "/api/v1/albums"
+    path = f"{base}/{mix}"
+    for pid in [hidden, 99999]:
+        for url in ["/api/v1/photos/star", base, path + "/photos", path + "/photos/remove", path + "/photos/move"]:
+            body = {"photo_ids": [a, pid]}
+            if url == base:
+                body["title"] = "新建"
+            if url.endswith("star"):
+                body["starred"] = True
+            assert c.post(url, json=body).status_code == 404
+        assert c.patch(f"/api/v1/photos/{pid}", json={"starred": True}).status_code == 404
+        assert c.patch(path, json={"cover_photo_id": pid}).status_code == 404
+        assert c.post(path + "/photos/move", json={"photo_ids": [a], "before": pid}).status_code == 404
+    for aid in [private, 99999]:
+        assert c.patch(f"{base}/{aid}", json={"title": "改"}).status_code == 404
+        assert c.post(f"{base}/{aid}/photos", json={"photo_ids": [b]}).status_code == 404
+        assert c.put(base + "/order", json={"album_ids": [mix, aid, other]}).status_code == 409
+    assert c.put(base + "/order", json={"album_ids": [other, mix]}).status_code == 200
+    assert [r["id"] for r in userdata.albums(store.conn)] == [other, private, mix]
+    renamed = c.patch(path, json={"title": "海边", "description": "夏天", "cover_photo_id": None}).json()
+    assert renamed["title"] == "海边" and renamed["description"] == "夏天" and renamed["photos"] == 3
+    assert renamed["cover_photo_id"] == a and userdata.albums(store.conn, mix)[0]["cover_photo_id"] == hidden
+    assert c.post(path + "/photos/remove", json={"photo_ids": [a]}).json()["photos"] == 2
+    assert c.post(path + "/photos/move", json={"photo_ids": [d], "before": b}).json()["cover_photo_id"] == d
+    assert [tuple(r) for r in store.conn.execute("""SELECT position,photo_id FROM u.album_items JOIN u.links USING(mark_id)
+                                                   WHERE album_id=? ORDER BY position""", (mix,))] == [(2, hidden), (3, d), (4, b)]
+    cursor = c.get("/api/v1/photos", params={"album_id": mix, "sort": "album", "limit": 1}).json()["next_cursor"]
+    assert search._decode(cursor, "album", 2) == [1, d]
+    assert c.post(path + "/photos/remove", json={"photo_ids": [b, d]}).json()["photos"] == 0
+    assert c.get(path).status_code == 404
+    assert c.post(base, json={"title": "家人建的", "photo_ids": [b]}).status_code == 201
+    assert c.post(f"{base}/{other}/photos", json={"photo_ids": [a]}).json()["added"] == 1
+
+    # 家人存自动相册：按自动相册展开口径计数，只有重复副本、连拍副张或隐藏照片时返回 400 且不留下空相册
+    (library.root / "dup_sub").mkdir()
+    (library.root / "dup_sub" / "copy.jpg").write_bytes((library.root / "2.jpg").read_bytes())
+    library.index()
+    dup_pid = library.id("dup_sub/copy.jpg")
+    assert store.conn.execute("SELECT copy_of FROM photos WHERE id=?", (dup_pid,)).fetchone()[0] == b
+    before_albums = store.conn.execute("SELECT COUNT(*) FROM u.albums").fetchone()[0]
+    for empty_filters in (
+        {"folder_id": library.folder_id, "dir": "dup_sub"},
+        {"folder_id": fid},
+        {"q": "不存在的词xyz"},
+    ):
+        r_empty = c.post(base, json={"title": "空自动相册", "filters": empty_filters})
+        assert r_empty.status_code == 400 and r_empty.json()["error"]["code"] == "invalid_request"
+        assert store.conn.execute("SELECT COUNT(*) FROM u.albums").fetchone()[0] == before_albums
+    r_ok_auto = c.post(base, json={"title": "有照片的自动相册", "filters": {"folder_id": library.folder_id}})
+    assert r_ok_auto.status_code == 201 and r_ok_auto.json()["photos"] >= 1
+
+    photo = f"/api/v1/photos/{a}"
+    assert c.patch(photo, json={"starred": True, "description": "不可改"}).status_code == 403
+    assert not c.get(photo).json()["starred"]
+    assert c.post("/api/v1/photos/star", json={"photo_ids": [a], "starred": True}).status_code == 200
+    assert c.patch(photo, json={"starred": False}).json()["starred"] is False
+    auth.save_role(store, {"can": ["info"]}, role["id"])
+    for field in ("starred", "tucked", "keep_original"):
+        assert c.patch(photo, json={field: True}).status_code == 403
+    assert c.patch(photo, json={"description": "海边", "taken_at": "2026-01-02T13:14", "place": {"city": "厦门"}}).status_code == 200

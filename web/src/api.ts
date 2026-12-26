@@ -1,5 +1,5 @@
 import { lang } from "./i18n";
-import type { Trip, Album, Backups, ClockRule, ClockScope, Problems, SessionInfo, SettingsData, Share, Token, Facets, Filters, Folder, FolderChildren, Library, MapPoint, MemoriesData, MonthCount, CopyGroups, Person, PhotoDetail, PhotoPage, PlaceCandidate, Scan, TogetherPerson, UnderstandResult, Zoom } from "./types";
+import type { Trip, Album, FamilyRole, Permission, Backups, ClockRule, ClockScope, CompareGroup, CompareItemsPage, CompareSideInput, CompareStatus, Problems, SessionInfo, SettingsData, Share, SmallEstimate, SmallVideos, Token, Facets, Filters, Folder, FolderChildren, Library, MapPoint, MemoriesData, MonthCount, CopyGroups, Person, PhotoDetail, PhotoPage, PlaceCandidate, Scan, ScanChangeKind, ScanReportDetail, ScanReportSummary, TogetherPerson, UnderstandResult, Zoom } from "./types";
 import type { UploadResult } from "./lib/uploads";
 
 export class ApiError extends Error {
@@ -37,13 +37,13 @@ async function call<T>(method: string, path: string, body?: unknown, signal?: Ab
   }
   if (response.status === 204) return undefined as T;
   const data = await response.json().catch(() => null);
-  if (!response.ok) throw failure(response.status, data);
+  if (!response.ok) throw failure(response.status, data, path !== "/session");
   return data as T;
 }
 
-function failure(status: number, data: { error?: { code: string; message: string; details?: Record<string, unknown> } } | null): ApiError {
+function failure(status: number, data: { error?: { code: string; message: string; details?: Record<string, unknown> } } | null, notify = true): ApiError {
   const e = data?.error;
-  if (status === 401 && e?.code === "not_authenticated") signedOut.dispatchEvent(new Event("change"));
+  if (notify && ((status === 401 && e?.code === "not_authenticated") || (status === 403 && e?.code === "forbidden"))) signedOut.dispatchEvent(new Event("change"));
   return new ApiError(e?.code ?? "internal_error", e?.message ?? `HTTP ${status}`, status, e?.details);
 }
 
@@ -77,9 +77,10 @@ export const api = {
   session: () => get<SessionInfo>("/session"),
   signIn: (password: string) => call<unknown>("POST", "/session", { password }),
   signOut: () => call<unknown>("DELETE", "/session"),
-  familyPassword: () => get<{ enabled: boolean }>("/family-password"),
-  setFamilyPassword: (password: string) => call<{ enabled: boolean }>("PUT", "/family-password", { password }),
-  disableFamilyPassword: () => call<void>("DELETE", "/family-password"),
+  roles: () => get<{ roles: FamilyRole[] }>("/roles").then(r => r.roles),
+  saveRole: (id: number | undefined, data: { name: string; password?: string; can: Permission[] }) =>
+    call<FamilyRole>(id ? "PATCH" : "POST", id ? `/roles/${id}` : "/roles", data),
+  deleteRole: (id: number) => call<void>("DELETE", `/roles/${id}`),
   library: () => get<Library>("/library"),
 
   timeline: (f: Filters, signal?: AbortSignal) => get<{ total: number; has_videos?: boolean; months: MonthCount[] }>(`/photos/timeline${query(f)}`, signal),
@@ -99,9 +100,11 @@ export const api = {
   createAlbum: (title: string, photo_ids: number[] = []) => call<Album>("POST", "/albums", { title, photo_ids }),
   createAutoAlbum: (title: string, filters: Filters) => call<Album>("POST", "/albums", { title, filters }),
   trips: () => get<{ trips: Trip[] }>("/trips").then(r => r.trips),
-  editAlbum: (id: number, change: { title?: string; cover_photo_id?: number | null }) => call<Album>("PATCH", `/albums/${id}`, change),
+  editAlbum: (id: number, change: { title?: string; description?: string; cover_photo_id?: number | null }) => call<Album>("PATCH", `/albums/${id}`, change),
   deleteAlbum: (id: number) => call<unknown>("DELETE", `/albums/${id}`),
   addToAlbum: (id: number, photo_ids: number[]) => call<Album & { added: number }>("POST", `/albums/${id}/photos`, { photo_ids }),
+  orderAlbums: (album_ids: number[]) => call<{ albums: Album[] }>("PUT", "/albums/order", { album_ids }),
+  moveInAlbum: (id: number, photo_ids: number[], before: number | null) => call<Album>("POST", `/albums/${id}/photos/move`, { photo_ids, before }),
   removeFromAlbum: (id: number, photo_ids: number[]) => call<unknown>("POST", `/albums/${id}/photos/remove`, { photo_ids }),
   shares: (albumId?: number) => get<{ shares: Share[] }>(`/shares${albumId ? query({ album_id: albumId }) : ""}`).then(r => r.shares),
   albumShares: (albumId: number) => get<{ shares: Share[]; hidden_photos?: number; has_videos?: boolean }>(`/shares${query({ album_id: albumId })}`),
@@ -124,12 +127,18 @@ export const api = {
   addExclude: (id: number, path: string) => call<Folder>("POST", `/folders/${id}/exclude`, { path }),
   removeFolder: (id: number) => call<unknown>("DELETE", `/folders/${id}`),
   browse: (path?: string, parent?: boolean) => get<{ path: string; parent: string | null; folders: { name: string; path: string }[] }>(`/folders/browse${query({ path, ...(parent && { parent: true }) })}`),
+  compareStatus: () => get<CompareStatus>("/folders/compare"),
+  startCompare: (left: CompareSideInput, right: CompareSideInput) => call<CompareStatus>("POST", "/folders/compare", { left, right }),
+  cancelCompare: () => call<CompareStatus>("POST", "/folders/compare/cancel", {}),
+  compareItems: (group: CompareGroup, offset = 0, limit = 100) => get<CompareItemsPage>(`/folders/compare/items${query({ group, offset, limit })}`),
 
   health: () => call<unknown>("GET", "/health", undefined, AbortSignal.timeout(5000)),
-  inLibrary: (fingerprints: string[]) => call<{ matches: Record<string, unknown[]> }>("POST", "/files/lookup", { fingerprints, on_disk: true }).then(r => r.matches),
+  inLibrary: (fingerprints: string[]) => call<{ matches: Record<string, unknown[] | boolean> }>("POST", "/files/lookup", { fingerprints, on_disk: true }).then(r => r.matches),
 
   scan: () => get<Scan>("/scan"),
   startScan: (accept_missing?: number[]) => call<unknown>("POST", "/scan", accept_missing ? { accept_missing } : {}),
+  scanReports: () => get<{ reports: ScanReportSummary[] }>("/scan/reports").then(r => r.reports),
+  scanReport: (id: number, change?: ScanChangeKind, offset = 0, limit = 100) => get<ScanReportDetail>(`/scan/reports/${id}${query({ change, offset, limit })}`),
   settings: () => get<SettingsData>("/settings"),
   saveSettings: (change: Record<string, unknown>) => call<SettingsData>("PATCH", "/settings", change),
   clockScopes: (id: number) => get<{ scopes: ClockScope[] }>(`/photos/${id}/clock`).then(r => r.scopes),
@@ -144,4 +153,9 @@ export const api = {
   createToken: (name: string) => call<{ name: string; token: string }>("POST", "/tokens", { name }),
   deleteToken: (id: number) => call<void>("DELETE", `/tokens/${id}`),
   testVision: (model?: string) => call<{ models: string[] }>("POST", "/settings/vision/test", model ? { model } : {}),
+  smallVideos: () => get<SmallVideos>("/small-videos"),
+  smallEstimate: (folder_id: number, dir: string, measure = false, signal?: AbortSignal) => get<SmallEstimate>(`/small-videos/estimate${query({ folder_id, dir, ...(measure && { measure: true }) })}`, signal),
+  smallSelect: (folder_id: number, dir: string) => call<SmallVideos>("POST", "/small-videos/folders", { folder_id, dir }),
+  smallUnselect: (folder_id: number, dir: string) => call<SmallVideos>("POST", "/small-videos/folders/remove", { folder_id, dir }),
+  smallClear: () => call<SmallVideos>("POST", "/small-videos/clear", {}),
 };

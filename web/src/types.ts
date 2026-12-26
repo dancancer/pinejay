@@ -1,6 +1,9 @@
 export type TakenSource = "camera" | "manual" | "clock" | "zone" | "folder" | "file";
 export type SessionRole = "owner" | "family";
-export interface SessionInfo { authenticated: boolean; mode: "token" | "password"; role?: SessionRole | null }
+export const permissions = ["upload", "download", "star", "albums", "info"] as const;
+export type Permission = typeof permissions[number];
+export interface FamilyRole { id: number; name: string; can: Permission[]; created_at: string }
+export interface SessionInfo { authenticated: boolean; mode: "token" | "password"; role?: SessionRole | null; can: Permission[]; role_name?: string }
 export interface Share { id: number; token: string; url: string; album_id: number; album_title: string; allow_download: boolean; allow_video?: boolean; created_at: string; expires_at: string | null; hidden_photos?: number }
 export interface SharedVideo { status?: "ready" | "pending" | "failed"; duration: number | null; playable: boolean; blocked?: boolean; parts: VideoPart[]; original?: { size: number; parts: VideoPart[] } | null }
 export interface SharedDownload { id: number; kind: string; ext: string; size: number; url: string }
@@ -23,7 +26,15 @@ export interface VideoInfo {
   playable: boolean;
   parts: VideoPart[];
   original?: { size: number; parts: VideoPart[] } | null;
+  /** 只给主人：放不动的视频能不能提前生成小视频、排队了没有 */
+  small?: { state: "none" | "queued" | "working" | "paused" | "failed"; message?: string } | null;
 }
+export interface SmallFolder { folder_id: number; dir: string; name: string; total: number; done: number; failed: number; unread: number; bytes: number }
+export interface SmallVideos {
+  available: boolean; paused: boolean; limit_gb: number; used_bytes: number; free_bytes: number | null; folder: string;
+  state: { state: string; name?: string; progress?: number }; folders: SmallFolder[];
+}
+export interface SmallEstimate { videos: number; done: number; unread: number; duration: number; bytes: number; seconds: number | null; selected: boolean }
 
 export interface Photo {
   id: number;
@@ -101,7 +112,7 @@ export interface MonthCount { month: string; count: number; photos?: Highlight[]
 /** 按年、按月看时的一张代表照片，只带小图要用的。 */
 export interface Highlight { id: number; taken_at: string; small_url: string | null; color: string | null; video: { duration: number | null } | null }
 export type Zoom = "year" | "month";
-export interface Album { id: number; title: string; photos: number; not_found: number; cover_photo_id: number | null; cover_url?: string | null; cover_chosen: boolean; filters: Filters | null }
+export interface Album { id: number; description?: string; title: string; photos: number; not_found: number; cover_photo_id: number | null; cover_url?: string | null; cover_chosen: boolean; filters: Filters | null }
 export interface Trip { title: string; from: string; to: string; photos: number; cover_photo_id: number; cover_url?: string | null }
 export interface CopyPlace { photo_id: number; path: string; name: string; files: number; bytes: number }
 export interface CopyGroups { groups: { photo: Photo; kept: CopyPlace; copies: CopyPlace[] }[]; total: number; photos: number; bytes: number }
@@ -115,11 +126,46 @@ export interface Scan {
   running: boolean; stage: string | null; next_scan_at: string | null;
   last_finished: { at: string; ok: boolean; stopped: boolean; added: number; changed: number; removed: number } | null;
   video?: { running: boolean; stage: string | null; started_at?: string | null };
-  progress: { photos: number } & Record<"identify" | "meta" | "preview" | "embed" | "vision" | "adjust" | "people", Progress>;
+  progress: { photos: number; small?: { failed: number } } & Record<"identify" | "meta" | "preview" | "embed" | "vision" | "adjust" | "people", Progress>;
   insight: { running: boolean; stage: string | null; paused: boolean; waiting_for_model: string | null; people_problem: string | null; semantic_problem: string | null; preview_problem?: string | null;
     semantic_download: { done: number; total: number } | null; semantic_device: { on: "gpu" | "cpu"; reason: string | null } | null };
   relief: { top: number; download: { done: number; total: number } | null; problem: string | null };
 }
+export type ScanChangeKind = "added" | "moved" | "missing";
+export type ScanCategory = "raw" | "jpeg" | "video";
+export interface ScanCountBucket { raw: number; jpeg: number; video: number; total: number }
+export interface ScanReportSummary {
+  id: number; created_at: string; initial: boolean;
+  counts: Record<ScanChangeKind, ScanCountBucket>;
+  omitted: Record<ScanChangeKind, number>;
+  omitted_total: number;
+}
+export interface ScanReportItem {
+  change: ScanChangeKind; category: ScanCategory;
+  folder_id: number; folder_name: string; rel_path: string;
+  from_folder_id: number | null; from_folder_name: string | null; from_rel_path: string | null;
+  photo_id: number | null; thumb_url: string | null;
+}
+export interface ScanReportDetail extends ScanReportSummary {
+  change: ScanChangeKind | null; total_listed: number; items: ScanReportItem[];
+}
+export type CompareGroup = "only_left" | "only_right" | "unreadable";
+export type CompareSideInput = { folder_id: number; dir?: string } | { path: string };
+export interface CompareSideInfo { path: string; label: string; folder_id: number | null; dir: string }
+export interface CompareStatus {
+  id?: string;
+  status: "idle" | "running" | "done" | "cancelled" | "error";
+  stage?: "walking" | "comparing" | "done";
+  left?: CompareSideInfo;
+  right?: CompareSideInfo;
+  started_at?: string;
+  finished_at?: string | null;
+  error?: string | null;
+  progress?: { scanned_left: number; scanned_right: number; hash_done: number; hash_total: number; reused: number };
+  counts?: { left_total: number; right_total: number; only_left: number; only_right: number; same_path: number; different_path: number; unreadable: number };
+}
+export interface CompareItem { rel_path: string; size?: number; side?: "left" | "right"; reason?: string }
+export interface CompareItemsPage { id: string; group: CompareGroup; total: number; items: CompareItem[] }
 export type Stage = "identify" | "meta" | "preview" | "embed" | "vision" | "people" | "adjust";
 export interface SettingsData {
   scan_interval_minutes: number; home_timezone: string; camera_clock: "local" | "home"; analysis_paused: boolean;
@@ -134,7 +180,7 @@ export interface Token { id: number; name: string; created_at: string; seen_at: 
 export interface MapPoint { count: number; lat: number; lon: number; inferred: boolean; photo_id: number; thumb_url?: string | null; bbox: string }
 export interface Facets { cameras: Facet[]; lenses: Facet[]; years: Facet[]; tucked?: number }
 export interface Facet { value: string | number; count: number }
-export interface Library { photos: number; videos?: number; tucked?: number; copies: number; todo_album_id: number | null; inbox_folder_id: number | null; features: { semantic_search: "ready" | "preparing" | "off" | "not_installed"; vision: "ready" | "off"; people: "ready" | "off" | "not_installed"; auto_adjust: "ready" | "off" | "not_installed"; place_names: boolean | string; metadata_reader: string } }
+export interface Library { library_id: string; rawlab_connected: boolean; photos: number; videos?: number; tucked?: number; copies: number; todo_album_id: number | null; inbox_folder_id: number | null; features: { semantic_search: "ready" | "preparing" | "off" | "not_installed"; vision: "ready" | "off"; people: "ready" | "off" | "not_installed"; auto_adjust: "ready" | "off" | "not_installed"; place_names: boolean | string; metadata_reader: string } }
 
 /** 与接口的筛选参数同名；数组表示可重复的参数。 */
 export type Filters = Record<string, string | number | boolean | string[] | number[] | undefined>;

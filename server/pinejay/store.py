@@ -20,8 +20,8 @@ from . import places
 
 log = logging.getLogger(__name__)
 
-LIBRARY_VERSION = 9
-USER_VERSION = 8
+LIBRARY_VERSION = 10
+USER_VERSION = 9
 PREVIEWS_VERSION = 1
 
 PREVIEWS_SCHEMA = """
@@ -138,6 +138,40 @@ VIDEOS = """CREATE TABLE videos(            -- 视频技术参数，挂在内容
 );
 CREATE INDEX photos_video ON photos(taken_at, id) WHERE is_video=1;
 """
+SCAN_REPORTS = """CREATE TABLE IF NOT EXISTS scan_reports(      -- 最近 10 次有变化的扫描报告，可以随 library.db 重建
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  created_at TEXT NOT NULL,
+  initial INTEGER NOT NULL DEFAULT 0,
+  counts TEXT NOT NULL,
+  omitted TEXT NOT NULL DEFAULT '{}'
+);
+CREATE TABLE IF NOT EXISTS scan_report_items(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  report_id INTEGER NOT NULL REFERENCES scan_reports(id) ON DELETE CASCADE,
+  change TEXT NOT NULL,
+  category TEXT NOT NULL,
+  folder_id INTEGER NOT NULL,
+  folder_name TEXT NOT NULL,
+  rel_path TEXT NOT NULL,
+  from_folder_id INTEGER,
+  from_folder_name TEXT,
+  from_rel_path TEXT,
+  photo_id INTEGER
+);
+CREATE INDEX IF NOT EXISTS scan_report_items_report ON scan_report_items(report_id, change, id);
+CREATE TABLE IF NOT EXISTS scan_pending(      -- 本轮扫描尚未结算的变化，避免停掉再开或中途退出造成遗漏/重复
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL,
+  initial INTEGER NOT NULL DEFAULT 0,
+  folder_id INTEGER NOT NULL,
+  rel_path TEXT NOT NULL,
+  file_kind TEXT NOT NULL,
+  file_id INTEGER,
+  content_id INTEGER,
+  count INTEGER NOT NULL DEFAULT 1
+);
+CREATE INDEX IF NOT EXISTS scan_pending_kind ON scan_pending(kind, file_id);
+"""
 LIBRARY_UPGRADES = {2: ADJUSTMENTS_V2, 3: FACES, 4: "ALTER TABLE photos ADD COLUMN copy_of INTEGER;\n" + COPIES,
                     5: "".join(f"ALTER TABLE {x};\n" for x in ("contents ADD COLUMN look BLOB", "contents ADD COLUMN sharp REAL",
                                                                  "photos ADD COLUMN like_of INTEGER", "photos ADD COLUMN like_kind TEXT")) + SIMILAR,
@@ -145,7 +179,16 @@ LIBRARY_UPGRADES = {2: ADJUSTMENTS_V2, 3: FACES, 4: "ALTER TABLE photos ADD COLU
                        "INSERT INTO state(key, value) SELECT 'embed_model', model FROM embeddings_5 LIMIT 1;\nDROP TABLE embeddings_5;\n",
                     7: "ALTER TABLE contents ADD COLUMN color TEXT;\nALTER TABLE adjustments ADD COLUMN color TEXT;\n",
                     8: "ALTER TABLE photos ADD COLUMN is_video INTEGER NOT NULL DEFAULT 0;\nALTER TABLE meta ADD COLUMN apple_id TEXT;\n" + VIDEOS,
-                    9: "ALTER TABLE photos ADD COLUMN tucked INTEGER NOT NULL DEFAULT 0;\n"}
+                    9: "ALTER TABLE photos ADD COLUMN tucked INTEGER NOT NULL DEFAULT 0;\n",
+                    10: SCAN_REPORTS}
+ROLES = """
+CREATE TABLE roles(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE,
+  password TEXT NOT NULL, can TEXT NOT NULL, created_at TEXT NOT NULL
+);
+ALTER TABLE sessions ADD COLUMN role_id INTEGER REFERENCES roles(id) ON DELETE CASCADE;
+ALTER TABLE albums ADD COLUMN description TEXT;
+"""
 USER_UPGRADES = {
     2: "ALTER TABLE marks ADD COLUMN keep_original INTEGER;",
     3: PEOPLE,
@@ -155,6 +198,12 @@ USER_UPGRADES = {
     7: "ALTER TABLE sessions ADD COLUMN role TEXT NOT NULL DEFAULT 'owner';\n"
        "ALTER TABLE folders ADD COLUMN family_hidden INTEGER NOT NULL DEFAULT 0;\n" + SHARES,
     8: "ALTER TABLE marks ADD COLUMN tucked INTEGER;",
+    9: ROLES + """
+       INSERT INTO roles(name,password,can,created_at)
+       SELECT '家人',value,'["upload","download"]',datetime('now') FROM kv WHERE key='family_password';
+       DELETE FROM kv WHERE key='family_password';
+       DELETE FROM sessions WHERE role='family';
+       """,
 }
 
 LIBRARY_SCHEMA = """
@@ -251,7 +300,7 @@ CREATE TABLE folder_state(      -- online / offline / suspicious（少了一大�
 );
 
 CREATE TABLE state(key TEXT PRIMARY KEY, value TEXT);
-""" + EMBEDDINGS + ADJUSTMENTS + FACES + COPIES + SIMILAR + VIDEOS
+""" + EMBEDDINGS + ADJUSTMENTS + FACES + COPIES + SIMILAR + VIDEOS + SCAN_REPORTS
 
 USER_SCHEMA = """
 CREATE TABLE folders(
@@ -305,7 +354,7 @@ CREATE TABLE sessions(          -- 只存令牌的摘要；name 非空的是给�
   role TEXT NOT NULL DEFAULT 'owner'
 );
 CREATE TABLE kv(key TEXT PRIMARY KEY, value TEXT);
-""" + PEOPLE + EDITS + RENDERS + SHARES
+""" + PEOPLE + EDITS + RENDERS + SHARES + ROLES
 
 # 某一步失败达到这个次数后不再自动重试，要用户在界面上点重试
 MAX_ATTEMPTS = 3

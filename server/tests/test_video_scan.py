@@ -88,7 +88,7 @@ def test_v7_database_upgrades_in_place_to_v8_without_losing_vision(tmp_path):
 
     st = Store(c)
     try:
-        assert st.conn.execute("PRAGMA user_version").fetchone()[0] == 9
+        assert st.conn.execute("PRAGMA user_version").fetchone()[0] == store_mod.LIBRARY_VERSION
         assert st.conn.execute("SELECT is_video, tucked FROM photos WHERE id=1").fetchone()[:] == (0, 0)
         assert st.conn.execute("SELECT description FROM vision WHERE content_id=1").fetchone()[0] == "保留的看图结果"
         assert st.conn.execute("SELECT COUNT(*) FROM videos").fetchone()[0] == 0

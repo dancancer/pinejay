@@ -2,39 +2,52 @@
 
 所有接口都在 `/api/v1` 路径下，请求和响应体都使用 UTF-8 编码的 JSON。网页界面、桌面版和后续手机 App 共用这一套接口。小版本更新只会新增字段，不会修改或删除已有字段。需要做不兼容改动时，会另开 `/api/v2`。
 
-当请求头带有 `Accept-Encoding: gzip` 且 JSON 响应体不小于 500 字节时，服务端自动启用 gzip 压缩并返回 `Vary: Accept-Encoding`；图片接口以及登录、改密码、家人密码、令牌相关接口（`/session`、`/password`、`/family-password`、`/tokens`、`/open`）从不压缩。
+当请求头带有 `Accept-Encoding: gzip` 且 JSON 响应体不小于 500 字节时，服务端自动启用 gzip 压缩并返回 `Vary: Accept-Encoding`；图片接口以及登录、改密码、角色、令牌相关接口（`/session`、`/password`、`/roles`、`/tokens`、`/open`）从不压缩。
 
 ## 身份验证和会话
 
 服务端支持两种登录模式，客户端可以通过 `GET /session` 查询当前模式：
 
 - `token` 模式用于桌面版和仅监听本机且未设密码的情况。每次启动生成随机令牌，浏览器访问 `/open?token=…` 时会换成 Cookie 并以 303 跳转到首页，令牌不会留在地址栏里。无效令牌或非 `token` 模式返回 403 纯文本。
-- `password` 模式用于 NAS 和局域网访问。支持可选的**家人只读密码**，与主人密码共用同一个登录入口；输哪个密码就是哪种身份（`role: "owner" | "family"`）。
+- `password` 模式用于 NAS 和局域网。主人和家人共用登录框，输入的密码决定身份。所有自建角色都是 `family`。
 
 | 方法与路径 | 说明 |
 | --- | --- |
 | `GET /health` | 免登录。返回 `{"status": "ok"}` |
-| `GET /session` | 免登录。返回 `{"authenticated": bool, "mode": "token" \| "password", "role": "owner" \| "family" \| null}` |
+| `GET /session` | 免登录。返回 `{"authenticated": bool, "mode": "token" \| "password", "role": "owner" \| "family" \| null, "can": […]}`。主人有全部五项，未登录为空列表，家人另有 `role_name` |
 | `POST /session` | 免登录。传 `{"password": "…"}`，成功后写入 HttpOnly Cookie，有效期 30 天并在使用中顺延，返回 `200 {"authenticated": true, "role": "owner" \| "family"}` |
 | `POST /session` 带 `"device"` | 仅主人（家人传 `"device"` 返回 403）。给 App 使用，`"device"` 为 1 到 100 字的名称。不设 Cookie，返回 `201 {"authenticated": true, "role": "owner", "token": "…"}`，长期有效直到撤销 |
 | `DELETE /session` | 退出当前会话（主人和家人均可），清除 Cookie 并附带 `Clear-Site-Data: "cache"`，返回 204 |
 | `PUT /password` | 仅主人。传 `{"current", "new"}`，新密码长度为 8 到 1024 个字符，且不能与家人密码相同（否则 400 `same_password`）。使所有已登录会话和长期令牌失效，为当前浏览器签发新 Cookie，返回 `200 {"authenticated": true}` |
-| `GET /family-password` | 仅主人且仅 `password` 模式（`token` 模式返回 404）。返回 `{"enabled": bool}` |
-| `PUT /family-password` | 仅主人且仅 `password` 模式。传 `{"password"}`（8 到 1024 字符，不能与主人密码相同），保存加盐散列并让所有已登录的家人会话立刻失效，返回 `{"enabled": true}` |
-| `DELETE /family-password` | 仅主人且仅 `password` 模式。停用家人密码并让所有已登录的家人会话立刻失效，返回 204 |
+| `GET /roles` | 仅主人且仅密码模式。返回 `{"roles":[{"id","name","created_at","can"}]}`，所有角色接口均不返回密码或散列 |
+| `POST /roles` | 传 `{"name":"爱人","password":"…","can":["upload","download"]}`。省略 `can` 时默认上传和下载，空数组表示只能看。返回 201 和角色对象 |
+| `PATCH /roles/{id}` | 可传 `name`、`password`、`can` 中的任意项。权限整组替换，密码省略或留空不变。返回更新的角色对象 |
+| `DELETE /roles/{id}` | 删除角色，返回 204。删除或改密码只撤销该角色的全部会话，改名和权限从下一次请求起生效 |
 | `GET /tokens` | 仅主人。返回所有长期令牌列表 `{"tokens": [{"id", "name", "created_at", "seen_at"}]}` |
 | `POST /tokens` | 仅主人。传 `{"name"}`，名称 1 到 100 字。返回 `201 {"name", "token"}`，令牌原文只在创建时返回一次 |
 | `DELETE /tokens/{id}` | 仅主人。撤销指定令牌，成功返回 204，不存在返回 404 |
 
 原生客户端和脚本使用 `Authorization: Bearer 令牌` 请求头。浏览器使用 `pinejay_session` Cookie。`POST`、`PUT`、`PATCH` 和 `DELETE` 请求必须来自同一站点，服务端会检查 `Host`、`Origin` 和 `Sec-Fetch-Site`，且带请求体的请求必须设置 `Content-Type: application/json`，请求体上限为 4 MB。
 
-同一来源连续输错 5 次密码后触发锁定（主人密码和家人密码共用同一计数），IPv6 按 `/64` 网段合并统计。锁定时长从 30 秒起逐次翻倍，最长 15 分钟，即 900 秒。锁定期间返回 429 `too_many_attempts`，响应头的 `Retry-After` 和响应体 `details.retry_after` 为剩余秒数。
+同一来源连续输错 5 次密码后触发锁定（所有密码共用计数，家人成功登录不会清零；距上次输错或锁定结束满 1 小时后计数归零），IPv6 按 `/64` 网段合并统计。锁定时长从 30 秒起逐次翻倍，最长 15 分钟，即 900 秒。锁定期间返回 429 `too_many_attempts`，响应头的 `Retry-After` 和响应体 `details.retry_after` 为剩余秒数。
 
-### 家人只读权限
+### 家人角色与权限
 
-路由表默认只允许主人访问，家人访问未开放的接口（所有写接口以及设置、令牌、扫描、问题、备份、重复照片、RawLab 编辑参数/快照/成片上传、浏览服务器目录、地名候选、`/mcp` 等）一律返回 403 `forbidden`。
+角色管理仅主人可用，令牌模式无此接口。最多 10 个角色，名字去掉首尾空白后为 1 到 40 字且不能重名。密码 8 到 1024 个字符，和主人或其他角色重复时返回 400 `same_password`。未知权限返回 400。升级到 user.db 第 9 版时，旧家人密码迁到“家人”角色，默认可上传和下载，家人须重新登录。
 
-照片文件夹勾选 `family_hidden: true` 后，其中的照片对家人完全不可见（列表、总数、时间线、地图、人物与头像、相册计数与封面、旅行、找相似、连拍、一句话搜索、筛选项、直接按编号访问图片/视频/原文件/修好的图均不出现；只在隐藏文件夹中出现的人物、相册、旅行也一并隐藏）。家人在 `GET /folders` 和 `GET /photos/{id}` 中看不到服务器完整路径，只看到文件夹名称和相对路径；看修过的可见照片时默认显示修好的图、可切原片并调用 `GET /files/{id}/edited` 下载，但 `edits` 只保留 `summary.look` 与 `updated_at`，不暴露编辑参数、快照与文件指纹。
+家人始终可以查看图库、照片、视频、地图、人物、相册、旅行、文件夹内容并搜索。以下操作按 `GET /session` 的 `can` 放行。每个请求独立验权，未开放返回 403 `forbidden`。
+
+| 权限 | 接口和范围 |
+|---|---|
+| `upload` | `PUT /uploads`、`POST /files/lookup`、`POST /scan`（仅空对象，返回 202 和 `{}`，不能确认移除或查询状态） |
+| `download` | `GET /files/{id}/original`、`GET /files/{id}/edited` |
+| `star` | `POST /photos/star`、`PATCH /photos/{id}` 的 `starred` |
+| `albums` | `POST /albums`、`PATCH /albums/{id}`、`PUT /albums/order`、`POST /albums/{id}/photos` 及其 `/remove`、`/move`。家人新建时必须有可见照片，排序只传可见编号 |
+| `info` | `PATCH /photos/{id}` 的 `description`、`taken_at`、`place`，`GET /places` 和 `PATCH /people/{id}` 的 `name` |
+
+星标和相册全家共用。混合修改逐字段检查，任何一项未授权都不写入。隐藏编号按不存在处理，混合相册排序保留不可见项的位置。其余管理、写入、扫描状态、人物合并、批量改时间、分享管理、RawLab 和 `/mcp` 等接口仅主人可用。分享链接只按独立的分享范围授权。
+
+照片文件夹勾选 `family_hidden: true` 后，其中的照片对家人完全不可见（列表、总数、时间线、地图、人物与头像、相册计数与封面、旅行、找相似、连拍、一句话搜索、筛选项、直接按编号访问图片/视频/原文件/修好的图均不出现；只在隐藏文件夹中出现的人物、相册、旅行也一并隐藏）。家人在 `GET /folders` 和 `GET /photos/{id}` 中看不到服务器完整路径，只看到文件夹名称和相对路径；看修过的可见照片时默认显示修好的图、可切原片。有下载权限时可调用 `GET /files/{id}/edited` 下载，但 `edits` 只保留 `summary.look` 与 `updated_at`，不暴露编辑参数、快照与文件指纹。
 
 ## 语言
 
@@ -99,6 +112,7 @@
   "version": "0.1.0",
   "platform": "darwin",
   "library_id": "3f9a…",
+  "rawlab_connected": true,
   "photos": 1234,
   "videos": 120,
   "first_taken_at": "2020-01-01T10:00:00",
@@ -121,9 +135,10 @@
 
 字段说明如下：
 
+- `rawlab_connected` 表示有 RawLab 设备令牌或有过编辑记录，家人始终为 `false`。
 - `library_id` 是保存在 `user.db` 里的长期图库编号，重建 `library.db` 或从备份恢复后都保持不变，供 RawLab 识别图库。
 - `todo_album_id` 是待修清单对应的普通相册编号，未指定或相册被删除后为 `null`。
-- `inbox_folder_id` 是收件箱（从手机传来的照片存进哪个照片文件夹）的编号，没设时为 `null`，家人看到的始终是 `null`。
+- `inbox_folder_id` 是收件箱（从手机传来的照片存进哪个照片文件夹）的编号，没设时为 `null`，家人没有上传权限或收件箱隐藏时也是 `null`。
 - `photos` 不计入被折叠的重复照片、连拍副张和实况照片的附属视频，`videos` 是其中的视频数量，`copies` 是内容完全相同的多余副本数。
 - `features.semantic_search` 可取 `ready`、`preparing`、`off` 或 `not_installed`。
 - `features.vision` 可取 `ready` 或 `off`。
@@ -346,6 +361,7 @@
 - `album_ids` 为所属相册编号数组。
 - `people` 为画面中认出的人物列表 `[{"id", "name"}]`，从左到右排列。未开启人物功能时为空数组。
 - `problems` 为该照片各步骤的失败记录 `[{"stage", "attempts", "message"}]`。
+- 仅主人：视频已读出信息但放不了时，`video` 里多一个 `small`：`{"state": "none"}`（还没选它所在的文件夹，可以生成）、`"queued"`、`"working"`、`"paused"`（已暂停生成）或 `{"state": "failed", "message"}`；生成好以后 `playable` 变为 `true`，不再有 `small`。家人和分享链接没有这个字段。
 
 ### `PATCH /photos/{id}`
 
@@ -367,10 +383,10 @@
 | `GET /places` | 查询参数 `q` 为地名关键词，中英文均可；为空时返回库里最常用的地点。返回 `{"places": [{"country", "province", "city", "name"}]}`，最多 8 条。结合照片库已有地点与附带地名数据；`country`、`province`、`city` 可直接传给 `PATCH /photos/{id}` 的 `place`，`name` 按 `Accept-Language` 返回展示用的地名 |
 | `POST /photos/star` | 传 `{"photo_ids": […], "starred": bool}`，最多 10000 张，全部成功或全部回滚 |
 | `POST /photos/tuck` | 仅主人。传 `{"photo_ids": […], "tucked": bool}`，批量收起或放回照片墙（作用于整叠连拍与重复副本），最多 10000 张 |
-| `GET /photos/{id}/small` | 返回长边 320 像素的 WebP（旧图转换完成前可能临时返回旧版 JPEG）。可传 `view=original`、`view=adjusted` 或 `view=edited`，不传时按“手动修图成片 → 自动修图 → 原图”的顺序返回。传入正确的 `v` 参数时允许长期缓存，支持 `ETag` 和 304 |
+| `GET /photos/{id}/small` | 返回长边 320 像素的 WebP（旧图转换完成前可能临时返回旧版 JPEG）。可传 `view=original`、`view=adjusted` 或 `view=edited`，不传时按“手动修图成片 → 自动修图 → 原图”的顺序返回。传入正确的 `v` 参数时允许长期缓存（`immutable`），支持 `ETag` 和 304 |
 | `GET /photos/{id}/thumb` | 返回长边 480 像素的 WebP，参数和缓存行为同上 |
 | `GET /photos/{id}/preview` | 返回长边 1600 像素的 AVIF；当请求头 `Accept` 不含 `image/avif` 时临时转为 JPEG，响应始终带 `Vary: Accept`，参数和缓存行为同上 |
-| `GET /photos/{id}/video` | 播放视频流（可选查询参数 `part`，从 0 开始，默认 0，对应分段视频的各段；可选 `source=original` 按原片分段读取 `.mp4`/`.mov` 原文件）。不传 `source` 时优先返回小副本（`Content-Type: video/mp4`），其次返回浏览器可直接播放的原片，都没有返回 404 `not_playable`；`source=original` 在原片不是 `.mp4`/`.mov` 时返回 404 `not_playable`，非法 `source` 返回 400。复用原文件校验与分段读取（`Range`、`ETag`、304、离线 503、越权 403） |
+| `GET /photos/{id}/video` | 播放视频流（可选查询参数 `part`，从 0 开始，默认 0，对应分段视频的各段；可选 `source=original` 按原片分段读取 `.mp4`/`.mov` 原文件）。不传 `source` 时优先返回小副本（`Content-Type: video/mp4`），其次返回浏览器可直接播放的原片，再其次返回后台生成好的 720p 小视频（见[小视频](#小视频)），都没有返回 404 `not_playable`；`source=original` 在原片不是 `.mp4`/`.mov` 时返回 404 `not_playable`，非法 `source` 返回 400。复用原文件校验与分段读取（`Range`、`ETag`、304、离线 503、越权 403） |
 | `GET /files/{id}/original` | 流式下载已登记的原文件（支持 `GET` 和 `HEAD`），以 `Content-Disposition: attachment` 返回正确的中英文文件名。支持 `Range`、`If-Range`、`ETag` 与 `If-None-Match`（304）。文件夹断开返回 503 `folder_offline`，文件不存在返回 404 `file_missing`，文件在磁盘上被改动返回 409 `file_changed`，符号链接或越界路径返回 403 `path_not_allowed` |
 | `GET /files/{id}/edited` | 流式下载该文件对应的 RawLab 全尺寸修图成片（支持 `GET`、`HEAD`、`Range`、`ETag` 与 304），`Content-Type: image/jpeg`，下载文件名固定为 `原名-已修.jpg`。尚未传全尺寸图或编辑已清除时返回 404 `not_ready` |
 
@@ -395,7 +411,7 @@
 | `GET /edits/{fingerprint}/snapshots/{snapshot_id}` | 读取指定快照完整内容（含 `fingerprint`、`state`、`unknown_slices`、`summary`） |
 | `GET /edits/changes` | 按递增序号分页查询变化，参数 `after`（默认 `0`）和 `limit`（1 到 500，默认 100）。每个指纹只出现一次，每条带 `files: [{"file_id", "photo_id"}]`（当前库里没有对应文件时为空数组）；返回 `{"epoch", "changes": [...], "next_after", "has_more", "latest_seq"}`。文件改名、换位置、硬盘插拔或重建索引都不发新序号，编号随时会变，要用时拿指纹查 `POST /files/lookup` |
 | `POST /edits/import` | 首次批量导入，传 `{"items": [{"fingerprint", "state", "unknown_slices"?, "summary"?}]}`（1 到 500 条，整批请求体须控制在 4 MB 以内）。指纹格式正确即写入（不要求文件已在库里），松鸦里已有记录的（含已清除的）一律跳过不覆盖，返回 `{"imported": [...], "skipped": [...]}` |
-| `POST /files/lookup` | 按内容指纹批量查照片和文件编号，传 `{"fingerprints": [...], "on_disk"?}`（1 到 1000 个；`on_disk: true` 时再核对文件此刻是否还在磁盘上，刚被删掉、还没重新扫描的不算有，没连上的文件夹仍算有），返回 `{"matches": {"指纹": [{"photo_id", "file_id", "folder_id", "rel_path", "name", "kind", "role", "size"}]}, "pending": 0}`。命中的重复照片自动对应到主照片；`pending` 表示当前还有多少在线文件尚未算出指纹，客户端可据此决定是否稍后再查 |
+| `POST /files/lookup` | 家人仅返回可见文件是否存在 `{"matches":{"指纹":true或false}}`，不返回路径、编号、编辑信息或待处理数。主人按内容指纹批量查照片和文件编号，传 `{"fingerprints": [...], "on_disk"?}`（1 到 1000 个；`on_disk: true` 时再核对文件此刻是否还在磁盘上，刚被删掉、还没重新扫描的不算有，没连上的文件夹仍算有），返回 `{"matches": {"指纹": [{"photo_id", "file_id", "folder_id", "rel_path", "name", "kind", "role", "size"}]}, "pending": 0}`。命中的重复照片自动对应到主照片；`pending` 表示当前还有多少在线文件尚未算出指纹，客户端可据此决定是否稍后再查 |
 
 ## 相机时间校正
 
@@ -437,7 +453,7 @@
 | `GET /albums` | 返回 `{"albums": […]}` |
 | `POST /albums` | 传 `{"title", "photo_ids"?}` 创建普通相册，或传 `{"title", "filters"}` 创建自动相册，返回 201。自动相册的 `filters` 至少包含一个筛选条件且不能含有 `album_id`，也不能手动增减照片、排序或指定封面，否则返回 409 `conflict` |
 | `GET /albums/{id}` | 返回单个相册对象 |
-| `PATCH /albums/{id}` | 修改 `title` 或 `cover_photo_id`。`title` 长度 1 到 200 字，`cover_photo_id` 传 `null` 时恢复自动选封面。自动相册不能改封面 |
+| `PATCH /albums/{id}` | 修改 `title`、`description`（最多 5000 字，空值清除，非空时在相册对象中返回）或 `cover_photo_id`。`title` 长度 1 到 200 字，`cover_photo_id` 传 `null` 时恢复自动选封面。自动相册不能改封面 |
 | `DELETE /albums/{id}` | 删除相册，不影响照片文件，返回 204 |
 | `PUT /albums/order` | 传 `{"album_ids": […]}` 调整相册顺序，列表必须包含全部现有相册，否则返回 409 `conflict` |
 | `POST /albums/{id}/photos` | 传 `{"photo_ids"}` 追加到相册末尾，已在相册里的跳过，返回相册对象并附带新加张数 `added` |
@@ -473,11 +489,16 @@
 | `POST /folders/{id}/exclude` | 传 `{"path"}`（完整路径），服务端解析真实路径并校验在该文件夹之下后加入 `exclude`，触发扫描并返回更新后的文件夹 |
 | `DELETE /folders/{id}` | 从松鸦中移除文件夹，不碰磁盘文件，保留星标和相册记录，返回 204 |
 | `GET /folders/browse` | 传查询参数 `path`，列出服务端该目录下的子目录，用于 NAS 版网页选择文件夹；传 `parent=true` 时从 `path` 最近一个还存在的上级目录开始。桌面版用 `window.pinejayDesktop.chooseFolder()` |
+| `POST /folders/compare` | 启动两个文件夹的只读内容比较，返回 202。`left` 和 `right` 各传 `{"folder_id", "dir"}` 或 `{"path"}`。两边为同一文件夹或互相包含时返回 400；已有任务运行时返回 409 |
+| `GET /folders/compare` | 查询当前或最近一次比较任务的状态、进度与统计（`only_left`、`only_right`、`different_path`、`same_path`、`unreadable`），结果只保存在内存中 |
+| `POST /folders/compare/cancel` | 取消正在进行的文件夹比较 |
+| `GET /folders/compare/items` | 分页返回比较明细；查询参数 `group`（`only_left` / `only_right` / `unreadable`）、`offset`、`limit`（默认 200，最大 5000） |
+| `GET /folders/compare/csv` | 下载带 UTF-8 BOM 的比较结果 CSV |
 | `GET /folders/{id}/children` | 按层级列出已添加的照片文件夹某一层下的直接子文件夹，不查磁盘（离线文件夹照常返回）。可选查询参数 `dir`（相对子目录，兼容 Windows `\`，默认空字符串表示根目录）和 `media`（`photo` 或 `video`）。返回 `{"folder_id", "dir", "status", "photos", "direct_photos", "has_videos", "children": [{"name", "dir", "photos", "direct_photos", "has_children", "has_videos", "cover_photo_id", "cover_thumb_url"}]}`，张数含该层及更深层的全部条目（按文件夹规则包含重复和连拍副张），不含 `exclude` 排除的子目录 |
 
 ## 上传照片
 
-只有主人能用。先用 `PATCH /settings` 把 `inbox_folder_id` 设成一个能写的照片文件夹（收件箱），再一个文件一个请求地传：
+主人先用 `PATCH /settings` 选一个可写的收件箱（`inbox_folder_id`）。主人和有 `upload` 权限的家人可以逐个文件上传。家人查重只检查可见文件夹，收件箱隐藏和未设置均返回 409 `inbox_not_set`。存入前再次检查家人会话、权限和收件箱。
 
 `PUT /uploads?batch=2026-12-26 20.30.45&name=IMG_0001.HEIC&modified=1766752245000`
 
@@ -511,7 +532,8 @@
     "embed": {},
     "vision": {},
     "people": {},
-    "adjust": {}
+    "adjust": {},
+    "small": {"failed": 0}
   },
   "insight": {
     "running": false,
@@ -548,10 +570,26 @@
 | 方法与路径 | 说明 |
 | --- | --- |
 | `GET /scan` | 查询当前整理状态和各步骤进度 |
-| `POST /scan` | 立即触发一轮扫描，返回 202。传入 `{"accept_missing": [文件夹编号]}` 表示确认 `suspicious` 或变空文件夹里的照片确实已被删除 |
+| `POST /scan` | 立即触发一轮扫描，返回 202。仅主人可以传入 `{"accept_missing": [文件夹编号]}` 表示确认 `suspicious` 或变空文件夹里的照片确实已被删除 |
 | `POST /scan/stop` | 停止当前文件扫描，已处理的结果保留，返回 202 |
+| `GET /scan/reports` | 返回最近 10 次有变化的扫描报告摘要 `{"reports": [{"id", "created_at", "initial", "counts", "omitted", "omitted_total"}]}`。`counts` 按 `added` / `moved` / `missing` 分组，每组分别统计 `raw`、`jpeg`、`video`、`total` |
+| `GET /scan/reports/{id}` | 返回单次扫描变化明细；支持查询参数 `change`（`added` / `moved` / `missing`）、`offset`、`limit`（默认 200，最大 5000）。首次扫描文件夹只记数量不逐条列；单次最多保留 5000 条，`omitted` 标出未列出的数量 |
 | `GET /problems` | 查询参数 `limit` 范围 1 到 1000，默认 100。返回 `{"problems": [{"photo_id", "stage", "attempts", "message", "updated_at", "folder_id", "rel_path"}], "total"}` |
-| `POST /problems/retry` | 可传 `{"stage"}`，可选值为 `identify`、`meta`、`preview`、`similar`、`adjust`、`people`、`embed` 或 `vision`。清除失败记录并重试，返回 `{"cleared": n}`。同一照片在同一步失败 3 次后不再自动重试 |
+| `POST /problems/retry` | 可传 `{"stage"}`，可选值为 `identify`、`meta`、`preview`、`similar`、`adjust`、`people`、`embed`、`vision` 或 `small`（没能生成的小视频）。清除失败记录并重试，返回 `{"cleared": n}`。同一照片在同一步失败 3 次后不再自动重试 |
+
+## 小视频
+
+给浏览器放不动的视频（没有相机小副本、原片又不能直接播的）提前生成 720p：H.264 8 位 4:2:0、长边 1280、码率约 4 Mbps 封顶、AAC 立体声、`+faststart`，帧率高于 30 的降到 30，旋转写正，HDR（PQ、HLG）转成普通色彩，不带定位和其他元数据。按内容指纹存在数据目录的 `small/` 下，同一份内容只做一次，挪位置、改名都不用重做；不进每日备份，删了可以随时重做。后台一次只做一个，扫描、预览、读视频信息和看图模型有活时让路；暂停立刻停下，没做完的那个以后重来。失败（坏文件、半截文件、超时）记进 `GET /problems`（`stage` 为 `small`），不自动重试。都只允许主人。
+
+| 接口 | 说明 |
+| --- | --- |
+| `GET /small-videos` | 返回 `{"available", "paused", "limit_gb", "used_bytes", "free_bytes", "folder", "state", "folders"}`。`state.state` 为 `working`（附 `name`、`progress` 0~1、`started_at`）、`idle`、`paused`、`busy`（在让路）、`full`（到容量上限）、`disk`（数据目录所在磁盘剩余不到 5 GB）、`offline`（要做的都在没连上的文件夹里）、`unavailable`（没有 ffmpeg）；`folders` 每项 `{"folder_id", "dir", "name", "total", "done", "failed", "unread", "bytes"}`，`unread` 为还没读出信息、暂时判断不了的视频数 |
+| `GET /small-videos/estimate` | 参数 `folder_id`、`dir`（相对路径，空为整个照片文件夹）、`measure=true`（可选）。返回 `{"videos", "done", "unread", "duration", "bytes", "seconds", "selected"}`：还要生成多少个、总时长（秒）、按 4 Mbps 估的空间（字节）；带 `measure=true` 时用其中最长的视频实测 10 秒，`seconds` 为按这台机器速度估的总耗时，测不了为 `null` |
+| `POST /small-videos/folders` | 传 `{"folder_id", "dir"}` 选一个文件夹（含下级，以后新增的视频也自动排队）；已被上级包含时不变，选上级时并掉已选的下级。返回同 `GET /small-videos` |
+| `POST /small-videos/folders/remove` | 传 `{"folder_id", "dir"}`（须与已选的一致，否则 404）取消这个文件夹，并删掉只属于它的小视频 |
+| `POST /small-videos/clear` | 删掉全部小视频并取消所有已选的文件夹 |
+
+暂停和容量上限用 `PATCH /settings` 的 `small_video_paused`、`small_video_limit_gb`。
 
 ## 设置与备份
 
@@ -567,6 +605,9 @@
 | `people_enabled` | `false` | 在本地识别并分组人物 |
 | `group_similar` | `true` | 收拢连拍照片和聊天压缩图 |
 | `tuck_screenshots` | `true` | 把手机截图、证件和单据默认从照片墙、时间线、地图、旅行、人物和总张数中收起（文件夹、相册与搜索照常可见）；关闭后全部混在一起 |
+| `small_video_dirs` | `[]` | 生成小视频的文件夹 `[{"folder_id", "dir"}]`，建议用 `POST /small-videos/folders` 修改 |
+| `small_video_limit_gb` | `50` | 小视频最多占多少 GB（1 到 100000），满了就停下，不自动删已有的 |
+| `small_video_paused` | `false` | 暂停生成小视频，正在生成的立刻停下 |
 | `semantic_enabled` | `false` | 开启本地“用一句话找图”和找相似功能。下载期间 `features.semantic_search` 为 `preparing` |
 | `map_relief` | `"auto"` | 地图上的地形。`"auto"` 有图块就画，没有也不下载；`"on"` 没有就下载，约 57 MB；`"off"` 不画，已有的图块留着 |
 | `semantic_model` | `"standard"` | 找图用的模型。`"standard"` 约 191 MB，`"accurate"` 约 1.6 GB，找得更全也更准，显卡版可以用 NVIDIA 显卡。更换后全部照片重新分析一遍，分析过的张数赶上原来之前，搜索仍用原来的结果 |
@@ -588,3 +629,4 @@
 | `POST /settings/vision/test` | 使用已保存的 `vision_base_url` 和密钥请求模型列表，返回 `{"models": […]}`。传入 `{"model": "名称"}` 时改为发一张纯色小图试用这个模型。失败时返回 502 `model_unreachable`，`details.reason` 为 `certificate`、`refused`、`not_found`、`busy`、`timeout`、`no_answer` 或 `rejected` |
 | `GET /backups` | 返回备份目录路径和已有备份文件列表 `{"folder", "backups": [{"name", "size"}]}` |
 | `POST /backups` | 立即备份 `user.db`，返回 `201 {"name"}` |
+| `GET /backups/export` | 流式打包导出全部整理结果（`application/zip`，不落盘大临时文件）：含带 BOM 的 `照片.csv`、`相册.csv`、整理过照片的 `xmp/` 附属文件（仅写入用户改过的时间与地点）以及 `说明.txt` |

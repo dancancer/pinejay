@@ -7,6 +7,7 @@ import { api, putUpload } from "./api";
 import { lang, t } from "./i18n";
 import { fingerprint } from "./lib/fingerprint";
 import { go } from "./lib/hooks";
+import { useCan } from "./lib/permissions";
 import { ACCEPT, maybeConverted, Uploader } from "./lib/uploads";
 import { folderUrl } from "./views/Folders";
 
@@ -16,7 +17,7 @@ const uploader = new Uploader({
     for (const f of files) prints.push(await fingerprint(f).catch(() => "")); // 读不出来的留给上传时报错
     const asked = [...new Set(prints.filter(Boolean))];
     const matches = asked.length ? await api.inLibrary(asked) : {};
-    return prints.map(p => !!matches[p]?.length);
+    return prints.map(p => { const hit = matches[p]; return Array.isArray(hit) ? hit.length > 0 : !!hit; });
   },
   put: putUpload,
   alive: () => api.health().then(() => true, () => false),
@@ -42,11 +43,16 @@ export function UploadButton() {
   </>;
 }
 
+export function clearUploads() {
+  if (uploader.active) uploader.cancel();
+  uploader.clear();
+}
+
 const why = (code = "") => t[`up_${code}` as "up_other"] ?? t.up_other;
 
 /** 排在主区域最下面，占自己的地方，不盖住照片、底部导航和大图。 */
 export function UploadBar({ onScan }: { onScan(): void }) {
-  const u = useUploader(), { active, scans } = u;
+  const u = useUploader(), can = useCan(), { active, scans } = u;
   useEffect(() => {
     if (!scans) return;
     onScan();
@@ -70,12 +76,12 @@ export function UploadBar({ onScan }: { onScan(): void }) {
       {active
         ? <><p><span role="status">{u.phase === "offline" ? t.uploadOffline : ""}</span>{u.phase === "sending" && t.uploading(current.toLocaleString(), say(all), say(current))}<span className="soft num ml-2">{percent}%</span></p>
           <Progress value={percent} aria-label={t.uploadBar} className="mt-1.5 h-1" /></>
-        : <p role="status">{summary}</p>}
+        : summary && <p role="status">{summary}</p>}
       {failed.length > 0 && <Popover>
         <PopoverTrigger asChild><Button variant="link" className="upload-failed h-auto p-0 text-[13px] font-normal text-destructive">{t.uploadFailed(say(failed.length))}</Button></PopoverTrigger>
         <PopoverContent align="start" side="top" sideOffset={12} className="w-[340px] max-w-[calc(100vw-20px)]">
           <ul className="upload-list">{failed.map((x, i) => <li key={i}><b className="path">{x.file.name}</b><span className="soft">{why(x.reason)}</span></li>)}</ul>
-          {u.canRetry && <Button className="mt-3 w-full" onClick={() => void u.retry()}>{t.retry}</Button>}
+          {u.canRetry && can("upload") && <Button className="mt-3 w-full" onClick={() => void u.retry()}>{t.retry}</Button>}
         </PopoverContent>
       </Popover>}
       {!active && !failed.length && maybeConverted(u.items.map(x => x.file)) && <Popover>

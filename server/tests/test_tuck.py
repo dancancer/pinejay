@@ -219,7 +219,7 @@ def test_tuck_family_consistency_and_shared_album_unaffected(library, tmp_path):
     userdata.set_tuck(library.store, [vis_shot, sec_shot], True)
 
     auth.set_password(library.store, OWNER_PW)
-    auth.set_family_password(library.store, FAMILY_PW)
+    auth.save_role(library.store, {"name": "家人", "password": FAMILY_PW})
     built = app.build(library.store, Indexer(library.store), token=None)
 
     def login(pw):
@@ -299,7 +299,7 @@ def test_tuck_vision_incremental_refresh_and_v8_background_upgrade(library, cfg,
         c.executescript("ALTER TABLE photos DROP COLUMN tucked; DELETE FROM state WHERE key='tuck_ready'; PRAGMA user_version=8;")
     c.close()
     with sqlite3.connect(cfg.user_db) as c:
-        c.executescript("ALTER TABLE marks DROP COLUMN tucked; PRAGMA user_version=7;")
+        c.executescript("ALTER TABLE sessions DROP COLUMN role_id; DROP TABLE roles; ALTER TABLE albums DROP COLUMN description; ALTER TABLE marks DROP COLUMN tucked; PRAGMA user_version=7;")
     c.close()
 
     library.store = Store(cfg)
@@ -614,7 +614,7 @@ def test_tuck_mcp_and_family_people_understand_consistency(library, tmp_path):
 
     # 2) 家人视角：无论是否有隐藏文件夹，in_photo 与 understand 都按 tuck.shown 过滤，绝不出现口径差
     auth.set_password(library.store, OWNER_PW)
-    auth.set_family_password(library.store, FAMILY_PW)
+    auth.save_role(library.store, {"name": "家人", "password": FAMILY_PW})
     built = app.build(library.store, Indexer(library.store), token=None)
     owner = TestClient(built, base_url=BASE, headers={"Origin": BASE})
     fam = TestClient(built, base_url=BASE, headers={"Origin": BASE})

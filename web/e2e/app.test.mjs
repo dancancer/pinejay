@@ -2587,7 +2587,7 @@ test("待修清单：大图与多选自动建待修相册、相册页置顶标�
     await page.waitForFunction(() => document.querySelectorAll(".tile").length === 1);
 
     await page.getByRole("button", { name: "改名" }).click();
-    const nameInput = page.getByRole("dialog").locator("input");
+    const nameInput = page.getByRole("dialog").getByLabel("相册名称");
     await nameInput.fill("本周精修");
     await page.getByRole("dialog").getByRole("button", { name: "保存" }).click();
     await page.locator("h1", { hasText: "本周精修" }).waitFor();
@@ -2608,6 +2608,93 @@ test("待修清单：大图与多选自动建待修相册、相册页置顶标�
   }
   assert.deepEqual(errors, []);
 });
+
+// 在 DOM 内截住链接，不把测试链接交给操作系统。
+async function rawlabPage(context, mobile = false) {
+  const p = await context.newPage();
+  await p.addInitScript(phone => {
+    Object.defineProperty(navigator, "platform", { value: phone ? "iPhone" : "MacIntel" });
+    window.links = [];
+    const click = HTMLAnchorElement.prototype.click;
+    HTMLAnchorElement.prototype.click = function () {
+      if (this.protocol === "rawlab:") window.links.push(this.href);
+      else click.call(this);
+    };
+  }, mobile);
+  return p;
+}
+
+async function checkRawlab(context, url) {
+  const p = await rawlabPage(context);
+  const edit = p.getByRole("button", { name: "用 RawLab 修" });
+  await p.goto(url);
+  await p.locator(".tile .open").first().click();
+  await p.locator(".viewer button[aria-label='加入待修']:enabled").waitFor();
+  assert.equal(await edit.count(), 0);
+  const lib = await (await context.request.get(url + "/api/v1/library")).json();
+  assert.equal(lib.rawlab_connected, false);
+  const login = await context.request.post(url + "/api/v1/session", { data: { password: "owner-pass-1234", device: "RawLab Mac" } });
+  assert.equal(login.status(), 201);
+  await p.reload();
+  await edit.click();
+  await p.getByText(/没有打开？/).waitFor({ timeout: 5000 });
+  await p.keyboard.press("r");
+  const id = new URL(p.url()).searchParams.get("photo");
+  const prefix = `rawlab://pinejay/open?library=${lib.library_id}&photos=`;
+  assert.deepEqual(await p.evaluate(() => window.links), [prefix + id, prefix + id]);
+  const detail = await (await context.request.get(url + "/api/v1/photos/" + id)).json();
+  const endpoint = url + "/api/v1/edits/" + detail.file.fingerprint;
+  const headers = { Authorization: "Bearer " + (await login.json()).token };
+  const saved = await context.request.put(endpoint, { headers, data: { expected_version: 0, state: { exposure: 1 } } });
+  assert.equal(saved.status(), 200);
+  const jpeg = execFileSync("uv", ["run", "python", "-c",
+    "import sys; from PIL import Image; Image.new('RGB', (400, 400), (35, 190, 90)).save(sys.stdout.buffer, 'JPEG')"], { cwd: SERVER });
+  const uploaded = await context.request.put(endpoint + "/render?version=1&full=true", { data: jpeg, headers: { ...headers, "Content-Type": "image/jpeg" } });
+  assert.equal(uploaded.status(), 200);
+  const refreshed = p.waitForResponse(r => r.url().endsWith("/photos/" + id));
+  await p.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  assert.ok((await refreshed).ok());
+  await p.locator('.stage > img[src*="view=edited"]').waitFor();
+  await p.close();
+  assert.equal((await context.request.delete(endpoint + "?expected_version=1", { headers })).status(), 200);
+
+  const dir = process.env.RAWLAB_SHOT;
+  for (const look of ["tabs", "calendar"]) for (const theme of ["light", "dark"]) {
+    if (!dir && (look !== "tabs" || theme !== "light")) continue;
+    for (const phone of [false, true]) {
+      const tab = await rawlabPage(context, phone);
+      try {
+        if (phone) await tab.setViewportSize({ width: 390, height: 844 });
+        await tab.addInitScript(([l, t]) => { localStorage.look = l; localStorage.theme = t; }, [look, theme]);
+        await tab.goto(url);
+        await tab.locator(".tile .open").first().click();
+        await tab.locator(".viewer button[aria-label='加入待修']:enabled").waitFor();
+        const button = tab.getByRole("button", { name: "用 RawLab 修" });
+        if (!phone) await button.waitFor();
+        assert.equal(await button.count(), phone ? 0 : 1);
+        const suffix = `${look}-${theme}-${phone ? "phone" : "mac"}.png`;
+        if (dir) await tab.screenshot({ path: join(dir, "viewer-" + suffix) });
+        await tab.keyboard.press("Escape");
+        await tab.locator(".viewer").waitFor({ state: "detached" });
+        const ids = [];
+        for (const i of [1, 0]) {
+          const tile = tab.locator(".tile").nth(i);
+          ids.push(await tile.getAttribute("data-id"));
+          await tile.hover();
+          await tile.locator(".pick").click();
+        }
+        await tab.locator(".bar").waitFor();
+        assert.equal(await button.count(), phone ? 0 : 1);
+        if (!phone) {
+          await button.click();
+          assert.deepEqual(await tab.evaluate(() => window.links), [prefix + ids.join(",")]);
+        }
+        assert.ok(await tab.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+        if (dir) await tab.screenshot({ path: join(dir, "bar-" + suffix) });
+      } finally { await tab.close(); }
+    }
+  }
+}
 
 test("视频收进图库：格子有时长、点开按需播放、翻走即停、不可播提示、照片/视频筛选与双主题深浅桌面手机截图", async () => {
   const vDir = mkdtempSync(join(tmpdir(), "pinejay-video-e2e-"));
@@ -2654,6 +2741,35 @@ synth("20250501_140000.avi", "purple", avi=True)
     assert.equal(added.status, 201, JSON.stringify(added));
     folderId = added.body.id;
     await waitIdle();
+
+    const mixed = await rawlabPage(page.context());
+    try {
+      const lib = (await req("/api/v1/library")).body;
+      await mixed.route("**/api/v1/library", r => r.fulfill({ json: { ...lib, rawlab_connected: true } }));
+      const url = `${address.url}/?from=2025-05-01&to=2025-05-01`;
+      await mixed.goto(url);
+      const button = mixed.getByRole("button", { name: "用 RawLab 修" });
+      await mixed.locator(".tile:not(:has(.dur)) .open").first().click();
+      await mixed.locator(".viewer button[aria-label='加入待修']:enabled").waitFor();
+      assert.equal(await button.count(), 0, "桌面版不显示入口");
+      await mixed.route("**/api/v1/session", r => r.fulfill({ json: { authenticated: true, role: "owner", mode: "password" } }));
+      await mixed.goto(url);
+      const video = mixed.locator(".tile:has(.dur)").first();
+      await video.locator(".open").click();
+      await mixed.locator(".viewer button[aria-label='加入待修']:enabled").waitFor();
+      assert.equal(await button.count(), 0);
+      await mixed.keyboard.press("Escape");
+      await mixed.locator(".viewer").waitFor({ state: "detached" });
+      await video.hover();
+      await video.locator(".pick").click();
+      await mixed.locator(".bar").waitFor();
+      assert.equal(await button.count(), 0);
+      const still = mixed.locator(".tile:not(:has(.dur))").first();
+      await still.hover();
+      await still.locator(".pick").click();
+      await button.click();
+      assert.deepEqual(await mixed.evaluate(() => window.links), [`rawlab://pinejay/open?library=${lib.library_id}&photos=${await still.getAttribute("data-id")}`]);
+    } finally { await mixed.close(); }
 
     // 1. 筛选“视频”：标题显示“4 项”，只列出 4 条视频，格子右下角有时长角标
     await home();
@@ -2932,6 +3048,136 @@ synth("20250501_140000.avi", "purple", avi=True)
   assert.deepEqual(errors, []);
 });
 
+test("小视频：选文件夹看估算、后台生成、点开能放、删掉回到只有封面，手机也走一遍（真服务端）", async () => {
+  const sDir = mkdtempSync(join(tmpdir(), "pinejay-small-e2e-"));
+  const req = (path, init) => page.evaluate(async ([p, opt]) => {
+    const r = await fetch(p, { credentials: "same-origin", headers: opt?.body ? { "Content-Type": "application/json" } : {}, ...opt });
+    return { status: r.status, type: r.headers.get("content-type"), body: r.status === 204 || !r.headers.get("content-type")?.includes("json") ? null : await r.json().catch(() => null) };
+  }, [path, init]);
+  const until = async (check, what) => {
+    for (let i = 0; i < 600; i++) { if (await check()) return; await page.waitForTimeout(100); }
+    throw new Error(`${what}超时`);
+  };
+  let folderId = null;
+  try {
+    // 两个浏览器放不动的 HEVC 10 位视频 + 一个本来就能放的 H.264
+    execFileSync("uv", ["run", "python", "-c", `
+import subprocess, sys
+from pathlib import Path
+from pinejay import video
+t = video.find_tools()
+root = Path(sys.argv[1]) / "trip"
+root.mkdir(parents=True)
+def synth(name, color, size, codec):
+    v = ["-c:v", "libx265", "-pix_fmt", "yuv420p10le", "-x265-params", "log-level=error", "-tag:v", "hvc1"] if codec == "hevc" else ["-c:v", "libx264", "-pix_fmt", "yuv420p"]
+    subprocess.run([t.ffmpeg, "-y", "-v", "error", "-f", "lavfi", "-i", f"testsrc2=s={size}:r=30:d=3,hue=h={color}", "-f", "lavfi", "-i", "sine=f=440:d=3",
+                    *v, "-c:a", "aac", "-shortest", "-metadata", "creation_time=2025-06-0%sT03:00:00Z" % name[0], str(root / name)], check=True)
+synth("1a.mp4", 0, "1920x1080", "hevc")
+synth("2b.mp4", 120, "1280x720", "hevc")
+synth("3ok.mp4", 240, "320x180", "h264")
+`, sDir], { cwd: SERVER });
+    const added = await req("/api/v1/folders", { method: "POST", body: JSON.stringify({ path: sDir, name: "小视频测试" }) });
+    assert.equal(added.status, 201, JSON.stringify(added));
+    folderId = added.body.id;
+    await until(async () => { const s = (await req("/api/v1/scan")).body; return !s.running && !s.video?.running && s.last_finished; }, "扫描");
+
+    // 1. 文件夹页 → “…” → 生成小视频：先看到多少个、多大，再看到实测的时间
+    await page.goto(`${address.url}/?view=folders&folder=${folderId}&dir=trip`);
+    await page.getByRole("button", { name: "trip 的更多操作" }).click();
+    await page.getByRole("menuitem", { name: "生成能流畅播放的小视频" }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByText("要生成 2 个视频，一共不到 1 分钟").waitFor();
+    await dialog.getByText(/^大约占 \d/).waitFor();
+    await dialog.getByText(/^按这台电脑的速度，大约要|^测不出这台电脑要多久/).waitFor({ timeout: 60000 });
+    await dialog.getByRole("button", { name: "开始生成" }).click();
+    await dialog.waitFor({ state: "detached" });
+    await until(async () => (await req("/api/v1/small-videos")).body.folders[0]?.done === 2, "生成");
+
+    // 2. 点开就能放：用的是生成好的 720p，支持分段读取
+    await page.reload();
+    await page.locator(".tile .open").first().click();
+    await page.locator(".vplay").click();
+    await page.locator("video.vplayer").waitFor();
+    await page.waitForFunction(() => { const v = document.querySelector("video.vplayer"); return v && v.readyState >= 2 && v.videoHeight === 720; }, null, { timeout: 15000 });
+    const src = await page.locator("video.vplayer").getAttribute("src");
+    const ranged = await page.evaluate(async u => { const r = await fetch(u, { headers: { Range: "bytes=0-9" } }); return [r.status, r.headers.get("content-type")]; }, src);
+    assert.deepEqual(ranged, [206, "video/mp4"]);
+    await page.keyboard.press("Escape");
+
+    // 3. 手机尺寸：设置里看到进度和占用，取消并删除
+    const mobile = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: "zh-CN", storageState: await page.context().storageState() });
+    const mp = await mobile.newPage();
+    try {
+      await mp.goto(`${address.url}/settings`);
+      const sec = mp.locator("#set-small");
+      await sec.getByText("已生成 2 / 2 个", { exact: false }).waitFor();
+      await sec.getByText(/^小视频共占 \d/).waitFor();
+      assert.ok(await mp.evaluate(() => document.documentElement.scrollWidth - innerWidth) <= 0, "手机宽度横向溢出");
+      await sec.getByRole("button", { name: "取消 小视频测试 / trip" }).click();
+      await mp.getByRole("alertdialog").getByText("已生成的 2 个也会删掉").waitFor();
+      await mp.getByRole("button", { name: "取消并删除" }).click();
+      await sec.getByText("还没有选文件夹。").waitFor();
+      // 手机上从文件夹页再选一次，能看到估算
+      await mp.goto(`${address.url}/?view=folders&folder=${folderId}&dir=trip`);
+      await mp.getByRole("button", { name: "trip 的更多操作" }).click();
+      await mp.getByRole("menuitem", { name: "生成能流畅播放的小视频" }).click();
+      await mp.getByRole("dialog").getByText("要生成 2 个视频", { exact: false }).waitFor();
+      assert.ok(await mp.evaluate(() => document.documentElement.scrollWidth - innerWidth) <= 0, "手机对话框横向溢出");
+      await mp.getByRole("dialog").getByRole("button", { name: "取消" }).click();
+    } finally { await mobile.close(); }
+
+    // 4. 删掉以后回到只有封面，并告诉主人可以生成
+    await page.goto(`${address.url}/?view=folders&folder=${folderId}&dir=trip`);
+    await page.locator(".tile .open").first().click();
+    await page.locator(".vnotice", { hasText: "可以在照片页的“文件夹”里给这个文件夹生成能流畅播放的小视频" }).waitFor();
+    // MP4 原片仍可点“播放原片”，但不再是自动播放的小视频
+    assert.match(await page.locator(".vplay-hint").innerText(), /^播放原片，\d/);
+    assert.equal((await req(src)).status, 404);
+    await page.keyboard.press("Escape");
+
+    // 5. 按需拍截图：两套主题 × 深浅 × 电脑和手机（估算对话框、设置一节、大图提示）
+    if (process.env.SMALL_SHOT) {
+      const shotDir = process.env.SMALL_SHOT;
+      mkdirSync(shotDir, { recursive: true });
+      await req("/api/v1/small-videos/folders", { method: "POST", body: JSON.stringify({ folder_id: folderId, dir: "trip" }) });
+      await req("/api/v1/settings", { method: "PATCH", body: JSON.stringify({ small_video_paused: true }) });
+      const state = await page.context().storageState();
+      for (const look of ["tabs", "calendar"]) for (const theme of ["light", "dark"]) for (const [kind, vp] of [["desktop", { width: 1280, height: 800 }], ["mobile", { width: 390, height: 844 }]]) {
+        const ctx = await browser.newContext({ viewport: vp, locale: "zh-CN", storageState: state });
+        const p = await ctx.newPage();
+        try {
+          await p.addInitScript(([l, th]) => { localStorage.setItem("look", l); localStorage.setItem("theme", th); }, [look, theme]);
+          await p.goto(`${address.url}/?view=folders&folder=${folderId}&dir=trip`);
+          await p.locator(".tile").first().waitFor();
+          await p.screenshot({ path: join(shotDir, `folder-${look}-${theme}-${kind}.png`) });
+          await p.getByRole("button", { name: "trip 的更多操作" }).click();
+          await p.getByRole("menuitem", { name: "生成能流畅播放的小视频" }).click();
+          await p.getByRole("dialog").getByText("这个文件夹已经在生成了", { exact: false }).waitFor();
+          await p.waitForTimeout(200);
+          await p.screenshot({ path: join(shotDir, `dialog-${look}-${theme}-${kind}.png`) });
+          await p.keyboard.press("Escape");
+          await p.locator(".tile .open").first().click();
+          await p.locator(".vnotice", { hasText: "已暂停生成小视频" }).waitFor();
+          await p.waitForTimeout(200);
+          await p.screenshot({ path: join(shotDir, `viewer-${look}-${theme}-${kind}.png`) });
+          await p.goto(`${address.url}/settings`);
+          await p.locator("#set-small").getByText("已暂停。").waitFor();
+          await p.locator("#set-small").scrollIntoViewIfNeeded();
+          await p.waitForTimeout(200);
+          assert.ok(await p.evaluate(() => document.documentElement.scrollWidth - innerWidth) <= 0, `${look}-${theme}-${kind} 横向溢出`);
+          await p.screenshot({ path: join(shotDir, `settings-${look}-${theme}-${kind}.png`) });
+        } finally { await ctx.close(); }
+      }
+      await req("/api/v1/settings", { method: "PATCH", body: JSON.stringify({ small_video_paused: false }) });
+      await req("/api/v1/small-videos/clear", { method: "POST", body: "{}" });
+    }
+  } finally {
+    if (folderId !== null) await req(`/api/v1/folders/${folderId}`, { method: "DELETE" });
+    rmSync(sDir, { recursive: true, force: true });
+  }
+  assert.deepEqual(errors, []);
+});
+
 test("修图成片：角标、筛选“修过的”、大图原片切换、RawLab 信息与下载修好的图（真服务端）", async () => {
   const req = (path, init) => page.evaluate(async ([p, opt]) => {
     const r = await fetch(p, { headers: { "Content-Type": "application/json" }, ...opt });
@@ -3075,11 +3321,11 @@ test("修图成片：角标、筛选“修过的”、大图原片切换、RawLa
   assert.deepEqual(errors, []);
 });
 
-test("家人只读密码、隐藏文件夹隔离与相册分享（真服务端）", async () => {
-  // 1. 桌面版（token 模式）设置里不显示“家人密码”和“不给家人看”
+test("家人角色、手机上传、隐藏文件夹隔离与相册分享（真服务端）", async () => {
+  // 1. 桌面版（token 模式）设置里不显示“家人角色”和“不给家人看”
   await page.goto(`${address.url}/settings`);
   await page.getByRole("heading", { name: "照片文件夹" }).waitFor();
-  assert.equal(await page.getByText("家人密码").count(), 0);
+  assert.equal(await page.getByText("家人角色").count(), 0);
   assert.equal(await page.getByLabel("不给家人看").count(), 0);
 
   // 2. 启动一台独立的密码模式真实服务端（NAS 版）
@@ -3130,13 +3376,63 @@ for i in range(3):
       await ownerPage.locator(".tile img").first().waitFor();
       await ownerPage.locator(".title", { hasText: "7 张" }).waitFor();
 
-      // 设置里配置家人密码并勾选“不给家人看”
+      await checkRawlab(ownerCtx, nasUrl);
+      // 设置里配置两个家人角色并勾选“不给家人看”
       await ownerPage.getByRole("link", { name: "设置" }).click();
       await ownerPage.getByRole("heading", { name: "家人与分享" }).waitFor();
-      await ownerPage.getByRole("button", { name: "设置家人密码" }).click();
-      await ownerPage.getByLabel("密码", { exact: true }).fill("family-pass-5678");
-      await ownerPage.getByRole("button", { name: "保存" }).click();
-      await ownerPage.getByText("已开启家人密码").waitFor();
+      const add = ownerPage.getByRole("button", { name: "加一个角色" });
+      const dialog = ownerPage.getByRole("dialog");
+      const save = async () => {
+        await dialog.getByRole("button", { name: "保存" }).click();
+        await dialog.waitFor({ state: "hidden" });
+      };
+      const tick = name => dialog.getByRole("checkbox", { name, exact: true }).click();
+      await add.click();
+      assert.equal(await dialog.getByLabel("角色名字").inputValue(), "家人");
+      await dialog.getByText(/请先在照片文件夹里选一个收件箱/).waitFor();
+      await dialog.getByLabel("密码", { exact: true }).fill("family-pass-5678");
+      for (const key of ["上传照片", "下载原图"]) await tick(key);
+      await save();
+      const roles = ownerPage.locator("#set-family");
+      await roles.getByText("能看", { exact: true }).waitFor();
+      await add.click();
+      await dialog.getByLabel("角色名字").fill("爱人");
+      await dialog.getByLabel("密码", { exact: true }).fill("upload-pass-1234");
+      for (const key of ["加星标", "整理相册", "改照片信息"]) await tick(key);
+      await save();
+      const editor = roles.locator("li", { hasText: "爱人" });
+      await editor.getByText(/上传照片/).waitFor();
+      const inboxId = await ownerPage.evaluate(async () => {
+        const folders = (await (await fetch("/api/v1/folders")).json()).folders;
+        const inbox_folder_id = folders.find(f => f.name === "public_photos").id;
+        const r = await fetch("/api/v1/settings", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ inbox_folder_id }) });
+        return (await r.json()).inbox_folder_id;
+      });
+      assert.ok(inboxId);
+      const shots = process.env.ROLES_SHOT;
+      if (shots) {
+        mkdirSync(shots, { recursive: true });
+        for (const look of ["tabs", "calendar"]) for (const theme of ["light", "dark"]) {
+          await ownerPage.evaluate(([l, th]) => { localStorage.setItem("look", l); localStorage.setItem("theme", th); }, [look, theme]);
+          for (const [kind, width, height] of [["desktop", 1280, 860], ["mobile", 390, 844]]) {
+            await ownerPage.setViewportSize({ width, height });
+            await ownerPage.reload();
+            await editor.waitFor();
+            await roles.evaluate(el => el.scrollIntoView({ block: "start" }));
+            await ownerPage.waitForTimeout(200);
+            assert.equal(await ownerPage.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
+            await ownerPage.screenshot({ path: join(shots, `settings-${look}-${theme}-${kind}.png`), animations: "disabled" });
+            await editor.getByRole("button", { name: "修改角色" }).click();
+            await dialog.waitFor();
+            assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth));
+            await ownerPage.screenshot({ path: join(shots, `dialog-${look}-${theme}-${kind}.png`), animations: "disabled" });
+            await dialog.getByRole("button", { name: "取消" }).click();
+          }
+        }
+        await ownerPage.setViewportSize({ width: 1280, height: 800 });
+        await ownerPage.evaluate(() => { localStorage.removeItem("look"); localStorage.removeItem("theme"); });
+        await ownerPage.reload();
+      }
 
       const secLi = ownerPage.locator(".folders li", { hasText: "secret_photos" });
       await secLi.getByLabel("不给家人看").click();
@@ -3215,6 +3511,7 @@ for i in range(3):
         const firstSrc = await guestPage.locator(".stage > img").getAttribute("src");
         await guestPage.getByRole("button", { name: "下载原图" }).waitFor();
         assert.equal(await guestPage.getByRole("button", { name: /星标/ }).count(), 0);
+        assert.equal(await guestPage.getByRole("button", { name: "用 RawLab 修" }).count(), 0);
         assert.equal(await guestPage.getByRole("button", { name: "照片信息" }).count(), 0);
         await guestPage.keyboard.press("ArrowRight");
         await guestPage.waitForFunction(src => document.querySelector(".stage > img")?.getAttribute("src") !== src, firstSrc);
@@ -3248,6 +3545,8 @@ for i in range(3):
         assert.equal(await famPage.locator(".tile .fav").count(), 0);
         await famPage.getByRole("button", { name: "退出登录" }).waitFor();
 
+        assert.equal(await famPage.locator(".upload-button").count(), 0);
+        if (shots) await famPage.screenshot({ path: join(shots, "off-wall.png") });
         // 家人登录也能用全屏轮播，且不放出隐藏文件夹里的照片
         const visibleIds = new Set(await famPage.evaluate(() => [...document.querySelectorAll(".tile")].map(el => el.getAttribute("data-id"))));
         await famPage.getByRole("button", { name: "播放" }).click();
@@ -3265,8 +3564,10 @@ for i in range(3):
         await famPage.locator(".tile .open").first().click();
         await famPage.locator(".stage > img").waitFor();
         assert.equal(await famPage.getByRole("button", { name: /星标/ }).count(), 0);
+        assert.equal(await famPage.getByRole("button", { name: "用 RawLab 修" }).count(), 0);
         assert.equal(await famPage.getByRole("button", { name: /待修/ }).count(), 0);
-        await famPage.getByRole("button", { name: "下载原图" }).waitFor();
+        assert.equal(await famPage.getByRole("button", { name: "下载原图" }).count(), 0);
+        await famPage.keyboard.press("s");
         if (await famPage.locator(".details").count() === 0) await famPage.keyboard.press("i");
         await famPage.locator(".details").waitFor();
         const detailText = await famPage.locator(".details").innerText();
@@ -3275,6 +3576,7 @@ for i in range(3):
         assert.equal(await famPage.locator(".details", { hasText: "改时间" }).count(), 0);
         assert.equal(await famPage.locator(".details", { hasText: "改地点" }).count(), 0);
         assert.equal(await famPage.locator(".details", { hasText: "写一句话" }).count(), 0);
+        if (shots) await famPage.screenshot({ path: join(shots, "off-viewer.png") });
         if (shotDir) await famPage.screenshot({ path: join(shotDir, "family-viewer-tabs-light-desktop.png") });
         await famPage.keyboard.press("Escape");
 
@@ -3288,8 +3590,10 @@ for i in range(3):
         assert.equal(await famPage.getByRole("button", { name: "改名" }).count(), 0);
         assert.equal(await famPage.getByRole("button", { name: "删除相册" }).count(), 0);
 
-        // 手动访问 /settings 自动跳回首页
+        // 手动访问 /settings 和 /compare 自动跳回首页
         await famPage.goto(`${nasUrl}/settings`);
+        await famPage.waitForURL(u => u.pathname === "/");
+        await famPage.goto(`${nasUrl}/compare`);
         await famPage.waitForURL(u => u.pathname === "/");
         await famPage.locator(".tile img").first().waitFor();
 
@@ -3326,6 +3630,113 @@ for i in range(3):
             }
           }
         }
+
+        // 另一台手机用能上传的密码登录。查看这批照片时，扫描可能刚开始。
+        const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: "zh-CN" });
+        try {
+          const mobile = await phone.newPage();
+          mobile.on("pageerror", e => nasErrors.push(e.message));
+          await mobile.goto(nasUrl);
+          await mobile.getByLabel("密码").fill("upload-pass-1234");
+          await mobile.getByRole("button", { name: "登录" }).click();
+          await mobile.locator(".tile img").nth(3).waitFor();
+          await mobile.locator(".upload-button").waitFor();
+          if (shots) await mobile.screenshot({ path: join(shots, "on-wall.png") });
+          await mobile.locator(".tile .open").first().click();
+          await mobile.locator(".stage > img").waitFor();
+          await mobile.getByRole("button", { name: "下载原图" }).waitFor();
+          await mobile.keyboard.press("s");
+          await mobile.locator('.viewer .star[aria-pressed="true"]').waitFor();
+          assert.equal(await mobile.getByRole("button", { name: /待修/ }).count(), 0);
+          if (shots) await mobile.screenshot({ path: join(shots, "on-viewer.png") });
+          await mobile.keyboard.press("i");
+          await mobile.getByRole("button", { name: "改时间" }).waitFor();
+          await mobile.goto(nasUrl);
+          await mobile.locator('input[type="file"]').setInputFiles(["000.jpg", "001.jpg"].map(n => join(dir, "photos", n)));
+          await mobile.getByRole("button", { name: "看这次传的" }).click();
+          await mobile.locator(".title", { hasText: "2 张" }).waitFor();
+          await mobile.locator(".tile img").nth(1).waitFor();
+          assert.equal(await mobile.locator(".tile").count(), 2);
+          assert.ok(!(await mobile.locator("body").innerText()).includes(nasDir));
+
+          // 上传途中被主人撤掉上传权限：第 1 张传好后暂停后续请求，主人撤权后再放行，进度条不消失并显示失败张数与原因
+          await mobile.goto(nasUrl);
+          await mobile.locator(".upload-button").waitFor();
+          let releaseRest;
+          const restGate = new Promise(resolve => { releaseRest = resolve; });
+          let markBlocked;
+          const secondBlocked = new Promise(resolve => { markBlocked = resolve; });
+          await mobile.route("**/api/v1/uploads*", async route => {
+            if (route.request().url().includes("name=002.jpg")) {
+              await route.continue();
+              return;
+            }
+            markBlocked();
+            await restGate;
+            await route.continue();
+          });
+          const savedFirst = mobile.waitForResponse(r => r.url().includes("/api/v1/uploads") && r.url().includes("name=002.jpg") && r.status() === 200);
+          await mobile.locator('input[type="file"]').setInputFiles(["002.jpg", "003.jpg", "004.jpg"].map(n => join(dir, "photos", n)));
+          await savedFirst;
+          await secondBlocked;
+          await mobile.locator(".upload-bar").waitFor();
+          await editor.getByRole("button", { name: "修改角色" }).click();
+          for (const key of ["上传照片", "下载原图", "加星标", "改照片信息"]) await tick(key);
+          await save();
+          await editor.getByText(/上传照片/).waitFor({ state: "detached" });
+          releaseRest();
+          await mobile.locator(".upload-button").waitFor({ state: "detached" });
+          await mobile.locator(".upload-bar").getByText("传好 1 张").waitFor();
+          await mobile.locator(".upload-bar .upload-failed", { hasText: "2 张没传上，看看原因" }).click();
+          await mobile.locator(".upload-list li", { hasText: "003.jpg" }).getByText("主人没有开放上传照片").waitFor();
+          await mobile.locator(".upload-list li", { hasText: "004.jpg" }).getByText("主人没有开放上传照片").waitFor();
+          assert.equal(await mobile.getByRole("button", { name: "重试" }).count(), 0);
+          await mobile.unroute("**/api/v1/uploads*");
+          await mobile.keyboard.press("Escape");
+          await mobile.locator(".upload-bar").getByRole("button", { name: "关闭" }).click();
+          await mobile.locator(".upload-bar").waitFor({ state: "detached" });
+
+          const status = await mobile.evaluate(async () => (await fetch("/api/v1/uploads?name=x.jpg&batch=2026-12-26%2020.30.45",
+            { method: "PUT", headers: { "Content-Type": "application/octet-stream" }, body: "x" })).status);
+          assert.equal(status, 403);
+          await mobile.goto(`${nasUrl}/compare`);
+          await mobile.waitForURL(u => u.pathname === "/");
+          await mobile.locator(".tile img").nth(1).waitFor();
+          assert.equal(await mobile.getByRole("link", { name: "设置" }).count(), 0);
+          assert.equal(await mobile.locator(".upload-button").count(), 0);
+          // 现在只剩整理相册，多选和排序仍可用，星标、待修、收起、分享和删除都不可用。
+          assert.equal(await mobile.locator(".tile .fav").count(), 0);
+          for (const i of [0, 1]) await mobile.locator(".tile .pick").nth(i).click();
+          assert.equal(await mobile.locator(".bar").getByRole("button", { name: /星标|待修|收起/ }).count(), 0);
+          await mobile.getByRole("button", { name: "放进相册" }).click();
+          await mobile.getByRole("button", { name: "新建相册" }).click();
+          await mobile.getByLabel("相册名称").fill("手机照片");
+          await mobile.getByRole("button", { name: "新建", exact: true }).click();
+          await mobile.getByRole("link", { name: "相册" }).click();
+          await mobile.locator(".albums li", { hasText: "手机照片" }).getByRole("button", { name: "相册前移" }).click();
+          await mobile.locator(".albums li").first().getByText("手机照片", { exact: true }).click();
+          await mobile.getByRole("button", { name: "改名" }).click();
+          await mobile.getByLabel("相册说明").fill("刚从手机传的");
+          await mobile.getByRole("button", { name: "保存" }).click();
+          await mobile.getByText("刚从手机传的").waitFor();
+          assert.equal(await mobile.getByRole("button", { name: /分享相册|删除相册/ }).count(), 0);
+          const firstPhoto = await mobile.locator(".tile").first().getAttribute("data-id");
+          await mobile.locator(".tile .pick").first().click();
+          await mobile.getByRole("button", { name: "移到最后" }).click();
+          await mobile.locator(`.tile[data-id="${firstPhoto}"]`).waitFor();
+          await mobile.waitForFunction(id => document.querySelectorAll(".tile")[1]?.dataset.id === id, firstPhoto);
+          await editor.getByRole("button", { name: "删除角色" }).click();
+          await ownerPage.getByRole("alertdialog").getByRole("button", { name: "删除角色" }).click();
+          await editor.waitFor({ state: "detached" });
+          const sessionAfterDelete = mobile.waitForResponse(r => r.url().endsWith("/api/v1/session"));
+          await mobile.reload();
+          const sessionResp = await sessionAfterDelete;
+          assert.equal(sessionResp.status(), 200);
+          assert.equal((await sessionResp.json()).authenticated, false);
+          await mobile.getByRole("button", { name: "登录" }).waitFor();
+          await famPage.reload();
+          await famPage.locator(".tile img").first().waitFor();
+        } finally { await phone.close(); }
 
         // 家人点击退出登录回到登录页
         await famPage.getByRole("button", { name: "退出登录" }).click();
@@ -4798,4 +5209,187 @@ for d in range(1, 27):
     rmSync(root, { recursive: true, force: true });
   }
   assert.deepEqual(errors, []);
+});
+
+test("扫描后说清变化：设置里看到一行摘要，点开按三类看明细且新照片能点开看", async () => {
+  const work = mkdtempSync(join(tmpdir(), "pinejay-scan-changes-"));
+  const photosDir = join(work, "photos"), dataDir = join(work, "data");
+  let srv;
+  try {
+    execFileSync("uv", ["run", "python", "-c", `
+import sys
+from pathlib import Path
+from tests.conftest import make_photo
+root = Path(sys.argv[1])
+make_photo(root / "keep.jpg", seed=1, taken="2024-05-01T10:00:00")
+make_photo(root / "to_move.jpg", seed=2, taken="2024-05-02T10:00:00")
+make_photo(root / "to_delete.jpg", seed=3, taken="2024-05-03T10:00:00")
+`, photosDir], { cwd: SERVER });
+    execFileSync("uv", ["run", "pinejay", "--data-dir", dataDir, "add-folder", photosDir], { cwd: SERVER });
+    execFileSync("uv", ["run", "pinejay", "--data-dir", dataDir, "scan"], { cwd: SERVER });
+    srv = spawn("uv", ["run", "pinejay", "--data-dir", dataDir, "serve", "--desktop"], {
+      cwd: SERVER, stdio: ["pipe", "pipe", "ignore"], env: { ...process.env, PINEJAY_RELIEF_URL: "http://127.0.0.1:1/" },
+    });
+    const info = await new Promise(resolve => srv.stdout.once("data", d => resolve(JSON.parse(String(d).split("\n")[0]))));
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: "zh-CN" });
+    const p = await context.newPage();
+    const problems = [];
+    p.on("pageerror", e => problems.push(e.message));
+    try {
+      await p.goto(`${info.url}/open?token=${info.token}`);
+      await p.locator(".tile img").first().waitFor();
+      await p.goto(`${info.url}/settings`);
+      // 首次扫描记录：只记数量
+      await p.locator(".scan-changes-bar").getByText(/新发现 3/).waitFor();
+
+      // 制造新增、改名移动、删除
+      execFileSync("uv", ["run", "python", "-c", `
+import os, sys
+from pathlib import Path
+from tests.conftest import make_photo
+root = Path(sys.argv[1])
+make_photo(root / "brand_new.jpg", seed=9, taken="2024-05-09T10:00:00")
+(root / "brand_new.arw").write_bytes(b"RAW-BYTES" * 50)
+os.rename(root / "to_move.jpg", root / "moved_here.jpg")
+(root / "to_delete.jpg").unlink()
+`, photosDir], { cwd: SERVER });
+
+      await p.getByRole("button", { name: "现在检查新照片" }).click();
+      await p.locator(".scan-changes-bar").getByText(/新发现 2.*换了位置 1.*没找到 1/).waitFor({ timeout: 15000 });
+      await p.locator(".scan-changes-bar").getByRole("button", { name: "查看清单" }).click();
+
+      const dlg = p.getByRole("dialog", { name: "扫描变化记录" });
+      await dlg.waitFor();
+      // 默认落到“没找到”：写出原来的位置
+      await dlg.getByText(/to_delete\.jpg/).waitFor();
+      // 切到“换了位置”：写出从哪到哪
+      await dlg.getByRole("radio", { name: /换了位置/ }).click();
+      await dlg.getByText(/to_move\.jpg/).waitFor();
+      await dlg.getByText(/moved_here\.jpg/).waitFor();
+      // 切到“新发现”：RAW 与 JPEG 分开数，点开新照片进入大图
+      await dlg.getByRole("radio", { name: /新发现/ }).click();
+      await dlg.getByText(/RAW 1 · JPEG \/ HEIC 1/).waitFor();
+      await dlg.locator("button.scan-report-row", { hasText: "brand_new.jpg" }).click();
+      await p.locator(".viewer").waitFor();
+      assert.deepEqual(problems, []);
+    } finally {
+      await context.close();
+    }
+  } finally {
+    const gone = srv && new Promise(resolve => srv.once("exit", resolve));
+    srv?.stdin.end();
+    await gone;
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test("比较两个文件夹：拒绝同一目录，按内容比出差异并下载带 BOM 的 CSV", async () => {
+  const work = mkdtempSync(join(tmpdir(), "pinejay-compare-"));
+  const leftDir = join(work, "old_disk"), rightDir = join(work, "new_disk"), dataDir = join(work, "data");
+  let srv;
+  try {
+    execFileSync("uv", ["run", "python", "-c", `
+import shutil, sys
+from pathlib import Path
+from tests.conftest import make_photo
+left, right = Path(sys.argv[1]), Path(sys.argv[2])
+make_photo(left / "same.jpg", seed=1, taken="2024-05-01T10:00:00")
+make_photo(left / "renamed_src.jpg", seed=2, taken="2024-05-02T10:00:00")
+make_photo(left / "missing_on_new.jpg", seed=3, taken="2024-05-03T10:00:00", size=(300, 200))
+right.mkdir(parents=True, exist_ok=True)
+shutil.copy2(left / "same.jpg", right / "same.jpg")
+shutil.copy2(left / "renamed_src.jpg", right / "renamed_dst.jpg")
+make_photo(right / "extra_on_new.jpg", seed=4, taken="2024-05-04T10:00:00", size=(150, 120))
+`, leftDir, rightDir], { cwd: SERVER });
+    execFileSync("uv", ["run", "pinejay", "--data-dir", dataDir, "add-folder", leftDir], { cwd: SERVER });
+    execFileSync("uv", ["run", "pinejay", "--data-dir", dataDir, "scan"], { cwd: SERVER });
+    srv = spawn("uv", ["run", "pinejay", "--data-dir", dataDir, "serve", "--desktop"], {
+      cwd: SERVER, stdio: ["pipe", "pipe", "ignore"], env: { ...process.env, PINEJAY_RELIEF_URL: "http://127.0.0.1:1/" },
+    });
+    const info = await new Promise(resolve => srv.stdout.once("data", d => resolve(JSON.parse(String(d).split("\n")[0]))));
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: "zh-CN" });
+    const p = await context.newPage();
+    const problems = [];
+    p.on("pageerror", e => problems.push(e.message));
+    try {
+      await p.goto(`${info.url}/open?token=${info.token}`);
+      await p.locator(".tile img").first().waitFor();
+      await p.goto(`${info.url}/settings`);
+      await p.getByRole("button", { name: "比较两个文件夹" }).click();
+      await p.getByRole("heading", { name: "比较两个文件夹" }).waitFor();
+
+      // 先选同一个文件夹，应直接报错不运行
+      await p.locator("#compare-left").selectOption({ label: "old_disk" });
+      await p.locator("#compare-right").selectOption({ label: "old_disk" });
+      await p.getByRole("button", { name: "开始比较" }).click();
+      await p.getByText(/同一个文件夹/).waitFor();
+
+      // 右边改为通过浏览选择 new_disk（用文件夹选择弹窗走 GET /folders/browse）
+      await p.locator("section.compare-card").nth(1).getByRole("button", { name: "选择其他文件夹" }).click();
+      const browseDlg = p.getByRole("dialog", { name: "右边文件夹" });
+      await browseDlg.waitFor();
+      await browseDlg.getByRole("button", { name: "上一级" }).click();
+      await browseDlg.getByRole("button", { name: "new_disk" }).click();
+      await browseDlg.getByRole("button", { name: "就用这个文件夹" }).click();
+
+      await p.getByRole("button", { name: "开始比较" }).click();
+      await p.getByText("右边没找到这 1 个文件").waitFor({ timeout: 15000 });
+      await p.getByText("左边没找到这 1 个文件").waitFor();
+      await p.getByText(/另有 1 个文件两边都有，但位置或名字不同/).waitFor();
+      await p.getByText(/missing_on_new\.jpg/).waitFor();
+      // 文案检查：不能出现“已安全备份”，且必须说明不是逐字节
+      const bodyText = await p.locator(".compare-result").innerText();
+      assert.ok(!bodyText.includes("已安全备份"));
+      assert.ok(bodyText.includes("不是逐字节"));
+
+      await p.getByRole("radio", { name: /只在右边/ }).click();
+      await p.getByText(/extra_on_new\.jpg/).waitFor();
+
+      // 下载 CSV 并校验 UTF-8 BOM
+      const csvBytes = await p.evaluate(async () => {
+        const r = await fetch("/api/v1/folders/compare/csv");
+        return Array.from(new Uint8Array(await r.arrayBuffer()));
+      });
+      assert.deepEqual(csvBytes.slice(0, 3), [0xef, 0xbb, 0xbf]);
+      assert.deepEqual(problems, []);
+    } finally {
+      await context.close();
+    }
+  } finally {
+    const gone = srv && new Promise(resolve => srv.once("exit", resolve));
+    srv?.stdin.end();
+    await gone;
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test("导出整理结果：设置备份区可下载 zip，内含照片和相册 CSV、XMP 和说明", async () => {
+  // 先通过真实接口给第一张照片加星标并写说明，确保单独跑这条测试也能产出 xmp/
+  const firstId = await page.evaluate(async () => {
+    const r = await (await fetch("/api/v1/photos?limit=1")).json();
+    const id = r.photos[0].id;
+    await fetch("/api/v1/photos/star", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ photo_ids: [id], starred: true }) });
+    return id;
+  });
+  assert.ok(firstId > 0);
+  await page.goto(`${address.url}/settings`);
+  const link = page.locator("#set-backup").getByRole("link", { name: "导出整理结果" });
+  await link.waitFor();
+  assert.equal(await link.getAttribute("href"), "/api/v1/backups/export");
+  const dlPromise = page.waitForEvent("download");
+  await link.click();
+  const dl = await dlPromise;
+  assert.match(dl.suggestedFilename(), /^pinejay-export-\d{8}\.zip$/);
+  const savePath = join(dir, "exported.zip");
+  await dl.saveAs(savePath);
+  const listing = execFileSync("uv", ["run", "python", "-c", `
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as zf:
+    assert zf.testzip() is None
+    print("\\n".join(zf.namelist()))
+`, savePath], { cwd: SERVER, encoding: "utf-8" });
+  assert.ok(listing.includes("照片.csv"));
+  assert.ok(listing.includes("相册.csv"));
+  assert.ok(listing.includes("说明.txt"));
+  assert.ok(listing.includes("xmp/"));
 });

@@ -1,4 +1,5 @@
-import { Aperture, ChevronDown, ChevronLeft, ChevronRight, Copy, Download, Eye, EyeOff, File, Film, Images, Info, ListTodo, MapPin, MessageSquareText, MoreHorizontal, Play, ScanSearch, SlidersHorizontal, Star, UsersRound, X, ZoomIn, ZoomOut } from "lucide-react";
+import { useCan } from "./lib/permissions";
+import { Aperture, ChevronDown, ChevronLeft, ChevronRight, Copy, Download, Eye, EyeOff, File, Film, Images, Info, ListTodo, MapPin, MessageSquareText, MoreHorizontal, Play, ScanSearch, SlidersHorizontal, SquarePen, Star, UsersRound, X, ZoomIn, ZoomOut } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { ErrorMsg } from "@/components/ErrorMsg";
@@ -88,9 +89,10 @@ export const formatEditTime = (iso: string) => {
   return `${t.day(d)} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 };
 
-interface Props { id: number; source: PhotoSource; canFindSimilar?: boolean; singleFolder?: boolean; todoAlbumId?: number | null; readonly?: boolean; onMove(id: number): void; onClose(): void; onStar(p: { id: number; starred: boolean }): void; onTodo(id: number, on: boolean): Promise<number | null>; onTuck?(id: number, tucked: boolean): Promise<void> }
+interface Props { openRawlab?(ids: number[]): void; id: number; source: PhotoSource; canFindSimilar?: boolean; singleFolder?: boolean; todoAlbumId?: number | null; readonly?: boolean; onMove(id: number): void; onClose(): void; onStar(p: { id: number; starred: boolean }): void; onTodo(id: number, on: boolean): Promise<number | null>; onTuck?(id: number, tucked: boolean): Promise<void> }
 
-export function Viewer({ id, source, canFindSimilar, singleFolder, todoAlbumId, readonly, onMove, onClose, onStar, onTodo, onTuck }: Props) {
+export function Viewer({ id, source, openRawlab, canFindSimilar, singleFolder, todoAlbumId, readonly, onMove, onClose, onStar, onTodo, onTuck }: Props) {
+  const can = useCan();
   const box = useRef<HTMLDivElement>(null), stage = useRef<HTMLDivElement>(null), pic = useRef<HTMLImageElement>(null), videoEl = useRef<HTMLVideoElement>(null);
   const from = useRef(document.activeElement as HTMLElement | null);
   const [detail, setDetail] = useState<PhotoDetail | null>(null), [failed, setFailed] = useState(false);
@@ -134,6 +136,30 @@ export function Viewer({ id, source, canFindSimilar, singleFolder, todoAlbumId, 
     api.photo(id, stop.signal).then(setDetail, () => { if (!stop.signal.aborted) setFailed(true); });
     return () => stop.abort();
   }, [id]);
+
+  // 切到 Mac 应用时，浏览器可能只失去焦点，标签页依然可见。
+  useEffect(() => {
+    if (!openRawlab || !p || vid) return;
+    const stop = new AbortController();
+    let loading = false;
+    const refresh = () => {
+      if (document.hidden || loading) return;
+      loading = true;
+      api.photo(id, stop.signal).then(d => {
+        if (stop.signal.aborted) return;
+        if (d.preview_url !== p.preview_url) { setZoom(FIT); setViewOriginal(false); }
+        setDetail(d);
+        source.patch([id], { edited: d.edited, small_url: d.small_url, thumb_url: d.thumb_url, preview_url: d.preview_url, color: d.color, width: d.width, height: d.height });
+      }, () => {}).finally(() => { loading = false; });
+    };
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      stop.abort();
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [id, source, p, !!openRawlab, vid]);
 
   // 切到别的照片、换段或关掉大图时立刻停播并清掉 src 断开下载
   useEffect(() => {
@@ -219,8 +245,9 @@ export function Viewer({ id, source, canFindSimilar, singleFolder, todoAlbumId, 
     else v.pause();
   };
 
-  const act = useRef({ move, star, onClose, zoomBy, resetZoom, togglePlay });
-  act.current = { move, star, onClose, zoomBy, resetZoom, togglePlay };
+  const edit = openRawlab && p && !vid ? () => openRawlab([id]) : undefined;
+  const act = useRef({ move, star, onClose, zoomBy, resetZoom, togglePlay, edit });
+  act.current = { move, star, onClose, zoomBy, resetZoom, togglePlay, edit };
   useEffect(() => {
     const back = from.current;
     box.current?.focus();
@@ -244,7 +271,8 @@ export function Viewer({ id, source, canFindSimilar, singleFolder, todoAlbumId, 
         if (!playFailedRef.current && canPlayVideo(vidRef.current)) a.togglePlay();
         else return;
       }
-      else if (e.key.toLowerCase() === "s" && !readonly) a.star();
+      else if (e.key.toLowerCase() === "s" && can("star")) a.star();
+      else if (e.key.toLowerCase() === "r" && !e.repeat) a.edit?.();
       else if (e.key.toLowerCase() === "i") setInfo(v => !v);
       else if (e.key === "+" || e.key === "=") a.zoomBy(1.4);
       else if (e.key === "-" || e.key === "_") a.zoomBy(1 / 1.4);
@@ -397,6 +425,9 @@ export function Viewer({ id, source, canFindSimilar, singleFolder, todoAlbumId, 
     : (playFailed || playParts.length === 0) ? t.videoNotPlayable
     : null;
   const downloadFiles = p?.files ? (p.video ? p.files.filter(f => f.kind === "video") : p.files) : null;
+  // 只有主人拿得到 small：放不动的视频在“下载原文件”之外再说一句能不能生成小视频
+  const smallState = readonly ? null : p?.video?.small ?? null;
+  const smallNote = !smallState ? null : smallState.state === "queued" ? t.smallQueued : smallState.state === "working" ? t.smallWorking : smallState.state === "paused" ? t.smallPausedOne : smallState.state === "failed" ? t.smallFailedOne(smallState.message ?? "") : t.smallCan;
   const originalLabel = originalOnly && vid?.original ? t.playOriginal(size(vid.original.size)) : null;
   const originalTitle = originalOnly && vid?.original ? t.playOriginalHint(size(vid.original.size)) : null;
   return <div ref={box} className={showInfo ? "viewer with-info" : "viewer"} role="dialog" aria-modal="true" aria-label={t.photos} tabIndex={-1}>
@@ -407,9 +438,10 @@ export function Viewer({ id, source, canFindSimilar, singleFolder, todoAlbumId, 
         <span className="grow" />
         {previewSrc && !vid && <Button variant="ghost" size="icon" className="size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15 aria-pressed:bg-white/20" aria-label={zoomed ? t.zoomReset : t.zoomIn} title={`${zoomed ? t.zoomReset : t.zoomIn}  + / - / 0`} aria-pressed={zoomed} onClick={() => setZoom(z => toggleZoom(z, bounds()))}>{zoomed ? <ZoomOut className="size-6" /> : <ZoomIn className="size-6" />}</Button>}
         {canFindSimilar && <Button variant="ghost" size="icon" className="size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15" aria-label={t.findSimilar} title={t.findSimilar} onClick={() => go(`/similar/${id}`)}><ScanSearch className="size-6" /></Button>}
-        <DownloadButton available={shown?.available ?? true} files={downloadFiles} isVideo={!!vid} edited={!vid && (p?.edited ?? shown?.edited ?? false)} render={vid ? null : (p?.render ?? null)} />
+        {can("download") && <DownloadButton available={shown?.available ?? true} files={downloadFiles} isVideo={!!vid} edited={!vid && (p?.edited ?? shown?.edited ?? false)} render={vid ? null : (p?.render ?? null)} />}
         {!readonly && <Button variant="ghost" size="icon" className="size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15 aria-pressed:bg-white/25 aria-pressed:ring-1 aria-pressed:ring-white/45" aria-label={inTodo ? t.removeFromTodo : t.addToTodo} title={inTodo ? t.removeFromTodo : t.addToTodo} aria-pressed={inTodo} disabled={!p || todoBusy} onClick={() => void toggleTodo()}><ListTodo className="size-6" /></Button>}
-        {!readonly && <Button variant="ghost" size="icon" className="star size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15" aria-label={shown?.starred ? t.unstar : t.star} title={`${shown?.starred ? t.unstar : t.star}  S`} aria-pressed={!!shown?.starred} onClick={star}><Star className="size-6" /></Button>}
+        {can("star") && <Button variant="ghost" size="icon" className="star size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15" aria-label={shown?.starred ? t.unstar : t.star} title={`${shown?.starred ? t.unstar : t.star}  S`} aria-pressed={!!shown?.starred} onClick={star}><Star className="size-6" /></Button>}
+        {edit && <Button variant="ghost" size="icon" className="size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15" aria-label={t.openRawlab} title={`${t.openRawlab}  R`} onClick={edit}><SquarePen className="size-6" /></Button>}
         {!readonly && onTuck && <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button variant="ghost" size="icon" className="size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15" aria-label={t.moreActions} title={t.moreActions}><MoreHorizontal className="size-6" /></Button>
@@ -433,7 +465,7 @@ export function Viewer({ id, source, canFindSimilar, singleFolder, todoAlbumId, 
             <button type="button" className="vplay" aria-label={originalLabel ?? t.playVideo} title={originalTitle ?? t.playVideoHint} onClick={() => { setPartIdx(0); setPlaying(true); }}><Play className="size-8 translate-x-0.5" fill="currentColor" /></button>
             {originalLabel && <p className="vplay-hint num" aria-hidden="true" onClick={() => { setPartIdx(0); setPlaying(true); }}>{originalLabel}</p>}
           </div>}
-          {videoNotice && <p className="vnotice" role="status">{videoNotice}</p>}
+          {(videoNotice || smallNote) && <p className="vnotice" role="status">{videoNotice}{smallNote && <span className="block">{smallNote}{smallState?.state === "none" && p && <button type="button" className="ml-1.5 py-0.5 font-medium underline underline-offset-2" onClick={() => go(folderUrl(p.folder.id, p.folder.dir))}>{t.smallGo}</button>}</span>}</p>}
         </>}
       <Button variant="ghost" size="icon" className="turn left size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15 disabled:opacity-0 max-[760px]:hidden" aria-label={t.previous} disabled={!ends.prev} onClick={() => void move(-1)}><ChevronLeft className="size-[30px]" /></Button>
       <Button variant="ghost" size="icon" className="turn right size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15 disabled:opacity-0 max-[760px]:hidden" aria-label={t.next} disabled={!ends.next} onClick={() => void move(1)}><ChevronRight className="size-[30px]" /></Button>
@@ -490,11 +522,12 @@ function Strip({ burst, start, total, id, onMove }: { burst: Photo[]; start: num
 }
 
 function Details({ p, singleFolder, readonly, viewOriginal, onViewOriginal, onChange }: { p: PhotoDetail; singleFolder?: boolean; readonly?: boolean; viewOriginal: boolean; onViewOriginal(v: boolean): void; onChange(d: PhotoDetail): void }) {
+  const can = useCan();
   const spec = useLookSpec();
   const [editing, edit] = useState(false), [value, set] = useState(""), [error, fail] = useState(""), [adjustError, failAdjust] = useState("");
   const c = p.camera, where = place(p.place);
   const [scopes, offer] = useState<ClockScope[]>([]), [scope, pick] = useState("");
-  const begin = () => { set(p.taken.at.slice(0, 19)); pick(""); offer([]); edit(true); void api.clockScopes(p.id).then(offer, () => undefined); };
+  const begin = () => { set(p.taken.at.slice(0, 19)); pick(""); offer([]); edit(true); if (!readonly) void api.clockScopes(p.id).then(offer, () => undefined); };
   const save = async (taken_at: string | null) => { try { onChange(taken_at && scope ? await api.fixClock(p.id, taken_at, scope) : await api.edit(p.id, { taken_at })); edit(false); fail(""); } catch (e) { fail((e as Error).message); } };
   const keep = async (keep_original: boolean) => { try { onChange(await api.edit(p.id, { keep_original })); failAdjust(""); } catch (e) { failAdjust((e as Error).message); } };
   const shot = c && [c.focal_mm && `${+c.focal_mm.toFixed(1)}mm`, c.fnumber && `f/${c.fnumber}`, c.exposure_s && shutter(c.exposure_s), c.iso && `ISO ${c.iso}`].filter(Boolean).join("   ");
@@ -525,12 +558,12 @@ function Details({ p, singleFolder, readonly, viewOriginal, onViewOriginal, onCh
     <ErrorMsg>{error}</ErrorMsg>
   </form>;
   return <>
-    <ViewerDate photo={p} editing={editing} readonly={readonly} onBeginEdit={begin} onUndoFix={() => void save(null)} editForm={editForm} />
+    <ViewerDate photo={p} editing={editing} readonly={!can("info")} onBeginEdit={begin} onUndoFix={() => void save(null)} editForm={editForm} />
     <section><MapPin size={18} /><div>
       {where ? <p>{where}{(p.place!.inferred || p.place!.name_inferred) && <Badge variant="outline" className="ml-2 border-dashed border-guess text-guess bg-transparent font-normal">{t.guessedPlace}</Badge>}</p> : p.place?.lat != null ? <p className="num">{p.place.lat.toFixed(4)}, {p.place.lon!.toFixed(4)}</p> : <p className="soft">{t.noPlace}</p>}
-      {!readonly && <PlaceEditor p={p} onChange={onChange} />}
+      {can("info") && <PlaceEditor p={p} onChange={onChange} />}
     </div></section>
-    {(!readonly || p.description) && <NoteSection p={p} readonly={readonly} onChange={onChange} />}
+    {(can("info") || p.description) && <NoteSection p={p} readonly={!can("info")} onChange={onChange} />}
     {p.people.length > 0 && <section><UsersRound size={18} /><div><p className="chips">{p.people.map(x => <Button key={x.id} variant="link" className="h-auto p-0 text-sm font-normal" onClick={() => go(`/people/${x.id}`)}>{x.name ?? t.whoIsThis}</Button>)}</p></div></section>}
     {p.video && videoSpecs && <section><Film size={18} /><div><p>{t.video}</p><p className="soft num">{videoSpecs}</p></div></section>}
     {c?.name && <section><Aperture size={18} /><div><p>{c.name}</p>{c.lens && <p className="soft">{c.lens}</p>}{shot && <p className="soft num shot">{shot}</p>}</div></section>}

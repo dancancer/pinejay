@@ -383,7 +383,7 @@ def test_previews_db_rebuild_library_rebuild_and_v5_upgrade(env):
     env.store.close()
     conn = sqlite3.connect(cfg.user_db)
     conn.executescript(
-        "DROP TABLE renders; DROP TABLE shares; ALTER TABLE sessions DROP COLUMN role; ALTER TABLE folders DROP COLUMN family_hidden; ALTER TABLE marks DROP COLUMN tucked;"
+        "ALTER TABLE sessions DROP COLUMN role_id; DROP TABLE roles; ALTER TABLE albums DROP COLUMN description; DROP TABLE renders; DROP TABLE shares; ALTER TABLE sessions DROP COLUMN role; ALTER TABLE folders DROP COLUMN family_hidden; ALTER TABLE marks DROP COLUMN tucked;"
     )
     conn.execute("PRAGMA user_version=5")
     conn.commit()
