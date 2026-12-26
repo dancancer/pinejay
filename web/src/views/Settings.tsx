@@ -76,7 +76,7 @@ function Inbox({ folders, current, onDone }: { folders: Folder[]; current: numbe
     const path = await window.pinejayDesktop.chooseFolder();
     if (path) await choose(path);
   };
-  return <div className="form grid gap-1.5"><Label>{t.inbox}</Label><p className="soft small">{t.inboxHint}</p>
+  return <div className="form grid gap-1.5"><Label>{t.inbox}</Label><p className="soft small">{t.inboxHint}{window.pinejayDesktop && ` ${t.inboxDesktop}`}</p>
     {folder && <p className="path">{folder.path}</p>}
     <div className="flex flex-wrap gap-2"><Button ref={button} variant="secondary" disabled={busy} onClick={() => void start()}><FolderInput className="size-4" />{folder ? t.inboxChange : t.inboxChoose}</Button>
       {folder && <Button variant="secondary" disabled={busy} onClick={() => void save(null).catch((e: Error) => fail(e.message))}>{t.inboxOff}</Button>}</div>

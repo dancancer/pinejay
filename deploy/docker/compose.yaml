@@ -22,6 +22,8 @@ services:
     volumes:
       # 照片只读挂载：即使程序出错也改不了原片
       - ${PHOTOS_DIR:?请在 .env 里设置照片目录}:/photos:ro
+      # 要从手机传照片时，在 .env 里设好 INBOX_DIR（新建一个空文件夹），再去掉下一行开头的 #；这一条要能写，不加 :ro
+      # - ${INBOX_DIR}:/inbox
       # 放在本机磁盘上，不要放网络共享：SQLite 在网络盘上的文件锁不可靠
       - ${DATA_DIR:-./data}:/data
     read_only: true
