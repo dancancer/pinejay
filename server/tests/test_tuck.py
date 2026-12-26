@@ -49,6 +49,8 @@ RULE_CASES = [
     pytest.param("手机截图-英文名", "Screenshot_20240501_120000.jpg", (360, 640), None, None, None, None, True, id="phone_screenshot_en"),
     pytest.param("手机截图-中文名", "截屏2024-05-01.jpg", (360, 640), None, None, None, None, True, id="phone_screenshot_zh"),
     pytest.param("手机截图-长PNG", "IMG_long.png", (300, 600), None, None, None, None, True, id="phone_screenshot_png"),
+    pytest.param("横着的全景PNG", "pano.png", (900, 300), None, None, None, None, False, id="wide_png"),
+    pytest.param("电脑截图-横PNG", "截屏2024-05-02 10.10.10.png", (640, 400), None, None, None, None, True, id="desktop_screenshot"),
     pytest.param("普通方PNG", "diagram.png", (400, 300), None, None, None, None, False, id="square_png"),
     pytest.param("带相机参数的截图文件名", "Screenshot_cam.jpg", (360, 640), "Apple", "iPhone 15", None, None, False, id="screenshot_name_with_camera"),
     pytest.param("有人脸的身份证", "IMG_005.jpg", (400, 300), "Apple", "iPhone 15",

@@ -50,7 +50,7 @@ def classify(r) -> bool:
     """按严格规则自动判断单张照片是不是真截图或证件单据（不含星标/相册/说明/修图等保护）。"""
     if r["is_video"] or r["has_raw"]:
         return False
-    # 1) 真截图：没有相机型号、光圈、快门、焦距，且文件名带截图词或 PNG 长宽比 >= 1.6
+    # 1) 真截图：没有相机型号、光圈、快门、焦距，且文件名带截图词或是竖长的 PNG；横着的可能是全景拼接图或视频截的画面，电脑截图的文件名里本来就有截图词
     if r["has_meta"]:
         no_camera = (
             not (r["model"] or "").strip()
@@ -64,7 +64,7 @@ def classify(r) -> bool:
                 return True
             fmts = (r["formats"] or "").split(",")
             w, h = r["w"], r["h"]
-            if "png" in fmts and w and h and max(w, h) >= min(w, h) * PNG_RATIO:
+            if "png" in fmts and w and h and h >= w * PNG_RATIO:
                 return True
     # 2) 证件和单据：看图模型同时满足四条（文档截图 + 敏感文字 + 无人 + 无可识别人脸）
     if r["has_vision"]:
