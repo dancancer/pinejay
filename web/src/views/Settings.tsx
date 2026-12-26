@@ -360,6 +360,9 @@ export function Settings({ look, setLook, theme, setTheme, palette, setPalette, 
           <SwitchRow id="sw-similar" checked={!!settings?.group_similar} disabled={!settings} onChange={v => void run(api.saveSettings({ group_similar: v }).then(reread))} title={t.similarOn}>
             <span className="soft small">{t.similarHint}</span>
           </SwitchRow>
+          <SwitchRow id="sw-tuck" checked={settings ? settings.tuck_screenshots : true} disabled={!settings} onChange={v => void run(api.saveSettings({ tuck_screenshots: v }).then(() => { reread(); changed(); }))} title={t.tuckOn}>
+            <span className="soft small">{t.tuckHint}</span>
+          </SwitchRow>
           {!!library?.copies && <p className="soft after">{t.copiesAre(library.copies)} <Button variant="link" className="h-auto p-0 font-normal" onClick={() => go("/copies")}>{t.copiesSee}</Button></p>}</div></section>
         <Separator />
         <section id="set-look" ref={lookSecRef} className="set"><h2>{t.lookAndFeel}</h2><div className="set-body">

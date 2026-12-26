@@ -60,6 +60,7 @@ export const api = {
   photo: (id: number, signal?: AbortSignal) => get<PhotoDetail>(`/photos/${id}`, signal),
   edit: (id: number, change: Record<string, unknown>) => call<PhotoDetail>("PATCH", `/photos/${id}`, change),
   star: (photo_ids: number[], starred: boolean) => call<unknown>("POST", "/photos/star", { photo_ids, starred }),
+  tuck: (photo_ids: number[], tucked: boolean) => call<unknown>("POST", "/photos/tuck", { photo_ids, tucked }),
   map: (f: Filters, signal?: AbortSignal) => get<{ points: MapPoint[]; total: number; without_place: number; relief?: number }>(`/photos/map${query(f)}`, signal),
   places: (q: string, signal?: AbortSignal) => get<{ places: PlaceCandidate[] }>(`/places${query({ q })}`, signal).then(r => r.places),
   facets: () => get<Facets>("/photos/facets"),

@@ -1,4 +1,4 @@
-import { Aperture, ChevronDown, ChevronLeft, ChevronRight, Copy, Download, File, Film, Images, Info, ListTodo, MapPin, MessageSquareText, Play, ScanSearch, SlidersHorizontal, Star, UsersRound, X, ZoomIn, ZoomOut } from "lucide-react";
+import { Aperture, ChevronDown, ChevronLeft, ChevronRight, Copy, Download, Eye, EyeOff, File, Film, Images, Info, ListTodo, MapPin, MessageSquareText, MoreHorizontal, Play, ScanSearch, SlidersHorizontal, Star, UsersRound, X, ZoomIn, ZoomOut } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { ErrorMsg } from "@/components/ErrorMsg";
@@ -88,14 +88,15 @@ export const formatEditTime = (iso: string) => {
   return `${t.day(d)} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 };
 
-interface Props { id: number; source: PhotoSource; canFindSimilar?: boolean; singleFolder?: boolean; todoAlbumId?: number | null; readonly?: boolean; onMove(id: number): void; onClose(): void; onStar(p: { id: number; starred: boolean }): void; onTodo(id: number, on: boolean): Promise<number | null> }
+interface Props { id: number; source: PhotoSource; canFindSimilar?: boolean; singleFolder?: boolean; todoAlbumId?: number | null; readonly?: boolean; onMove(id: number): void; onClose(): void; onStar(p: { id: number; starred: boolean }): void; onTodo(id: number, on: boolean): Promise<number | null>; onTuck?(id: number, tucked: boolean): Promise<void> }
 
-export function Viewer({ id, source, canFindSimilar, singleFolder, todoAlbumId, readonly, onMove, onClose, onStar, onTodo }: Props) {
+export function Viewer({ id, source, canFindSimilar, singleFolder, todoAlbumId, readonly, onMove, onClose, onStar, onTodo, onTuck }: Props) {
   const box = useRef<HTMLDivElement>(null), stage = useRef<HTMLDivElement>(null), pic = useRef<HTMLImageElement>(null), videoEl = useRef<HTMLVideoElement>(null);
   const from = useRef(document.activeElement as HTMLElement | null);
   const [detail, setDetail] = useState<PhotoDetail | null>(null), [failed, setFailed] = useState(false);
   const [viewOriginal, setViewOriginal] = useState(false);
   const [todoBusy, setTodoBusy] = useState(false);
+  const [tuckBusy, setTuckBusy] = useState(false);
   const [showInfo, setInfo] = useState(() => readStorage("info") !== "off" && innerWidth > 900);
   const [ends, setEnds] = useState({ prev: true, next: true });
   const [zoom, setZoom] = useState<Zoom>(FIT);
@@ -190,6 +191,18 @@ export function Viewer({ id, source, canFindSimilar, singleFolder, todoAlbumId, 
       if (tid) setDetail(d => d && d.id === id ? { ...d, album_ids: next ? [...new Set([...d.album_ids, tid])] : d.album_ids.filter(x => x !== tid) } : d);
     } finally {
       setTodoBusy(false);
+    }
+  };
+  const isTucked = Boolean(p?.tucked ?? shown?.tucked);
+  const toggleTuck = async () => {
+    if (!onTuck || tuckBusy) return;
+    const next = !isTucked;
+    setTuckBusy(true);
+    try {
+      await onTuck(id, next);
+      setDetail(d => d && d.id === id ? { ...d, tucked: next } : d);
+    } finally {
+      setTuckBusy(false);
     }
   };
   const zoomBy = (factor: number) => { if (pic.current && !vidRef.current) setZoom(z => zoomAt(z, z.scale * factor, bounds())); };
@@ -397,6 +410,17 @@ export function Viewer({ id, source, canFindSimilar, singleFolder, todoAlbumId, 
         <DownloadButton available={shown?.available ?? true} files={downloadFiles} isVideo={!!vid} edited={!vid && (p?.edited ?? shown?.edited ?? false)} render={vid ? null : (p?.render ?? null)} />
         {!readonly && <Button variant="ghost" size="icon" className="size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15 aria-pressed:bg-white/25 aria-pressed:ring-1 aria-pressed:ring-white/45" aria-label={inTodo ? t.removeFromTodo : t.addToTodo} title={inTodo ? t.removeFromTodo : t.addToTodo} aria-pressed={inTodo} disabled={!p || todoBusy} onClick={() => void toggleTodo()}><ListTodo className="size-6" /></Button>}
         {!readonly && <Button variant="ghost" size="icon" className="star size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15" aria-label={shown?.starred ? t.unstar : t.star} title={`${shown?.starred ? t.unstar : t.star}  S`} aria-pressed={!!shown?.starred} onClick={star}><Star className="size-6" /></Button>}
+        {!readonly && onTuck && <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button variant="ghost" size="icon" className="size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15" aria-label={t.moreActions} title={t.moreActions}><MoreHorizontal className="size-6" /></Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem disabled={tuckBusy} className="gap-2 py-2 text-[14px]" onSelect={() => void toggleTuck()}>
+              {isTucked ? <Eye className="size-4" /> : <EyeOff className="size-4" />}
+              <span>{isTucked ? t.untuck : t.tuck}</span>
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>}
         <Button variant="ghost" size="icon" className="size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15 aria-pressed:bg-white/20" aria-label={t.info} title={`${t.info}  I`} aria-pressed={showInfo} onClick={() => setInfo(v => !v)}><Info className="size-6" /></Button>
       </div>
       {activePart

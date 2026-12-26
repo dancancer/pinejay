@@ -144,6 +144,7 @@
     "adjusted": false,
     "edited": false,
     "starred": false,
+    "tucked": false,
     "available": true,
     "has_raw": true,
     "burst": 0,
@@ -198,6 +199,7 @@
 | `added_since` | 入库日期下限，格式 `YYYY-MM-DD` |
 | `starred` | 布尔值，是否只看星标或未加星标的照片 |
 | `edited` | 布尔值，是否只看用 RawLab 手动修过或未修过的照片 |
+| `tucked` | 截图和证件筛选，可取 `hide`（默认，收起）、`only`（只看收起的）或 `all`（和照片混在一起）。按文件夹、相册、文字或一句话搜索时默认不收起 |
 | `has_raw` | 布尔值，是否包含 RAW 文件 |
 | `media` | 媒体类型，可取 `photo` 或 `video`，只看照片或只看视频 |
 | `has_place` | 布尔值，是否有地点记录 |
@@ -243,7 +245,7 @@
 
 ### `GET /photos/facets`
 
-返回全库的筛选维度和对应张数，包含 `cameras`、`lenses`、`years`、`formats`、`places` 和 `tags`。
+返回全库的筛选维度和对应张数，包含 `cameras`、`lenses`、`years`、`formats`、`places`、`tags` 以及当前收起的张数 `tucked`。
 
 ### `GET /photos/understand`
 
@@ -327,6 +329,7 @@
 | `place` | `{"lat", "lon"}` 或 `{"country", "province", "city"}`，两者也可同时提供。只提供地名且能匹配到内置或自定义地名数据时，会自动填入城市或地区的大致中心点并在地图上按推测位置标出。传 `null` 撤销手动修改 |
 | `description` | 5000 字以内的文字，传 `null` 或空字符串撤销手动修改 |
 | `keep_original` | 布尔值，`true` 表示这张照片显示原片，`false` 表示使用自动修图结果 |
+| `tucked` | 布尔值，`true` 表示手动收起不显示在照片墙，`false` 表示放回照片墙；手动选择优先于自动判断且重扫、重看图不会改回 |
 
 ### 其他照片接口
 
@@ -334,6 +337,7 @@
 | --- | --- |
 | `GET /places` | 查询参数 `q` 为地名关键词，中英文均可；为空时返回库里最常用的地点。返回 `{"places": [{"country", "province", "city", "name"}]}`，最多 8 条。结合照片库已有地点与附带地名数据；`country`、`province`、`city` 可直接传给 `PATCH /photos/{id}` 的 `place`，`name` 按 `Accept-Language` 返回展示用的地名 |
 | `POST /photos/star` | 传 `{"photo_ids": […], "starred": bool}`，最多 10000 张，全部成功或全部回滚 |
+| `POST /photos/tuck` | 仅主人。传 `{"photo_ids": […], "tucked": bool}`，批量收起或放回照片墙，最多 10000 张 |
 | `GET /photos/{id}/small` | 返回长边 320 像素的 WebP（旧图转换完成前可能临时返回旧版 JPEG）。可传 `view=original`、`view=adjusted` 或 `view=edited`，不传时按“手动修图成片 → 自动修图 → 原图”的顺序返回。传入正确的 `v` 参数时允许长期缓存，支持 `ETag` 和 304 |
 | `GET /photos/{id}/thumb` | 返回长边 480 像素的 WebP，参数和缓存行为同上 |
 | `GET /photos/{id}/preview` | 返回长边 1600 像素的 AVIF；当请求头 `Accept` 不含 `image/avif` 时临时转为 JPEG，响应始终带 `Vary: Accept`，参数和缓存行为同上 |
@@ -517,6 +521,7 @@
 | `auto_adjust` | `false` | 自动用 RawLab 为 RAW 生成调整后的预览 |
 | `people_enabled` | `false` | 在本地识别并分组人物 |
 | `group_similar` | `true` | 收拢连拍照片和聊天压缩图 |
+| `tuck_screenshots` | `true` | 把手机截图、证件和单据默认从照片墙、时间线、地图、旅行、人物和总张数中收起（文件夹、相册与搜索照常可见）；关闭后全部混在一起 |
 | `semantic_enabled` | `false` | 开启本地“用一句话找图”和找相似功能。下载期间 `features.semantic_search` 为 `preparing` |
 | `map_relief` | `"auto"` | 地图上的地形。`"auto"` 有图块就画，没有也不下载；`"on"` 没有就下载，约 57 MB；`"off"` 不画，已有的图块留着 |
 | `semantic_model` | `"standard"` | 找图用的模型。`"standard"` 约 191 MB，`"accurate"` 约 1.6 GB，找得更全也更准，显卡版可以用 NVIDIA 显卡。更换后全部照片重新分析一遍，分析过的张数赶上原来之前，搜索仍用原来的结果 |

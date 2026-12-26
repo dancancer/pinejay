@@ -3364,3 +3364,183 @@ for i in range(3):
   }
   assert.deepEqual(errors, []);
 });
+
+test("截图和证件默认收起：筛选三态、大图更多菜单、批量收起放回与设置开关（真服务端）", async () => {
+  const tuckDir = mkdtempSync(join(tmpdir(), "pinejay-tuck-e2e-"));
+  const photoRoot = join(tuckDir, "photos");
+  const dataDir = join(tuckDir, "data");
+  let tuckServer = null;
+  try {
+    execFileSync("uv", ["run", "python", "-c", `
+import sys
+from pathlib import Path
+from PIL import Image
+sys.path.insert(0, "tests")
+from conftest import make_photo
+root = Path(sys.argv[1])
+for i in range(3):
+    make_photo(root / f"trip/normal_{i}.jpg", seed=300 + i, taken=f"2024-05-0{i + 1}T10:00:00", make="Canon", model="R6")
+make_photo(root / "shots/Screenshot_20240505.jpg", seed=310, size=(360, 640), taken=None, make=None, model=None)
+(root / "shots").mkdir(parents=True, exist_ok=True)
+Image.new("RGB", (300, 600), (40, 120, 200)).save(root / "shots/IMG_long.png", format="PNG")
+`, photoRoot], { cwd: SERVER });
+    execFileSync("uv", ["run", "pinejay", "--data-dir", dataDir, "add-folder", photoRoot], { cwd: SERVER });
+    execFileSync("uv", ["run", "pinejay", "--data-dir", dataDir, "scan"], { cwd: SERVER });
+
+    tuckServer = spawn("uv", ["run", "pinejay", "--data-dir", dataDir, "serve", "--host", "127.0.0.1", "--port", "0"], {
+      cwd: SERVER,
+      stdio: ["ignore", "pipe", "ignore"],
+      env: { ...process.env, PINEJAY_RELIEF_URL: "http://127.0.0.1:1/" },
+    });
+    const openUrl = await new Promise((resolve, reject) => {
+      let buf = "";
+      tuckServer.stdout.on("data", chunk => {
+        buf += String(chunk);
+        const m = buf.match(/http:\/\/127\.0\.0\.1:\d+\/open\?token=\S+/);
+        if (m) resolve(m[0]);
+      });
+      tuckServer.once("exit", code => reject(new Error(`tuck server exited early: ${code}`)));
+    });
+    const baseUrl = new URL(openUrl).origin;
+
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: "zh-CN" });
+    const p = await ctx.newPage();
+    const tuckErrors = [];
+    p.on("pageerror", e => tuckErrors.push(e.message));
+    const shotDir = process.env.TUCK_SHOT;
+    if (shotDir) mkdirSync(shotDir, { recursive: true });
+    try {
+      await p.goto(openUrl);
+      await p.locator(".tile img").first().waitFor();
+      await p.locator(".title", { hasText: "3 张" }).waitFor();
+      assert.equal(await p.locator(".tile").count(), 3);
+
+      // 打开筛选：看到“截图和证件”与“收起了 2 张”
+      await p.getByRole("button", { name: "筛选" }).click();
+      await p.getByText("截图和证件").waitFor();
+      await p.getByText("收起了 2 张").waitFor();
+      if (shotDir) {
+        await p.waitForTimeout(150);
+        await p.screenshot({ path: join(shotDir, "filter-tabs-light-desktop.png"), animations: "disabled" });
+      }
+
+      // 切到“只看这些” -> 看到 2 张截图
+      await p.getByRole("radio", { name: "只看这些" }).click();
+      await p.locator(".title", { hasText: "2 张" }).waitFor();
+      await p.locator(".tile img").first().waitFor();
+      assert.equal(await p.locator(".tile").count(), 2);
+      await p.keyboard.press("Escape");
+
+      // 打开第一张截图大图 -> 更多菜单显示“放回照片墙” -> 点放回 -> 列表剩 1 张
+      await p.locator(".tile .open").first().click();
+      await p.locator(".stage > img").waitFor();
+      await p.locator(".vbar").getByRole("button", { name: "更多操作" }).click();
+      await p.getByRole("menuitem", { name: "放回照片墙" }).waitFor();
+      if (shotDir) {
+        await p.waitForTimeout(150);
+        await p.screenshot({ path: join(shotDir, "viewer-menu-tabs-light-desktop.png"), animations: "disabled" });
+      }
+      await p.getByRole("menuitem", { name: "放回照片墙" }).click();
+      await p.getByText("已放回照片墙").waitFor();
+      await p.locator('[role="menu"]').waitFor({ state: "detached" });
+      await p.keyboard.press("Escape");
+      await p.locator(".viewer").waitFor({ state: "detached" });
+      await p.locator(".title", { hasText: "1 张" }).waitFor();
+
+      // 切回默认“收起” -> 照片墙变成 4 张；再切到“和照片混在一起” -> 5 张
+      await p.getByRole("button", { name: /筛选/ }).click();
+      await p.getByText("收起了 1 张").waitFor();
+      await p.getByRole("radio", { name: "收起" }).click();
+      await p.locator(".title", { hasText: "4 张" }).waitFor();
+      await p.getByRole("radio", { name: "和照片混在一起" }).click();
+      await p.locator(".title", { hasText: "5 张" }).waitFor();
+      await p.getByRole("radio", { name: "收起" }).click();
+      await p.locator(".title", { hasText: "4 张" }).waitFor();
+      await p.keyboard.press("Escape");
+
+      // 多选 2 张批量“收起来” -> 墙上剩 2 张
+      for (const i of [0, 1]) {
+        await p.locator(".tile").nth(i).hover();
+        await p.locator(".tile .pick").nth(i).click();
+      }
+      await p.locator(".bar").getByRole("button", { name: "收起来" }).click();
+      await p.getByText("已收起").waitFor();
+      await p.locator(".title", { hasText: "2 张" }).waitFor();
+
+      // 切到“只看这些”后多选 2 张批量“放回照片墙” -> 剩 1 张收起
+      await p.getByRole("button", { name: /筛选/ }).click();
+      await p.getByText("收起了 3 张").waitFor();
+      await p.getByRole("radio", { name: "只看这些" }).click();
+      await p.locator(".title", { hasText: "3 张" }).waitFor();
+      await p.keyboard.press("Escape");
+      for (const i of [0, 1]) {
+        await p.locator(".tile").nth(i).hover();
+        await p.locator(".tile .pick").nth(i).click();
+      }
+      await p.locator(".bar").getByRole("button", { name: "放回照片墙" }).click();
+      await p.getByText("已放回照片墙").waitFor();
+      await p.locator(".title", { hasText: "1 张" }).waitFor();
+
+      // 文件夹视图下 5 张照常全部出现
+      await p.goto(`${baseUrl}/?view=folders`);
+      await p.locator(".title", { hasText: "5 张" }).waitFor();
+
+      // 设置里关闭“把截图和证件收起来” -> 照片墙 5 张，筛选里不显示“截图和证件”
+      await p.getByRole("link", { name: "设置" }).click();
+      const tuckSwitch = p.getByRole("switch", { name: "把截图和证件收起来" });
+      await tuckSwitch.waitFor();
+      assert.equal(await tuckSwitch.getAttribute("aria-checked"), "true");
+      if (shotDir) {
+        await tuckSwitch.scrollIntoViewIfNeeded();
+        await p.waitForTimeout(150);
+        await p.screenshot({ path: join(shotDir, "settings-tabs-light-desktop.png"), animations: "disabled" });
+      }
+      await tuckSwitch.click();
+      await p.waitForFunction(() => document.querySelector("#sw-tuck")?.getAttribute("aria-checked") === "false");
+      await p.getByRole("link", { name: "照片" }).click();
+      await p.locator(".title", { hasText: "5 张" }).waitFor();
+      await p.getByRole("button", { name: "筛选" }).click();
+      await p.getByText("相机", { exact: true }).waitFor();
+      assert.equal(await p.getByText("截图和证件").count(), 0, "关闭收起开关后筛选里不应显示截图和证件");
+      await p.keyboard.press("Escape");
+
+      // 重新开启并按需做双主题 × 深浅 × 桌面/手机截图与横向溢出检查
+      await p.getByRole("link", { name: "设置" }).click();
+      await p.getByRole("switch", { name: "把截图和证件收起来" }).click();
+      await p.waitForFunction(() => document.querySelector("#sw-tuck")?.getAttribute("aria-checked") === "true");
+      if (shotDir) {
+        const state = await ctx.storageState();
+        for (const look of ["tabs", "calendar"]) {
+          for (const theme of ["light", "dark"]) {
+            for (const [kind, vp] of [["desktop", { width: 1280, height: 800 }], ["mobile", { width: 390, height: 844 }]]) {
+              const c1 = await browser.newContext({ viewport: vp, locale: "zh-CN", storageState: state });
+              const p1 = await c1.newPage();
+              try {
+                await p1.addInitScript(([l, th]) => { localStorage.setItem("look", l); localStorage.setItem("theme", th); }, [look, theme]);
+                await p1.goto(baseUrl);
+                await p1.locator(".tile img").first().waitFor();
+                await p1.getByRole("button", { name: "筛选" }).click();
+                await p1.getByText("截图和证件").waitFor();
+                await p1.waitForTimeout(150);
+                const ov = await p1.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+                assert.ok(ov <= 0, `tuck-${look}-${theme}-${kind} 横向溢出 ${ov}px`);
+                await p1.screenshot({ path: join(shotDir, `tuck-filter-${look}-${theme}-${kind}.png`), animations: "disabled" });
+              } finally { await c1.close(); }
+            }
+          }
+        }
+      }
+      assert.deepEqual(tuckErrors, []);
+    } finally {
+      await ctx.close();
+    }
+  } finally {
+    if (tuckServer) {
+      const done = new Promise(resolve => tuckServer.once("exit", resolve));
+      tuckServer.kill("SIGTERM");
+      await done;
+    }
+    rmSync(tuckDir, { recursive: true, force: true });
+  }
+  assert.deepEqual(errors, []);
+});

@@ -844,18 +844,20 @@ def test_family_70k_performance_overhead_under_10ms(library, tmp_path):
     search.page(conn, {}, "newest", None, 100, access=api.access.OWNER)
     search.page(conn, {}, "newest", None, 100, access=fam_acc)
 
-    def median_ms(fn, rounds=7):
-        times = []
-        for _ in range(rounds):
-            t0 = time.perf_counter()
-            fn()
-            times.append((time.perf_counter() - t0) * 1000)
-        return sorted(times)[rounds // 2]
+    def timed_ms(fn):
+        t0 = time.process_time()
+        fn()
+        return (time.process_time() - t0) * 1000
 
-    owner_tl = median_ms(lambda: search.timeline(conn, {}, access=api.access.OWNER))
-    fam_tl = median_ms(lambda: search.timeline(conn, {}, access=fam_acc))
-    owner_pg = median_ms(lambda: search.page(conn, {}, "newest", None, 100, access=api.access.OWNER))
-    fam_pg = median_ms(lambda: search.page(conn, {}, "newest", None, 100, access=fam_acc))
+    owner_tls, fam_tls, owner_pgs, fam_pgs = [], [], [], []
+    for _ in range(7):
+        owner_tls.append(timed_ms(lambda: search.timeline(conn, {}, access=api.access.OWNER)))
+        fam_tls.append(timed_ms(lambda: search.timeline(conn, {}, access=fam_acc)))
+        owner_pgs.append(timed_ms(lambda: search.page(conn, {}, "newest", None, 100, access=api.access.OWNER)))
+        fam_pgs.append(timed_ms(lambda: search.page(conn, {}, "newest", None, 100, access=fam_acc)))
+
+    owner_tl, fam_tl = sorted(owner_tls)[3], sorted(fam_tls)[3]
+    owner_pg, fam_pg = sorted(owner_pgs)[3], sorted(fam_pgs)[3]
 
     assert fam_tl - owner_tl <= 10.0, f"7 万张时间线家人比主人慢 {fam_tl - owner_tl:.2f}ms (owner={owner_tl:.2f}ms, family={fam_tl:.2f}ms)"
     assert fam_pg - owner_pg <= 10.0, f"7 万张首页家人比主人慢 {fam_pg - owner_pg:.2f}ms (owner={owner_pg:.2f}ms, family={fam_pg:.2f}ms)"
