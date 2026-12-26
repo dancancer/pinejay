@@ -148,6 +148,23 @@
     .day-bar .pl::after { content: " ·"; }
     .day-bar .day-count { flex: none; }
 
+    /* 按年、按月看：宽的时候和日期栏一样，左边一列大字；月份格像一页页小挂历 */
+    .overview section { scroll-margin-top: 14px; }
+    .overview .memory-thumb { border-radius: 9px; }
+    .ov-year, .ov-name { font-size: 40px; font-weight: 700; line-height: .92; letter-spacing: -.02em; }
+    .ov-title { gap: 0; }
+    :lang(en) .ov-title { gap: 8px; }
+    .ov-month b { font-size: 22px; font-weight: 700; line-height: 1.15; letter-spacing: -.02em; }
+    @container (min-width: 680px) {
+      .overview section { display: grid; grid-template-columns: 112px minmax(0, 1fr); column-gap: 16px; align-items: start; }
+      .overview h2 { position: sticky; top: 24px; flex-direction: column; align-items: flex-start; gap: 6px; margin: 0; }
+      .overview h2 .soft { font-size: 16px; line-height: 24px; }
+      .by-month h2 { gap: 0; }
+      .ov-title { flex-direction: column; gap: 8px; }
+      .ov-title .ov-name { order: -1; }
+      .ov-title .ov-year { font-size: 16px; line-height: 24px; letter-spacing: 0; font-weight: 600; }
+    }
+
     /* 照片块 */
     .tile { border-radius: 9px; }
     .tile .many { font-size: 12px; font-weight: 600; }
@@ -260,6 +277,11 @@
       .memories-head { padding: 0 14px; }
       .memories-bar { margin-left: 12px; }
       .memories-row { padding: 2px 14px 6px; scroll-padding-inline: 14px; }
+      .overview { padding: 0 14px; }
+      .library.has-years .overview { padding-right: 24px; }
+      .ov-year { font-size: 32px; }
+      .ov-title .ov-year, .ov-name { font-size: 26px; }
+      .ov-month b { font-size: 18px; }
       .together-selected, .together-label { padding: 0 14px; }
       .together-row { padding: 1px 14px 4px; scroll-padding-inline: 14px; }
       .folder-path, .folder-note { padding-left: 14px; padding-right: 14px; }

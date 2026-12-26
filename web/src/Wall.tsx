@@ -273,7 +273,8 @@ export function Wall({ source, picked, label, flat, compact, hideYears, readonly
     const r = restoring.current;
     if (r && (r.anchor.photo >= 0 || r.anchor.photoId != null)) {
       const target = placed.find(p => p.s.key === r.anchor.key);
-      if (target && !target.s.done && !target.s.loading && !target.s.failed) void source.more(target.s);
+      // 要停的那张可能在这个月很靠后，一次多取些（接口上限 500），少跑几趟
+      if (target && !target.s.done && !target.s.loading && !target.s.failed) void source.more(target.s, 500);
     }
     if (!IS_PHONE) {
       // 电脑端沿用原本做法：拖着滚动条飞快掠过时不取，停下来再取

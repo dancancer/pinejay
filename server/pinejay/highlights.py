@@ -66,13 +66,16 @@ def highlights(conn, f: dict, by: str | None, access: Access = OWNER) -> dict:
     where, args = search.build_where(opened, access, tuck_enabled=tucks)
     # 特意只看收起的那些时，才让它们当代表
     rated = rate(conn, where, args, tuck.TUCKED if tucks and f.get("tucked") != "only" else "0")
-    months: dict[str, dict[str, list]] = defaultdict(lambda: defaultdict(list))
+    days: dict[str, list] = defaultdict(list)
     for shot in rated:
-        months[shot[2][:7]][shot[2][:10]].append(shot)
-    chosen = {m: sorted(_choose(list(days.values()), PER_MONTH[by]), key=lambda s: (s[2], -s[1])) for m, days in months.items()}
+        days[shot[2][:10]].append(shot)
+    months: dict[str, list[list]] = defaultdict(list)
+    for day, shots in days.items():
+        months[day[:7]].append(shots)
+    chosen = {m: sorted(_choose(found, PER_MONTH[by]), key=lambda s: (s[2], -s[1])) for m, found in months.items()}
     photos = _slim(conn, [-pid for shots in chosen.values() for _, pid, _ in shots])
     return {"total": len(rated), "has_videos": search._has_videos(conn, where, args, opened, len(rated)),
-            "months": [{"month": m, "count": sum(map(len, months[m].values())), "photos": [photos[-pid] for _, pid, _ in chosen[m]]}
+            "months": [{"month": m, "count": sum(map(len, months[m])), "photos": [photos[-pid] for _, pid, _ in chosen[m]]}
                        for m in sorted(months, reverse=True)]}
 
 

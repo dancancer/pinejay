@@ -4132,7 +4132,7 @@ store.close()
       await p.locator(".title", { hasText: "1 张" }).waitFor();
       await p.getByRole("radio", { name: "文件夹" }).click();
       await p.waitForFunction(() => new URL(location.href).searchParams.get("tucked") === "only");
-      await p.getByRole("radio", { name: "时间线" }).click();
+      await p.getByRole("radio", { name: "日", exact: true }).click();
       await p.waitForFunction(() => new URL(location.href).searchParams.get("tucked") === "only");
 
       // 设置里关闭“把截图和证件收起来” -> 照片墙 5 张，筛选里不显示“截图和证件”
@@ -4509,4 +4509,151 @@ shutil.copyfile(photos / "1.jpg", phone / "IMG_0009.jpg")
     await gone;
     rmSync(work, { recursive: true, force: true });
   }
+});
+
+test("拉远看：年里点某月、月里点某张，停在那一天那张照片上；后退两次原样回到年（真服务端，电脑和手机）", async () => {
+  const root = join(dir, "far-away");
+  const req = (path, init) => page.evaluate(async ([p, opt]) => {
+    const r = await fetch(p, { headers: { "Content-Type": "application/json" }, ...opt });
+    return { status: r.status, body: r.status === 204 ? null : await r.json().catch(() => null) };
+  }, [path, init]);
+  let fid = null;
+  try {
+    // 2005 年 8 月 26 天、每天 10 张，比手机的一页多得多；2004 年每月和 2005 年 1 月各一张
+    execFileSync("uv", ["run", "python", "-c", `
+import sys
+from pathlib import Path
+from tests.conftest import make_photo
+root = Path(sys.argv[1])
+for d in range(1, 27):
+    for i in range(10):
+        make_photo(root / f"{d:02d}-{i}.jpg", seed=d * 100 + i, taken=f"2005-08-{d:02d}T{8 + i:02d}:00:00", size=(180, 120) if i % 3 else (120, 180))
+for m in range(1, 13):
+    make_photo(root / f"m{m}.jpg", seed=m, taken=f"2004-{m:02d}-28T23:59:00", size=(180, 120))
+make_photo(root / "new.jpg", seed=20, taken="2005-01-01T00:01:00", size=(180, 120))
+`, root], { cwd: SERVER });
+    const added = await req("/api/v1/folders", { method: "POST", body: JSON.stringify({ path: root, name: "很久以前" }) });
+    assert.equal(added.status, 201, JSON.stringify(added));
+    fid = added.body.id;
+    for (let i = 0; ; i++) {
+      const s = (await req("/api/v1/scan")).body;
+      if (!s.running && s.progress.preview.done >= s.progress.preview.total) break;
+      assert.ok(i < 300, "扫描超时");
+      await page.waitForTimeout(100);
+    }
+    const months = (await req("/api/v1/photos/highlights?by=month")).body.months;
+    const picks = months.find(m => m.month === "2005-08").photos;
+    assert.equal(picks.length, 12);
+    const early = picks[0], date = Number(early.taken_at.slice(8, 10));
+
+    const state = await page.context().storageState();
+    for (const [look, options] of [["tabs", { viewport: { width: 1280, height: 800 } }], ["calendar", { viewport: { width: 1280, height: 800 } }], ["tabs", { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }], ["calendar", { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }]]) {
+      const ctx = await browser.newContext({ ...options, locale: "zh-CN", storageState: state });
+      await ctx.addInitScript(l => localStorage.setItem("look", l), look);
+      const p = await ctx.newPage(), where = `${look} ${options.viewport.width}`, problems = [];
+      p.on("pageerror", e => problems.push(e.message));
+      const by = v => p.waitForFunction(want => new URL(location.href).searchParams.get("by") === want, v);
+      const flat = async () => assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth && document.querySelector("[data-scroll]").scrollWidth <= document.querySelector("[data-scroll]").clientWidth), `${where} 出现横向滚动`);
+      const top = () => p.evaluate(() => Math.round(document.querySelector("[data-scroll]").scrollTop));
+      // 相对滚动区域的上下边，没露出来就是 null
+      const seen = selector => p.evaluate(sel => {
+        const el = document.querySelector(sel), sc = document.querySelector("[data-scroll]").getBoundingClientRect(), r = el?.getBoundingClientRect();
+        return r && r.top >= sc.top - 1 && r.bottom <= sc.bottom + 1 ? Math.round(r.top - sc.top) : null;
+      }, selector);
+      try {
+        await p.goto(address.url);
+        await p.locator(".tile img").first().waitFor();
+        assert.equal(await p.getByRole("radio", { name: "日", exact: true }).getAttribute("aria-checked"), "true");
+        await p.getByRole("radio", { name: "年", exact: true }).click();
+        await by("year");
+        const year = p.locator('.overview [data-key="2005"]');
+        await year.waitFor();
+        assert.equal(await year.locator("li").count(), 12, "每年都是十二格");
+        assert.equal(await year.getByRole("button").count(), 2, "没有照片的月份不能点");
+        await flat();
+        const cell = p.getByRole("button", { name: "2005年8月，260 张" });
+        await cell.scrollIntoViewIfNeeded();
+        await p.waitForTimeout(300);
+        const yearTop = await top();
+        assert.ok(yearTop > 300, `${where} 2005 年应该在下面：${yearTop}`);
+
+        await cell.click();
+        await by("month");
+        await p.getByRole("heading", { name: "2005年8月" }).waitFor();
+        await p.waitForTimeout(300);
+        const month = '.overview [data-key="2005-08"]';
+        const head = await seen(`${month} h2`);
+        assert.ok(head !== null && head <= 40, `${where} 没停在 2005 年 8 月：${head}`);
+        assert.equal(await p.locator(`${month} li`).count(), 12);
+        await flat();
+        const monthTop = await top();
+
+        await p.locator(`${month} button`).first().click();
+        await by(null);
+        await p.waitForFunction(id => document.querySelector(`.tile[data-id="${id}"]`), early.id);
+        await p.waitForTimeout(500);
+        assert.notEqual(await seen(`.tile[data-id="${early.id}"]`), null, `${where} 那张照片不在屏幕里`);
+        assert.ok(await p.locator(".day", { hasText: `2005年8月${date}日` }).count() > 0, `${where} 没停在 8 月 ${date} 日`);
+        assert.equal(await p.getByRole("radio", { name: "日", exact: true }).getAttribute("aria-checked"), "true");
+
+        await p.goBack();
+        await by("month");
+        await p.locator(month).waitFor();
+        await p.waitForTimeout(500);
+        assert.ok(Math.abs(await top() - monthTop) <= 2, `${where} 后退没回到原来的月份`);
+        await p.goBack();
+        await by("year");
+        await year.waitFor();
+        await p.waitForTimeout(500);
+        assert.ok(Math.abs(await top() - yearTop) <= 2, `${where} 后退没回到原来的年份`);
+
+        // 年份条照样能跳；从导航进来总是“日”
+        await p.getByRole("radio", { name: "月", exact: true }).click();
+        await by("month");
+        await p.locator(month).waitFor();
+        for (const y of ["2008", "2005", "2004"]) {
+          await p.locator(".years button", { hasText: y }).click();
+          await p.waitForTimeout(150);
+          assert.equal(await p.locator(".years [aria-current]").textContent(), y, `${where} 点了 ${y} 年，亮着的不是它`);
+        }
+        assert.notEqual(await seen('.overview [data-key="2004-12"] h2'), null, `${where} 年份条没跳到 2004 年`);
+        await p.getByRole("link", { name: "照片", exact: true }).click();
+        await by(null);
+        await p.locator(".tile").first().waitFor();
+        assert.deepEqual(problems, []);
+      } finally {
+        await ctx.close();
+      }
+    }
+
+    // 筛选、星标和搜索同样能拉远；按相似度排的搜索没有先后，不给年和月
+    await page.goto(`${address.url}/?by=year&from=2005-01-01&to=2005-01-31`);
+    await page.getByRole("button", { name: "2005年1月，1 张" }).waitFor();
+    assert.equal(await page.locator(".overview section").count(), 1);
+    await page.goto(`${address.url}/?by=month&media=video`);
+    await page.getByRole("heading", { name: "没有找到" }).waitFor();
+    await page.route("**/api/v1/photos/highlights?*", r => r.abort());
+    await page.goto(`${address.url}/?by=year`);
+    await page.getByRole("heading", { name: "没能取到照片" }).waitFor();
+    await page.unroute("**/api/v1/photos/highlights?*");
+    await page.getByRole("button", { name: "重试" }).click();
+    await page.locator(".overview section").first().waitFor();
+    await req("/api/v1/photos/star", { method: "POST", body: JSON.stringify({ photo_ids: [early.id], starred: true }) });
+    await page.goto(`${address.url}/starred?by=year`);
+    await page.getByRole("button", { name: "2005年8月，1 张" }).waitFor();
+    assert.equal(await page.getByRole("radio", { name: "文件夹" }).count(), 0);
+    await page.goto(`${address.url}/search?q=2005`);
+    await page.getByRole("radio", { name: "年", exact: true }).click();
+    await page.getByRole("button", { name: "2005年8月，260 张" }).waitFor();
+    assert.equal(await page.locator(".overview section").count(), 1);
+    await page.route("**/api/v1/library", async r => { const res = await r.fetch(), body = await res.json(); body.features.semantic_search = "ready"; await r.fulfill({ response: res, json: body }); });
+    await page.goto(`${address.url}/search?q=${encodeURIComponent("海边")}`);
+    await page.locator(".library .empty").waitFor();
+    assert.equal(await page.getByRole("radio", { name: "年", exact: true }).count(), 0);
+    await page.unroute("**/api/v1/library");
+  } finally {
+    if (fid !== null) await req(`/api/v1/folders/${fid}`, { method: "DELETE" });
+    rmSync(root, { recursive: true, force: true });
+  }
+  assert.deepEqual(errors, []);
 });

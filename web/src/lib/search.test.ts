@@ -69,7 +69,9 @@ describe("searchUrl / exitSearchUrl / withoutScopeUrl / withPlainUrl", () => {
       const { folderUrl, photosViewUrl } = await import("../views/Folders");
       expect(folderUrl(2, "shots", new URLSearchParams("tucked=only"))).toBe("/?view=folders&folder=2&dir=shots&tucked=only");
       expect(photosViewUrl("folders", new URLSearchParams("tucked=all"))).toBe("/?view=folders&tucked=all");
-      expect(photosViewUrl("timeline", new URLSearchParams("view=folders&tucked=only"))).toBe("/?tucked=only");
+      expect(photosViewUrl("day", new URLSearchParams("view=folders&tucked=only"))).toBe("/?tucked=only");
+      expect(photosViewUrl("year", new URLSearchParams("view=folders&folder=2&dir=a&photo=9&raw=1"))).toBe("/?by=year&raw=1");
+      expect(photosViewUrl("folders", new URLSearchParams("by=year&raw=1"))).toBe("/?view=folders&raw=1");
     } finally {
       vi.unstubAllGlobals();
     }

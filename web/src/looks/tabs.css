@@ -156,6 +156,15 @@
     .day-meta .sep { flex: none; }
     .day-meta .day-cnt { flex: none; }
 
+    /* 按年、按月看：年份就是一枚放大的年份标签 */
+    .overview section { scroll-margin-top: 18px; }
+    .overview .memory-thumb { border-radius: 6px; }
+    .overview h2 { align-items: center; }
+    .ov-year { display: inline-flex; align-items: center; height: 30px; padding: 0 10px; border-radius: 6px; background: var(--y); color: var(--y-on); font-size: 20px; font-weight: 700; line-height: 1; letter-spacing: .01em; }
+    .by-month .ov-year { height: 20px; padding: 0 7px; border-radius: 4px; font-size: 13px; }
+    .ov-nian { display: none; }
+    .ov-name { font-size: 20px; font-weight: 600; }
+
     /* 照片砖 */
     .tile { border-radius: 6px; }
     .tile-meta { position: absolute; z-index: 1; left: 8px; bottom: 8px; display: inline-flex; align-items: center; gap: 6px; opacity: 0; transition: opacity .15s ease-out; pointer-events: none; }
@@ -279,6 +288,8 @@
       .memories-head { padding: 0 12px; }
       .memories-bar { margin-left: 10px; }
       .memories-row { padding: 2px 12px 6px; scroll-padding-inline: 12px; }
+      .overview { padding: 0 12px; }
+      .library.has-years .overview { padding-right: 6px; }
       .together-selected, .together-label { padding: 0 12px; }
       .together-row { padding: 1px 12px 4px; scroll-padding-inline: 12px; }
       .folder-path, .folder-note { padding-left: 12px; padding-right: 12px; }
