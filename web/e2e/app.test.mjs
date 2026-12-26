@@ -4722,3 +4722,78 @@ test("按年看：五位数张数在两套主题、手机到宽屏各种宽度�
     }
   }
 });
+
+test("直达“月”再点一张进“日”：上方“往年今天”晚到撑开时，照片仍停在原处；用户动过就不再挪（真服务端）", async () => {
+  const root = join(dir, "late-memories");
+  const req = path => page.evaluate(async p => (await fetch(p)).json(), path);
+  let fid = null;
+  try {
+    // 2005 年 8 月每天 10 张，够把目标照片推到一屏以外
+    execFileSync("uv", ["run", "python", "-c", `
+import sys
+from pathlib import Path
+from tests.conftest import make_photo
+root = Path(sys.argv[1])
+for d in range(1, 27):
+    for i in range(10):
+        make_photo(root / f"{d:02d}-{i}.jpg", seed=5000 + d * 100 + i, taken=f"2005-08-{d:02d}T{8 + i:02d}:00:00", size=(180, 120))
+`, root], { cwd: SERVER });
+    fid = (await page.evaluate(async p => (await fetch("/api/v1/folders", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path: p, name: "晚到的往年今天" }) })).json(), root)).id;
+    for (let i = 0; ; i++) {
+      const s = await req("/api/v1/scan"), { total } = await req(`/api/v1/photos/timeline?folder_id=${fid}`);
+      if (total === 260 && !s.running && s.progress.preview.done >= s.progress.preview.total) break;
+      assert.ok(i < 300, "扫描超时");
+      await page.waitForTimeout(100);
+    }
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 700 }, locale: "zh-CN", storageState: await page.context().storageState() });
+    const p = await ctx.newPage();
+    try {
+      // “往年今天”按住不放，换成 2006-08-15（去年同一天有照片），等照片停好再放行
+      let release;
+      const gate = new Promise(r => { release = r; });
+      await p.route("**/api/v1/photos/memories?*", async r => {
+        await gate;
+        const u = new URL(r.request().url());
+        u.searchParams.set("date", "2006-08-15");
+        await r.continue({ url: u.href });
+      });
+      const top = sel => p.evaluate(s => Math.round(document.querySelector(s).getBoundingClientRect().top - document.querySelector("[data-scroll]").getBoundingClientRect().top), sel);
+      await p.goto(`${address.url}/?by=month`);
+      // Chrome 自己会做滚动锚定，Safari 没有；关掉它才量得出照片墙自己有没有补回
+      await p.addStyleTag({ content: "[data-scroll] { overflow-anchor: none; }" });
+      const month = '.overview [data-key="2005-08"]';
+      await p.locator(`${month} button`).nth(6).scrollIntoViewIfNeeded();
+      await p.locator(`${month} button`).nth(6).click();
+      await p.waitForFunction(() => !new URL(location.href).searchParams.get("by"));
+      await p.waitForTimeout(800);
+      const tile = await p.evaluate(() => {
+        const sc = document.querySelector("[data-scroll]").getBoundingClientRect();
+        const t = [...document.querySelectorAll(".tile")].find(x => x.getBoundingClientRect().top >= sc.top + 100);
+        return t?.dataset.id;
+      });
+      assert.ok(tile, "日视图里没有照片");
+      const sel = `.tile[data-id="${tile}"]`, before = await top(sel);
+      assert.equal(await p.locator(".memory-card").count(), 0, "往年今天应该还没到");
+      release();
+      await p.locator(".memory-card").first().waitFor();
+      await p.waitForTimeout(400);
+      assert.ok(Math.abs(await top(sel) - before) <= 2, `往年今天撑开后照片被顶走：${before} → ${await top(sel)}`);
+
+      // 平时滚动不受影响：滚多少就停在哪，不被拉回
+      const was = await p.evaluate(() => document.querySelector("[data-scroll]").scrollTop);
+      await p.mouse.move(640, 400);
+      await p.mouse.wheel(0, 240);
+      await p.waitForTimeout(400);
+      const moved = await p.evaluate(() => document.querySelector("[data-scroll]").scrollTop);
+      assert.ok(moved > was + 100, `滚轮没滚动：${was} → ${moved}`);
+      await p.waitForTimeout(400);
+      assert.ok(Math.abs(await p.evaluate(() => document.querySelector("[data-scroll]").scrollTop) - moved) <= 1, "滚动后被拉回");
+    } finally {
+      await ctx.close();
+    }
+  } finally {
+    if (fid !== null) await page.evaluate(async id => fetch(`/api/v1/folders/${id}`, { method: "DELETE" }), fid);
+    rmSync(root, { recursive: true, force: true });
+  }
+  assert.deepEqual(errors, []);
+});

@@ -171,11 +171,23 @@ export function Wall({ source, picked, label, flat, compact, hideYears, readonly
         setView({ top: nextTop, height: sc.clientHeight });
       });
     };
+    // 上方晚到的内容（如“往年今天”）撑开时，用户还没动过就按差值补回，别把刚停好的照片顶走；一旦动过就不再插手
+    let offset = el.offsetTop, touched = false;
+    const touch = () => { touched = true; };
+    const shift = () => {
+      const now = el.offsetTop, was = offset, rel = scrollRef.current.top;
+      offset = now;
+      if (now === was || touched || rel + was <= 0) return;
+      if (Math.abs(sc.scrollTop - (rel + now)) > 1) applyScroll(sc, el, Math.round(rel + now));
+    };
     measure();
-    const watch = new ResizeObserver(measure);
+    const watch = new ResizeObserver(() => { shift(); measure(); });
     watch.observe(el); watch.observe(sc);
+    if (el.parentElement) watch.observe(el.parentElement);
+    const inputs = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
+    for (const ev of inputs) window.addEventListener(ev, touch, { capture: true, passive: true });
     sc.addEventListener("scroll", onScroll, { passive: true });
-    return () => { watch.disconnect(); sc.removeEventListener("scroll", onScroll); cancelAnimationFrame(frame); clearTimeout(settle); cancelAnimationFrame(applyRaf.current); };
+    return () => { watch.disconnect(); for (const ev of inputs) window.removeEventListener(ev, touch, { capture: true }); sc.removeEventListener("scroll", onScroll); cancelAnimationFrame(frame); clearTimeout(settle); cancelAnimationFrame(applyRaf.current); };
   }, [captureAnchor]);
 
   // 挂载或切换数据源时认领历史后退/刷新带回来的照片墙锚点
