@@ -2932,6 +2932,136 @@ synth("20250501_140000.avi", "purple", avi=True)
   assert.deepEqual(errors, []);
 });
 
+test("小视频：选文件夹看估算、后台生成、点开能放、删掉回到只有封面，手机也走一遍（真服务端）", async () => {
+  const sDir = mkdtempSync(join(tmpdir(), "pinejay-small-e2e-"));
+  const req = (path, init) => page.evaluate(async ([p, opt]) => {
+    const r = await fetch(p, { credentials: "same-origin", headers: opt?.body ? { "Content-Type": "application/json" } : {}, ...opt });
+    return { status: r.status, type: r.headers.get("content-type"), body: r.status === 204 || !r.headers.get("content-type")?.includes("json") ? null : await r.json().catch(() => null) };
+  }, [path, init]);
+  const until = async (check, what) => {
+    for (let i = 0; i < 600; i++) { if (await check()) return; await page.waitForTimeout(100); }
+    throw new Error(`${what}超时`);
+  };
+  let folderId = null;
+  try {
+    // 两个浏览器放不动的 HEVC 10 位视频 + 一个本来就能放的 H.264
+    execFileSync("uv", ["run", "python", "-c", `
+import subprocess, sys
+from pathlib import Path
+from pinejay import video
+t = video.find_tools()
+root = Path(sys.argv[1]) / "trip"
+root.mkdir(parents=True)
+def synth(name, color, size, codec):
+    v = ["-c:v", "libx265", "-pix_fmt", "yuv420p10le", "-x265-params", "log-level=error", "-tag:v", "hvc1"] if codec == "hevc" else ["-c:v", "libx264", "-pix_fmt", "yuv420p"]
+    subprocess.run([t.ffmpeg, "-y", "-v", "error", "-f", "lavfi", "-i", f"testsrc2=s={size}:r=30:d=3,hue=h={color}", "-f", "lavfi", "-i", "sine=f=440:d=3",
+                    *v, "-c:a", "aac", "-shortest", "-metadata", "creation_time=2025-06-0%sT03:00:00Z" % name[0], str(root / name)], check=True)
+synth("1a.mp4", 0, "1920x1080", "hevc")
+synth("2b.mp4", 120, "1280x720", "hevc")
+synth("3ok.mp4", 240, "320x180", "h264")
+`, sDir], { cwd: SERVER });
+    const added = await req("/api/v1/folders", { method: "POST", body: JSON.stringify({ path: sDir, name: "小视频测试" }) });
+    assert.equal(added.status, 201, JSON.stringify(added));
+    folderId = added.body.id;
+    await until(async () => { const s = (await req("/api/v1/scan")).body; return !s.running && !s.video?.running && s.last_finished; }, "扫描");
+
+    // 1. 文件夹页 → “…” → 生成小视频：先看到多少个、多大，再看到实测的时间
+    await page.goto(`${address.url}/?view=folders&folder=${folderId}&dir=trip`);
+    await page.getByRole("button", { name: "trip 的更多操作" }).click();
+    await page.getByRole("menuitem", { name: "生成能流畅播放的小视频" }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByText("要生成 2 个视频，一共不到 1 分钟").waitFor();
+    await dialog.getByText(/^大约占 \d/).waitFor();
+    await dialog.getByText(/^按这台电脑的速度，大约要|^测不出这台电脑要多久/).waitFor({ timeout: 60000 });
+    await dialog.getByRole("button", { name: "开始生成" }).click();
+    await dialog.waitFor({ state: "detached" });
+    await until(async () => (await req("/api/v1/small-videos")).body.folders[0]?.done === 2, "生成");
+
+    // 2. 点开就能放：用的是生成好的 720p，支持分段读取
+    await page.reload();
+    await page.locator(".tile .open").first().click();
+    await page.locator(".vplay").click();
+    await page.locator("video.vplayer").waitFor();
+    await page.waitForFunction(() => { const v = document.querySelector("video.vplayer"); return v && v.readyState >= 2 && v.videoHeight === 720; }, null, { timeout: 15000 });
+    const src = await page.locator("video.vplayer").getAttribute("src");
+    const ranged = await page.evaluate(async u => { const r = await fetch(u, { headers: { Range: "bytes=0-9" } }); return [r.status, r.headers.get("content-type")]; }, src);
+    assert.deepEqual(ranged, [206, "video/mp4"]);
+    await page.keyboard.press("Escape");
+
+    // 3. 手机尺寸：设置里看到进度和占用，取消并删除
+    const mobile = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: "zh-CN", storageState: await page.context().storageState() });
+    const mp = await mobile.newPage();
+    try {
+      await mp.goto(`${address.url}/settings`);
+      const sec = mp.locator("#set-small");
+      await sec.getByText("已生成 2 / 2 个", { exact: false }).waitFor();
+      await sec.getByText(/^小视频共占 \d/).waitFor();
+      assert.ok(await mp.evaluate(() => document.documentElement.scrollWidth - innerWidth) <= 0, "手机宽度横向溢出");
+      await sec.getByRole("button", { name: "取消 小视频测试 / trip" }).click();
+      await mp.getByRole("alertdialog").getByText("已生成的 2 个也会删掉").waitFor();
+      await mp.getByRole("button", { name: "取消并删除" }).click();
+      await sec.getByText("还没有选文件夹。").waitFor();
+      // 手机上从文件夹页再选一次，能看到估算
+      await mp.goto(`${address.url}/?view=folders&folder=${folderId}&dir=trip`);
+      await mp.getByRole("button", { name: "trip 的更多操作" }).click();
+      await mp.getByRole("menuitem", { name: "生成能流畅播放的小视频" }).click();
+      await mp.getByRole("dialog").getByText("要生成 2 个视频", { exact: false }).waitFor();
+      assert.ok(await mp.evaluate(() => document.documentElement.scrollWidth - innerWidth) <= 0, "手机对话框横向溢出");
+      await mp.getByRole("dialog").getByRole("button", { name: "取消" }).click();
+    } finally { await mobile.close(); }
+
+    // 4. 删掉以后回到只有封面，并告诉主人可以生成
+    await page.goto(`${address.url}/?view=folders&folder=${folderId}&dir=trip`);
+    await page.locator(".tile .open").first().click();
+    await page.locator(".vnotice", { hasText: "可以在照片页的“文件夹”里给这个文件夹生成能流畅播放的小视频" }).waitFor();
+    // MP4 原片仍可点“播放原片”，但不再是自动播放的小视频
+    assert.match(await page.locator(".vplay-hint").innerText(), /^播放原片，\d/);
+    assert.equal((await req(src)).status, 404);
+    await page.keyboard.press("Escape");
+
+    // 5. 按需拍截图：两套主题 × 深浅 × 电脑和手机（估算对话框、设置一节、大图提示）
+    if (process.env.SMALL_SHOT) {
+      const shotDir = process.env.SMALL_SHOT;
+      mkdirSync(shotDir, { recursive: true });
+      await req("/api/v1/small-videos/folders", { method: "POST", body: JSON.stringify({ folder_id: folderId, dir: "trip" }) });
+      await req("/api/v1/settings", { method: "PATCH", body: JSON.stringify({ small_video_paused: true }) });
+      const state = await page.context().storageState();
+      for (const look of ["tabs", "calendar"]) for (const theme of ["light", "dark"]) for (const [kind, vp] of [["desktop", { width: 1280, height: 800 }], ["mobile", { width: 390, height: 844 }]]) {
+        const ctx = await browser.newContext({ viewport: vp, locale: "zh-CN", storageState: state });
+        const p = await ctx.newPage();
+        try {
+          await p.addInitScript(([l, th]) => { localStorage.setItem("look", l); localStorage.setItem("theme", th); }, [look, theme]);
+          await p.goto(`${address.url}/?view=folders&folder=${folderId}&dir=trip`);
+          await p.locator(".tile").first().waitFor();
+          await p.screenshot({ path: join(shotDir, `folder-${look}-${theme}-${kind}.png`) });
+          await p.getByRole("button", { name: "trip 的更多操作" }).click();
+          await p.getByRole("menuitem", { name: "生成能流畅播放的小视频" }).click();
+          await p.getByRole("dialog").getByText("这个文件夹已经在生成了", { exact: false }).waitFor();
+          await p.waitForTimeout(200);
+          await p.screenshot({ path: join(shotDir, `dialog-${look}-${theme}-${kind}.png`) });
+          await p.keyboard.press("Escape");
+          await p.locator(".tile .open").first().click();
+          await p.locator(".vnotice", { hasText: "正在排队" }).waitFor();
+          await p.waitForTimeout(200);
+          await p.screenshot({ path: join(shotDir, `viewer-${look}-${theme}-${kind}.png`) });
+          await p.goto(`${address.url}/settings`);
+          await p.locator("#set-small").getByText("已暂停。").waitFor();
+          await p.locator("#set-small").scrollIntoViewIfNeeded();
+          await p.waitForTimeout(200);
+          assert.ok(await p.evaluate(() => document.documentElement.scrollWidth - innerWidth) <= 0, `${look}-${theme}-${kind} 横向溢出`);
+          await p.screenshot({ path: join(shotDir, `settings-${look}-${theme}-${kind}.png`) });
+        } finally { await ctx.close(); }
+      }
+      await req("/api/v1/settings", { method: "PATCH", body: JSON.stringify({ small_video_paused: false }) });
+      await req("/api/v1/small-videos/clear", { method: "POST", body: "{}" });
+    }
+  } finally {
+    if (folderId !== null) await req(`/api/v1/folders/${folderId}`, { method: "DELETE" });
+    rmSync(sDir, { recursive: true, force: true });
+  }
+  assert.deepEqual(errors, []);
+});
+
 test("修图成片：角标、筛选“修过的”、大图原片切换、RawLab 信息与下载修好的图（真服务端）", async () => {
   const req = (path, init) => page.evaluate(async ([p, opt]) => {
     const r = await fetch(p, { headers: { "Content-Type": "application/json" }, ...opt });

@@ -298,7 +298,8 @@ class Indexer:
                "embed": step("embed", seen("embeddings", embed.MODELS[s.semantic_model].name), s.semantic_enabled and embed.installed()),
                "vision": step("vision", seen("vision"), s.vision_ready),
                "people": step("people", seen("face_scans"), s.people_enabled),
-               "adjust": {"done": adjusted, "total": raws, "failed": failed.get("adjust", 0), "enabled": s.auto_adjust}}
+               "adjust": {"done": adjusted, "total": raws, "failed": failed.get("adjust", 0), "enabled": s.auto_adjust},
+               "small": {"failed": failed.get(small.STAGE, 0)}}  # 没能生成的小视频也进“问题”列表
         self._counts = (time.monotonic(), out)
         return out
 

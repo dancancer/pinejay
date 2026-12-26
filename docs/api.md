@@ -332,6 +332,7 @@
 - `album_ids` 为所属相册编号数组。
 - `people` 为画面中认出的人物列表 `[{"id", "name"}]`，从左到右排列。未开启人物功能时为空数组。
 - `problems` 为该照片各步骤的失败记录 `[{"stage", "attempts", "message"}]`。
+- 仅主人：视频已读出信息但放不了时，`video` 里多一个 `small`：`{"state": "none"}`（还没选它所在的文件夹，可以生成）、`"queued"`、`"working"` 或 `{"state": "failed", "message"}`；生成好以后 `playable` 变为 `true`，不再有 `small`。家人和分享链接没有这个字段。
 
 ### `PATCH /photos/{id}`
 
@@ -356,7 +357,7 @@
 | `GET /photos/{id}/small` | 返回长边 320 像素的 WebP（旧图转换完成前可能临时返回旧版 JPEG）。可传 `view=original`、`view=adjusted` 或 `view=edited`，不传时按“手动修图成片 → 自动修图 → 原图”的顺序返回。传入正确的 `v` 参数时允许长期缓存，支持 `ETag` 和 304 |
 | `GET /photos/{id}/thumb` | 返回长边 480 像素的 WebP，参数和缓存行为同上 |
 | `GET /photos/{id}/preview` | 返回长边 1600 像素的 AVIF；当请求头 `Accept` 不含 `image/avif` 时临时转为 JPEG，响应始终带 `Vary: Accept`，参数和缓存行为同上 |
-| `GET /photos/{id}/video` | 播放视频流（可选查询参数 `part`，从 0 开始，默认 0，对应分段视频的各段；可选 `source=original` 按原片分段读取 `.mp4`/`.mov` 原文件）。不传 `source` 时优先返回小副本（`Content-Type: video/mp4`），其次返回浏览器可直接播放的原片，都没有返回 404 `not_playable`；`source=original` 在原片不是 `.mp4`/`.mov` 时返回 404 `not_playable`，非法 `source` 返回 400。复用原文件校验与分段读取（`Range`、`ETag`、304、离线 503、越权 403） |
+| `GET /photos/{id}/video` | 播放视频流（可选查询参数 `part`，从 0 开始，默认 0，对应分段视频的各段；可选 `source=original` 按原片分段读取 `.mp4`/`.mov` 原文件）。不传 `source` 时优先返回小副本（`Content-Type: video/mp4`），其次返回浏览器可直接播放的原片，再其次返回后台生成好的 720p 小视频（见[小视频](#小视频)），都没有返回 404 `not_playable`；`source=original` 在原片不是 `.mp4`/`.mov` 时返回 404 `not_playable`，非法 `source` 返回 400。复用原文件校验与分段读取（`Range`、`ETag`、304、离线 503、越权 403） |
 | `GET /files/{id}/original` | 流式下载已登记的原文件（支持 `GET` 和 `HEAD`），以 `Content-Disposition: attachment` 返回正确的中英文文件名。支持 `Range`、`If-Range`、`ETag` 与 `If-None-Match`（304）。文件夹断开返回 503 `folder_offline`，文件不存在返回 404 `file_missing`，文件在磁盘上被改动返回 409 `file_changed`，符号链接或越界路径返回 403 `path_not_allowed` |
 | `GET /files/{id}/edited` | 流式下载该文件对应的 RawLab 全尺寸修图成片（支持 `GET`、`HEAD`、`Range`、`ETag` 与 304），`Content-Type: image/jpeg`，下载文件名固定为 `原名-已修.jpg`。尚未传全尺寸图或编辑已清除时返回 404 `not_ready` |
 
@@ -497,7 +498,8 @@
     "embed": {},
     "vision": {},
     "people": {},
-    "adjust": {}
+    "adjust": {},
+    "small": {"failed": 0}
   },
   "insight": {
     "running": false,
@@ -537,7 +539,21 @@
 | `POST /scan` | 立即触发一轮扫描，返回 202。传入 `{"accept_missing": [文件夹编号]}` 表示确认 `suspicious` 或变空文件夹里的照片确实已被删除 |
 | `POST /scan/stop` | 停止当前文件扫描，已处理的结果保留，返回 202 |
 | `GET /problems` | 查询参数 `limit` 范围 1 到 1000，默认 100。返回 `{"problems": [{"photo_id", "stage", "attempts", "message", "updated_at", "folder_id", "rel_path"}], "total"}` |
-| `POST /problems/retry` | 可传 `{"stage"}`，可选值为 `identify`、`meta`、`preview`、`similar`、`adjust`、`people`、`embed` 或 `vision`。清除失败记录并重试，返回 `{"cleared": n}`。同一照片在同一步失败 3 次后不再自动重试 |
+| `POST /problems/retry` | 可传 `{"stage"}`，可选值为 `identify`、`meta`、`preview`、`similar`、`adjust`、`people`、`embed`、`vision` 或 `small`（没能生成的小视频）。清除失败记录并重试，返回 `{"cleared": n}`。同一照片在同一步失败 3 次后不再自动重试 |
+
+## 小视频
+
+给浏览器放不动的视频（没有相机小副本、原片又不能直接播的）提前生成 720p：H.264 8 位 4:2:0、长边 1280、码率约 4 Mbps 封顶、AAC 立体声、`+faststart`，帧率高于 30 的降到 30，旋转写正，HDR（PQ、HLG）转成普通色彩，不带定位和其他元数据。按内容指纹存在数据目录的 `small/` 下，同一份内容只做一次，挪位置、改名都不用重做；不进每日备份，删了可以随时重做。后台一次只做一个，扫描、预览、读视频信息和看图模型有活时让路；暂停立刻停下，没做完的那个以后重来。失败（坏文件、半截文件、超时）记进 `GET /problems`（`stage` 为 `small`），不自动重试。都只允许主人。
+
+| 接口 | 说明 |
+| --- | --- |
+| `GET /small-videos` | 返回 `{"available", "paused", "limit_gb", "used_bytes", "free_bytes", "folder", "state", "folders"}`。`state.state` 为 `working`（附 `name`、`progress` 0~1、`started_at`）、`idle`、`paused`、`busy`（在让路）、`full`（到容量上限）、`disk`（数据目录所在磁盘剩余不到 5 GB）、`offline`（要做的都在没连上的文件夹里）、`unavailable`（没有 ffmpeg）；`folders` 每项 `{"folder_id", "dir", "name", "total", "done", "failed", "unread", "bytes"}`，`unread` 为还没读出信息、暂时判断不了的视频数 |
+| `GET /small-videos/estimate` | 参数 `folder_id`、`dir`（相对路径，空为整个照片文件夹）、`measure=true`（可选）。返回 `{"videos", "done", "unread", "duration", "bytes", "seconds", "selected"}`：还要生成多少个、总时长（秒）、按 4 Mbps 估的空间（字节）；带 `measure=true` 时用其中最长的视频实测 10 秒，`seconds` 为按这台机器速度估的总耗时，测不了为 `null` |
+| `POST /small-videos/folders` | 传 `{"folder_id", "dir"}` 选一个文件夹（含下级，以后新增的视频也自动排队）；已被上级包含时不变，选上级时并掉已选的下级。返回同 `GET /small-videos` |
+| `POST /small-videos/folders/remove` | 传 `{"folder_id", "dir"}`（须与已选的一致，否则 404）取消这个文件夹，并删掉只属于它的小视频 |
+| `POST /small-videos/clear` | 删掉全部小视频并取消所有已选的文件夹 |
+
+暂停和容量上限用 `PATCH /settings` 的 `small_video_paused`、`small_video_limit_gb`。
 
 ## 设置与备份
 
@@ -553,6 +569,9 @@
 | `people_enabled` | `false` | 在本地识别并分组人物 |
 | `group_similar` | `true` | 收拢连拍照片和聊天压缩图 |
 | `tuck_screenshots` | `true` | 把手机截图、证件和单据默认从照片墙、时间线、地图、旅行、人物和总张数中收起（文件夹、相册与搜索照常可见）；关闭后全部混在一起 |
+| `small_video_dirs` | `[]` | 生成小视频的文件夹 `[{"folder_id", "dir"}]`，建议用 `POST /small-videos/folders` 修改 |
+| `small_video_limit_gb` | `50` | 小视频最多占多少 GB（1 到 100000），满了就停下，不自动删已有的 |
+| `small_video_paused` | `false` | 暂停生成小视频，正在生成的立刻停下 |
 | `semantic_enabled` | `false` | 开启本地“用一句话找图”和找相似功能。下载期间 `features.semantic_search` 为 `preparing` |
 | `map_relief` | `"auto"` | 地图上的地形。`"auto"` 有图块就画，没有也不下载；`"on"` 没有就下载，约 57 MB；`"off"` 不画，已有的图块留着 |
 | `semantic_model` | `"standard"` | 找图用的模型。`"standard"` 约 191 MB，`"accurate"` 约 1.6 GB，找得更全也更准，显卡版可以用 NVIDIA 显卡。更换后全部照片重新分析一遍，分析过的张数赶上原来之前，搜索仍用原来的结果 |

@@ -22,6 +22,7 @@ import { LOOKS, PALETTES, type Look, type Palette, type Theme } from "../lib/the
 import type { Folder, Library, Scan } from "../types";
 import { Care, Clock, Connections, Vision, VisionAdvanced } from "./More";
 import { FamilyAndSharesSection } from "./Sharing";
+import { SmallVideosSection } from "./SmallVideos";
 
 declare global { interface Window { pinejayDesktop?: { chooseFolder(): Promise<string | null> } } }
 
@@ -233,6 +234,7 @@ export function SignIn({ onDone }: { onDone(): void }) {
 
 const SETTINGS_SECTIONS = [
   ["set-folders", () => t.folders],
+  ["set-small", () => t.smallTitle],
   ["set-family", (mode: string) => mode === "password" ? t.familyAndShares : t.shareListTitle],
   ["set-smart", () => t.smart],
   ["set-people", () => t.people],
@@ -357,6 +359,8 @@ export function Settings({ look, setLook, theme, setTheme, palette, setPalette, 
           {settings && folders && <Inbox folders={folders} current={settings.inbox_folder_id} onDone={() => { reread(); again(); }} />}
           {scan?.insight.preview_problem && <p className="note">{lang === "zh" ? scan.insight.preview_problem : t.previewMigratePaused}</p>}
           <ErrorMsg>{error || (!dialog ? addError : "")}</ErrorMsg></div></section>
+        <Separator />
+        <SmallVideosSection />
         <Separator />
         <FamilyAndSharesSection mode={mode} />
         <Separator />
