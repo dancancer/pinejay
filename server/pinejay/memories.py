@@ -2,16 +2,14 @@
 import calendar
 import re
 from collections import defaultdict
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 
-from . import search, tuck
+from . import highlights, search, tuck
 from .access import OWNER, Access
 
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 RELIABLE_SRC = ("camera", "clock", "zone", "manual")
-BAD_DEFECTS = ("|失焦模糊|", "|抖动模糊|", "|误拍|")
 PER_YEAR = 2
-APART = timedelta(hours=1)  # 同一年的两张要隔开，免得挑出几乎一样的
 CHUNK_YEARS = 30
 
 
@@ -57,7 +55,7 @@ def _fetch_candidates(conn, windows: list[tuple[int, str, str]], access: Access)
     f_sql, f_args = access.folder_clause("p")
     extra = f" AND {f_sql}" if f_sql else ""
     src_in = ",".join(f"'{s}'" for s in RELIABLE_SRC)
-    branch = (f"SELECT ? AS anchor_year, p.id, p.taken_at "
+    branch = (f"SELECT ? AS anchor_year, p.id "
               f"FROM photos p "
               f"WHERE p.taken_at >= ? AND p.taken_at < ? AND p.taken_src IN ({src_in}) "
               f"AND {tuck.shown(conn)}{extra}")
@@ -73,77 +71,18 @@ def _fetch_candidates(conn, windows: list[tuple[int, str, str]], access: Access)
     return rows
 
 
-def _is_excluded(info) -> bool:
-    if not info["available"]:
-        return True
-    if info["sensitive_text"]:
-        return True
-    scene = info["scene"] or ""
-    if "|文档截图|" in scene:
-        return True
-    defects = info["defects"] or ""
-    return any(bad in defects for bad in BAD_DEFECTS)
-
-
 def _pick(conn, windows: list[tuple[int, str, str]], access: Access) -> list[tuple[int, int]]:
-    cands = _fetch_candidates(conn, windows, access)
-    if not cands:
-        return []
     # 去重：窗口按年倒序，跨年边缘如有同一张照片命中只保留第一条
-    by_id: dict[int, object] = {}
-    for r in cands:
-        by_id.setdefault(r["id"], r)
-    ids = list(by_id)
-    infos: dict[int, object] = {}
+    year_of: dict[int, int] = {}
+    for r in _fetch_candidates(conn, windows, access):
+        year_of.setdefault(r["id"], r["anchor_year"])
+    ids = list(year_of)
+    by_year: dict[int, list] = defaultdict(list)
     for i in range(0, len(ids), 900):
         chunk = ids[i:i + 900]
-        marks = ",".join("?" * len(chunk))
-        for row in conn.execute(
-            f"""SELECT p.id, c.preview_edge, COALESCE(c.sharp, 0.0) AS sharp,
-                       {search.STARRED} AS starred, {search.EDITED_ONE} AS edited,
-                       {search.AVAILABLE} AS available,
-                       v.aesthetic, v.scene, v.defects, v.sensitive_text,
-                       g.photo_id IS NOT NULL AS has_place
-                FROM photos p
-                LEFT JOIN contents c ON c.id=p.content_id
-                LEFT JOIN vision v ON v.content_id=p.content_id
-                LEFT JOIN places g ON g.photo_id=p.id
-                WHERE p.id IN ({marks})""", chunk,
-        ):
-            infos[row["id"]] = row
-
-    by_year: dict[int, list[tuple[object, object]]] = defaultdict(list)
-    for pid, cand in by_id.items():
-        info = infos.get(pid)
-        if info is None or _is_excluded(info):
-            continue
-        by_year[cand["anchor_year"]].append((cand, info))
-
-    chosen: list[tuple[int, int]] = []
-    for y in sorted(by_year, reverse=True):
-        ranked = sorted(
-            by_year[y],
-            key=lambda pair: (
-                int(pair[1]["starred"]),
-                int(pair[1]["edited"]),
-                int(pair[1]["aesthetic"] or 0),
-                int(pair[1]["preview_edge"] is not None),
-                int(pair[1]["has_place"]),
-                float(pair[1]["sharp"]),
-                -pair[0]["id"],
-            ),
-            reverse=True,
-        )
-        times: list[datetime] = []
-        for cand, _ in ranked:
-            at = datetime.fromisoformat(cand["taken_at"][:19])
-            if any(abs(at - t) < APART for t in times):
-                continue
-            times.append(at)
-            chosen.append((y, cand["id"]))
-            if len(times) >= PER_YEAR:
-                break
-    return chosen
+        for shot in highlights.rate(conn, f"p.id IN ({','.join('?' * len(chunk))})", chunk):
+            by_year[year_of[-shot[1]]].append(shot)
+    return [(y, -pid) for y in sorted(by_year, reverse=True) for _, pid, _ in highlights.spaced(by_year[y], PER_YEAR)]
 
 
 def on_this_day(conn, raw_date: str | None, access: Access = OWNER) -> dict:

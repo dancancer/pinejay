@@ -102,6 +102,8 @@ def measure(c: httpx.Client, n: int) -> None:
     get("跳到某个月（500 张）", "/photos", limit=500, month="2012-06")
     get("时间轴（全部）", "/photos/timeline")
     get("时间轴（只看星标）", "/photos/timeline", starred="true")
+    get("按年看", "/photos/highlights", by="year")
+    get("按月看", "/photos/highlights", by="month")
     get("星标列表", "/photos", starred="true")
     get("搜一个常见词", "/photos", q="日落")
     get("搜两个词", "/photos", q="灯塔 帆船")
