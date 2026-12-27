@@ -1,7 +1,9 @@
-import type { Filters, MonthCount, Photo, PhotoPage } from "../types";
+import type { Filters, Highlight, MonthCount, Photo, PhotoPage } from "../types";
 
 export type Order = "oldest" | "newest" | "album";
-export interface Section { key: string; count: number; photos: Photo[]; cursor: string | null; done: boolean; loading: boolean; failed: boolean }
+export const TRIP_ORDERS = ["oldest", "newest"] as const;
+export type TripOrder = (typeof TRIP_ORDERS)[number];
+export interface Section { key: string; count: number; photos: Photo[]; cursor: string | null; done: boolean; loading: boolean; failed: boolean; /** 按年、按月看时这个月的代表照片 */ picks?: Highlight[] }
 export interface Backend {
   timeline(f: Filters, signal?: AbortSignal): Promise<{ total: number; has_videos?: boolean; months: MonthCount[] }>;
   photos(f: Filters, signal?: AbortSignal): Promise<PhotoPage>;
@@ -71,7 +73,7 @@ export class PhotoSource {
       const { total, has_videos, months } = await this.backend.timeline(rest, this.stop.signal);
       this.total = total;
       this.hasVideos = Boolean(has_videos);
-      return (sort === "oldest" ? [...months].reverse() : months).map(m => section(m.month, m.count));
+      return (sort === "oldest" ? [...months].reverse() : months).map(m => ({ ...section(m.month, m.count), picks: m.photos }));
     }
     const page = await this.backend.photos({ ...this.filters, ...(this.loose && { loose: true }), limit: this.pageSize }, this.stop.signal);
     this.total = page.total ?? page.photos.length;
@@ -82,13 +84,13 @@ export class PhotoSource {
   }
 
   /** 取这一段的下一页；同一段同时只有一个请求。 */
-  more(s: Section): Promise<void> {
+  more(s: Section, limit = this.pageSize): Promise<void> {
     if (s.done) return Promise.resolve();
     const running = this.pending.get(s);
     if (running) return running;
     s.loading = true; s.failed = false;
     const loose = this.loose;
-    const job = this.backend.photos({ ...this.filters, ...(s.key && { month: s.key }), ...(this.loose && { loose: true }), limit: this.pageSize, ...(s.cursor && { cursor: s.cursor }) }, this.stop.signal)
+    const job = this.backend.photos({ ...this.filters, ...(s.key && { month: s.key }), ...(this.loose && { loose: true }), limit, ...(s.cursor && { cursor: s.cursor }) }, this.stop.signal)
       .then(page => {
         const seen = new Set(s.photos.map(p => p.id));
         s.photos = s.photos.concat(page.photos.filter(p => !seen.has(p.id)));
@@ -124,7 +126,7 @@ export class PhotoSource {
       for (const s of next) {
         const was = old.get(s.key);
         if (!was || !this.byMonth) continue;
-        if (!open.has(s.key)) { if (was.count === s.count && was.photos.every(p => p.thumb_url)) Object.assign(s, was, { loading: false }); continue; }
+        if (!open.has(s.key)) { if (was.count === s.count && was.photos.every(p => p.thumb_url)) Object.assign(s, was, { loading: false, picks: s.picks }); continue; }
         while (!s.done && s.photos.length < was.photos.length) {
           const before = s.photos.length;
           await this.more(s);

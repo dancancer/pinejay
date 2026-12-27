@@ -1,6 +1,7 @@
 import { createContext, useContext, type ComponentType, type ReactNode } from "react";
 import type { DayBlock, Metrics } from "../lib/layout";
 import type { Section } from "../lib/source";
+import type { TripOrder } from "../lib/source";
 import type { Look } from "../lib/theme";
 import type { Album, Photo, PhotoDetail, Trip } from "../types";
 import { calendarLook } from "./calendar";
@@ -36,6 +37,8 @@ export interface ViewerDateProps {
 
 export interface TripsListProps {
   trips: Trip[];
+  order: TripOrder;
+  onOrder(v: TripOrder): void;
   all: boolean;
   onToggleAll(): void;
 }

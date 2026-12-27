@@ -204,7 +204,7 @@
 | `loose` | 设为 `true` 时与 `semantic` 或 `similar_to` 配合使用，把不太像的照片也一起列出。同时传入 `less_similar_cursor` 的值作为 `cursor`，就只取其余的照片 |
 | `similar_to` | 照片编号，返回画面相似的照片（不含目标照片本身）并忽略 `sort`，结果附加 `score`。默认先列最像的前 100 张，其余不直接列出；第一页附加 `less_similar` 表示其余张数，`less_similar_cursor` 是其余照片的开头位置，配合 `loose` 使用。不足或等于 100 张时全部列出且 `less_similar` 为 `0`、`less_similar_cursor` 为 `null`。不能与 `semantic` 同时使用 |
 
-以下筛选参数对所有条件取交集，`GET /photos/timeline` 和 `GET /photos/map` 也支持这组参数。传入不认识的参数名会返回 400 `invalid_parameter`。布尔参数接受 `true`、`false`、`1` 和 `0`。
+以下筛选参数对所有条件取交集，`GET /photos/timeline`、`GET /photos/highlights` 和 `GET /photos/map` 也支持这组参数。传入不认识的参数名会返回 400 `invalid_parameter`。布尔参数接受 `true`、`false`、`1` 和 `0`。
 
 | 参数 | 说明 |
 | --- | --- |
@@ -260,6 +260,20 @@
 ```
 
 大照片库建议先请求时间轴接口，按每月张数预留高度，滚到对应月份时再用 `month` 参数分页拉取该月照片。
+
+### `GET /photos/highlights`
+
+按年、按月看时用的代表照片。必填参数 `by` 取 `year`（每个月 1 张）或 `month`（每个月最多 12 张），其余参数与 `GET /photos/timeline` 相同，各月张数也与它一致：
+
+```json
+{"total": 1234, "has_videos": true, "months": [{"month": "2024-05", "count": 320, "photos": [
+  {"id": 88, "taken_at": "2024-05-02T10:00:00", "small_url": "/api/v1/photos/88/small?…", "color": "#336699", "video": null}
+]}]}
+```
+
+- 最新的月份在前，月份里的照片按拍摄时间从早到晚。没有照片的月份不返回。视频的 `video` 为 `{"duration": 12.5}`，时长未知时为 `null`。
+- 挑选标准与往年今天相同：优先星标、修过和模型美观分高的；不用截图证件、敏感文字、失焦/抖动/误拍、收起的和所在文件夹未连接的。先每天一张，不够 12 张再从各天补，同一天的两张至少隔一小时，多次查询结果固定。整个月都不合适时返回该月最早的一张。
+- 家人登录时按可见文件夹过滤，隐藏文件夹中的照片不会出现，也不计入张数。
 
 ### `GET /photos/memories`
 

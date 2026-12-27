@@ -1,5 +1,5 @@
 import { lang } from "./i18n";
-import type { Trip, Album, FamilyRole, Permission, Backups, ClockRule, ClockScope, CompareGroup, CompareItemsPage, CompareSideInput, CompareStatus, Problems, SessionInfo, SettingsData, Share, SmallEstimate, SmallVideos, Token, Facets, Filters, Folder, FolderChildren, Library, MapPoint, MemoriesData, MonthCount, CopyGroups, Person, PhotoDetail, PhotoPage, PlaceCandidate, Scan, ScanChangeKind, ScanReportDetail, ScanReportSummary, TogetherPerson, UnderstandResult } from "./types";
+import type { Trip, Album, FamilyRole, Permission, Backups, ClockRule, ClockScope, CompareGroup, CompareItemsPage, CompareSideInput, CompareStatus, Problems, SessionInfo, SettingsData, Share, SmallEstimate, SmallVideos, Token, Facets, Filters, Folder, FolderChildren, Library, MapPoint, MemoriesData, MonthCount, CopyGroups, Person, PhotoDetail, PhotoPage, PlaceCandidate, Scan, ScanChangeKind, ScanReportDetail, ScanReportSummary, TogetherPerson, UnderstandResult, Zoom } from "./types";
 import type { UploadResult } from "./lib/uploads";
 
 export class ApiError extends Error {
@@ -84,6 +84,7 @@ export const api = {
   library: () => get<Library>("/library"),
 
   timeline: (f: Filters, signal?: AbortSignal) => get<{ total: number; has_videos?: boolean; months: MonthCount[] }>(`/photos/timeline${query(f)}`, signal),
+  highlights: (by: Zoom, f: Filters, signal?: AbortSignal) => get<{ total: number; has_videos?: boolean; months: MonthCount[] }>(`/photos/highlights${query({ by, ...f })}`, signal),
   memories: (date: string, signal?: AbortSignal) => get<MemoriesData>(`/photos/memories${query({ date })}`, signal),
   photos: (f: Filters, signal?: AbortSignal) => get<PhotoPage>(`/photos${query(f)}`, signal),
   photo: (id: number, signal?: AbortSignal) => get<PhotoDetail>(`/photos/${id}`, signal),

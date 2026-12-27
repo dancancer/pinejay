@@ -390,6 +390,28 @@
   .memory-meta b { flex: none; font-weight: 600; color: var(--foreground); }
   .memory-meta span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted-foreground); }
 
+  /* 按年、按月看：每年十二格，每月最多十二张；格子大小只由宽度决定，图片没到也不跳。几列按 .ov-grid 实际的宽（挂历左边还有一列年份） */
+  .overview { display: grid; gap: 34px; container-type: inline-size; }
+  .ov-grid { container-type: inline-size; }
+  .overview h2 { display: flex; align-items: baseline; gap: 10px; margin-bottom: 12px; line-height: 1.2; }
+  .overview h2 .soft { font-size: 15px; font-weight: 400; }
+  .ov-title { display: flex; align-items: inherit; gap: inherit; }
+  .overview ol { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 14px 10px; }
+  .overview.by-month ol { gap: 8px; }
+  .overview.lazy section { content-visibility: auto; }
+  .overview button { position: relative; display: block; width: 100%; text-align: left; }
+  .overview button:focus-visible { outline: 0; }
+  .overview button:focus-visible .memory-thumb { outline: 2px solid var(--ring); outline-offset: -3px; }
+  .overview .memory-thumb { display: block; }
+  .overview button:hover .memory-thumb img { transform: scale(1.03); }
+  .overview .blank .memory-thumb { opacity: .5; }
+  /* 张数实在放不下就换到下一行，不压到隔壁月份 */
+  .ov-month { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 4px; padding: 5px 2px 0; font-size: 13px; line-height: 1.35; white-space: nowrap; }
+  .ov-month b { font-size: 15px; font-weight: 600; }
+  .blank .ov-month b { font-weight: 400; color: var(--muted-foreground); }
+  .ov-day { position: absolute; left: 6px; top: 6px; padding: 0 7px; border-radius: 11px; background: #000a; color: #fff; font-size: 12px; font-weight: 500; line-height: 22px; pointer-events: none; }
+  @container (min-width: 1180px) { .overview ol { grid-template-columns: repeat(12, minmax(0, 1fr)); } }
+
   /* 人物页同框区：已选人物与最常一起出现的人，横向不撑宽页面 */
   .together { display: grid; gap: 10px; margin: 2px 0 18px; min-width: 0; max-width: 100%; }
   .together-selected { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
@@ -467,6 +489,14 @@
     .memories-row { margin: 0; gap: 10px; scrollbar-width: none; }
     .memories-row::-webkit-scrollbar { display: none; }
     .memory-card { width: 148px; }
+    .overview { gap: 26px; }
+    .overview h2 { margin-bottom: 8px; }
+    .overview ol { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px 6px; }
+    .overview.by-month ol { gap: 4px; }
+    .overview .memory-thumb { aspect-ratio: 1; }
+    .ov-month { padding-top: 3px; font-size: 12px; }
+    .ov-month b { font-size: 13px; }
+    .ov-day { left: 4px; top: 4px; padding: 0 6px; line-height: 20px; }
     .together { margin: 0 0 14px; }
     .together-row { scrollbar-width: none; }
     .together-row::-webkit-scrollbar { display: none; }

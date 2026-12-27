@@ -53,6 +53,12 @@ function appendFilters(target: URLSearchParams, q: URLSearchParams, skipDates = 
   }
 }
 
+// 年 / 月只在时间线、人物、星标和搜索结果页有；改词或清空时留着，免得被打回“日”
+function appendBy(target: URLSearchParams, q: URLSearchParams) {
+  const by = q.get("by");
+  if (by === "year" || by === "month") target.set("by", by);
+}
+
 function appendScope(target: URLSearchParams, scope: SearchScope | null) {
   if (!scope) return;
   if (scope.kind === "person") target.set("person", String(scope.id));
@@ -85,6 +91,7 @@ export function exitSearchUrl(path: string, q: URLSearchParams): string {
   } else if (q.get("view") === "folders") {
     next.set("view", "folders");
   }
+  if (scope?.kind !== "album" && scope?.kind !== "trip" && !next.has("view")) appendBy(next, q);
   return next.size ? `${base}?${next}` : base;
 }
 
@@ -100,6 +107,7 @@ export function searchUrl(text: string, path: string, q: URLSearchParams): strin
   if (!scope && q.get("view") === "folders") next.set("view", "folders");
   // 旅行页的 from/to 写进 trip 范围，这样点掉旅行范围后不会残留旅行日期
   appendFilters(next, q, path === "/trip");
+  if (!next.has("view")) appendBy(next, q);
   return `/search?${next}`;
 }
 

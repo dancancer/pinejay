@@ -108,7 +108,10 @@ export interface PhotoDetail extends Omit<Photo, "description" | "taken"> {
 export interface PhotoPage { photos: Photo[]; next_cursor: string | null; total?: number; has_videos?: boolean; less_similar?: number; less_similar_cursor?: string | null }
 export interface MemoryItem { year: number; years_ago: number; photo: Photo }
 export interface MemoriesData { date: string; mode: "exact" | "nearby" | "empty"; items: MemoryItem[] }
-export interface MonthCount { month: string; count: number }
+export interface MonthCount { month: string; count: number; photos?: Highlight[] }
+/** 按年、按月看时的一张代表照片，只带小图要用的。 */
+export interface Highlight { id: number; taken_at: string; small_url: string | null; color: string | null; video: { duration: number | null } | null }
+export type Zoom = "year" | "month";
 export interface Album { id: number; description?: string; title: string; photos: number; not_found: number; cover_photo_id: number | null; cover_url?: string | null; cover_chosen: boolean; filters: Filters | null }
 export interface Trip { title: string; from: string; to: string; photos: number; cover_photo_id: number; cover_url?: string | null }
 export interface CopyPlace { photo_id: number; path: string; name: string; files: number; bytes: number }
