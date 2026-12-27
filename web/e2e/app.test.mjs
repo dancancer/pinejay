@@ -1402,6 +1402,33 @@ test("两套主题下地图地形按钮与放大缩小对齐，手机抽屉打�
   assert.deepEqual(errors, []);
 });
 
+test("相册页的旅行可以选先看最早还是最近的，刷新后还记得", async () => {
+  // 测试照片只有一次旅行，在真接口的回答后面补一次更早的
+  const add = async route => {
+    const r = await route.fetch(), body = await r.json();
+    await route.fulfill({ response: r, json: { trips: [...body.trips, { ...body.trips[0], title: "更早的一次", from: "2019-03-01", to: "2019-03-03" }] } });
+  };
+  await page.route("**/api/v1/trips", add);
+  try {
+    await page.goto(`${address.url}/albums`);
+    const names = () => page.locator(".trips button b").allTextContents(), group = page.locator('[aria-label="排列顺序"]');
+    await group.waitFor();
+    const newest = await names();
+    assert.equal(newest.length, 2);
+    assert.equal(newest[1], "更早的一次");
+    await group.getByRole("radio", { name: "从早到晚" }).click();
+    assert.deepEqual(await names(), [...newest].reverse());
+    await page.reload();
+    await group.waitFor();
+    assert.deepEqual(await names(), [...newest].reverse());
+    await group.getByRole("radio", { name: "从晚到早" }).click();
+    assert.deepEqual(await names(), newest);
+  } finally {
+    await page.unroute("**/api/v1/trips", add);
+    await page.evaluate(() => localStorage.removeItem("trip-order"));
+  }
+});
+
 test("旅行默认从第一天开始看并可切换顺序，网址参数刷新、后退、看大图返回与非法值都对", async () => {
   await home();
   assert.equal(await page.locator('[aria-label="排列顺序"]').count(), 0, "主时间线不应有排序切换");

@@ -23,7 +23,8 @@ import { canOpenRawlab, rawlabLink } from "./lib/rawlab";
 import { permissions } from "./types";
 import { size } from "./lib/size";
 import { enterFullscreen } from "./lib/slideshow";
-import { parseOrder, PhotoSource, type Order } from "./lib/source";
+import { OrderSwitch } from "./components/OrderSwitch";
+import { parseOrder, PhotoSource, TRIP_ORDERS } from "./lib/source";
 import { readLook, readPalette, readTheme, resolveTheme, saveLook, savePalette, saveTheme, syncThemeColor, themeColor, yearHue, type Look, type Palette, type Theme } from "./lib/theme";
 import { cn } from "./lib/utils";
 import { LOOK_SPECS, LookContext } from "./looks";
@@ -533,16 +534,8 @@ function SearchPage({ q, text, scope, scopeName, narrowed, any, by, zoom, ...sha
     emptyAction={scope ? <Button className="mt-2" onClick={clearScope}>{t.searchEverywhere}</Button> : undefined} />;
 }
 
-const TRIP_ORDERS = ["oldest", "newest"] as const;
 const MANUAL_ALBUM_ORDERS = ["album", "newest", "oldest"] as const;
 const AUTO_ALBUM_ORDERS = ["newest", "oldest"] as const;
-
-function OrderSwitch<T extends Order>({ value, options, onChange }: { value: T; options: readonly T[]; onChange(v: T): void }) {
-  const labels: Record<Order, string> = { oldest: t.order_oldest, newest: t.order_newest, album: t.order_album };
-  return <ToggleGroup type="single" variant="segmented" value={value} onValueChange={v => { if (v) onChange(v as T); }} aria-label={t.sortOrder} className="max-w-full">
-    {options.map(v => <ToggleGroupItem key={v} value={v} className="px-2.5 sm:px-3.5">{labels[v]}</ToggleGroupItem>)}
-  </ToggleGroup>;
-}
 
 function TripPage({ q, filters, keep, ...shared }: Shared & { q: URLSearchParams; filters: Filters; keep(title: string): React.ReactNode }) {
   const { data: trips } = useAsync(api.trips, []), trip = trips?.find(x => x.from === filters.date_from && x.to === filters.date_to), title = trip?.title ?? t.trip;

@@ -6,6 +6,8 @@ import { toast } from "sonner";
 import { api } from "../api";
 import { t } from "../i18n";
 import { useAsync } from "../lib/hooks";
+import { parseOrder, TRIP_ORDERS, type TripOrder } from "../lib/source";
+import { readStorage, writeStorage } from "../lib/theme";
 import { useLookSpec } from "../looks";
 import type { Album, Trip } from "../types";
 
@@ -15,6 +17,10 @@ export const span = (trip: Pick<Trip, "from" | "to">) => t.span(day(trip.from), 
 export function Albums({ albums, todoAlbumId, readonly, onOpen, onNew, reload }: { albums: Album[] | undefined; todoAlbumId?: number | null; readonly?: boolean; onOpen(id: number): void; onNew(): void; reload(): void }) {
   const spec = useLookSpec();
   const { data: trips } = useAsync(api.trips, []), [all, showAll] = useState(false);
+  const [tripOrder, setTripOrder] = useState(() => parseOrder(readStorage("trip-order"), TRIP_ORDERS, "newest"));
+  // 接口给的是最近的在前
+  const sortedTrips = useMemo(() => trips && tripOrder === "oldest" ? [...trips].reverse() : trips, [trips, tripOrder]);
+  const pickTripOrder = (v: TripOrder) => { setTripOrder(v); writeStorage("trip-order", v); };
   const ordered = useMemo(() => {
     if (!albums || !todoAlbumId) return albums;
     const todo = albums.find(a => a.id === todoAlbumId);
@@ -30,7 +36,7 @@ export function Albums({ albums, todoAlbumId, readonly, onOpen, onNew, reload }:
   const TripsList = spec.TripsList;
   const AlbumCover = spec.AlbumCover;
   return <div className="page">
-    {!!trips?.length && <TripsList trips={trips} all={all} onToggleAll={() => showAll(v => !v)} />}
+    {!!sortedTrips?.length && <TripsList trips={sortedTrips} order={tripOrder} onOrder={pickTripOrder} all={all} onToggleAll={() => showAll(v => !v)} />}
     <header className={trips?.length ? "title albums-section-title" : "title"}>
       <h1>{t.albums}</h1>
       {!readonly && <Button variant="secondary" className="ml-auto" onClick={onNew}><Plus className="size-4" />{t.newAlbum}</Button>}
