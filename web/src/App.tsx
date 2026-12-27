@@ -10,12 +10,15 @@ import { Label } from "@/components/ui/label";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Progress } from "@/components/ui/progress";
+import { Separator } from "@/components/ui/separator";
 import { Toaster } from "@/components/ui/sonner";
+import { Switch } from "@/components/ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { api, ApiError, signedOut } from "./api";
 import { Ask, ChooseAlbum, NameAlbum } from "./Dialog";
 import { Guard } from "./Guard";
 import { t } from "./i18n";
+import { CLEAR_FILTERS, countActiveFilters, filtersFromQuery, FOCAL_OPTIONS, ISO_OPTIONS, queryFromFilters, readFocalPreset, readIsoPreset, readShutterPreset, SHUTTER_OPTIONS, type FilterKey } from "./lib/filters";
 import { go, setParams, useAlbums, useAsync, useLocation, useScan, useScrollRestore, useSource } from "./lib/hooks";
 import { buildSearch, exitSearchUrl, readScope, searchUrl, withoutScopeUrl, withPlainUrl, type SearchScope } from "./lib/search";
 import { Permissions, useCan } from "./lib/permissions";
@@ -208,7 +211,7 @@ function Status({ scan, lost }: { scan: Scan | null; lost: boolean | null }) {
 function TopBar({ text, filterable, scopeName, tuckRev, libraryTucked }: { text: string; filterable: boolean; scopeName: string | null; tuckRev: number; libraryTucked?: number }) {
   const [value, set] = useState(text), input = useRef<HTMLInputElement>(null);
   const { path, query: q } = useLocation();
-  const n = ["media", "camera", "lens", "raw", "edited", "tucked", "from", "to"].filter(k => q.get(k)).length;
+  const n = countActiveFilters(q);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (e.key === "/" && !(e.target as HTMLElement).closest('input,textarea,select,dialog,[role="dialog"],[role="alertdialog"],[role="combobox"],[role="listbox"],[role="menu"],[contenteditable]')) {
@@ -230,7 +233,7 @@ function TopBar({ text, filterable, scopeName, tuckRev, libraryTucked }: { text:
           {n > 0 && <Badge className="filter-badge absolute right-0.5 top-0.5 h-4 min-w-4 px-1 text-xs leading-none digits">{n}</Badge>}
         </Button>
       </PopoverTrigger>
-      <PopoverContent align="end" className="w-[320px] max-w-[calc(100vw-20px)] grid gap-3.5 p-[18px]">
+      <PopoverContent align="end" collisionPadding={{ top: 10, right: 10, bottom: 72, left: 10 }} className="filter-popover w-[320px] max-w-[calc(100vw-20px)] max-h-[min(calc(100dvh-136px),var(--radix-popover-content-available-height,calc(100dvh-136px)))] flex flex-col p-0 overflow-hidden">
         <FilterPanel q={q} n={n} tuckRev={tuckRev} libraryTucked={libraryTucked} />
       </PopoverContent>
     </Popover>}
@@ -249,51 +252,137 @@ function FilterPanel({ q, n, tuckRev, libraryTucked }: { q: URLSearchParams; n: 
   const media = q.get("media") ?? "";
   const tucked = q.get("tucked") ?? "";
   const tuckedCount = data?.tucked ?? libraryTucked ?? 0;
-  return <div className="grid gap-3.5" role="group" aria-label={t.filter}>
-    <div className="grid gap-1.5">
-      <Label className="text-muted-foreground font-normal">{t.mediaType}</Label>
-      <ToggleGroup type="single" variant="segmented" value={media || "all"} onValueChange={v => { if (v) setParams({ media: v === "all" ? null : v }, true); }} aria-label={t.mediaType} className="w-full">
-        <ToggleGroupItem value="all" className="flex-1">{t.mediaAll}</ToggleGroupItem>
-        <ToggleGroupItem value="photo" className="flex-1">{t.mediaPhoto}</ToggleGroupItem>
-        <ToggleGroupItem value="video" className="flex-1">{t.mediaVideo}</ToggleGroupItem>
-      </ToggleGroup>
-    </div>
-    {(tuckedCount > 0 || tucked) && <div className="grid gap-1.5">
-      <div className="flex items-baseline justify-between gap-2">
-        <Label className="text-muted-foreground font-normal">{t.tuckedFilter}</Label>
-        {tuckedCount > 0 && <span className="soft num text-xs">{t.tuckedCount(tuckedCount)}</span>}
+  const iso = readIsoPreset(q.get("iso"));
+  const focal = readFocalPreset(q.get("focal"));
+  const shutter = readShutterPreset(q.get("shutter"));
+  return <div className="flex min-h-0 flex-1 flex-col" role="group" aria-label={t.filter}>
+    <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-[18px] grid gap-3.5">
+      <div className="grid gap-1.5">
+        <Label className="text-muted-foreground font-normal">{t.mediaType}</Label>
+        <ToggleGroup type="single" variant="segmented" value={media || "all"} onValueChange={v => { if (v) setParams({ media: v === "all" ? null : v }, true); }} aria-label={t.mediaType} className="w-full">
+          <ToggleGroupItem value="all" className="flex-1">{t.mediaAll}</ToggleGroupItem>
+          <ToggleGroupItem value="photo" className="flex-1">{t.mediaPhoto}</ToggleGroupItem>
+          <ToggleGroupItem value="video" className="flex-1">{t.mediaVideo}</ToggleGroupItem>
+        </ToggleGroup>
       </div>
-      <ToggleGroup type="single" variant="segmented" value={tucked || "hide"} onValueChange={v => { if (v) setParams({ tucked: v === "hide" ? null : v }, true); }} aria-label={t.tuckedFilter} className="w-full">
-        <ToggleGroupItem value="hide" className="flex-auto px-2">{t.tuckedHide}</ToggleGroupItem>
-        <ToggleGroupItem value="only" className="flex-auto px-2">{t.tuckedOnly}</ToggleGroupItem>
-        <ToggleGroupItem value="all" className="flex-auto px-2">{t.tuckedAll}</ToggleGroupItem>
-      </ToggleGroup>
-    </div>}
-    <div className="grid gap-1.5"><Label htmlFor="filter-camera" className="text-muted-foreground font-normal">{t.camera}</Label>{pick("camera", "filter-camera", t.anyCamera, data?.cameras)}</div>
-    <div className="grid gap-1.5"><Label htmlFor="filter-lens" className="text-muted-foreground font-normal">{t.lens}</Label>{pick("lens", "filter-lens", t.anyLens, data?.lenses)}</div>
-    <div className="grid grid-cols-2 gap-2.5">
-      <div className="grid gap-1.5"><Label htmlFor="filter-from" className="text-muted-foreground font-normal">{t.from}</Label><Input id="filter-from" type="date" value={q.get("from") ?? ""} max={q.get("to") ?? undefined} onChange={e => setParams({ from: e.target.value }, true)} /></div>
-      <div className="grid gap-1.5"><Label htmlFor="filter-to" className="text-muted-foreground font-normal">{t.to}</Label><Input id="filter-to" type="date" value={q.get("to") ?? ""} min={q.get("from") ?? undefined} onChange={e => setParams({ to: e.target.value }, true)} /></div>
-    </div>
-    <div className="grid gap-0.5">
-      <label htmlFor="filter-raw" className="flex min-h-10 items-center gap-2.5 py-1.5 text-[15px] cursor-pointer">
-        <Checkbox id="filter-raw" checked={q.get("raw") === "1"} onCheckedChange={v => setParams({ raw: v === true ? "1" : null }, true)} />
-        <span>{t.onlyRaw}</span>
-      </label>
-      <label htmlFor="filter-edited" className="flex min-h-10 items-center gap-2.5 py-1.5 text-[15px] cursor-pointer">
+      {(tuckedCount > 0 || tucked) && <div className="grid gap-1.5">
+        <div className="flex items-baseline justify-between gap-2">
+          <Label className="text-muted-foreground font-normal">{t.tuckedFilter}</Label>
+          {tuckedCount > 0 && <span className="soft num text-xs">{t.tuckedCount(tuckedCount)}</span>}
+        </div>
+        <ToggleGroup type="single" variant="segmented" value={tucked || "hide"} onValueChange={v => { if (v) setParams({ tucked: v === "hide" ? null : v }, true); }} aria-label={t.tuckedFilter} className="w-full">
+          <ToggleGroupItem value="hide" className="flex-auto px-2">{t.tuckedHide}</ToggleGroupItem>
+          <ToggleGroupItem value="only" className="flex-auto px-2">{t.tuckedOnly}</ToggleGroupItem>
+          <ToggleGroupItem value="all" className="flex-auto px-2">{t.tuckedAll}</ToggleGroupItem>
+        </ToggleGroup>
+      </div>}
+      <div className="grid gap-1.5"><Label htmlFor="filter-camera" className="text-muted-foreground font-normal">{t.camera}</Label>{pick("camera", "filter-camera", t.anyCamera, data?.cameras)}</div>
+      <div className="grid gap-1.5"><Label htmlFor="filter-lens" className="text-muted-foreground font-normal">{t.lens}</Label>{pick("lens", "filter-lens", t.anyLens, data?.lenses)}</div>
+      <Separator />
+      <div className="grid gap-3" role="group" aria-labelledby="filter-shot-heading">
+        <p id="filter-shot-heading" className="text-xs font-medium text-muted-foreground">{t.shotParams}</p>
+        <div className="grid gap-1.5">
+          <Label htmlFor="filter-iso" className="text-muted-foreground font-normal">{t.iso}</Label>
+          <NativeSelect id="filter-iso" className="w-full" value={iso} onChange={e => setParams({ iso: e.target.value || null }, true)}>
+            <NativeSelectOption value="">{t.paramAny}</NativeSelectOption>
+            {ISO_OPTIONS.map(v => <NativeSelectOption key={v} value={v}>{t[`iso_${v}`]}</NativeSelectOption>)}
+          </NativeSelect>
+        </div>
+        <div className="grid gap-1.5">
+          <Label htmlFor="filter-focal" className="text-muted-foreground font-normal">{t.focal}</Label>
+          <NativeSelect id="filter-focal" className="w-full" value={focal} onChange={e => setParams({ focal: e.target.value || null }, true)}>
+            <NativeSelectOption value="">{t.paramAny}</NativeSelectOption>
+            {FOCAL_OPTIONS.map(v => <NativeSelectOption key={v} value={v}>{t[`focal_${v}`]}</NativeSelectOption>)}
+          </NativeSelect>
+        </div>
+        <div className="grid gap-1.5">
+          <Label htmlFor="filter-shutter" className="text-muted-foreground font-normal">{t.shutter}</Label>
+          <NativeSelect id="filter-shutter" className="w-full" value={shutter} onChange={e => setParams({ shutter: e.target.value || null }, true)}>
+            <NativeSelectOption value="">{t.paramAny}</NativeSelectOption>
+            {SHUTTER_OPTIONS.map(v => <NativeSelectOption key={v} value={v}>{t[`shutter_${v}`]}</NativeSelectOption>)}
+          </NativeSelect>
+        </div>
+        <label htmlFor="filter-raw" className="flex min-h-9 items-center justify-between gap-2.5 py-1 text-sm cursor-pointer">
+          <span>{t.onlyWithRaw}</span>
+          <Switch id="filter-raw" checked={q.get("raw") === "1"} onCheckedChange={v => setParams({ raw: v ? "1" : null }, true)} />
+        </label>
+      </div>
+      <Separator />
+      <div className="grid grid-cols-2 gap-2.5">
+        <div className="grid gap-1.5"><Label htmlFor="filter-from" className="text-muted-foreground font-normal">{t.from}</Label><Input id="filter-from" type="date" value={q.get("from") ?? ""} max={q.get("to") ?? undefined} onChange={e => setParams({ from: e.target.value }, true)} /></div>
+        <div className="grid gap-1.5"><Label htmlFor="filter-to" className="text-muted-foreground font-normal">{t.to}</Label><Input id="filter-to" type="date" value={q.get("to") ?? ""} min={q.get("from") ?? undefined} onChange={e => setParams({ to: e.target.value }, true)} /></div>
+      </div>
+      <label htmlFor="filter-edited" className="flex min-h-9 items-center gap-2.5 py-1 text-sm cursor-pointer">
         <Checkbox id="filter-edited" checked={q.get("edited") === "1"} onCheckedChange={v => setParams({ edited: v === true ? "1" : null }, true)} />
         <span>{t.onlyEdited}</span>
       </label>
     </div>
-    {n > 0 && <Button variant="secondary" className="w-full" onClick={() => setParams({ media: null, camera: null, lens: null, raw: null, edited: null, tucked: null, from: null, to: null }, true)}>{t.reset}</Button>}
+    {n > 0 && <div className="shrink-0 border-t border-border bg-popover px-[18px] py-3">
+      <Button variant="secondary" className="w-full" onClick={() => setParams(CLEAR_FILTERS, true)}>{t.reset}</Button>
+    </div>}
+  </div>;
+}
+
+function activeFilterItems(q: URLSearchParams, skipDates = false): { key: FilterKey; label: string }[] {
+  const out: { key: FilterKey; label: string }[] = [];
+  const media = q.get("media");
+  if (media === "photo") out.push({ key: "media", label: t.mediaPhoto });
+  else if (media === "video") out.push({ key: "media", label: t.mediaVideo });
+  const tucked = q.get("tucked");
+  if (tucked === "only") out.push({ key: "tucked", label: `${t.tuckedFilter}：${t.tuckedOnly}` });
+  else if (tucked === "all") out.push({ key: "tucked", label: `${t.tuckedFilter}：${t.tuckedAll}` });
+  const camera = q.get("camera");
+  if (camera) out.push({ key: "camera", label: t.tagCamera(camera) });
+  const lens = q.get("lens");
+  if (lens) out.push({ key: "lens", label: `${t.lens}：${lens}` });
+  const iso = readIsoPreset(q.get("iso"));
+  if (iso) out.push({ key: "iso", label: t.chipIso(t[`iso_${iso}`]) });
+  const focal = readFocalPreset(q.get("focal"));
+  if (focal) out.push({ key: "focal", label: t.chipFocal(t[`focal_${focal}`]) });
+  const shutter = readShutterPreset(q.get("shutter"));
+  if (shutter) out.push({ key: "shutter", label: t.chipShutter(t[`shutter_${shutter}`]) });
+  if (q.get("raw") === "1") out.push({ key: "raw", label: t.onlyWithRaw });
+  if (!skipDates) {
+    const from = q.get("from");
+    if (from) out.push({ key: "from", label: t.chipFrom(from) });
+    const to = q.get("to");
+    if (to) out.push({ key: "to", label: t.chipTo(to) });
+  }
+  if (q.get("edited") === "1") out.push({ key: "edited", label: t.onlyEdited });
+  return out;
+}
+
+function autoAlbumLabels(filters: Filters): string[] {
+  const out = activeFilterItems(queryFromFilters(filters)).map(item => item.label);
+  if (typeof filters.year === "number") out.push(t.tagYear(String(filters.year)));
+  if (typeof filters.place === "string" && filters.place) out.push(t.tagPlace(filters.place));
+  return out;
+}
+
+function FilterChipButtons({ items }: { items: { key: FilterKey; label: string }[] }) {
+  return <>{items.map(item => (
+    <Button key={item.key} type="button" variant="secondary" size="sm" className="h-7 rounded-full px-3 text-[13px] font-normal" aria-label={t.removeFilter(item.label)} title={t.removeFilter(item.label)} onClick={() => setParams({ [item.key]: null }, true)}>
+      <span>{item.label}</span><X className="size-3.5 text-muted-foreground" aria-hidden="true" />
+    </Button>
+  ))}</>;
+}
+
+function FilterChips({ q, skipDates = false, readonlyLabels }: { q: URLSearchParams; skipDates?: boolean; readonlyLabels?: string[] }) {
+  const items = activeFilterItems(q, skipDates);
+  const saved = readonlyLabels ?? [];
+  if (!items.length && !saved.length) return null;
+  return <div className="search-chips" role="group" aria-label={t.filter}>
+    {saved.map(label => <Badge key={label} variant="secondary" className="h-7 rounded-full px-3 text-[13px] font-normal text-muted-foreground">{label}</Badge>)}
+    <FilterChipButtons items={items} />
   </div>;
 }
 
 interface Shared { openRawlab?(ids: number[]): void; uploadRev?: number; photo: number; play?: boolean; albums: Album[] | undefined; albumsError?: unknown; reloadAlbums(): void; putAlbum(a: Album): void; todoAlbumId: number | null; onTodoAlbumChange(id: number | null): void; onTuckChange?(): void; scan: Scan | null; smart: boolean; singleFolder?: boolean; readonly?: boolean; onYearChange?(year: string | null): void; onRailChange?(hasRail: boolean): void }
 function PhotoPage({ path, q, albumId, personId, similarId, text, scope, scopeName, folders, canUpload, ...shared }: Shared & { canUpload: boolean; path: string; q: URLSearchParams; albumId: number; personId: number; similarId: number; text: string; scope: SearchScope | null; scopeName: string | null; folders: Folder[] | undefined }) {
   const can = useCan();
-  const narrowed: Filters = { media: q.get("media") ?? undefined, camera: q.get("camera") ?? undefined, lens: q.get("lens") ?? undefined, has_raw: q.get("raw") === "1" || undefined, edited: q.get("edited") === "1" || undefined, tucked: q.get("tucked") ?? undefined, date_from: q.get("from") ?? undefined, date_to: q.get("to") ?? undefined };
+  const narrowed = filtersFromQuery(q);
   const any = Object.values(narrowed).some(Boolean), album = shared.albums?.find(a => a.id === albumId);
+  const filterChips = any ? <FilterChips q={q} /> : null;
   const [merged, again] = useState(0); // 合并后照片变多了，重新取一遍
   const [memPhotos, setMemPhotos] = useState<Photo[] | null>(null);
   const memSource = useMemo(() => memPhotos ? PhotoSource.fromList(memPhotos) : null, [memPhotos]);
@@ -305,10 +394,10 @@ function PhotoPage({ path, q, albumId, personId, similarId, text, scope, scopeNa
     setMemPhotos(list);
     setParams({ photo: String(id), mem: "1" });
   }, []);
-  if (path === "/starred") return <PhotoLibrary {...shared} byMonth filters={{ ...narrowed, starred: true }} title={<h1>{t.starred}</h1>} empty={any ? [t.emptySearch, t.emptyFilterHint] : [t.emptyStar, can("star") ? t.emptyStarHint : ""]} leaveOnUnstar={can("star")} />;
+  if (path === "/starred") return <PhotoLibrary {...shared} byMonth filters={{ ...narrowed, starred: true }} title={<h1>{t.starred}</h1>} belowTitle={filterChips} empty={any ? [t.emptySearch, t.emptyFilterHint] : [t.emptyStar, can("star") ? t.emptyStarHint : ""]} leaveOnUnstar={can("star")} />;
   const keep = (title: string, more: Filters = {}) => !can("albums") ? null : <KeepAlbum title={title} filters={Object.fromEntries(Object.entries({ ...narrowed, ...more }).filter(([, v]) => v !== undefined))} reload={shared.reloadAlbums} put={shared.putAlbum} />;
-  if (path === "/trip") return <TripPage {...shared} q={q} filters={narrowed} keep={keep} />;
-  if (similarId > 0) return <SimilarPage {...shared} to={similarId} filters={narrowed} />;
+  if (path === "/trip") return <TripPage {...shared} q={q} filters={narrowed} keep={keep} belowTitle={<FilterChips q={q} skipDates />} />;
+  if (similarId > 0) return <SimilarPage {...shared} to={similarId} filters={narrowed} belowTitle={filterChips} />;
   if (albumId) {
     // 刷新直达相册页时，等相册列表回来再按普通/自动相册对应的默认顺序加载，避免先画错再跳
     if (shared.albums === undefined) {
@@ -319,7 +408,12 @@ function PhotoPage({ path, q, albumId, personId, similarId, text, scope, scopeNa
     const order = isAuto ? parseOrder(q.get("order"), AUTO_ALBUM_ORDERS, "newest") : parseOrder(q.get("order"), MANUAL_ALBUM_ORDERS, "album");
     const showOrder = !!album && (album.photos > 0 || any);
     const orderControl = showOrder ? <OrderSwitch value={order} options={isAuto ? AUTO_ALBUM_ORDERS : MANUAL_ALBUM_ORDERS} onChange={v => setParams({ order: v, photo: null }, true)} /> : null;
-    return <PhotoLibrary {...shared} byMonth={order !== "album"} sort={order} filters={{ ...narrowed, album_id: albumId }} album={isAuto ? undefined : album} belowTitle={album?.description && <p className="soft px-4 pb-3 whitespace-pre-wrap break-words">{album.description}</p>} title={album ? <AlbumTitle album={album} todoAlbumId={shared.todoAlbumId} onTodoAlbumChange={shared.onTodoAlbumChange} readonly={shared.readonly} reload={shared.reloadAlbums} put={shared.putAlbum} /> : null} titleEnd={orderControl} hideTitleEndWhenEmpty={!any} hidePlay={!album || (!any && album.photos === 0)} empty={any ? [t.emptySearch, t.emptyFilterHint] : [t.emptyAlbum, shared.readonly ? "" : t.emptyAlbumHint]} />;
+    const savedLabels = album?.filters ? autoAlbumLabels(album.filters) : undefined;
+    const albumBelow = (album?.description || savedLabels?.length || any) ? <>
+      {album?.description && <p className="soft px-4 pb-3 whitespace-pre-wrap break-words">{album.description}</p>}
+      <FilterChips q={q} readonlyLabels={savedLabels} />
+    </> : null;
+    return <PhotoLibrary {...shared} byMonth={order !== "album"} sort={order} filters={{ ...narrowed, album_id: albumId }} album={isAuto ? undefined : album} belowTitle={albumBelow} title={album ? <AlbumTitle album={album} todoAlbumId={shared.todoAlbumId} onTodoAlbumChange={shared.onTodoAlbumChange} readonly={shared.readonly} reload={shared.reloadAlbums} put={shared.putAlbum} /> : null} titleEnd={orderControl} hideTitleEndWhenEmpty={!any} hidePlay={!album || (!any && album.photos === 0)} empty={any ? [t.emptySearch, t.emptyFilterHint] : [t.emptyAlbum, shared.readonly ? "" : t.emptyAlbumHint]} />;
   }
   if (personId) {
     const withIds = [...new Set(q.getAll("with").map(Number).filter(n => Number.isSafeInteger(n) && n > 0 && n !== personId))];
@@ -333,10 +427,10 @@ function PhotoPage({ path, q, albumId, personId, similarId, text, scope, scopeNa
       go(qs ? `/people/${personId}?${qs}` : `/people/${personId}`);
     };
     const personFilter = allPersonIds.length === 1 ? personId : allPersonIds;
-    const below = <Suspense><TogetherBar personId={personId} withIds={withIds} refreshKey={merged}
+    const below = <>{filterChips}<Suspense><TogetherBar personId={personId} withIds={withIds} refreshKey={merged}
       onAdd={id => setWithIds([...withIds, id])}
       onRemove={id => setWithIds(withIds.filter(x => x !== id))}
-      keep={withIds.length > 0 ? title => keep(title, { person_id: personFilter }) : undefined} /></Suspense>;
+      keep={withIds.length > 0 ? title => keep(title, { person_id: personFilter }) : undefined} /></Suspense></>;
     return <PhotoLibrary key={`${merged}:${withIds.join(",")}`} {...shared} byMonth filters={{ ...narrowed, person_id: personFilter }} person={withIds.length ? undefined : personId} title={<PersonTitle id={personId} readonly={shared.readonly} onMerged={() => again(n => n + 1)} />} belowTitle={below} empty={any || withIds.length ? [t.emptySearch, t.emptyFilterHint] : [t.noPreview, ""]} />;
   }
   if (path === "/search") return <SearchPage {...shared} q={q} text={text} scope={scope} scopeName={scopeName} narrowed={narrowed} any={any} />;
@@ -346,7 +440,7 @@ function PhotoPage({ path, q, albumId, personId, similarId, text, scope, scopeNa
   const showMemories = !any;
   const memStrip = showMemories ? <MemoriesStrip scan={shared.scan} readonly={shared.readonly} onLoaded={onMemLoaded} onOpen={openMemory} /> : null;
   const viewerSource = showMemories && q.get("mem") === "1" ? memSource : null;
-  return <PhotoLibrary {...shared} byMonth filters={narrowed} title={any ? <><h1>{t.filtered}</h1>{keep("")}</> : <h1>{t.photos}</h1>} titleEnd={viewSwitch} belowTitle={memStrip} viewerSource={viewerSource} empty={any ? [t.emptySearch, t.emptyFilterHint] : [t.emptyLibrary, t.emptyLibraryHint]} />;
+  return <PhotoLibrary {...shared} byMonth filters={narrowed} title={any ? <><h1>{t.filtered}</h1>{keep("")}</> : <h1>{t.photos}</h1>} titleEnd={viewSwitch} belowTitle={any ? filterChips : memStrip} viewerSource={viewerSource} empty={any ? [t.emptySearch, t.emptyFilterHint] : [t.emptyLibrary, t.emptyLibraryHint]} />;
 }
 
 function PhotosViewSwitch({ value, onChange }: { value: "timeline" | "folders"; onChange(v: "timeline" | "folders"): void }) {
@@ -383,7 +477,7 @@ function FolderPage({ q, folders, narrowed, any, viewSwitch, keep, ...shared }: 
       return <PhotoLibrary key="folders-all-filtered" {...shared} byMonth={false} flat hideYears sort="name" filters={narrowed}
         title={<><h1>{t.filtered}</h1>{keep("")}</>}
         titleEnd={viewSwitch}
-        belowTitle={<FolderBreadcrumbs folders={folders} active={null} dir="" onOpen={open} />}
+        belowTitle={<><FolderBreadcrumbs folders={folders} active={null} dir="" onOpen={open} /><FilterChips q={q} /></>}
         empty={[t.emptySearch, t.emptyFilterHint]} />;
     }
     const total = folders.reduce((sum, f) => sum + f.photos, 0);
@@ -429,6 +523,7 @@ function FolderLevel({ q, folders, active, dir, narrowed, any, viewSwitch, keep,
     const offline = active.status === "offline";
     const below = <>
       <FolderBreadcrumbs folders={folders} active={active} dir={dir} onOpen={onOpen} />
+      <FilterChips q={q} />
       {offline && <p className="folder-note" role="status">{t.folderOfflineNotice}</p>}
     </>;
     return <PhotoLibrary key={`${levelKey}\0filtered`} {...shared} byMonth={false} flat hideYears sort="name" filters={{ ...narrowed, ...scopeMore }}
@@ -502,13 +597,15 @@ function SearchPage({ q, text, scope, scopeName, narrowed, any, ...shared }: Sha
   const plan = buildSearch(ready, scope, narrowed, smart);
   const revertHint = smart ? t.asPicture : t.asPlainWord;
   const clearScope = () => go(withoutScopeUrl(q));
-  const chips = (scope || plan.parts.length > 0) ? <div className="search-chips" role="group" aria-label={t.filter}>
+  const activeFilters = activeFilterItems(q);
+  const chips = (scope || plan.parts.length > 0 || activeFilters.length > 0) ? <div className="search-chips" role="group" aria-label={t.filter}>
     {scope && scopeName && <Button type="button" variant="secondary" size="sm" className="h-7 rounded-full bg-accent px-3 text-[13px] font-medium text-accent-foreground hover:bg-accent/80" aria-label={t.removeScope(scopeName)} title={t.searchEverywhere} onClick={clearScope}>
       <span>{t.onlyIn(scopeName)}</span><X className="size-3.5" aria-hidden="true" />
     </Button>}
     {plan.parts.map(p => <Button key={`${p.kind}:${p.text}`} type="button" variant="secondary" size="sm" className="h-7 rounded-full px-3 text-[13px] font-normal" aria-label={`${partLabel(p)} (${revertHint})`} title={revertHint} onClick={() => go(withPlainUrl(q, p.text))}>
       <span>{partLabel(p)}</span><X className="size-3.5 text-muted-foreground" aria-hidden="true" />
     </Button>)}
+    <FilterChipButtons items={activeFilters} />
   </div> : null;
 
   if (plan.empty) {
@@ -537,17 +634,17 @@ function OrderSwitch<T extends Order>({ value, options, onChange }: { value: T; 
   </ToggleGroup>;
 }
 
-function TripPage({ q, filters, keep, ...shared }: Shared & { q: URLSearchParams; filters: Filters; keep(title: string): React.ReactNode }) {
+function TripPage({ q, filters, keep, belowTitle, ...shared }: Shared & { q: URLSearchParams; filters: Filters; keep(title: string): React.ReactNode; belowTitle?: React.ReactNode }) {
   const { data: trips } = useAsync(api.trips, []), trip = trips?.find(x => x.from === filters.date_from && x.to === filters.date_to), title = trip?.title ?? t.trip;
   const order = parseOrder(q.get("order"), TRIP_ORDERS, "oldest");
   const orderControl = <OrderSwitch value={order} options={TRIP_ORDERS} onChange={v => setParams({ order: v, photo: null }, true)} />;
-  return <PhotoLibrary {...shared} byMonth sort={order} filters={filters} title={trips && <><h1>{title}</h1>{trip && <span className="soft">{span(trip)}</span>}</>} titleEnd={trips && <>{orderControl}{keep(trip ? title : "")}</>} empty={[t.emptySearch, t.emptyFilterHint]} />;
+  return <PhotoLibrary {...shared} byMonth sort={order} filters={filters} belowTitle={belowTitle} title={trips && <><h1>{title}</h1>{trip && <span className="soft">{span(trip)}</span>}</>} titleEnd={trips && <>{orderControl}{keep(trip ? title : "")}</>} empty={[t.emptySearch, t.emptyFilterHint]} />;
 }
 
-function SimilarPage({ to, filters, ...shared }: Shared & { to: number; filters: Filters }) {
+function SimilarPage({ to, filters, belowTitle, ...shared }: Shared & { to: number; filters: Filters; belowTitle?: React.ReactNode }) {
   const { data: ref } = useAsync(() => api.photo(to).catch(() => null), [to]);
   const back = () => history.state?.inside ? history.back() : go(`/?photo=${to}`);
-  return <PhotoLibrary key={to} {...shared} byMonth={false} filters={{ ...filters, similar_to: to }}
+  return <PhotoLibrary key={to} {...shared} byMonth={false} filters={{ ...filters, similar_to: to }} belowTitle={belowTitle}
     title={<><button type="button" className="similar-ref" aria-label={t.backToPhoto} title={t.backToPhoto} onClick={back}>{(ref?.small_url ?? ref?.thumb_url) ? <img src={(ref?.small_url ?? ref?.thumb_url)!} alt="" /> : <Images size={20} />}</button><h1>{t.similarTitle}</h1></>}
     empty={[t.similarEmpty, t.similarEmptyHint]} />;
 }

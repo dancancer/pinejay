@@ -56,6 +56,12 @@ describe("searchUrl / exitSearchUrl / withoutScopeUrl / withPlainUrl", () => {
     const u6 = searchUrl("2024", "/", new URLSearchParams("tucked=only"));
     expect(u6).toBe("/search?q=2024&tucked=only");
     expect(exitSearchUrl("/search", new URLSearchParams(u6.split("?")[1]))).toBe("/?tucked=only");
+
+    // 保留拍摄参数筛选条件（搜索、清空搜索、去范围）
+    const u7 = searchUrl("2014", "/starred", new URLSearchParams("iso=ge3200&focal=wide&shutter=fast&raw=1"));
+    expect(u7).toBe("/search?q=2014&starred=1&iso=ge3200&focal=wide&shutter=fast&raw=1");
+    expect(withoutScopeUrl(new URLSearchParams(u7.split("?")[1]))).toBe("/search?q=2014&iso=ge3200&focal=wide&shutter=fast&raw=1");
+    expect(exitSearchUrl("/search", new URLSearchParams(u7.split("?")[1]))).toBe("/starred?iso=ge3200&focal=wide&shutter=fast&raw=1");
   });
 
   it("preserves tucked filter when building folder and view switch urls", async () => {

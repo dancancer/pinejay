@@ -2230,7 +2230,7 @@ s.close()
     await page.goto(`${address.url}/?view=folders&folder=${bulkId}&dir=parent`);
     await page.locator(".folder-grid button", { hasText: "deep" }).waitFor();
     await page.getByRole("button", { name: "筛选" }).click();
-    await page.getByLabel("只看 RAW").click();
+    await page.getByLabel("只看有 RAW 的").click();
     await page.keyboard.press("Escape");
     await page.locator(".tile img").first().waitFor();
     assert.equal(await page.locator(".folder-grid").count(), 0);
@@ -5103,4 +5103,186 @@ with zipfile.ZipFile(sys.argv[1]) as zf:
   assert.ok(listing.includes("相册.csv"));
   assert.ok(listing.includes("说明.txt"));
   assert.ok(listing.includes("xmp/"));
+});
+
+test("拍摄参数筛选：感光度、焦距、快门、只看有 RAW、单个去掉、文字搜索与自动相册", async () => {
+  const work = mkdtempSync(join(tmpdir(), "pinejay-shot-filters-"));
+  let srv;
+  try {
+    execFileSync("uv", ["run", "python", "-c", `
+import random, sys
+from pathlib import Path
+from PIL import Image
+from tests.conftest import rational
+
+root = Path(sys.argv[1])
+root.mkdir(parents=True, exist_ok=True)
+
+def write_shot(path: Path, seed: int, taken: str, *, iso: int, focal35: int, exposure_s: float, raw_pair: bool = False):
+    rng = random.Random(seed)
+    im = Image.new("RGB", (320, 240), tuple(rng.randrange(256) for _ in range(3)))
+    for _ in range(12):
+        x, y = rng.randrange(320), rng.randrange(240)
+        im.paste(tuple(rng.randrange(256) for _ in range(3)), (x, y, min(320, x + 60), min(240, y + 60)))
+    exif = Image.Exif()
+    exif[0x010F], exif[0x0110] = "ACME", "ShotCam"
+    ifd = exif.get_ifd(0x8769)
+    ifd[0x9003] = taken.replace("-", ":").replace("T", " ")
+    ifd.update({
+        0x829D: rational(2.8),
+        0x829A: rational(exposure_s),
+        0x8827: iso,
+        0x920A: rational(focal35),
+        0xA405: focal35,
+        0xA434: "ACME Prime",
+    })
+    im.save(path, quality=90, exif=exif)
+    if raw_pair:
+        # 有效 TIFF/EXIF 头的 DNG，使 has_raw=1 且 basic/exiftool 都能读出完整 EXIF
+        path.with_suffix(".dng").write_bytes(exif.tobytes()[6:])
+
+write_shot(root / "01_iso200_wide_fast.jpg", 11, "2014-05-01T10:00:00", iso=200, focal35=24, exposure_s=1 / 1000)
+write_shot(root / "02_iso3200_std_slow.jpg", 22, "2014-06-15T20:00:00", iso=3200, focal35=50, exposure_s=1 / 60, raw_pair=True)
+write_shot(root / "03_iso6400_tele_long.jpg", 33, "2018-09-10T22:00:00", iso=6400, focal35=135, exposure_s=2.0)
+write_shot(root / "04_iso1600_super_mid.jpg", 44, "2020-03-08T15:00:00", iso=1600, focal35=300, exposure_s=1 / 200)
+# 无 EXIF 的扫描件/截图：不应符合任何拍摄参数档位
+Image.new("RGB", (320, 240), (180, 180, 180)).save(root / "05_no_exif_scan.png")
+`, join(work, "photos")], { cwd: SERVER });
+    execFileSync("uv", ["run", "pinejay", "--data-dir", join(work, "data"), "add-folder", join(work, "photos")], { cwd: SERVER });
+    execFileSync("uv", ["run", "pinejay", "--data-dir", join(work, "data"), "scan"], { cwd: SERVER });
+    srv = spawn("uv", ["run", "pinejay", "--data-dir", join(work, "data"), "serve", "--desktop"], {
+      cwd: SERVER, stdio: ["pipe", "pipe", "ignore"], env: { ...process.env, PINEJAY_RELIEF_URL: "http://127.0.0.1:1/" },
+    });
+    const addr = await new Promise(resolve => srv.stdout.once("data", d => resolve(JSON.parse(String(d).split("\n")[0]))));
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: "zh-CN" });
+    const p = await ctx.newPage();
+    const errs = [];
+    p.on("pageerror", e => errs.push(e.message));
+    try {
+      await p.goto(`${addr.url}/open?token=${addr.token}`);
+      await p.locator(".tile img").nth(4).waitFor();
+      assert.equal(await p.locator(".tile").count(), 5);
+
+      const waitPhotos = async () => {
+        await p.waitForTimeout(100);
+        await p.locator(".tile img").first().waitFor();
+      };
+      const openFilter = () => p.getByRole("button", { name: /^筛选/ }).click();
+      const closeFilter = () => p.keyboard.press("Escape");
+
+      // 1. 感光度 3200 以上 -> 应正好 2 张（ISO 3200 和 6400），排除无 EXIF 与低感
+      await openFilter();
+      await p.getByLabel("感光度", { exact: true }).selectOption("ge3200");
+      await closeFilter();
+      await waitPhotos();
+      assert.equal(new URL(p.url()).searchParams.get("iso"), "ge3200");
+      assert.equal(await p.locator(".tile").count(), 2);
+      await p.getByRole("button", { name: "去掉 感光度 3200 以上" }).waitFor();
+
+      // 2. 叠加“只看有 RAW 的” -> 正好 1 张（2014 ISO 3200 + DNG），刷新后条件和结果仍在
+      await openFilter();
+      await p.getByLabel("只看有 RAW 的", { exact: true }).click();
+      await closeFilter();
+      await p.waitForFunction(() => document.querySelectorAll(".tile").length === 1);
+      assert.equal(new URL(p.url()).searchParams.get("raw"), "1");
+      assert.equal(await p.getByRole("button", { name: "筛选 2" }).count(), 1);
+      await p.reload();
+      await p.waitForFunction(() => document.querySelectorAll(".tile").length === 1);
+      assert.equal(new URL(p.url()).searchParams.get("iso"), "ge3200");
+      assert.equal(new URL(p.url()).searchParams.get("raw"), "1");
+
+      // 3. 存成自动相册并打开 -> 还是这 1 张，刷新后仍在，且展示已存条件；按浏览器后退回到原筛选网址
+      await p.getByRole("button", { name: "存成自动相册" }).click();
+      await p.getByLabel("相册名称").fill("高感 RAW 重修");
+      await p.getByRole("button", { name: "新建", exact: true }).click();
+      await p.locator(".title h1", { hasText: "高感 RAW 重修" }).waitFor();
+      await p.waitForFunction(() => document.querySelectorAll(".tile").length === 1);
+      await p.locator(".search-chips", { hasText: "感光度 3200 以上" }).waitFor();
+      await p.locator(".search-chips", { hasText: "只看有 RAW 的" }).waitFor();
+      await p.reload();
+      await p.locator(".title h1", { hasText: "高感 RAW 重修" }).waitFor();
+      await p.waitForFunction(() => document.querySelectorAll(".tile").length === 1);
+
+      await p.goBack();
+      await p.waitForFunction(() => new URL(location.href).searchParams.get("iso") === "ge3200");
+      await p.waitForFunction(() => document.querySelectorAll(".tile").length === 1);
+
+      // 4. 单个去掉“只看有 RAW 的”芯片 -> 回到 2 张；与文字搜索“2014”联用 -> 1 张；再去掉感光度芯片 -> 2014 的 2 张
+      await p.getByRole("button", { name: "去掉 只看有 RAW 的" }).click();
+      await p.waitForFunction(() => document.querySelectorAll(".tile").length === 2);
+      assert.equal(new URL(p.url()).searchParams.get("raw"), null);
+      await p.getByRole("searchbox").fill("2014");
+      await p.keyboard.press("Enter");
+      await p.waitForFunction(() => location.pathname === "/search" && document.querySelectorAll(".tile").length === 1);
+      assert.equal(new URL(p.url()).searchParams.get("iso"), "ge3200");
+      await p.getByRole("button", { name: "去掉 感光度 3200 以上" }).click();
+      await p.waitForFunction(() => document.querySelectorAll(".tile").length === 2);
+
+      // 5. 回到首页测快门三档方向和焦距四档，确认每档都精准命中 1 张且不误收无 EXIF 的 PNG
+      await p.goto(addr.url);
+      await p.locator(".tile img").nth(4).waitFor();
+      for (const [preset, expectedStem] of [["long", "03_iso6400_tele_long"], ["slow", "02_iso3200_std_slow"], ["fast", "01_iso200_wide_fast"]]) {
+        await openFilter();
+        await p.getByLabel("快门", { exact: true }).selectOption(preset);
+        await closeFilter();
+        await p.waitForFunction(() => document.querySelectorAll(".tile img").length === 1);
+        const rel = await p.evaluate(async () => {
+          const src = document.querySelector(".tile img")?.getAttribute("src") ?? "";
+          const id = /\/photos\/(\d+)\//.exec(src)?.[1];
+          const detail = await (await fetch(`/api/v1/photos/${id}`)).json();
+          return detail.files?.[0]?.rel_path ?? "";
+        });
+        assert.ok(rel.startsWith(expectedStem), `快门 ${preset} 命中错误：${rel}`);
+      }
+
+      // 全部清除恢复 5 张
+      await openFilter();
+      await p.getByRole("button", { name: "全部清除" }).click();
+      await closeFilter();
+      await p.waitForFunction(() => document.querySelectorAll(".tile").length === 5);
+
+      for (const [preset, expectedStem] of [["wide", "01_iso200_wide_fast"], ["normal", "02_iso3200_std_slow"], ["tele", "03_iso6400_tele_long"], ["super", "04_iso1600_super_mid"]]) {
+        await openFilter();
+        await p.getByLabel("焦距（等效）", { exact: true }).selectOption(preset);
+        await closeFilter();
+        await p.waitForFunction(() => document.querySelectorAll(".tile img").length === 1);
+        const rel = await p.evaluate(async () => {
+          const src = document.querySelector(".tile img")?.getAttribute("src") ?? "";
+          const id = /\/photos\/(\d+)\//.exec(src)?.[1];
+          const detail = await (await fetch(`/api/v1/photos/${id}`)).json();
+          return detail.files?.[0]?.rel_path ?? "";
+        });
+        assert.ok(rel.startsWith(expectedStem), `焦距 ${preset} 命中错误：${rel}`);
+      }
+
+      // 6. 手机宽度下打开筛选面板可滚动且底部“全部清除”不被视口或底部导航挡住
+      await p.setViewportSize({ width: 375, height: 667 });
+      await openFilter();
+      const layout = await p.evaluate(() => {
+        const pop = document.querySelector(".filter-popover");
+        const sc = pop.querySelector(".overflow-y-auto");
+        const reset = [...pop.querySelectorAll("button")].find(b => b.textContent?.trim() === "全部清除");
+        const nav = document.querySelector(".side");
+        return {
+          scrollable: sc.scrollHeight > sc.clientHeight,
+          popBottom: pop.getBoundingClientRect().bottom,
+          resetBottom: reset.getBoundingClientRect().bottom,
+          navTop: nav.getBoundingClientRect().top,
+          vh: window.innerHeight,
+        };
+      });
+      assert.equal(layout.scrollable, true, `手机上面板内容应可滚动：${JSON.stringify(layout)}`);
+      assert.ok(layout.resetBottom <= layout.vh, `全部清除按钮超出屏幕：${JSON.stringify(layout)}`);
+      assert.ok(layout.popBottom <= layout.navTop + 1, `筛选面板压住底部导航：${JSON.stringify(layout)}`);
+
+      assert.deepEqual(errs, []);
+    } finally {
+      await ctx.close();
+    }
+  } finally {
+    const gone = srv && new Promise(resolve => srv.once("exit", resolve));
+    srv?.stdin.end();
+    await gone;
+    rmSync(work, { recursive: true, force: true });
+  }
 });

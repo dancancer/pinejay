@@ -1,4 +1,5 @@
 import type { Filters, UnderstandPart, UnderstandResult } from "../types";
+import { FILTER_KEYS } from "./filters";
 
 export type SearchScope =
   | { kind: "person"; id: number }
@@ -6,8 +7,6 @@ export type SearchScope =
   | { kind: "starred" }
   | { kind: "trip"; from: string; to: string }
   | { kind: "folder"; id: number; dir: string };
-
-const FILTER_KEYS = ["media", "camera", "lens", "raw", "edited", "tucked", "from", "to"] as const;
 const TRIP_RE = /^(\d{4}-\d{2}-\d{2})\.\.(\d{4}-\d{2}-\d{2})$/;
 
 function positiveInt(raw: string | null): number {
