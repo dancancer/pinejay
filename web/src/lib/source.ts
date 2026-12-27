@@ -1,8 +1,11 @@
-import type { Filters, Highlight, MonthCount, Photo, PhotoPage } from "../types";
+import type { Album, Filters, Highlight, MonthCount, Photo, PhotoPage } from "../types";
 
 export type Order = "oldest" | "newest" | "album";
 export const TRIP_ORDERS = ["oldest", "newest"] as const;
 export type TripOrder = (typeof TRIP_ORDERS)[number];
+/** 相册列表的排法：自己排的顺序，或按里面照片的拍摄时间。 */
+export const ALBUM_LIST_ORDERS = ["manual", "newest", "oldest"] as const;
+export type AlbumListOrder = (typeof ALBUM_LIST_ORDERS)[number];
 export interface Section { key: string; count: number; photos: Photo[]; cursor: string | null; done: boolean; loading: boolean; failed: boolean; /** 按年、按月看时这个月的代表照片 */ picks?: Highlight[] }
 export interface Backend {
   timeline(f: Filters, signal?: AbortSignal): Promise<{ total: number; has_videos?: boolean; months: MonthCount[] }>;
@@ -12,8 +15,19 @@ export const DESKTOP_PAGE = 300;
 export const MOBILE_PAGE = 100;
 const DEFAULT_PAGE = typeof matchMedia === "function" && matchMedia("(max-width: 760px)").matches ? MOBILE_PAGE : DESKTOP_PAGE;
 
-/** 解析网址里的 order 参数；不在允许的取值里时按默认值处理。 */
-export function parseOrder<T extends Order>(value: string | null | undefined, allowed: readonly T[], fallback: T): T {
+/** 从早到晚看每本最早的一张，从晚到早看每本最晚的一张；一张有时间的都没有的排最后，日期相同的保持手动顺序。 */
+export function orderAlbums(albums: Album[], order: AlbumListOrder): Album[] {
+  if (order === "manual") return albums;
+  const key = (a: Album) => (order === "oldest" ? a.taken_from : a.taken_to) ?? "", sign = order === "oldest" ? 1 : -1;
+  return [...albums].sort((a, b) => {
+    const x = key(a), y = key(b);
+    if (!x || !y) return Number(!x) - Number(!y);
+    return x === y ? 0 : x < y ? -sign : sign;
+  });
+}
+
+/** 解析网址或浏览器里记下的顺序；不在允许的取值里时按默认值处理。 */
+export function parseOrder<T extends string>(value: string | null | undefined, allowed: readonly T[], fallback: T): T {
   return value && (allowed as readonly string[]).includes(value) ? value as T : fallback;
 }
 

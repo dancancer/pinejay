@@ -122,6 +122,7 @@ def test_automatic_album(library, client):
     a, b, c = (library.id(f"{n}.jpg") for n in "abc")
     album = client.post("/api/v1/albums", json={"title": "七月", "filters": {"date_from": "2024-07-01", "date_to": "2024-07-31"}}).json()
     assert (album["photos"], album["cover_photo_id"], album["filters"]) == (2, b, {"date_from": "2024-07-01", "date_to": "2024-07-31"})
+    assert (album["taken_from"], album["taken_to"]) == ("2024-07-10", "2024-07-11")
     ids = lambda **q: [p["id"] for p in client.get("/api/v1/photos", params={"album_id": album["id"], **q}).json()["photos"]]
     assert ids() == ids(sort="album") == [b, a] and ids(camera="ACME One") == [a]
     assert client.get("/api/v1/photos/timeline", params={"album_id": album["id"]}).json()["total"] == 2

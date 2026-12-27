@@ -1278,7 +1278,7 @@ def test_hidden_album_slots_and_edits(library, tmp_path):
     secret.mkdir()
     fid = folders.add(store, str(secret))
     for i in range(4):
-        make_photo((secret if i == 1 else library.root) / f"{i}.jpg", seed=i)
+        make_photo((secret if i == 1 else library.root) / f"{i}.jpg", seed=i, taken="1999-01-01T10:00:00" if i == 1 else "2024-05-01T10:00:00")
     library.index()
     a, hidden, b, d = [store.conn.execute("SELECT id FROM photos WHERE stem=?", (str(i),)).fetchone()[0] for i in range(4)]
     folders.update(store, fid, {"family_hidden": True})
@@ -1310,6 +1310,7 @@ def test_hidden_album_slots_and_edits(library, tmp_path):
     assert [r["id"] for r in userdata.albums(store.conn)] == [other, private, mix]
     renamed = c.patch(path, json={"title": "海边", "description": "夏天", "cover_photo_id": None}).json()
     assert renamed["title"] == "海边" and renamed["description"] == "夏天" and renamed["photos"] == 3
+    assert renamed["taken_from"] == "2024-05-01" and userdata.albums(store.conn, mix)[0]["taken_from"] == "1999-01-01"  # 不透露隐藏照片的日期
     assert renamed["cover_photo_id"] == a and userdata.albums(store.conn, mix)[0]["cover_photo_id"] == hidden
     assert c.post(path + "/photos/remove", json={"photo_ids": [a]}).json()["photos"] == 2
     assert c.post(path + "/photos/move", json={"photo_ids": [d], "before": b}).json()["cover_photo_id"] == d

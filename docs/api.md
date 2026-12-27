@@ -446,7 +446,7 @@
 
 ## 相册与旅行
 
-相册对象格式为 `{"id", "title", "photos", "not_found", "filters", "cover_photo_id", "cover_url", "cover_chosen", "created_at", "updated_at"}`。`not_found` 是目前文件缺失或离线的照片数。未指定封面时使用第一张，自动相册返回最新一张且 `filters` 不为 `null`。`cover_url` 是带版本号的封面图地址，没有封面或预览未生成时为 `null`。
+相册对象格式为 `{"id", "title", "photos", "not_found", "filters", "cover_photo_id", "cover_url", "cover_chosen", "taken_from", "taken_to", "created_at", "updated_at"}`。`taken_from` 和 `taken_to` 是里面最早和最晚一张照片的拍摄日期（`YYYY-MM-DD`，都没有拍摄时间时为 `null`；家人只按看得到的照片算）。`not_found` 是目前文件缺失或离线的照片数。未指定封面时使用第一张，自动相册返回最新一张且 `filters` 不为 `null`。`cover_url` 是带版本号的封面图地址，没有封面或预览未生成时为 `null`。
 
 | 方法与路径 | 说明 |
 | --- | --- |

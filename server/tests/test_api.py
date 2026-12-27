@@ -376,6 +376,14 @@ def test_album_cover_and_oldest_month_paging(lib, client):
     url = f"/api/v1/albums/{album['id']}"
     assert (album["cover_photo_id"], album["cover_chosen"]) == (a, False)
 
+    # 最早和最晚一张的日期，加减照片后跟着变；空相册没有
+    assert (album["taken_from"], album["taken_to"]) == ("2023-12-31", "2024-05-20")
+    less = client.post(url + "/photos/remove", json={"photo_ids": [c]}).json()
+    assert (less["taken_from"], less["taken_to"]) == ("2024-05-01", "2024-05-20")
+    client.post(url + "/photos", json={"photo_ids": [c]})
+    empty = client.post("/api/v1/albums", json={"title": "空的"}).json()
+    assert (empty["taken_from"], empty["taken_to"]) == (None, None)
+
     # 设为封面后，单个相册和相册列表都立刻生效；相册外的照片被拒绝
     patched = client.patch(url, json={"cover_photo_id": b}).json()
     assert (patched["cover_photo_id"], patched["cover_chosen"]) == (b, True)

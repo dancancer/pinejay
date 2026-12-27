@@ -347,9 +347,11 @@ def albums(conn, album_id: int | None = None, access: Access = OWNER, emptied: b
             if access.is_family and newest["total"] == 0 and not emptied:
                 continue
             raw_filters = json.loads(a["filters"])
+            dates = search.taken_span(conn, {"album_id": a["id"]}, access)
             shown_filters = {k: v for k, v in raw_filters.items() if k in ("date_from", "date_to", "year", "month")} if access.is_family else raw_filters
             out.append({**description, "id": a["id"], "title": a["title"], "photos": newest["total"], "not_found": 0, "filters": shown_filters,
                         "cover_photo_id": newest["photos"][0]["id"] if newest["photos"] else None, "cover_chosen": False,
+                        "taken_from": dates[0], "taken_to": dates[1],
                         "created_at": a["created_at"], "updated_at": a["updated_at"]})
             continue
         if f_sql:
@@ -381,8 +383,11 @@ def albums(conn, album_id: int | None = None, access: Access = OWNER, emptied: b
             first = conn.execute("""SELECT l.photo_id FROM u.album_items i JOIN u.links l ON l.mark_id=i.mark_id
                                     WHERE i.album_id=? ORDER BY i.position LIMIT 1""", (a["id"],)).fetchone()
         cover = chosen or first
+        dates = conn.execute(f"""SELECT substr(MIN(p.taken_at), 1, 10), substr(MAX(p.taken_at), 1, 10) FROM u.album_items i JOIN u.links l ON l.mark_id=i.mark_id
+                                 JOIN photos p ON p.id=l.photo_id WHERE i.album_id=? AND {f_sql or '1'}""", [a["id"], *f_args]).fetchone()
         out.append({**description, "id": a["id"], "title": a["title"], "photos": n, "not_found": lost, "filters": None,
                     "cover_photo_id": cover[0] if cover else None, "cover_chosen": chosen is not None,
+                    "taken_from": dates[0], "taken_to": dates[1],
                     "created_at": a["created_at"], "updated_at": a["updated_at"]})
     from . import search
     covers = search.cover_urls(conn, [a["cover_photo_id"] for a in out])

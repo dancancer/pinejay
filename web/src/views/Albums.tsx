@@ -6,7 +6,8 @@ import { toast } from "sonner";
 import { api } from "../api";
 import { t } from "../i18n";
 import { useAsync } from "../lib/hooks";
-import { parseOrder, TRIP_ORDERS, type TripOrder } from "../lib/source";
+import { OrderSwitch } from "../components/OrderSwitch";
+import { ALBUM_LIST_ORDERS, orderAlbums, parseOrder, TRIP_ORDERS, type AlbumListOrder, type TripOrder } from "../lib/source";
 import { readStorage, writeStorage } from "../lib/theme";
 import { useLookSpec } from "../looks";
 import type { Album, Trip } from "../types";
@@ -21,11 +22,14 @@ export function Albums({ albums, todoAlbumId, readonly, onOpen, onNew, reload }:
   // 接口给的是最近的在前
   const sortedTrips = useMemo(() => trips && tripOrder === "oldest" ? [...trips].reverse() : trips, [trips, tripOrder]);
   const pickTripOrder = (v: TripOrder) => { setTripOrder(v); writeStorage("trip-order", v); };
+  const [albumOrder, setAlbumOrder] = useState(() => parseOrder(readStorage("album-order"), ALBUM_LIST_ORDERS, "manual"));
+  const pickAlbumOrder = (v: AlbumListOrder) => { setAlbumOrder(v); writeStorage("album-order", v); };
   const ordered = useMemo(() => {
-    if (!albums || !todoAlbumId) return albums;
-    const todo = albums.find(a => a.id === todoAlbumId);
-    return todo ? [todo, ...albums.filter(a => a.id !== todoAlbumId)] : albums;
-  }, [albums, todoAlbumId]);
+    if (!albums) return albums;
+    const todo = todoAlbumId ? albums.find(a => a.id === todoAlbumId) : undefined;
+    return [...(todo ? [todo] : []), ...orderAlbums(albums.filter(a => a !== todo), albumOrder)];
+  }, [albums, todoAlbumId, albumOrder]);
+  const sortable = (ordered?.filter(a => a.id !== todoAlbumId).length ?? 0) > 1;
   const move = (id: number, delta: number) => {
     if (!ordered) return;
     const ids = ordered.map(a => a.id), from = ids.indexOf(id);
@@ -37,9 +41,10 @@ export function Albums({ albums, todoAlbumId, readonly, onOpen, onNew, reload }:
   const AlbumCover = spec.AlbumCover;
   return <div className="page">
     {!!sortedTrips?.length && <TripsList trips={sortedTrips} order={tripOrder} onOrder={pickTripOrder} all={all} onToggleAll={() => showAll(v => !v)} />}
-    <header className={trips?.length ? "title albums-section-title" : "title"}>
+    <header className={`title flex-wrap gap-y-2.5${trips?.length ? " albums-section-title" : ""}`}>
       <h1>{t.albums}</h1>
-      {!readonly && <Button variant="secondary" className="ml-auto" onClick={onNew}><Plus className="size-4" />{t.newAlbum}</Button>}
+      {sortable && <div className="ml-auto max-sm:order-last max-sm:ml-0 max-sm:basis-full"><OrderSwitch value={albumOrder} options={ALBUM_LIST_ORDERS} onChange={pickAlbumOrder} label={t.albumListOrder} /></div>}
+      {!readonly && <Button variant="secondary" className={sortable ? "max-sm:ml-auto" : "ml-auto"} onClick={onNew}><Plus className="size-4" />{t.newAlbum}</Button>}
     </header>
     {ordered && !ordered.length && <div className="empty"><h2>{t.emptyAlbums}</h2><p>{t.emptyAlbumsHint}</p></div>}
     <ul className="albums">
@@ -59,7 +64,7 @@ export function Albums({ albums, todoAlbumId, readonly, onOpen, onNew, reload }:
                 {a.filters && <Badge variant="secondary" className="bg-accent text-accent-foreground font-normal">{t.autoAlbum}</Badge>}
               </span>
             </button>
-            {!readonly && !isTodo && ordered.length > 1 && <div className="flex gap-1">
+            {!readonly && !isTodo && sortable && albumOrder === "manual" && <div className="flex gap-1">
               <Button size="icon" variant="ghost" aria-label={t.albumEarlier} title={t.albumEarlier} disabled={!i || ordered[i - 1]?.id === todoAlbumId} onClick={() => move(a.id, -1)}><ArrowUp /></Button>
               <Button size="icon" variant="ghost" aria-label={t.albumLater} title={t.albumLater} disabled={i === ordered.length - 1} onClick={() => move(a.id, 1)}><ArrowDown /></Button>
             </div>}

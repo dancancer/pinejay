@@ -888,6 +888,12 @@ def count(conn, f: dict, access: Access = OWNER) -> int:
     return conn.execute(f"SELECT COUNT(*) FROM {_source(where)} WHERE {where}", args).fetchone()[0]
 
 
+def taken_span(conn, f: dict, access: Access = OWNER) -> tuple[str | None, str | None]:
+    """这些照片里最早和最晚的拍摄日期。"""
+    where, args = build_where(_opened(conn, f, access), access, tuck_enabled=tuck.enabled(conn))
+    return tuple(conn.execute(f"SELECT substr(MIN(p.taken_at), 1, 10), substr(MAX(p.taken_at), 1, 10) FROM {_source(where)} WHERE {where}", args).fetchone())
+
+
 def _has_videos(conn, where: str, args: list, f: dict, total: int) -> bool:
     if total <= 0 or f.get("media") == "photo":
         return False
