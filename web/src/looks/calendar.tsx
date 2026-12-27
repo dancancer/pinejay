@@ -7,6 +7,8 @@ import { calendarDay } from "../lib/calendar";
 import { go } from "../lib/hooks";
 import type { Metrics } from "../lib/layout";
 import type { Trip } from "../types";
+import { OrderSwitch } from "../components/OrderSwitch";
+import { TRIP_ORDERS } from "../lib/source";
 import { pickDayPlace, type AlbumCoverProps, type DayHeaderProps, type FolderCoverProps, type LookSpec, type TileMetaProps, type TripsListProps, type ViewerDateProps, type YearsProps } from "./index";
 
 const FIRST_TRIPS = 6;
@@ -142,7 +144,7 @@ function CalendarFolderCover({ url }: FolderCoverProps) {
   );
 }
 
-function CalendarTripsList({ trips, all, onToggleAll }: TripsListProps) {
+function CalendarTripsList({ trips, order, onOrder, all, onToggleAll }: TripsListProps) {
   const tripGroups = useMemo(() => {
     const list = trips.slice(0, all ? undefined : FIRST_TRIPS);
     const groups: { year: string; items: Trip[] }[] = [];
@@ -158,11 +160,14 @@ function CalendarTripsList({ trips, all, onToggleAll }: TripsListProps) {
   return <>
     <header className="title">
       <h1>{t.trips}</h1>
-      {trips.length > FIRST_TRIPS && (
-        <Button variant="secondary" className="ml-auto" aria-expanded={all} onClick={onToggleAll}>
-          {all ? t.tripsLess : t.tripsAll(trips.length)}
-        </Button>
-      )}
+      <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+        {trips.length > 1 && <OrderSwitch value={order} options={TRIP_ORDERS} onChange={onOrder} />}
+        {trips.length > FIRST_TRIPS && (
+          <Button variant="secondary" aria-expanded={all} onClick={onToggleAll}>
+            {all ? t.tripsLess : t.tripsAll(trips.length)}
+          </Button>
+        )}
+      </div>
     </header>
     <div className="trips-groups trips">
       {tripGroups.map(g => (

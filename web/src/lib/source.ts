@@ -1,6 +1,8 @@
 import type { Filters, Highlight, MonthCount, Photo, PhotoPage } from "../types";
 
 export type Order = "oldest" | "newest" | "album";
+export const TRIP_ORDERS = ["oldest", "newest"] as const;
+export type TripOrder = (typeof TRIP_ORDERS)[number];
 export interface Section { key: string; count: number; photos: Photo[]; cursor: string | null; done: boolean; loading: boolean; failed: boolean; /** 按年、按月看时这个月的代表照片 */ picks?: Highlight[] }
 export interface Backend {
   timeline(f: Filters, signal?: AbortSignal): Promise<{ total: number; has_videos?: boolean; months: MonthCount[] }>;
