@@ -119,15 +119,18 @@ docker compose up -d --build
 
 “生成能流畅播放的小视频”会先用显卡试一小段，能用就用显卡，不能用自动改用处理器（只用少量线程、低优先级，不会让看照片变卡）。Mac 桌面版直接用系统的 VideoToolbox，不用设置。Docker 里要把显卡交给容器，并且镜像里的 ffmpeg 要支持对应的编码器：
 
-- **Intel / AMD 核显（VAAPI）**：在 `compose.yaml` 的 `pinejay` 服务下加上 `devices: ["/dev/dri:/dev/dri"]`，宿主机要装好核显驱动（如 Intel 的 `intel-media-va-driver`）。
-- **NVIDIA**：按上一节装好 NVIDIA Container Toolkit，用 `compose.gpu.yaml` 启动；容器里能运行 `nvidia-smi` 即可。
+- **Intel / AMD 核显（VAAPI）**：先在宿主机运行 `stat -c '%g' /dev/dri/renderD128` 查到渲染组编号，写入 `deploy/docker/.env`（例如 `RENDER_GID=109`），再在 `.env` 里加上 `COMPOSE_FILE=compose.yaml:compose.vaapi.yaml`，执行 `docker compose up -d --build`。构建时会在镜像里安装 VAAPI 驱动，并把 `/dev/dri` 和对应渲染组交给容器（默认镜像不受影响）。
+- **NVIDIA**：按上一节装好 NVIDIA Container Toolkit，在 `deploy/docker/.env` 里使用 `COMPOSE_FILE=compose.yaml:compose.gpu.yaml` 并执行 `docker compose up -d --build`（配置里已开启 `NVIDIA_DRIVER_CAPABILITIES=compute,utility,video` 以开放视频编码能力）。
+
+> [!NOTE]
+> 这两种显卡还没有在真机上试过；如果显卡试用失败，日志里会写明原因并自动退回处理器。
 
 不给显卡也能用，只是慢一些：在一台 M 系列 Mac 上，一段 4K 60 帧 30 秒的视频用显卡约 7 秒，只用处理器（3 个线程）约 36 秒；NAS 的处理器通常更慢。
 
 ## 升级说明
 
-- 本版本会将 `library.db` 升级到版本 7，并在后台自动把旧版 `previews/` 目录里的 JPEG 预览迁入单个 `previews.db` 文件（每张核对无误后才删除旧文件）。升级期间照片照常可看，已有的星标、相册、人脸与模型结果都会保留。
-- **本次升级不可原地降级**：旧版本打不开新版本的 `library.db`，而且旧 `previews/` 迁走删掉后，未连接的离线硬盘照片也无法在旧版继续显示缩略图。如需保留回退余地，升级前请先退出松鸦（或停掉容器），备份整个数据目录或给磁盘做快照。
+- 本版本会将 `library.db` 升级到版本 10、`user.db` 升级到版本 9，并在后台自动把旧版 `previews/` 目录里的 JPEG 预览迁入单个 `previews.db` 文件（每张核对无误后才删除旧文件）。升级期间照片照常可看，已有的星标、相册、人脸与模型结果都会保留；原来的家人密码升级后会变成“家人”角色，需要重新登录一次。
+- **本次升级不可原地降级**：`library.db` 和 `user.db` 两个数据库都不能退回旧版，即使删掉 `library.db` 也退不回去（旧版本打不开新版本的 `user.db`），而且旧 `previews/` 迁走删掉后，未连接的离线硬盘照片也无法在旧版继续显示缩略图。如需保留回退余地，升级前请先退出松鸦（或停掉容器），备份整个数据目录或给磁盘做快照，要退回时用升级前备份的整个数据目录还原。
 - `previews.db` 不在每日备份里，如果空间紧张或文件损坏可以直接删掉，重启后在线文件夹的预览会自动补齐（离线硬盘重新连接后再补）。
 
 ## 换电脑

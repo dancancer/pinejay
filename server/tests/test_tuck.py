@@ -629,3 +629,122 @@ def test_tuck_mcp_and_family_people_understand_consistency(library, tmp_path):
     assert owner.patch(f"/api/v1/folders/{sec_fid}", json={"family_hidden": True}).status_code == 200
     assert fam.get(f"/api/v1/photos/{shot_pid}").json()["people"] == []
     assert fam.get("/api/v1/photos/understand", params={"q": "截图人"}).json()["parts"] == []
+
+
+def test_tuck_does_not_break_burst_or_copy_folding(library, client, tmp_path):
+    """只含 tucked 的标记不算“用户动过这张”：收起/放回连拍和带副本照片时不散开、不冒副本；加过星标的副本照旧单独显示。"""
+    import shutil
+
+    # 1) 普通连拍 3 帧
+    for i in range(3):
+        make_photo(library.root / f"burst_{i}.jpg", seed=500, taken=f"2024-06-01T10:00:0{i}",
+                   make="Sony", model="A7M4", note=f"b{i}")
+    # 2) 单据连拍 3 帧（稍后全部打上文档截图看图结果，自动收起）
+    for i in range(3):
+        make_photo(library.root / f"doc_burst_{i}.jpg", seed=510, taken=f"2024-06-02T10:00:0{i}",
+                   make="Sony", model="A7M4", note=f"d{i}")
+    # 3) 带跨目录副本的普通照片（含公开副本与隐藏文件夹副本）
+    dup_src = make_photo(library.root / "dup_photo.jpg", seed=520, taken="2024-06-03T10:00:00", make="Sony", model="A7M4")
+    # 4) 带跨目录副本的截图
+    shot_src = _make_png(library.root / "Screenshot_dup.png", size=(300, 600))
+    # 5) 带 2 份副本的普通照片（其中 1 份副本稍后加星标，另 1 份不加）
+    star_src = make_photo(library.root / "star_dup.jpg", seed=530, taken="2024-06-04T10:00:00", make="Sony", model="A7M4")
+
+    pub_copy = tmp_path / "pub_copy"
+    hid_copy = tmp_path / "hid_copy"
+    pub_copy.mkdir()
+    hid_copy.mkdir()
+    for src in (dup_src, shot_src, star_src):
+        shutil.copy2(src, pub_copy / f"copy_{src.name}")
+        shutil.copy2(src, hid_copy / f"hid_{src.name}")
+    folders.add(library.store, str(pub_copy), name="公开备份")
+    hid_fid = folders.add(library.store, str(hid_copy), name="私密备份")
+    folders.update(library.store, hid_fid, {"family_hidden": True})
+
+    library.index()
+    store = library.store
+    for i in range(3):
+        _set_vision(store, library.id(f"doc_burst_{i}.jpg"), scene=["文档截图"], sensitive_text=True, people_val="0", faces_identifiable=False)
+
+    # 给 star_dup 的私密备份副本加星标（不加星的公开备份副本仍隐藏）
+    star_hid_pid = store.conn.execute(
+        "SELECT photo_id FROM files WHERE folder_id=? AND rel_path='hid_star_dup.jpg'", (hid_fid,)
+    ).fetchone()[0]
+    star_pub_pid = library.id("copy_star_dup.jpg")
+    star_main_pid = library.id("star_dup.jpg")
+    userdata.set_star(store, [star_hid_pid], True)
+
+    burst_cover = store.conn.execute(
+        "SELECT id FROM photos WHERE stem LIKE 'burst_%' AND like_of IS NULL"
+    ).fetchone()[0]
+    doc_cover = store.conn.execute(
+        "SELECT id FROM photos WHERE stem LIKE 'doc_burst_%' AND like_of IS NULL"
+    ).fetchone()[0]
+    dup_main = library.id("dup_photo.jpg")
+    shot_main = library.id("Screenshot_dup.png")
+
+    auto_album = client.post("/api/v1/albums", json={"title": "全部照片", "filters": {"media": "photo"}}).json()
+
+    def counts():
+        lib = client.get("/api/v1/library").json()
+        wall = client.get("/api/v1/photos").json()
+        rawlab = client.get("/api/v1/photos", params={"include": "file"}).json()
+        tucked = client.get("/api/v1/photos", params={"tucked": "only"}).json()
+        tl_total = sum(m["count"] for m in client.get("/api/v1/photos/timeline").json()["months"])
+        hi_year = client.get("/api/v1/photos/highlights", params={"by": "year"}).json()["total"]
+        hi_month = client.get("/api/v1/photos/highlights", params={"by": "month"}).json()["total"]
+        facets = client.get("/api/v1/photos/facets").json()
+        alb = client.get(f"/api/v1/albums/{auto_album['id']}").json()["photos"]
+        assert lib["photos"] == wall["total"] == rawlab["total"] == tl_total == hi_year == hi_month == alb
+        assert lib["tucked"] == tucked["total"] == facets["tucked"]
+        return wall["total"], tucked["total"], wall["photos"], tucked["photos"]
+
+    # 初始：主墙 4 张（普通连拍 1 叠 + dup_photo 1 + star_dup 主图 1 + star_dup 加星副本 1）；已收起 2 张（单据连拍 1 叠 + 截图 1）
+    w0, t0, _, _ = counts()
+    assert (w0, t0) == (4, 2)
+
+    # 情况 1：普通连拍收起再放回
+    assert client.post("/api/v1/photos/tuck", json={"photo_ids": [burst_cover], "tucked": True}).status_code == 200
+    w, t, _, t_list = counts()
+    assert (w, t) == (3, 3)
+    assert [p for p in t_list if p["id"] == burst_cover][0]["burst"] == 3
+    assert client.post("/api/v1/photos/tuck", json={"photo_ids": [burst_cover], "tucked": False}).status_code == 200
+    assert counts()[:2] == (w0, t0)
+
+    # 情况 2：单据连拍放回照片墙再收起
+    assert client.post("/api/v1/photos/tuck", json={"photo_ids": [doc_cover], "tucked": False}).status_code == 200
+    w, t, w_list, _ = counts()
+    assert (w, t) == (5, 1)
+    assert [p for p in w_list if p["id"] == doc_cover][0]["burst"] == 3
+    assert client.post("/api/v1/photos/tuck", json={"photo_ids": [doc_cover], "tucked": True}).status_code == 200
+    assert counts()[:2] == (w0, t0)
+
+    # 情况 3：带副本的照片收起再放回（两份副本都不冒出）
+    assert client.post("/api/v1/photos/tuck", json={"photo_ids": [dup_main], "tucked": True}).status_code == 200
+    assert counts()[:2] == (3, 3)
+    assert client.post("/api/v1/photos/tuck", json={"photo_ids": [dup_main], "tucked": False}).status_code == 200
+    assert counts()[:2] == (w0, t0)
+
+    # 情况 4：带副本的截图放回照片墙再收起（两份副本都不冒出，且副本上仍记有 tucked=0 防换主丢失）
+    assert client.post("/api/v1/photos/tuck", json={"photo_ids": [shot_main], "tucked": False}).status_code == 200
+    assert counts()[:2] == (5, 1)
+    shot_marks = store.conn.execute(
+        """SELECT COUNT(*) FROM u.links l JOIN u.marks k ON k.id=l.mark_id
+           WHERE l.photo_id IN (SELECT id FROM photos WHERE id=? OR copy_of=?) AND k.tucked=0""",
+        (shot_main, shot_main),
+    ).fetchone()[0]
+    assert shot_marks == 3
+    assert client.post("/api/v1/photos/tuck", json={"photo_ids": [shot_main], "tucked": True}).status_code == 200
+    assert counts()[:2] == (w0, t0)
+
+    # 情况 5：副本里有一张加过星标 -> 收起后主图与加星副本都显示在“已收起”，未加星的公开备份副本绝不冒出；放回完全还原
+    assert client.post("/api/v1/photos/tuck", json={"photo_ids": [star_main_pid], "tucked": True}).status_code == 200
+    w, t, w_list, t_list = counts()
+    assert (w, t) == (2, 4)
+    t_ids = {p["id"] for p in t_list}
+    assert {star_main_pid, star_hid_pid} <= t_ids and star_pub_pid not in t_ids
+    assert client.post("/api/v1/photos/tuck", json={"photo_ids": [star_main_pid], "tucked": False}).status_code == 200
+    w, t, w_list, _ = counts()
+    assert (w, t) == (w0, t0)
+    w_ids = {p["id"] for p in w_list}
+    assert {star_main_pid, star_hid_pid} <= w_ids and star_pub_pid not in w_ids

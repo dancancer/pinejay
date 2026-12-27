@@ -4,6 +4,7 @@
 同一份内容只做一次，挪位置、改名都不用重做，删了可以随时重做，不进每日备份。原视频文件夹一个字节都不写。
 要不要做沿用 search._pick_playable：有相机小副本、原片本来就能直接放的都不做。
 """
+import logging
 import os
 import shutil
 import signal
@@ -16,6 +17,8 @@ from pathlib import Path
 from . import folders, search, settings, video
 from .errors import ApiError
 from .store import record_error
+
+log = logging.getLogger(__name__)
 
 STAGE = "small"
 GB = 1024 ** 3
@@ -325,7 +328,7 @@ def _low_priority(cmd: list[str]) -> tuple[list[str], dict]:
 
 
 def run(cmd: list[str], control, timeout: float, errlog: Path) -> None:
-    """跑一次 ffmpeg。control() 返回 go / wait / stop：wait 时把进程挂起让路（Windows 上不能挂起，只能停掉以后重来）。
+    """跑一次 ffmpeg。control() 返回 go / wait / stop：wait 时把进程挂起让路；不能挂起的系统（Windows）上低优先级跑完当前这一个，只有 stop 才杀掉。
     超时只算真正在跑的时间。"""
     cmd, options = _low_priority(cmd)
     with open(errlog, "wb") as err:
@@ -345,9 +348,7 @@ def run(cmd: list[str], control, timeout: float, errlog: Path) -> None:
             want = control()
             if want == "stop":
                 raise video.VideoError("stopped", "已暂停")
-            if want == "wait" and not suspended:
-                if not can_suspend:
-                    raise video.VideoError("stopped", "让路")
+            if want == "wait" and can_suspend and not suspended:
                 proc.send_signal(signal.SIGSTOP)
                 suspended = True
             elif want == "go" and suspended:
@@ -375,7 +376,9 @@ def pick_encoder(tools: video.Tools, src: Path, info: dict, tmp: Path) -> str:
                 run(command(tools.ffmpeg, src, "-", info, enc, length=HW_TRIAL_S), lambda: "go", 60, tmp / "trial.log")
                 _hw[tools.ffmpeg] = enc
                 break
-            except video.VideoError:
+            except video.VideoError as exc:
+                reason = exc.message.replace(str(src), "<video>")
+                log.warning("生成小视频试用显卡编码器 %s 失败，退回处理器：%s", enc, reason)
                 continue
             finally:
                 (tmp / "trial.log").unlink(missing_ok=True)

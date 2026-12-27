@@ -382,10 +382,11 @@ function FolderPage({ q, folders, narrowed, any, viewSwitch, keep, ...shared }: 
     </div>;
   }
   if (!active) {
-    // 多文件夹最上层有筛选条件时，不列文件夹卡片，直接显示全部照片文件夹里符合的照片
+    // 多文件夹最上层有筛选条件时，不列文件夹卡片，直接按全部口径显示全部照片文件夹里符合的照片（与进单个文件夹一致）
     if (any) {
-      return <PhotoLibrary key="folders-all-filtered" {...shared} byMonth={false} flat hideYears sort="name" filters={narrowed}
-        title={<><h1>{t.filtered}</h1>{keep("")}</>}
+      const scopeMore: Filters = { include_copies: true };
+      return <PhotoLibrary key="folders-all-filtered" {...shared} byMonth={false} flat hideYears sort="name" filters={{ ...narrowed, ...scopeMore }}
+        title={<><h1>{t.filtered}</h1>{keep("", scopeMore)}</>}
         titleEnd={viewSwitch}
         belowTitle={<FolderBreadcrumbs folders={folders} active={null} dir="" onOpen={open} />}
         empty={[t.emptySearch, t.emptyFilterHint]} />;
