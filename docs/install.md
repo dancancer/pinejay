@@ -119,8 +119,11 @@ docker compose up -d --build
 
 “生成能流畅播放的小视频”会先用显卡试一小段，能用就用显卡，不能用自动改用处理器（只用少量线程、低优先级，不会让看照片变卡）。Mac 桌面版直接用系统的 VideoToolbox，不用设置。Docker 里要把显卡交给容器，并且镜像里的 ffmpeg 要支持对应的编码器：
 
-- **Intel / AMD 核显（VAAPI）**：在 `compose.yaml` 的 `pinejay` 服务下加上 `devices: ["/dev/dri:/dev/dri"]`，宿主机要装好核显驱动（如 Intel 的 `intel-media-va-driver`）。
-- **NVIDIA**：按上一节装好 NVIDIA Container Toolkit，用 `compose.gpu.yaml` 启动；容器里能运行 `nvidia-smi` 即可。
+- **Intel / AMD 核显（VAAPI）**：先在宿主机运行 `stat -c '%g' /dev/dri/renderD128` 查到渲染组编号，写入 `deploy/docker/.env`（例如 `RENDER_GID=109`），再在 `.env` 里加上 `COMPOSE_FILE=compose.yaml:compose.vaapi.yaml`，执行 `docker compose up -d --build`。构建时会在镜像里安装 VAAPI 驱动，并把 `/dev/dri` 和对应渲染组交给容器（默认镜像不受影响）。
+- **NVIDIA**：按上一节装好 NVIDIA Container Toolkit，在 `deploy/docker/.env` 里使用 `COMPOSE_FILE=compose.yaml:compose.gpu.yaml` 并执行 `docker compose up -d --build`（配置里已开启 `NVIDIA_DRIVER_CAPABILITIES=compute,utility,video` 以开放视频编码能力）。
+
+> [!NOTE]
+> 这两种显卡还没有在真机上试过；如果显卡试用失败，日志里会写明原因并自动退回处理器。
 
 不给显卡也能用，只是慢一些：在一台 M 系列 Mac 上，一段 4K 60 帧 30 秒的视频用显卡约 7 秒，只用处理器（3 个线程）约 36 秒；NAS 的处理器通常更慢。
 

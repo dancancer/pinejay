@@ -204,6 +204,29 @@ def test_windows_without_sigstop_finishes_on_yield_and_stops_on_stop(library, mo
     assert store.conn.execute("SELECT COUNT(*) FROM errors WHERE stage='small'").fetchone()[0] == 0
 
 
+def test_pick_encoder_logs_fallback_without_photo_path(tmp_path, monkeypatch, caplog):
+    """显卡试用失败时记录一行日志（含编码器名和原因，不含照片路径）并退回处理器。"""
+    src = tmp_path / "secret-dir" / "private_clip.mov"
+    src.parent.mkdir()
+    src.write_bytes(b"")
+    tools = video.Tools("/fake/ffmpeg", "/fake/ffprobe", "config", "ready", ())
+    monkeypatch.setattr(small, "_hw", {})
+    monkeypatch.setattr(small, "_hw_candidates", lambda _: ["vaapi"])
+    monkeypatch.setattr(small, "command", lambda *a, **kw: ["fake"])
+
+    def fail_run(*args, **kw):
+        raise video.VideoError("corrupt", f"生成失败：{src}: No VA display found")
+
+    monkeypatch.setattr(small, "run", fail_run)
+    with caplog.at_level("WARNING", logger="pinejay.small"):
+        enc = small.pick_encoder(tools, src, {"width": 1920, "height": 1080, "duration": 5.0}, tmp_path)
+    assert enc == "cpu"
+    msgs = [r.getMessage() for r in caplog.records if r.name == "pinejay.small"]
+    assert len(msgs) == 1
+    assert "vaapi" in msgs[0] and "No VA display found" in msgs[0]
+    assert str(src) not in msgs[0] and "secret-dir" not in msgs[0] and "private_clip.mov" not in msgs[0]
+
+
 def test_indexer_yields_to_scan_and_pause_stops_at_once(library):
     _hevc(library.root / "v.mp4")
     _ready(library)

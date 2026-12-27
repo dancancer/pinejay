@@ -4,6 +4,7 @@
 同一份内容只做一次，挪位置、改名都不用重做，删了可以随时重做，不进每日备份。原视频文件夹一个字节都不写。
 要不要做沿用 search._pick_playable：有相机小副本、原片本来就能直接放的都不做。
 """
+import logging
 import os
 import shutil
 import signal
@@ -16,6 +17,8 @@ from pathlib import Path
 from . import folders, search, settings, video
 from .errors import ApiError
 from .store import record_error
+
+log = logging.getLogger(__name__)
 
 STAGE = "small"
 GB = 1024 ** 3
@@ -373,7 +376,9 @@ def pick_encoder(tools: video.Tools, src: Path, info: dict, tmp: Path) -> str:
                 run(command(tools.ffmpeg, src, "-", info, enc, length=HW_TRIAL_S), lambda: "go", 60, tmp / "trial.log")
                 _hw[tools.ffmpeg] = enc
                 break
-            except video.VideoError:
+            except video.VideoError as exc:
+                reason = exc.message.replace(str(src), "<video>")
+                log.warning("生成小视频试用显卡编码器 %s 失败，退回处理器：%s", enc, reason)
                 continue
             finally:
                 (tmp / "trial.log").unlink(missing_ok=True)

@@ -6,6 +6,8 @@ services:
       args:
         GPU: "1"
     image: pinejay:gpu
+    environment:
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility,video
     deploy:
       resources:
         reservations:
