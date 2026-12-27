@@ -62,9 +62,11 @@ const cleanEnv = {
 run(ffmpegBin, ["-version"], out, cleanEnv);
 run(ffprobeBin, ["-version"], out, cleanEnv);
 const selfCheck = `
-import subprocess, tempfile
+import platform, subprocess, sys, tempfile
 from pathlib import Path
-import cv2, onnxruntime, rawpy, pillow_heif, pinejay.app, pinejay.video as video
+import cv2, rawpy, pillow_heif, pinejay.app, pinejay.video as video
+if sys.platform != "darwin" or platform.machine() == "arm64":
+    import onnxruntime
 
 tools = video.find_tools()
 assert tools.status == "ready" and tools.ffmpeg and tools.ffprobe, tools
