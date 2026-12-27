@@ -15,7 +15,7 @@ from starlette.requests import ClientDisconnect, Request
 from starlette.responses import FileResponse, JSONResponse, MalformedRangeHeader, RangeNotSatisfiable, Response, StreamingResponse
 from starlette.routing import Route
 
-from . import __version__, access, adjust, auth, clock, compare, copies, edits, embed, export, folders, geo, memories, models, people, places, preview, relief, scan_report, search, settings, shares, small, trips, tuck, uploads, userdata, vision
+from . import __version__, access, adjust, auth, clock, compare, copies, edits, embed, export, folders, geo, highlights, memories, models, people, places, preview, relief, scan_report, search, settings, shares, small, trips, tuck, uploads, userdata, vision
 from .errors import ApiError
 from .indexer import FILE_STEPS
 
@@ -249,6 +249,10 @@ class Views:
 
     def timeline(self, request):
         return search.timeline(self.store.conn, search.parse_filters(request.query_params), access=self._access(request))
+
+    def highlights(self, request):
+        q = request.query_params
+        return highlights.highlights(self.store.conn, search.parse_filters(_without(q, ("by",))), q.get("by"), access=self._access(request))
 
     def memories(self, request):
         return memories.on_this_day(self.store.conn, request.query_params.get("date"), access=self._access(request))
@@ -1181,6 +1185,7 @@ def routes(store, indexer, checker: auth.Auth) -> list[Route]:
         *table("/library", GET=family(read(v.library))),
         *table("/photos", GET=family(read(v.photos))),
         *table("/photos/timeline", GET=family(read(v.timeline))),
+        *table("/photos/highlights", GET=family(read(v.highlights))),
         *table("/photos/memories", GET=family(read(v.memories))),
         *table("/photos/facets", GET=family(read(v.facets))),
         *table("/photos/understand", GET=family(read(v.understand))),

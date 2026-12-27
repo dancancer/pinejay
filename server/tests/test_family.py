@@ -26,6 +26,7 @@ COVERED_FAMILY_ROUTES = {
     ("GET", "/library"),
     ("GET", "/photos"),
     ("GET", "/photos/timeline"),
+    ("GET", "/photos/highlights"),
     ("GET", "/photos/memories"),
     ("GET", "/photos/facets"),
     ("GET", "/photos/understand"),
@@ -440,6 +441,11 @@ def test_hidden_folder_completely_invisible_to_family(library, tmp_path):
     tl_json = fam.get("/api/v1/photos/timeline").json()
     payloads.append(tl_json)
     assert tl_json["total"] == len(vis_ids)
+
+    for by in ("year", "month"):
+        hl_json = fam.get("/api/v1/photos/highlights", params={"by": by}).json()
+        payloads.append(hl_json)
+        assert hl_json["total"] == len(vis_ids) and {p["id"] for m in hl_json["months"] for p in m["photos"]} <= set(vis_ids)
 
     # 往年今天：可见日期能查到，隐藏文件夹日期零泄漏
     mem_vis = fam.get("/api/v1/photos/memories", params={"date": "2025-03-01"}).json()

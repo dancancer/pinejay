@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { api } from "../api";
-import type { Album, Filters, Scan } from "../types";
+import type { Album, Filters, Scan, Zoom } from "../types";
 import { PhotoSource } from "./source";
 
 /* ---- 地址与滚动恢复 ---- */
@@ -97,7 +97,8 @@ export function readHistoryView<T = unknown>(key: string): T | undefined {
   return currentState().view?.[key] as T | undefined;
 }
 
-export function go(url: string, replace = false) {
+/** start 是新页面一打开就要用的视图状态，例如照片墙要停在哪一张。 */
+export function go(url: string, replace = false, start?: Record<string, unknown>) {
   const next = new URL(url, location.href);
   const leaving = pageKey(location.pathname, location.search);
   const entering = pageKey(next.pathname, next.search);
@@ -108,7 +109,7 @@ export function go(url: string, replace = false) {
     // 离开当前历史条目前先记下它的滚动位置与视图锚点，后退时可原位恢复
     history.replaceState({ ...prev, inside: prev.inside ?? true, scroll, ...(view && { view }) }, "", location.href);
     // 同页开关大图沿用原页滚动位置和视图状态，在大图里跳去别页再后退时不丢失原页位置
-    const nextState: HistoryExtra = leaving === entering ? { ...prev, inside: true, scroll, ...(view && { view }) } : { inside: true };
+    const nextState: HistoryExtra = leaving === entering ? { ...prev, inside: true, scroll, ...(view && { view }) } : { inside: true, ...(start && { view: start }) };
     history.pushState(nextState, "", url);
     lastKind = "push";
   } else {
@@ -118,14 +119,15 @@ export function go(url: string, replace = false) {
   }
   activePageKey = entering;
   if (leaving !== entering) {
-    pendingWallRestore = null;
+    const wall = start?.wall as WallAnchor | undefined;
+    pendingWallRestore = wall ? { key: entering, anchor: wall } : null;
     const cancel = wallRestoreCancel;
     wallRestoreCancel = null;
     cancel?.();
     const cb = wallRestoreDone;
     wallRestoreDone = null;
     cb?.();
-    setRestoringScroll(false);
+    setRestoringScroll(!!wall);
   }
   moved.dispatchEvent(new Event("move"));
 }
@@ -152,10 +154,10 @@ export function useLocation(): Place {
   return at;
 }
 /** 改当前地址里的参数；值为 null 表示去掉。 */
-export function setParams(change: Record<string, string | null>, replace = false) {
+export function setParams(change: Record<string, string | null>, replace = false, start?: Record<string, unknown>) {
   const q = new URLSearchParams(location.search);
   for (const [k, v] of Object.entries(change)) if (v === null || v === "") q.delete(k); else q.set(k, v);
-  go(location.pathname + (q.size ? `?${q}` : ""), replace);
+  go(location.pathname + (q.size ? `?${q}` : ""), replace, start);
 }
 
 /** 全站通用的滚动位置记录与恢复：前进到新页回顶部；后退/前进历史条目有照片墙锚点时交由 Wall 按锚点恢复，其余页面按像素恢复。 */
@@ -199,7 +201,7 @@ export function useScrollRestore(loc: Place) {
 
     const hasWall = !!readHistoryView<WallAnchor>("wall");
     const want = Number(currentState().scroll ?? 0);
-    if (loc.kind === "push" || (!hasWall && want <= 0)) {
+    if (!hasWall && (loc.kind === "push" || want <= 0)) {
       if (changed) sc.scrollTop = 0;
       setRestoringScroll(false);
       return;
@@ -232,7 +234,8 @@ export function useScrollRestore(loc: Place) {
       };
       wallRestoreDone = cleanup;
       for (const ev of ["wheel", "touchstart", "pointerdown", "keydown"] as const) window.addEventListener(ev, onInput, { capture: true, passive: true });
-      const deadline = window.setTimeout(abort, 3000);
+      // 点一张照片跳过来的，张数多的月份要多取几页才轮到它；等的时候用户一滚动就作罢
+      const deadline = window.setTimeout(abort, loc.kind === "push" ? 10000 : 3000);
       return () => {
         if (wallRestoreDone === cleanup) wallRestoreDone = null;
         cleanup();
@@ -289,11 +292,12 @@ export function useScrollRestore(loc: Place) {
 }
 
 /* ---- 数据 ---- */
-export function useSource(filters: Filters, byMonth: boolean): PhotoSource {
-  const key = JSON.stringify([filters, byMonth]);
-  const [held, hold] = useState(() => ({ key, source: new PhotoSource(api, filters, byMonth) }));
+export function useSource(filters: Filters, byMonth: boolean, by?: Zoom): PhotoSource {
+  const key = JSON.stringify([filters, byMonth, by]);
+  const make = () => ({ key, source: new PhotoSource(by ? { ...api, timeline: (f, signal) => api.highlights(by, f, signal) } : api, filters, byMonth) });
+  const [held, hold] = useState(make);
   let current = held;
-  if (held.key !== key) { current = { key, source: new PhotoSource(api, filters, byMonth) }; hold(current); }
+  if (held.key !== key) { current = make(); hold(current); }
   const { source } = current;
   useEffect(() => { void source.start(); }, [source]);
   useSyncExternalStore(source.subscribe, source.snapshot);

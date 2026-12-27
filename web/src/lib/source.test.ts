@@ -265,3 +265,18 @@ test("视频时长格式化与 hasVideos 标记", async () => {
   await s.start();
   expect(s.hasVideos).toBe(true);
 });
+
+test("按年按月看的代表照片：刷新后换成新挑的，不留旧的；取一页可以临时多取", async () => {
+  const { backend, calls } = fake({ "2024-06": 700 });
+  let round = 0;
+  const pick = () => [{ id: ++round, taken_at: "2024-06-01T10:00:00", small_url: null, color: null, video: null }];
+  const s = new PhotoSource({ ...backend, timeline: async () => ({ total: 700, months: [{ month: "2024-06", count: 700, photos: pick() }] }) }, {}, true);
+  await s.start();
+  expect(s.sections[0]!.picks!.map(p => p.id)).toEqual([1]);
+  await s.refresh(new Set());
+  expect(s.sections[0]!.picks!.map(p => p.id)).toEqual([2]);
+  await s.more(s.sections[0]!, 500);
+  await s.more(s.sections[0]!);
+  expect(calls.map(f => f.limit)).toEqual([500, 300]);
+  expect(s.sections[0]!.done).toBe(true);
+});

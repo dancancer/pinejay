@@ -11,7 +11,7 @@ import { t } from "../i18n";
 import { readHistoryView, saveHistoryView } from "../lib/hooks";
 import { size } from "../lib/size";
 import { useLookSpec } from "../looks";
-import type { Folder, FolderChild, SmallEstimate } from "../types";
+import type { Folder, FolderChild, SmallEstimate, Zoom } from "../types";
 
 const FILTER_KEYS = ["media", "camera", "lens", "raw", "edited", "tucked", "from", "to"] as const;
 const BATCH = 80;
@@ -28,10 +28,13 @@ export function folderUrl(folderId?: number | null, dir = "", q?: URLSearchParam
   return `/?${next}`;
 }
 
-/** 切换照片页的时间线 / 文件夹视图，保留筛选条件、去掉 photo 与文件夹内部参数。 */
-export function photosViewUrl(mode: "timeline" | "folders", q: URLSearchParams): string {
+export type PhotosView = Zoom | "day" | "folders";
+
+/** 照片页在年 / 月 / 日 / 文件夹之间切换，保留筛选条件、去掉 photo 与文件夹内部参数。 */
+export function photosViewUrl(mode: PhotosView, q: URLSearchParams): string {
   if (mode === "folders") return folderUrl(null, "", q);
   const next = new URLSearchParams();
+  if (mode !== "day") next.set("by", mode);
   for (const k of FILTER_KEYS) { const v = q.get(k); if (v) next.set(k, v); }
   return next.size ? `/?${next}` : "/";
 }
