@@ -177,14 +177,15 @@ def _write(store, fingerprint: str, expected_version, save_snapshot: bool, expec
         saved = c.execute("SELECT * FROM u.edits WHERE fingerprint=?", (fp,)).fetchone()
         snaps = c.execute("SELECT COUNT(*) FROM u.edit_snapshots WHERE fingerprint=?", (fp,)).fetchone()[0]
         touched = {f["photo_id"] for f in files}
-    if touched:
-        from . import tuck
-        tuck.refresh(store, photo_ids=list(touched))
     return _fmt(saved, files, snaps, epoch), touched
 
 
 def put(store, fingerprint: str, expected_version, state, unknown_slices=None, summary=None, save_snapshot: bool = False, expected_epoch=None) -> tuple[dict, set[int]]:
-    return _write(store, fingerprint, expected_version, save_snapshot, expected_epoch, 0, *_payload(state, unknown_slices), _summary(summary))
+    result, touched = _write(store, fingerprint, expected_version, save_snapshot, expected_epoch, 0, *_payload(state, unknown_slices), _summary(summary))
+    if touched:
+        from . import tuck
+        tuck.refresh(store, photo_ids=list(touched))
+    return result, touched
 
 def is_active(conn, fingerprint: str) -> bool:
     """该指纹目前是否存在未清除的编辑记录。"""
@@ -203,6 +204,10 @@ def clear(store, fingerprint: str, expected_version, save_snapshot: bool = False
             c.execute("DELETE FROM u.renders WHERE fingerprint=?", (fp,))
         if old is not None:
             _remove_render_assets(store, fp, old["digest"])
+    # 等最外层事务提交并退出 render_lock 后再重算收起状态，避免与 derive_lock 发生锁序反转
+    if touched:
+        from . import tuck
+        tuck.refresh(store, photo_ids=list(touched))
     return result, touched
 
 

@@ -407,14 +407,18 @@ def create_album(store, title, photo_ids: list[int], filters: dict | None = None
     title = _title(title)
     if filters is not None and (photo_ids or not filters or "album_id" in filters):
         raise ApiError("invalid_request", "自动相册要有至少一个条件，不能同时指定照片，也不能以别的相册为条件", details={"field": "filters"})
+    added: list[int] = []
     with store.tx() as c:
         t = now()
         album_id = c.execute("""INSERT INTO u.albums(title, position, created_at, updated_at, filters)
                                 VALUES(?, (SELECT COALESCE(MAX(position), 0) + 1 FROM u.albums), ?, ?, ?)""",
                              (title, t, t, None if filters is None else json.dumps(filters, ensure_ascii=False))).lastrowid
         if photo_ids:
-            add_to_album(store, album_id, photo_ids)
-        return album_id
+            added = _add_to_album(store, c, album_id, photo_ids)
+    if added:
+        from . import tuck
+        tuck.refresh(store, photo_ids=added)
+    return album_id
 
 
 def _hidden_marks(c, album_id: int, access: Access) -> set[int]:
@@ -476,22 +480,27 @@ def order_albums(store, album_ids: list[int], access: Access = OWNER) -> None:
         c.executemany("UPDATE u.albums SET position=? WHERE id=?", zip((pos for i, pos in existing.items() if i not in hidden), album_ids, strict=True))
 
 
+def _add_to_album(store, c, album_id: int, photo_ids: list[int]) -> list[int]:
+    _by_hand(c, album_id)
+    inside = {r[0] for r in c.execute("""SELECT l.photo_id FROM u.album_items i JOIN u.links l ON l.mark_id=i.mark_id
+                                         WHERE i.album_id=?""", (album_id,))}
+    marks = ensure_marks(store, c, [p for p in photo_ids if p not in inside])
+    last = c.execute("SELECT COALESCE(MAX(position), 0) FROM u.album_items WHERE album_id=?", (album_id,)).fetchone()[0]
+    t = now()
+    c.executemany("INSERT OR IGNORE INTO u.album_items(album_id, mark_id, position, added_at) VALUES(?,?,?,?)",
+                  [(album_id, m, last + i, t) for i, m in enumerate(marks.values(), 1)])
+    _touch(c, album_id)
+    return list(marks.keys())
+
+
 def add_to_album(store, album_id: int, photo_ids: list[int]) -> int:
     """加到相册末尾，已在里面的跳过。返回新加的张数。"""
     with store.tx() as c:
-        _by_hand(c, album_id)
-        inside = {r[0] for r in c.execute("""SELECT l.photo_id FROM u.album_items i JOIN u.links l ON l.mark_id=i.mark_id
-                                             WHERE i.album_id=?""", (album_id,))}
-        marks = ensure_marks(store, c, [p for p in photo_ids if p not in inside])
-        last = c.execute("SELECT COALESCE(MAX(position), 0) FROM u.album_items WHERE album_id=?", (album_id,)).fetchone()[0]
-        t = now()
-        c.executemany("INSERT OR IGNORE INTO u.album_items(album_id, mark_id, position, added_at) VALUES(?,?,?,?)",
-                      [(album_id, m, last + i, t) for i, m in enumerate(marks.values(), 1)])
-        _touch(c, album_id)
-    if marks:
+        added = _add_to_album(store, c, album_id, photo_ids)
+    if added:
         from . import tuck
-        tuck.refresh(store, photo_ids=list(marks.keys()))
-    return len(marks)
+        tuck.refresh(store, photo_ids=added)
+    return len(added)
 
 
 def remove_from_album(store, album_id: int, photo_ids: list[int]) -> None:
