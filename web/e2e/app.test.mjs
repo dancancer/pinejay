@@ -5460,7 +5460,10 @@ def write_shot(path: Path, seed: int, taken: str, *, iso: int, focal35: int, exp
 write_shot(root / "01_iso200_wide_fast.jpg", 11, "2014-05-01T10:00:00", iso=200, focal35=24, exposure_s=1 / 1000)
 write_shot(root / "02_iso3200_std_slow.jpg", 22, "2014-06-15T20:00:00", iso=3200, focal35=50, exposure_s=1 / 60, raw_pair=True)
 write_shot(root / "03_iso6400_tele_long.jpg", 33, "2018-09-10T22:00:00", iso=6400, focal35=135, exposure_s=2.0)
-write_shot(root / "04_iso1600_super_mid.jpg", 44, "2020-03-08T15:00:00", iso=1600, focal35=300, exposure_s=1 / 200)
+from datetime import date
+today = date.today()
+# 放在往年今天，用于验证加条件后隐藏“往年这几天”
+write_shot(root / "04_iso1600_super_mid.jpg", 44, f"2020-{today.month:02d}-{today.day:02d}T15:00:00", iso=1600, focal35=300, exposure_s=1 / 200)
 # 无 EXIF 的扫描件/截图：不应符合任何拍摄参数档位
 Image.new("RGB", (320, 240), (180, 180, 180)).save(root / "05_no_exif_scan.png")
 `, join(work, "photos")], { cwd: SERVER });
@@ -5571,7 +5574,81 @@ Image.new("RGB", (320, 240), (180, 180, 180)).save(root / "05_no_exif_scan.png")
         assert.ok(rel.startsWith(expectedStem), `焦距 ${preset} 命中错误：${rel}`);
       }
 
-      // 6. 手机宽度下打开筛选面板可滚动且底部“全部清除”不被视口或底部导航挡住
+      // 6. 加条件后隐藏“往年这几天”；年/月视图、星标与搜索年视图里选拍摄参数，代表照片、数量和条件标签都跟着变
+      await p.goto(addr.url);
+      await p.locator(".memories").waitFor();
+      await openFilter();
+      await p.getByLabel("感光度", { exact: true }).selectOption("ge3200");
+      await closeFilter();
+      await p.waitForFunction(() => document.querySelectorAll(".tile").length === 2);
+      assert.equal(await p.locator(".memories").count(), 0);
+
+      // 切到年视图和月视图
+      await p.getByRole("radio", { name: "年" }).click();
+      await p.locator(".overview.by-year section").first().waitFor();
+      await p.waitForFunction(() => document.querySelectorAll(".overview.by-year section").length === 2);
+      assert.equal(await p.locator(".overview.by-year li:not(.blank) img").count(), 2);
+      await p.locator(".title", { hasText: "2 张" }).waitFor();
+      await p.getByRole("button", { name: "去掉 感光度 3200 以上" }).waitFor();
+
+      await p.getByRole("radio", { name: "月" }).click();
+      await p.locator(".overview.by-month section").first().waitFor();
+      await p.waitForFunction(() => document.querySelectorAll(".overview.by-month section").length === 2);
+      await p.getByRole("button", { name: "去掉 感光度 3200 以上" }).waitFor();
+
+      // 去掉条件芯片后，年视图恢复全部年份
+      await p.getByRole("radio", { name: "年" }).click();
+      await p.getByRole("button", { name: "去掉 感光度 3200 以上" }).click();
+      await p.waitForFunction(() => document.querySelectorAll(".overview.by-year section").length >= 3);
+      await p.locator(".title", { hasText: "5 张" }).waitFor();
+
+      // 星标页与搜索结果页在年视图下叠加拍摄参数
+      await p.evaluate(async () => {
+        const list = (await (await fetch("/api/v1/photos?year=2014&limit=20")).json()).photos;
+        const targets = list.map(x => x.id);
+        await fetch("/api/v1/photos/star", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ photo_ids: targets, starred: true }),
+        });
+      });
+      await p.goto(`${addr.url}/starred?by=year`);
+      await p.locator(".title", { hasText: "2 张" }).waitFor();
+      await openFilter();
+      await p.getByLabel("感光度", { exact: true }).selectOption("ge3200");
+      await closeFilter();
+      await p.locator(".title", { hasText: "1 张" }).waitFor();
+      assert.equal(await p.locator(".overview.by-year li:not(.blank) img").count(), 1);
+      await p.getByRole("button", { name: "去掉 感光度 3200 以上" }).waitFor();
+
+      await p.goto(`${addr.url}/search?q=2014&by=year`);
+      await p.locator(".title", { hasText: "2 张" }).waitFor();
+      await openFilter();
+      await p.getByLabel("感光度", { exact: true }).selectOption("ge3200");
+      await closeFilter();
+      await p.locator(".title", { hasText: "1 张" }).waitFor();
+      assert.equal(await p.locator(".overview.by-year li:not(.blank) img").count(), 1);
+      await p.getByRole("button", { name: "去掉 感光度 3200 以上" }).waitFor();
+
+      // 7. 自动相册页：旅行存下的日期显示为一段（如“2012年10月4日至8日”），不拆成起止两个
+      const tripAlbum = await p.evaluate(async () => {
+        const res = await fetch("/api/v1/albums", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ title: "国庆旅行", filters: { date_from: "2012-10-04", date_to: "2012-10-08", iso_min: 3200 } }),
+        });
+        return res.json();
+      });
+      await p.goto(`${addr.url}/albums/${tripAlbum.id}`);
+      await p.locator(".title h1", { hasText: "国庆旅行" }).waitFor();
+      await p.locator(".search-chips", { hasText: "2012年10月4日至8日" }).waitFor();
+      await p.locator(".search-chips", { hasText: "感光度 3200 以上" }).waitFor();
+      const chipsText = await p.locator(".search-chips").textContent();
+      assert.ok(!chipsText.includes("2012-10-04 起") && !chipsText.includes("至 2012-10-08"), `旅行日期不应拆成两段：${chipsText}`);
+
+      // 8. 手机宽度下打开筛选面板可滚动且底部“全部清除”不被视口或底部导航挡住
+      await p.goto(`${addr.url}/?iso=ge3200`);
+      await p.waitForFunction(() => document.querySelectorAll(".tile").length === 2);
       await p.setViewportSize({ width: 375, height: 667 });
       await openFilter();
       const layout = await p.evaluate(() => {
