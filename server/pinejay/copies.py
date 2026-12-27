@@ -8,8 +8,14 @@ from collections import defaultdict
 from . import edits
 from .errors import ApiError
 
+# 用户真的动过（星标、相册、改时间/地点/说明、保留原图）；只含 tucked 的标记不算，不能击穿副本去重和连拍折叠
+MARKED = """EXISTS (SELECT 1 FROM u.links cl JOIN u.marks cm ON cm.id=cl.mark_id WHERE cl.photo_id=p.id AND (
+  cm.starred_at IS NOT NULL OR cm.taken_at IS NOT NULL OR cm.place IS NOT NULL
+  OR cm.description IS NOT NULL OR cm.keep_original IS NOT NULL
+  OR EXISTS (SELECT 1 FROM u.album_items ai WHERE ai.mark_id=cm.id)))"""
+
 # 平时显示哪些：不是多余的那份、也没被归到别的照片下面（见 similar），或者用户动过它（含手动修过的非多余副本）
-SHOWN = f"(p.copy_of IS NULL AND (p.like_of IS NULL OR p.id IN ({edits.EDITED_PHOTO_IDS_SQL})) OR EXISTS (SELECT 1 FROM u.links cl WHERE cl.photo_id=p.id))"
+SHOWN = f"(p.copy_of IS NULL AND (p.like_of IS NULL OR p.id IN ({edits.EDITED_PHOTO_IDS_SQL})) OR {MARKED})"
 
 SHARED = """SELECT f.photo_id, f.content_id FROM files f WHERE f.photo_id IN (
   SELECT photo_id FROM files WHERE content_id IN (SELECT content_id FROM files GROUP BY content_id HAVING COUNT(DISTINCT photo_id)>1))"""
@@ -27,8 +33,8 @@ def refresh(store, *, refresh_tuck: bool = True) -> int:
             holders[content_id].append(photo_id)
     # 留哪一份：先要没有对家人隐藏的，再要文件夹连着的、文件最全的、用户动过的，最后是最早入库的
     rank = {r["id"]: (not r["family_hidden"], r["online"], len(contents[r["id"]]), r["marked"], -r["id"]) for r in conn.execute(
-        """SELECT p.id, COALESCE(d.family_hidden, 0) AS family_hidden,
-                  EXISTS(SELECT 1 FROM u.links l WHERE l.photo_id=p.id) AS marked,
+        f"""SELECT p.id, COALESCE(d.family_hidden, 0) AS family_hidden,
+                  {MARKED} AS marked,
                   NOT EXISTS(SELECT 1 FROM folder_state s WHERE s.folder_id=p.folder_id AND s.status='offline') AS online
            FROM photos p LEFT JOIN u.folders d ON d.id=p.folder_id""")
             if r["id"] in contents}

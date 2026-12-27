@@ -164,7 +164,7 @@ def refresh(store) -> None:
         f"""SELECT p.id, p.folder_id, p.dir, p.stem, p.tucked, m.camera_at, COALESCE(m.make,'')||COALESCE(m.model,'') AS model, c.look, c.sharp, c.width, c.height,
                   COALESCE(m.width*m.height, c.width*c.height) AS pixels,
                   COALESCE(d.family_hidden, 0) AS family_hidden,
-                  (EXISTS(SELECT 1 FROM u.links l WHERE l.photo_id=p.id) OR p.id IN ({edits.EDITED_PHOTO_IDS_SQL})) AS marked
+                  ({copies.MARKED} OR p.id IN ({edits.EDITED_PHOTO_IDS_SQL})) AS marked
            FROM photos p JOIN contents c ON c.id=p.content_id LEFT JOIN meta m ON m.photo_id=p.id LEFT JOIN u.folders d ON d.id=p.folder_id
            WHERE p.copy_of IS NULL AND p.is_video=0 AND length(c.look)=16""").fetchall()
     if settings.load(conn).group_similar:
