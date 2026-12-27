@@ -1429,6 +1429,38 @@ test("相册页的旅行可以选先看最早还是最近的，刷新后还记�
   }
 });
 
+test("相册可以按照片时间排，待修仍在最前，没有时间的在最后，刷新后还记得", async () => {
+  // 只改接口回答：五本相册，其中一本是待修
+  const book = (id, title, from, to) => ({ id, title, photos: 1, not_found: 0, cover_photo_id: null, cover_url: null, cover_chosen: false, filters: null, taken_from: from, taken_to: to });
+  const albums = route => route.request().method() === "GET" ? route.fulfill({ json: { albums: [book(9001, "没有时间", null, null), book(9002, "跨很多年", "2010-01-01", "2025-12-31"), book(9003, "老照片", "2012-01-01", "2012-02-01"), book(9005, "近几年", "2020-01-01", "2020-02-01"), book(9004, "放着要修", "2024-01-01", "2024-01-02")] } }) : route.continue();
+  const library = async route => { const r = await route.fetch(); await route.fulfill({ response: r, json: { ...await r.json(), todo_album_id: 9004 } }); };
+  await page.route("**/api/v1/albums", albums);
+  await page.route("**/api/v1/library", library);
+  try {
+    await page.goto(`${address.url}/albums`);
+    const list = page.locator(".albums:not(.trips):not(.trip-cards)"), group = page.locator('[aria-label="相册排列顺序"]'), arrows = list.locator('[aria-label="相册前移"]');
+    const names = () => list.locator("li b").allTextContents();
+    await group.waitFor();
+    assert.deepEqual(await group.getByRole("radio").allTextContents(), ["手动", "从晚到早", "从早到晚"]);
+    assert.deepEqual(await names(), ["放着要修", "没有时间", "跨很多年", "老照片", "近几年"]);
+    assert.equal(await arrows.count(), 4);
+    await group.getByRole("radio", { name: "从早到晚" }).click();
+    assert.deepEqual(await names(), ["放着要修", "跨很多年", "老照片", "近几年", "没有时间"]);
+    assert.equal(await arrows.count(), 0);
+    await group.getByRole("radio", { name: "从晚到早" }).click();
+    assert.deepEqual(await names(), ["放着要修", "跨很多年", "近几年", "老照片", "没有时间"]);
+    await page.reload();
+    await group.waitFor();
+    assert.equal(await group.getByRole("radio", { name: "从晚到早" }).getAttribute("aria-checked"), "true");
+    await group.getByRole("radio", { name: "手动" }).click();
+    assert.deepEqual(await names(), ["放着要修", "没有时间", "跨很多年", "老照片", "近几年"]);
+  } finally {
+    await page.unroute("**/api/v1/albums", albums);
+    await page.unroute("**/api/v1/library", library);
+    await page.evaluate(() => localStorage.removeItem("album-order"));
+  }
+});
+
 test("旅行默认从第一天开始看并可切换顺序，网址参数刷新、后退、看大图返回与非法值都对", async () => {
   await home();
   assert.equal(await page.locator('[aria-label="排列顺序"]').count(), 0, "主时间线不应有排序切换");
