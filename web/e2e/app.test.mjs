@@ -5420,3 +5420,84 @@ with zipfile.ZipFile(sys.argv[1]) as zf:
   assert.ok(listing.includes("说明.txt"));
   assert.ok(listing.includes("xmp/"));
 });
+
+test("多文件夹最上层开筛选：数量与列表按全部口径展示，包含副本、连拍子帧和截图", async () => {
+  const work = mkdtempSync(join(tmpdir(), "pinejay-e2e-folders-top-"));
+  const dataDir = join(work, "data");
+  const f1 = join(work, "folder_a");
+  const f2 = join(work, "folder_b");
+  let srv;
+  try {
+    execFileSync("uv", ["run", "python", "-c", `
+import shutil, sys
+from pathlib import Path
+from PIL import Image
+sys.path.insert(0, "tests")
+from conftest import make_photo
+
+f1, f2 = Path(sys.argv[1]), Path(sys.argv[2])
+f1.mkdir(parents=True, exist_ok=True)
+f2.mkdir(parents=True, exist_ok=True)
+# 3 帧连拍 + 1 张跨夹重复照片 + 1 张自动收起截图 = 5 张
+for i in range(3):
+    make_photo(f1 / f"burst_{i}.jpg", seed=700, taken=f"2024-07-01T10:00:0{i}", make="Sony", model="A7M4", note=f"b{i}")
+dup = make_photo(f1 / "dup.jpg", seed=710, taken="2024-07-02T10:00:00", make="Sony", model="A7M4")
+Image.new("RGB", (300, 600), (40, 90, 140)).save(f1 / "Screenshot_top.png")
+# 第二个文件夹：跨夹副本 + 1 张普通照片 = 2 张；两个文件夹合计 7 张（去重折叠后仅 3 张）
+shutil.copy2(dup, f2 / "dup_copy.jpg")
+make_photo(f2 / "only_b.jpg", seed=720, taken="2024-07-03T10:00:00", make="Sony", model="A7M4")
+`, f1, f2], { cwd: SERVER });
+    execFileSync("uv", ["run", "pinejay", "--data-dir", dataDir, "add-folder", f1], { cwd: SERVER });
+    execFileSync("uv", ["run", "pinejay", "--data-dir", dataDir, "add-folder", f2], { cwd: SERVER });
+    execFileSync("uv", ["run", "pinejay", "--data-dir", dataDir, "scan"], { cwd: SERVER });
+
+    srv = spawn("uv", ["run", "pinejay", "--data-dir", dataDir, "serve", "--desktop"], {
+      cwd: SERVER, stdio: ["pipe", "pipe", "ignore"], env: { ...process.env, PINEJAY_RELIEF_URL: "http://127.0.0.1:1/" },
+    });
+    const ready = await new Promise((resolve, reject) => {
+      let buf = "";
+      srv.stdout.on("data", chunk => {
+        buf += chunk;
+        const i = buf.indexOf("\n");
+        if (i >= 0) resolve(JSON.parse(buf.slice(0, i)));
+      });
+      srv.once("exit", code => reject(new Error(`server exited early: ${code}`)));
+    });
+
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: "zh-CN" });
+    const p = await context.newPage();
+    try {
+      await p.goto(`${ready.url}/open?token=${ready.token}`);
+      await p.locator(".tile img").first().waitFor({ timeout: 15000 });
+      // 普通照片墙折叠去重 + 自动收起截图：共 3 张
+      assert.equal(await p.locator(".tile").count(), 3);
+
+      // 切到“文件夹”最上层：未筛选时合计 7 张
+      await p.goto(`${ready.url}/?view=folders`);
+      await p.locator(".folder-grid button", { hasText: "folder_a" }).waitFor();
+      assert.match(await p.locator("header.title .num").innerText(), /7/);
+
+      // 开启筛选（类型：照片）：仍按全部口径显示 7 张（不扣掉副本、连拍子帧和截图）
+      await p.getByRole("button", { name: "筛选" }).click();
+      await p.getByRole("radio", { name: "照片", exact: true }).click();
+      await p.keyboard.press("Escape");
+      await p.locator(".tile img").nth(6).waitFor();
+      assert.match(await p.locator("header.title .num").innerText(), /7/);
+      assert.equal(await p.locator(".tile").count(), 7);
+
+      // 清除筛选后回到文件夹卡片，数量仍为 7 张
+      await p.getByRole("button", { name: /筛选/ }).click();
+      await p.getByRole("button", { name: "全部清除" }).click();
+      await p.keyboard.press("Escape");
+      await p.locator(".folder-grid button", { hasText: "folder_a" }).waitFor();
+      assert.match(await p.locator("header.title .num").innerText(), /7/);
+    } finally {
+      await context.close();
+    }
+  } finally {
+    const gone = srv && new Promise(resolve => srv.once("exit", resolve));
+    srv?.stdin.end();
+    await gone;
+    rmSync(work, { recursive: true, force: true });
+  }
+});
