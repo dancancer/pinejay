@@ -8,12 +8,11 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { api } from "../api";
 import { Dialog } from "../Dialog";
 import { t } from "../i18n";
+import { FILTER_KEYS } from "../lib/filters";
 import { readHistoryView, saveHistoryView } from "../lib/hooks";
 import { size } from "../lib/size";
 import { useLookSpec } from "../looks";
 import type { Folder, FolderChild, SmallEstimate, Zoom } from "../types";
-
-const FILTER_KEYS = ["media", "camera", "lens", "raw", "edited", "tucked", "from", "to"] as const;
 const BATCH = 80;
 
 /** 生成文件夹视图网址，保留筛选条件；dir 走 URLSearchParams 编码，兼容空格、中文与 %。 */
