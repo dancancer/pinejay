@@ -161,6 +161,49 @@ def test_resume_after_crash_pause_and_yield(library, monkeypatch):
     store.conn.execute("DELETE FROM errors")
 
 
+def test_windows_without_sigstop_finishes_on_yield_and_stops_on_stop(library, monkeypatch):
+    """模拟 Windows（无 signal.SIGSTOP）：别人忙时不开始下一个；转到一半来让路能一次转完；来停马上停且不留半成品。"""
+    _hevc(library.root / "w0.mp4", size="1920x1080", duration=8.0, color="blue")
+    _hevc(library.root / "w1.mp4", size="1920x1080", duration=8.0, color="yellow")
+    _ready(library)
+    store = library.store
+    _select(library)
+    monkeypatch.delattr(small.signal, "SIGSTOP", raising=False)
+
+    # 1. 别人忙时不开始下一个
+    runs = {"n": 0}
+    real_run = small.run
+    def count_run(*args, **kw):
+        runs["n"] += 1
+        return real_run(*args, **kw)
+    monkeypatch.setattr(small, "run", count_run)
+    assert small.work(store, lambda: "wait", encoder="cpu") == "busy"
+    assert runs["n"] == 0
+
+    # 2. 转到一半来了“让路”：低优先级跑完当前这一个，只转一次
+    waits = {"n": 0}
+    def yield_midway():
+        waits["n"] += 1
+        return "go" if waits["n"] == 1 else "wait"
+    assert small.work(store, yield_midway, encoder="cpu") == "done"
+    assert runs["n"] == 1 and waits["n"] >= 2
+    assert _out(store, library, "w0.mp4") is not None
+    assert store.conn.execute("SELECT COUNT(*) FROM errors WHERE stage='small'").fetchone()[0] == 0
+
+    # 3. 转到一半来了“停”：马上停且不留半成品、不记失败
+    tmp = small.root(store.cfg) / "tmp"
+    began = {}
+    def stop_soon():
+        began.setdefault("t", time.monotonic())
+        return "stop" if time.monotonic() - began["t"] > 0.3 else "go"
+    t0 = time.monotonic()
+    assert small.work(store, stop_soon, encoder="cpu") == "stopped"
+    assert time.monotonic() - t0 < 5
+    assert _out(store, library, "w1.mp4") is None
+    assert not list(tmp.glob("job-*"))
+    assert store.conn.execute("SELECT COUNT(*) FROM errors WHERE stage='small'").fetchone()[0] == 0
+
+
 def test_indexer_yields_to_scan_and_pause_stops_at_once(library):
     _hevc(library.root / "v.mp4")
     _ready(library)

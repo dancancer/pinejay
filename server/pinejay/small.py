@@ -325,7 +325,7 @@ def _low_priority(cmd: list[str]) -> tuple[list[str], dict]:
 
 
 def run(cmd: list[str], control, timeout: float, errlog: Path) -> None:
-    """跑一次 ffmpeg。control() 返回 go / wait / stop：wait 时把进程挂起让路（Windows 上不能挂起，只能停掉以后重来）。
+    """跑一次 ffmpeg。control() 返回 go / wait / stop：wait 时把进程挂起让路；不能挂起的系统（Windows）上低优先级跑完当前这一个，只有 stop 才杀掉。
     超时只算真正在跑的时间。"""
     cmd, options = _low_priority(cmd)
     with open(errlog, "wb") as err:
@@ -345,9 +345,7 @@ def run(cmd: list[str], control, timeout: float, errlog: Path) -> None:
             want = control()
             if want == "stop":
                 raise video.VideoError("stopped", "已暂停")
-            if want == "wait" and not suspended:
-                if not can_suspend:
-                    raise video.VideoError("stopped", "让路")
+            if want == "wait" and can_suspend and not suspended:
                 proc.send_signal(signal.SIGSTOP)
                 suspended = True
             elif want == "go" and suspended:
