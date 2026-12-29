@@ -1113,7 +1113,8 @@ def detail(conn, photo_id: int, access: Access = OWNER) -> dict:
     out["taken"].update(camera_at=r["camera_at"], automatic_at=r["auto_at"] or r["taken_at"])
     out["added_at"] = r["added_at"]
     out["adjustment"] = None if r["recipe"] is None or not r["auto_adjust"] or r["preview_edge"] is None else {
-        "keep_original": bool(r["keep_original"]), "changes": changes(json.loads(r["recipe"])["edits"])}
+        "keep_original": bool(r["keep_original"]), "changes": changes(json.loads(r["recipe"])["edits"]),
+        "download_url": f"/api/v1/photos/{photo_id}/adjusted", "download_edge": max(r["aw"], r["ah"])}
     is_nearby = r["place_source"] == "nearby"
     if access.is_owner:
         from_pid = int(r["ref"]) if is_nearby and r["ref"] else None
@@ -1279,6 +1280,16 @@ def original_file(conn, file_id: int, access: Access = OWNER) -> OriginalFile:
     # 固定按文件编号、大小和纳秒修改时间生成强 ETag，避免 identify 算完指纹后 ETag 突变打断续传
     etag = f'"{r["id"]}-{st.st_size}-{st.st_mtime_ns}"'
     return OriginalFile(resolved, r["name"], st, etag)
+
+
+def adjusted_source(conn, photo_id: int, access: Access = OWNER) -> tuple[OriginalFile, str, dict]:
+    """下载自动修图要用的东西：RAW 文件、它的指纹和存着的参数。"""
+    r = conn.execute(f"SELECT p.folder_id, rf.id AS file_id, rc.fingerprint, a.recipe, {AUTO_ADJUST} AS auto_adjust FROM photos p{ADJUSTED} WHERE p.id=?", (photo_id,)).fetchone()
+    if r is None or not access.can_see_folder(r["folder_id"]):
+        raise ApiError("not_found", f"没有编号 {photo_id} 的照片", 404, {"photo_id": photo_id})
+    if r["recipe"] is None or not r["auto_adjust"]:
+        raise ApiError("not_ready", "这张照片没有自动修图的结果", 404, {"photo_id": photo_id})
+    return original_file(conn, r["file_id"], access), r["fingerprint"], json.loads(r["recipe"])
 
 
 def video_file(conn, photo_id: int, part: int = 0, source: str | None = None, access: Access = OWNER) -> tuple[OriginalFile, str]:

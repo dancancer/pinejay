@@ -54,32 +54,56 @@ const downloadErrorText = (code?: string) => {
   if (code === "file_missing" || code === "not_found") return t.downloadMissing;
   if (code === "file_changed") return t.downloadChanged;
   if (code === "path_not_allowed") return t.downloadForbidden;
+  if (code === "render_failed") return t.adjustedFailed;
   return t.downloadFailed;
 };
+
+async function showDownloadError(res: Response) {
+  const body = await res.json().catch(() => null);
+  const code = body?.error?.code as string | undefined;
+  if (res.status === 401 && code === "not_authenticated") signedOut.dispatchEvent(new Event("change"));
+  else toast.error(downloadErrorText(code));
+}
+
+function saveAs(url: string, name: string) {
+  const a = document.createElement("a");
+  a.href = url;
+  a.setAttribute("download", name);
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+}
 
 /** 先用 HEAD 确认文件可读再交给浏览器流式下载，既不把大文件读进内存，也能在文件变动或断连时弹出对应语言提示。 */
 async function downloadUrl(url: string) {
   try {
     const r = await fetch(url, { method: "HEAD", credentials: "same-origin" });
-    if (!r.ok) {
-      const res = await fetch(url, { credentials: "same-origin" });
-      const body = await res.json().catch(() => null);
-      const code = body?.error?.code as string | undefined;
-      if (res.status === 401 && code === "not_authenticated") {
-        signedOut.dispatchEvent(new Event("change"));
-        return;
-      }
-      toast.error(downloadErrorText(code));
-      return;
-    }
-    const a = document.createElement("a");
-    a.href = url;
-    a.setAttribute("download", "");
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
+    if (!r.ok) return void await showDownloadError(await fetch(url, { credentials: "same-origin" }));
+    saveAs(url, "");
   } catch {
     toast.error(t.downloadFailed);
+  }
+}
+
+const making = new Set<string>();
+
+/** 自动修好的全尺寸图是点了才现做的，浏览器自己下会十几秒没动静，所以在页面里等，做好再存。 */
+async function downloadAdjusted(url: string) {
+  if (making.has(url)) return;
+  making.add(url);
+  const waiting = toast.loading(t.adjustedMaking);
+  try {
+    const r = await fetch(url, { credentials: "same-origin" });
+    if (!r.ok) return void await showDownloadError(r);
+    const name = /filename\*=UTF-8''([^;]+)/.exec(r.headers.get("Content-Disposition") ?? "")?.[1];
+    const file = URL.createObjectURL(await r.blob());
+    saveAs(file, name ? decodeURIComponent(name) : "");
+    setTimeout(() => URL.revokeObjectURL(file), 60_000);
+  } catch {
+    toast.error(t.adjustedFailed);
+  } finally {
+    making.delete(url);
+    toast.dismiss(waiting);
   }
 }
 
@@ -438,7 +462,7 @@ export function Viewer({ id, source, openRawlab, canFindSimilar, singleFolder, t
         <span className="grow" />
         {previewSrc && !vid && <Button variant="ghost" size="icon" className="size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15 aria-pressed:bg-white/20" aria-label={zoomed ? t.zoomReset : t.zoomIn} title={`${zoomed ? t.zoomReset : t.zoomIn}  + / - / 0`} aria-pressed={zoomed} onClick={() => setZoom(z => toggleZoom(z, bounds()))}>{zoomed ? <ZoomOut className="size-6" /> : <ZoomIn className="size-6" />}</Button>}
         {canFindSimilar && <Button variant="ghost" size="icon" className="size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15" aria-label={t.findSimilar} title={t.findSimilar} onClick={() => go(`/similar/${id}`)}><ScanSearch className="size-6" /></Button>}
-        {can("download") && <DownloadButton available={shown?.available ?? true} files={downloadFiles} isVideo={!!vid} edited={!vid && (p?.edited ?? shown?.edited ?? false)} render={vid ? null : (p?.render ?? null)} />}
+        {can("download") && <DownloadButton available={shown?.available ?? true} files={downloadFiles} isVideo={!!vid} edited={!vid && (p?.edited ?? shown?.edited ?? false)} render={vid ? null : (p?.render ?? null)} adjustment={vid || p?.edited ? null : (p?.adjustment ?? null)} />}
         {!readonly && <Button variant="ghost" size="icon" className="size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15 aria-pressed:bg-white/25 aria-pressed:ring-1 aria-pressed:ring-white/45" aria-label={inTodo ? t.removeFromTodo : t.addToTodo} title={inTodo ? t.removeFromTodo : t.addToTodo} aria-pressed={inTodo} disabled={!p || todoBusy} onClick={() => void toggleTodo()}><ListTodo className="size-6" /></Button>}
         {can("star") && <Button variant="ghost" size="icon" className="star size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15" aria-label={shown?.starred ? t.unstar : t.star} title={`${shown?.starred ? t.unstar : t.star}  S`} aria-pressed={!!shown?.starred} onClick={star}><Star className="size-6" /></Button>}
         {edit && <Button variant="ghost" size="icon" className="size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15" aria-label={t.openRawlab} title={`${t.openRawlab}  R`} onClick={edit}><SquarePen className="size-6" /></Button>}
@@ -475,7 +499,7 @@ export function Viewer({ id, source, openRawlab, canFindSimilar, singleFolder, t
   </div>;
 }
 
-function DownloadButton({ available, files, isVideo, edited, render }: { available: boolean; files: PhotoFile[] | null; isVideo?: boolean; edited: boolean; render: PhotoRender | null }) {
+function DownloadButton({ available, files, isVideo, edited, render, adjustment }: { available: boolean; files: PhotoFile[] | null; isVideo?: boolean; edited: boolean; render: PhotoRender | null; adjustment: PhotoDetail["adjustment"] }) {
   const cls = "size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15";
   const label = isVideo ? t.downloadVideo : t.download;
   const showEdited = Boolean(!isVideo && edited);
@@ -486,7 +510,7 @@ function DownloadButton({ available, files, isVideo, edited, render }: { availab
   if ((!files || files.length === 0) && !showEdited) {
     return <Button variant="ghost" size="icon" className={cls} disabled aria-label={label} title={label}><Download className="size-6" /></Button>;
   }
-  if (!showEdited && files && files.length === 1) {
+  if (!showEdited && !adjustment && files && files.length === 1) {
     return <Button variant="ghost" size="icon" className={cls} aria-label={label} title={label} onClick={() => void downloadUrl(files[0]!.download_url)}><Download className="size-6" /></Button>;
   }
   return <DropdownMenu>
@@ -500,7 +524,11 @@ function DownloadButton({ available, files, isVideo, edited, render }: { availab
             <span className="num text-[13px] text-muted-foreground">{size(render!.size)}</span>
           </DropdownMenuItem>
         : <DropdownMenuItem disabled className="py-2 text-[14px]">{t.editedPreparing}</DropdownMenuItem>)}
-      {showEdited && files && files.length > 0 && <DropdownMenuSeparator />}
+      {adjustment && <DropdownMenuItem className="justify-between gap-4 py-2 text-[14px]" onSelect={() => void downloadAdjusted(adjustment.download_url)}>
+        <span>{t.downloadAdjusted}</span>
+        <span className="num text-[13px] text-muted-foreground">{adjustment.download_edge ? t.pixels(adjustment.download_edge) : t.fullSize}</span>
+      </DropdownMenuItem>}
+      {(showEdited || adjustment) && files && files.length > 0 && <DropdownMenuSeparator />}
       {files?.map(f => available
         ? <DropdownMenuItem key={f.id} className="justify-between gap-4 py-2 text-[14px]" onSelect={() => void downloadUrl(f.download_url)}>
             <span>{fileFormat(f)}</span>
