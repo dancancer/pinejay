@@ -91,7 +91,8 @@ export interface PhotoDetail extends Omit<Photo, "description" | "taken"> {
   taken: Photo["taken"] & { camera_at: string | null; automatic_at: string | null };
   description: { text: string; source: "model" | "manual"; inferred: boolean; model_text?: string | null } | null;
   added_at: string;
-  adjustment: { keep_original: boolean; changes: { field: AdjustField; value: number }[] } | null;
+  /** download_edge 为空时下载的是全尺寸图，否则是长边这么多像素的图。 */
+  adjustment: { keep_original: boolean; changes: { field: AdjustField; value: number }[]; download_url: string; download_edge: number | null } | null;
   edits: PhotoEdit[];
   render: PhotoRender | null;
   place: Place | null;

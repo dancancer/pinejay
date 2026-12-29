@@ -1,9 +1,11 @@
 """/api/v1 的全部接口。说明文档见 docs/api.md，改接口时一起改。"""
 import hashlib
 import json
+import logging
 import mimetypes
 import os
 import re
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -18,6 +20,8 @@ from starlette.routing import Route
 from . import __version__, access, adjust, auth, clock, compare, copies, edits, embed, export, folders, geo, highlights, memories, models, people, places, preview, relief, scan_report, search, settings, shares, small, trips, tuck, uploads, userdata, vision
 from .errors import ApiError
 from .indexer import FILE_STEPS
+
+log = logging.getLogger(__name__)
 
 MAX_IDS = 10_000
 # 改单张照片的每一项要有哪项权限；没列的只有主人能改
@@ -273,8 +277,14 @@ class Views:
         q = (request.query_params.get("q") or "").strip()
         return {"places": places.suggest(self.store.conn, q, places.load(self.store.cfg.places_file), access=self._access(request))}
 
+    def _detail(self, pid: int, **kw) -> dict:
+        out = search.detail(self.store.conn, pid, **kw)
+        if out["adjustment"] and adjust.can_export(self.store.cfg.rawlab):
+            out["adjustment"]["download_edge"] = None
+        return out
+
     def photo(self, request):
-        out = search.detail(self.store.conn, request.path_params["id"], access=self._access(request))
+        out = self._detail(request.path_params["id"], access=self._access(request))
         vid = out.get("video")
         if self._access(request).is_owner and vid and vid["status"] == "ready" and not vid["playable"]:
             # 只给主人：这个视频能不能生成小视频、排队了没有
@@ -323,7 +333,7 @@ class Views:
                 geo.refresh(store, only=pid)
                 search.refresh_vocab(store, places_only=True)
             search.refresh_texts(store, pid)
-        return search.detail(store.conn, pid, access=acc)
+        return self._detail(pid, access=acc)
 
     def clock_scopes(self, request):
         return {"scopes": clock.scopes(self.store.conn, request.path_params["id"])}
@@ -334,7 +344,7 @@ class Views:
             raise ApiError("invalid_request", "要写明这张照片的真实时间", details={"field": "taken_at"})
         clock.fix_from(self.store, pid, at, data.get("scope"))
         self.indexer.trigger()  # 地点和搜索文字随后更新
-        return search.detail(self.store.conn, pid)
+        return self._detail(pid)
 
     def star(self, request, data):
         ids, starred = id_list(only(data, "photo_ids", "starred"), "photo_ids"), boolean(data, "starred")
@@ -613,6 +623,27 @@ class Views:
             "Content-Disposition": _attachment(name),
         }
         return self._serve_file(request, search.OriginalFile(path, name, st, etag), "image/jpeg", headers)
+
+    async def photo_adjusted(self, request):
+        pid, acc = request.path_params["id"], self._access(request)
+
+        def make():
+            raw, fingerprint, recipe = search.adjusted_source(self.store.conn, pid, acc)
+            name = f"{Path(raw.name).stem}-自动修图.jpg"
+            if request.method == "HEAD":  # 只问能不能下，不值得真做一张
+                return name, b""
+            stored = self.store.read_preview(fingerprint, "adjusted")
+            if stored is None:
+                raise ApiError("not_ready", "这张照片没有自动修图的结果", 404, {"photo_id": pid})
+            try:
+                return name, adjust.download(self.store.cfg, str(raw.path), recipe, stored[1])
+            except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
+                log.warning("照片 %s 的自动修图没做出来：%s", pid, exc)
+                raise ApiError("render_failed", "没能做出自动修图的全尺寸图，请稍后再试", 500) from exc
+
+        name, data = await run_in_threadpool(make)
+        headers = {"Cache-Control": "private, no-store", "Content-Disposition": _attachment(name)}
+        return Response(data, media_type="image/jpeg", headers=headers)
 
     async def file_original(self, request):
         found = await run_in_threadpool(lambda: search.original_file(self.store.conn, request.path_params["id"], access=self._access(request)))
@@ -1199,6 +1230,7 @@ def routes(store, indexer, checker: auth.Auth) -> list[Route]:
         *table("/photos/{id:int}/thumb", GET=family(v.image("thumb"))),
         *table("/photos/{id:int}/preview", GET=family(v.image("preview"))),
         *table("/photos/{id:int}/video", GET=family(v.photo_video)),
+        *table("/photos/{id:int}/adjusted", GET=family(v.photo_adjusted, "download")),
         *table("/files/{id:int}/original", GET=family(v.file_original, "download")),
         *table("/files/{id:int}/edited", GET=family(v.file_edited, "download")),
         *table("/files/lookup", POST=family(write(v.lookup_files), "upload")),

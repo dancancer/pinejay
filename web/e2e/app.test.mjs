@@ -430,6 +430,48 @@ test("大图末尾是自动修图切换组时按 Tab 焦点回绕不逃出大图
   assert.deepEqual(errors, []);
 });
 
+test("自动修好的图：下载菜单写明尺寸，现做时有提示，文件名正确，失败说原因", async () => {
+  let edge = null, fail = false;
+  await page.route("**/api/v1/photos/*", async route => {
+    if (!/\/api\/v1\/photos\/\d+$/.test(route.request().url())) return route.continue();
+    const data = await (await route.fetch()).json();
+    data.adjustment = { keep_original: false, changes: [{ field: "exposure", value: 0.5 }], download_url: `/api/v1/photos/${data.id}/adjusted`, download_edge: edge };
+    await route.fulfill({ json: data });
+  });
+  await page.route("**/api/v1/photos/*/adjusted", async route => {
+    await new Promise(r => setTimeout(r, 400));
+    if (fail) return route.fulfill({ status: 500, json: { error: { code: "render_failed", message: "没做出来" } } });
+    await route.fulfill({ contentType: "image/jpeg", body: "jpeg", headers: { "Content-Disposition": `attachment; filename="IMG_1.jpg"; filename*=UTF-8''${encodeURIComponent("IMG_1-自动修图.jpg")}` } });
+  });
+  const open = async () => {
+    await home();
+    await page.locator(".tile .open").first().click();
+    await page.getByRole("radio", { name: "修过的" }).waitFor();
+    await page.getByRole("button", { name: "下载原图" }).click();
+    return page.getByRole("menuitem", { name: /下载自动修好的图/ });
+  };
+  try {
+    let item = await open();
+    assert.match(await item.textContent(), /全尺寸/);
+    assert.ok(await page.getByRole("menuitem").count() >= 2, "原文件仍可下载");
+    const saved = page.waitForEvent("download");
+    await item.click();
+    await page.getByText("正在做自动修好的图").waitFor();
+    assert.equal((await saved).suggestedFilename(), "IMG_1-自动修图.jpg");
+    await page.getByText("正在做自动修好的图").waitFor({ state: "detached" });
+
+    edge = 1600; fail = true;
+    item = await open();
+    assert.match(await item.textContent(), /1600 像素/);
+    await item.click();
+    await page.getByText("没能做出自动修好的图").waitFor();
+  } finally {
+    await page.unroute("**/api/v1/photos/*/adjusted");
+    await page.unroute("**/api/v1/photos/*");
+  }
+  assert.deepEqual(errors, []);
+});
+
 test("提示条避开多选工具条与手机底栏；超长相册名一行截断不撑破弹窗", async () => {
   // 电脑端：多选报错时提示条在 .bar 上方不重叠
   await page.route("**/api/v1/photos/star", route => route.fulfill({ status: 500, json: { error: { code: "internal_error", message: "星标保存失败" } } }));

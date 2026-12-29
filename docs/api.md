@@ -75,7 +75,7 @@
 | 409 | `conflict`、`folder_overlaps`、`semantic_unavailable`、`photo_not_ready`、`upload_consent_required`、`name_taken`、`file_changed`、`inbox_not_set`、`folder_not_writable` |
 | 421 | `host_not_allowed` |
 | 429 | `too_many_attempts` |
-| 500 | `internal_error` |
+| 500 | `internal_error`、`render_failed` |
 | 502 | `model_unreachable` |
 | 503 | `folder_offline` |
 | 507 | `disk_full` |
@@ -346,7 +346,7 @@
 
 - `taken` 增加 `camera_at` 和 `automatic_at`，分别是相机记录的原始时间和撤销手动修改后将恢复到的时间。
 - `added_at` 为入库时间，带时区。
-- `adjustment` 为 `{"keep_original": bool, "changes": [{"field", "value"}]}`。没有修图、无需调整或开关关闭时为 `null`。
+- `adjustment` 为 `{"keep_original": bool, "changes": [{"field", "value"}], "download_url", "download_edge"}`。`download_edge` 为 `null` 表示下载到的是全尺寸图，否则是长边的像素数。没有修图、无需调整或开关关闭时整项为 `null`。
 - `place` 为包含 `source`、`inferred`、`name_inferred`、`lat`、`lon`、`country`、`province`、`city`、`from_photo_id` 和 `minutes_apart` 的对象，无地点时为 `null`。后两项只在 `source` 为 `nearby` 时有值。
 - `description` 为 `{"text", "source", "inferred", "model_text"}` 或 `null`。`model_text` 是视觉模型给出的原始描述（未看过时为 `null`）；用户手写描述后 `text` 为手写内容，模型原话仍可通过 `q` 搜到。
 - `camera` 包含 `name`、`lens`、`focal_mm`、`focal35_mm`、`fnumber`、`exposure_s`、`iso`、`ev_comp`、`flash`、`white_balance`、`picture_style`、`sensor`、`width`、`height` 和 `altitude_m`。
@@ -387,6 +387,7 @@
 | `GET /photos/{id}/thumb` | 返回长边 480 像素的 WebP，参数和缓存行为同上 |
 | `GET /photos/{id}/preview` | 返回长边 1600 像素的 AVIF；当请求头 `Accept` 不含 `image/avif` 时临时转为 JPEG，响应始终带 `Vary: Accept`，参数和缓存行为同上 |
 | `GET /photos/{id}/video` | 播放视频流（可选查询参数 `part`，从 0 开始，默认 0，对应分段视频的各段；可选 `source=original` 按原片分段读取 `.mp4`/`.mov` 原文件）。不传 `source` 时优先返回小副本（`Content-Type: video/mp4`），其次返回浏览器可直接播放的原片，再其次返回后台生成好的 720p 小视频（见[小视频](#小视频)），都没有返回 404 `not_playable`；`source=original` 在原片不是 `.mp4`/`.mov` 时返回 404 `not_playable`，非法 `source` 返回 400。复用原文件校验与分段读取（`Range`、`ETag`、304、离线 503、越权 403） |
+| `GET /photos/{id}/adjusted` | 下载自动修图的结果，`Content-Type: image/jpeg`，文件名固定为 `原名-自动修图.jpg`，带相机、镜头、时间和曝光信息，不带定位和机身序列号。装了 RawLab 命令行程序时按存着的参数现做全尺寸图，要等几秒到几十秒，同时只做一张，做完不保存；没装时返回存着的那张预览（长边 1600 像素）。要用到 RAW 原文件，文件夹断开、文件不在或被改动时的错误与下载原文件相同；没有自动修图的结果返回 404 `not_ready`，RawLab 没做成返回 500 `render_failed` |
 | `GET /files/{id}/original` | 流式下载已登记的原文件（支持 `GET` 和 `HEAD`），以 `Content-Disposition: attachment` 返回正确的中英文文件名。支持 `Range`、`If-Range`、`ETag` 与 `If-None-Match`（304）。文件夹断开返回 503 `folder_offline`，文件不存在返回 404 `file_missing`，文件在磁盘上被改动返回 409 `file_changed`，符号链接或越界路径返回 403 `path_not_allowed` |
 | `GET /files/{id}/edited` | 流式下载该文件对应的 RawLab 全尺寸修图成片（支持 `GET`、`HEAD`、`Range`、`ETag` 与 304），`Content-Type: image/jpeg`，下载文件名固定为 `原名-已修.jpg`。尚未传全尺寸图或编辑已清除时返回 404 `not_ready` |
 
