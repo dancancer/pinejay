@@ -158,11 +158,11 @@
   .less { margin: 26px 0 0; text-align: center; }
 
   /* 看大图（共用黑底舞台与缩放） */
-  .viewer { position: fixed; inset: 0; z-index: 30; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); background: #0e0f11; outline: 0; }
-  .viewer.with-info { grid-template-columns: minmax(0, 1fr) 340px; }
-  .stage { position: relative; display: grid; place-items: center; min-height: 0; padding: calc(60px + env(safe-area-inset-top)) env(safe-area-inset-right) calc(16px + env(safe-area-inset-bottom)) env(safe-area-inset-left); color: #f0f1f3; overflow: hidden; touch-action: none; }
-  .stage > img { display: block; max-width: 100%; max-height: calc(100dvh - 76px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); width: auto; height: auto; object-fit: contain; background: center / contain no-repeat; transform-origin: center center; user-select: none; }
-  .stage > .vplayer { display: block; max-width: 100%; max-height: calc(100dvh - 76px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); width: auto; height: auto; background: #000; outline: 0; touch-action: auto; }
+  .viewer { position: fixed; inset: 0; z-index: 30; display: grid; grid-template: "left stage info" minmax(0, 1fr) "left bottom info" auto / auto minmax(0, 1fr) auto; background: #0e0f11; outline: 0; }
+  /* 照片、视频和工具条都按照片区自己的大小排（cqw、cqh），信息栏和缩略图列表开合时不用另算 */
+  .stage { grid-area: stage; container-type: size; position: relative; display: grid; place-items: center; min-width: 0; min-height: 0; padding: calc(60px + env(safe-area-inset-top)) env(safe-area-inset-right) calc(16px + env(safe-area-inset-bottom)) env(safe-area-inset-left); color: #f0f1f3; overflow: hidden; touch-action: none; }
+  .stage > img { display: block; max-width: 100cqw; max-height: 100cqh; width: auto; height: auto; object-fit: contain; background: center / contain no-repeat; transform-origin: center center; user-select: none; }
+  .stage > .vplayer { display: block; max-width: 100cqw; max-height: 100cqh; width: auto; height: auto; background: #000; outline: 0; touch-action: auto; }
   .vplay-wrap { position: absolute; z-index: 2; display: flex; flex-direction: column; align-items: center; gap: 10px; max-width: calc(100% - 32px); pointer-events: none; }
   .vplay { pointer-events: auto; width: 68px; height: 68px; display: grid; place-items: center; border-radius: 50%; border: 1.5px solid #fff6; background: #0009; color: #fff; box-shadow: 0 6px 24px #0008; transition: transform .15s ease-out, background-color .15s ease-out; }
   .vplay:hover { background: #000c; transform: scale(1.06); }
@@ -173,7 +173,6 @@
   .vbar { position: absolute; z-index: 1; inset: 0 0 auto; display: flex; padding: calc(8px + env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) 8px max(12px, env(safe-area-inset-left)); background: linear-gradient(#0009, #0000); }
   .star[aria-pressed="true"] svg { fill: var(--star); stroke: var(--star); }
   .stage.has-strip { padding-bottom: calc(86px + env(safe-area-inset-bottom)); }
-  .stage.has-strip > img { max-height: calc(100dvh - 146px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); }
   .strip { position: absolute; bottom: calc(12px + env(safe-area-inset-bottom)); left: 0; right: 0; display: flex; justify-content: safe center; gap: 5px; padding: 3px 14px; overflow-x: auto; scrollbar-width: none; }
   .strip button { position: relative; flex: none; width: 56px; height: 56px; overflow: hidden; border-radius: 4px; opacity: .62; transition: opacity .15s ease-out; }
   .strip button:hover { opacity: 1; }
@@ -183,7 +182,43 @@
   .turn { position: absolute; z-index: 1; top: calc(50% - 22px); filter: drop-shadow(0 1px 3px #000a); }
   .turn.left { left: 12px; }
   .turn.right { right: 12px; }
-  .details { overflow-y: auto; background: var(--background); color: var(--foreground); border-left: 1px solid var(--border); }
+  .vshow { position: absolute; z-index: 1; top: calc(8px + env(safe-area-inset-top)); right: max(12px, env(safe-area-inset-right)); background: #0006; }
+
+  /* 收起工具条后照片用满高度；全屏时再按比例放到贴满屏幕，工具条和列表盖在照片上，几秒不动就藏起来 */
+  .viewer.bare .stage { padding-top: env(safe-area-inset-top); }
+  .viewer.full .stage { padding: 0; }
+  .viewer.full .stage > img { width: min(100cqw, calc(100cqh * var(--ar))); height: min(100cqh, calc(100cqw / var(--ar))); }
+  .viewer.full .stage > .vplayer { width: 100cqw; height: 100cqh; object-fit: contain; }
+  .viewer.full .film { grid-area: stage; z-index: 2; }
+  .viewer.full .film.bottom { align-self: end; background: linear-gradient(#0000, #000c 40%); }
+  .viewer.full .film.left { justify-self: start; margin-top: calc(60px + env(safe-area-inset-top)); background: linear-gradient(90deg, #000c 60%, #0000); }
+  .viewer.full .strip { background: #0009; }
+  .viewer.full:has(.film.bottom) .stage > :is(.strip, .vnotice) { bottom: calc(96px + env(safe-area-inset-bottom)); }
+  .viewer.full:has(.film.left) .turn.left { left: 100px; }
+  .viewer :is(.vbar, .vshow, .film, .strip, .turn) { transition: opacity .2s ease-out, visibility .2s; }
+  .viewer.idle { cursor: none; }
+  .viewer.idle :is(.vbar, .vshow, .film, .strip, .turn) { opacity: 0; visibility: hidden; }
+
+  /* 缩略图列表 */
+  .film { display: flex; min-width: 0; min-height: 0; color: #f0f1f3; }
+  .film.bottom { grid-area: bottom; align-items: center; gap: 6px; padding: 6px max(10px, env(safe-area-inset-right)) calc(6px + env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left)); }
+  .film.left { grid-area: left; flex-direction: column-reverse; gap: 4px; padding: calc(12px + env(safe-area-inset-top)) 6px calc(8px + env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left)); }
+  .film-scroll { flex: 1; min-width: 0; min-height: 0; scrollbar-width: thin; scrollbar-color: #fff4 #0000; overscroll-behavior: contain; }
+  .bottom > .film-scroll { overflow: auto hidden; touch-action: pan-x; }
+  .left > .film-scroll { overflow: hidden auto; touch-action: pan-y; }
+  .film-all { position: relative; min-width: 72px; min-height: 72px; }
+  .film-all > button { position: absolute; width: 60px; height: 60px; margin: 4px; overflow: hidden; border-radius: 4px; background: #24272b; opacity: .6; transition: opacity .15s ease-out; }
+  .film-all > button:hover { opacity: 1; }
+  .film-all > button[aria-current] { opacity: 1; outline: 2px solid #fff; outline-offset: 1px; }
+  .film-all > button:focus-visible { opacity: 1; outline: 2px solid var(--ring); outline-offset: 1px; }
+  .film-all img { display: block; width: 100%; height: 100%; object-fit: cover; }
+  .film-all svg { position: absolute; bottom: 3px; filter: drop-shadow(0 1px 1px #000a); }
+  .film-kind { left: 3px; }
+  .film-star { right: 3px; color: var(--star); fill: currentColor; }
+  .film-tools { display: flex; flex-direction: column; flex: none; }
+  .left > .film-tools { flex-direction: row; justify-content: center; }
+
+  .details { grid-area: info; width: 340px; overflow-y: auto; background: var(--background); color: var(--foreground); border-left: 1px solid var(--border); }
   .details section { display: grid; grid-template-columns: 20px 1fr; gap: 14px; padding: 14px 0; }
   .details section > svg { color: var(--muted-foreground); margin-top: 3px; }
   .details form { margin: 10px 0; }
@@ -468,13 +503,11 @@
     .top .search { grid-column: 1; }
     .tile { border-radius: 0; }
     .bar { left: 8px; right: 8px; bottom: calc(70px + var(--upload-h, 0px) + env(safe-area-inset-bottom)); transform: none; width: auto; max-width: none; flex-wrap: wrap; gap: 6px; padding: 8px 10px 8px 12px; }
-    .viewer.with-info { grid-template: minmax(0, 56fr) minmax(0, 44fr) / minmax(0, 1fr); }
-    .viewer.with-info:has(.details input:focus, .details textarea:focus) { grid-template: minmax(0, 32fr) minmax(0, 68fr) / minmax(0, 1fr); }
-    .viewer.with-info:has(.details input:focus, .details textarea:focus) .stage > img,
-    .viewer.with-info:has(.details input:focus, .details textarea:focus) .stage > .vplayer { max-height: calc(32dvh - 70px - env(safe-area-inset-top)); }
-    .details { border-left: 0; border-top: 1px solid var(--border); padding-bottom: calc(32px + env(safe-area-inset-bottom)); }
-    .with-info .stage > img, .with-info .stage > .vplayer { max-height: calc(56dvh - 70px - env(safe-area-inset-top)); }
-    .with-info .stage.has-strip > img, .with-info .stage.has-strip > .vplayer { max-height: calc(56dvh - 146px - env(safe-area-inset-top)); }
+    .viewer { grid-template: "stage" minmax(0, 1fr) "bottom" auto "info" auto / minmax(0, 1fr); }
+    .viewer.with-info { grid-template-rows: minmax(0, 56fr) auto minmax(0, 44fr); }
+    .viewer.with-info:has(.details input:focus, .details textarea:focus) { grid-template-rows: minmax(0, 32fr) auto minmax(0, 68fr); }
+    .vbar { padding-inline: max(4px, env(safe-area-inset-left)) max(4px, env(safe-area-inset-right)); }
+    .details { width: auto; border-left: 0; border-top: 1px solid var(--border); padding-bottom: calc(32px + env(safe-area-inset-bottom)); }
     .mapview.split { grid-template: minmax(0, 1fr) minmax(0, 1fr) / minmax(0, 1fr); }
     .here { border-left: 0; border-top: 1px solid var(--border); }
     .here .library { padding: 0 0 40px; }

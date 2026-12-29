@@ -86,6 +86,11 @@ export async function checkServerHealth(signal?: AbortSignal): Promise<"online" 
   }
 }
 
+type OldSafari = Document & { webkitFullscreenEnabled?: boolean; webkitFullscreenElement?: Element | null };
+/** iPhone 上的浏览器不让网页全屏，这时不显示全屏按钮。 */
+export const canFullscreen = (): boolean => Boolean(document.fullscreenEnabled || (document as OldSafari).webkitFullscreenEnabled);
+export const isFullscreen = (): boolean => Boolean(document.fullscreenElement || (document as OldSafari).webkitFullscreenElement);
+
 export function enterFullscreen(): void {
   const el = document.documentElement as HTMLElement & { webkitRequestFullscreen?: () => Promise<void> | void };
   const fn = el.requestFullscreen ?? el.webkitRequestFullscreen;

@@ -182,6 +182,12 @@ export class PhotoSource {
     }
   }
 
+  /** 直接打开的大图（刷新或点网址进来）所在的月份可能还没取过：取到有它为止，前后翻页才接得上。 */
+  async reveal(id: number, month: string): Promise<void> {
+    const s = this.byMonth ? this.sections.find(s => s.key === month) : undefined;
+    while (s && !s.done && !s.photos.some(p => p.id === id)) { await this.more(s, 500); if (s.failed) return; }
+  }
+
   patch(ids: Iterable<number>, change: Partial<Photo>) {
     const set = new Set(ids);
     for (const s of this.sections) if (s.photos.some(p => set.has(p.id))) s.photos = s.photos.map(p => set.has(p.id) ? { ...p, ...change } : p);

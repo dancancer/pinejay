@@ -217,7 +217,7 @@
 | `added_since` | 入库日期下限，格式 `YYYY-MM-DD` |
 | `starred` | 布尔值，是否只看星标或未加星标的照片 |
 | `edited` | 布尔值，是否只看用 RawLab 手动修过或未修过的照片 |
-| `tucked` | 截图和证件筛选，可取 `hide`（默认，收起）、`only`（只看收起的）或 `all`（和照片混在一起）。按文件夹、普通相册、文字或一句话搜索时默认不收起；自动相册未写 `tucked` 时按 `hide`，写了 `only`/`all` 时按指定值 |
+| `tucked` | 归档筛选（截图、证件和用户自己归档的照片），可取 `hide`（默认，不显示）、`only`（只看归档）或 `all`（一起显示）。按文件夹、普通相册、文字或一句话搜索时默认一起显示；自动相册未写 `tucked` 时按 `hide`，写了 `only`/`all` 时按指定值 |
 | `has_raw` | 布尔值，是否包含 RAW 文件 |
 | `media` | 媒体类型，可取 `photo` 或 `video`，只看照片或只看视频 |
 | `has_place` | 布尔值，是否有地点记录 |
@@ -272,7 +272,7 @@
 ```
 
 - 最新的月份在前，月份里的照片按拍摄时间从早到晚。没有照片的月份不返回。视频的 `video` 为 `{"duration": 12.5}`，时长未知时为 `null`。
-- 挑选标准与往年今天相同：优先星标、修过和模型美观分高的；不用截图证件、敏感文字、失焦/抖动/误拍、收起的和所在文件夹未连接的。先每天一张，不够 12 张再从各天补，同一天的两张至少隔一小时，多次查询结果固定。整个月都不合适时返回该月最早的一张。
+- 挑选标准与往年今天相同：优先星标、修过和模型美观分高的；不用截图证件、敏感文字、失焦/抖动/误拍、归档的和所在文件夹未连接的。先每天一张，不够 12 张再从各天补，同一天的两张至少隔一小时，多次查询结果固定。整个月都不合适时返回该月最早的一张。
 - 家人登录时按可见文件夹过滤，隐藏文件夹中的照片不会出现，也不计入张数。
 
 ### `GET /photos/memories`
@@ -289,7 +289,7 @@
 
 ### `GET /photos/facets`
 
-返回全库的筛选维度和对应张数，包含 `cameras`、`lenses`、`years`、`formats`、`places`、`tags` 以及当前收起的张数 `tucked`。
+返回全库的筛选维度和对应张数，包含 `cameras`、`lenses`、`years`、`formats`、`places`、`tags` 以及已归档的张数 `tucked`。
 
 ### `GET /photos/understand`
 
@@ -374,7 +374,7 @@
 | `place` | `{"lat", "lon"}` 或 `{"country", "province", "city"}`，两者也可同时提供。只提供地名且能匹配到内置或自定义地名数据时，会自动填入城市或地区的大致中心点并在地图上按推测位置标出。传 `null` 撤销手动修改 |
 | `description` | 5000 字以内的文字，传 `null` 或空字符串撤销手动修改 |
 | `keep_original` | 布尔值，`true` 表示这张照片显示原片，`false` 表示使用自动修图结果 |
-| `tucked` | 布尔值，`true` 表示手动收起不显示在照片墙，`false` 表示放回照片墙；手动选择优先于自动判断且重扫、重看图不会改回 |
+| `tucked` | 布尔值，`true` 表示归档，不显示在照片墙，`false` 表示取消归档；手动选择优先于自动判断且重扫、重看图不会改回 |
 
 ### 其他照片接口
 
@@ -382,7 +382,7 @@
 | --- | --- |
 | `GET /places` | 查询参数 `q` 为地名关键词，中英文均可；为空时返回库里最常用的地点。返回 `{"places": [{"country", "province", "city", "name"}]}`，最多 8 条。结合照片库已有地点与附带地名数据；`country`、`province`、`city` 可直接传给 `PATCH /photos/{id}` 的 `place`，`name` 按 `Accept-Language` 返回展示用的地名 |
 | `POST /photos/star` | 传 `{"photo_ids": […], "starred": bool}`，最多 10000 张，全部成功或全部回滚 |
-| `POST /photos/tuck` | 仅主人。传 `{"photo_ids": […], "tucked": bool}`，批量收起或放回照片墙（作用于整叠连拍与重复副本），最多 10000 张 |
+| `POST /photos/tuck` | 仅主人。传 `{"photo_ids": […], "tucked": bool}`，批量归档或取消归档（作用于整叠连拍与重复副本），最多 10000 张 |
 | `GET /photos/{id}/small` | 返回长边 320 像素的 WebP（旧图转换完成前可能临时返回旧版 JPEG）。可传 `view=original`、`view=adjusted` 或 `view=edited`，不传时按“手动修图成片 → 自动修图 → 原图”的顺序返回。传入正确的 `v` 参数时允许长期缓存（`immutable`），支持 `ETag` 和 304 |
 | `GET /photos/{id}/thumb` | 返回长边 480 像素的 WebP，参数和缓存行为同上 |
 | `GET /photos/{id}/preview` | 返回长边 1600 像素的 AVIF；当请求头 `Accept` 不含 `image/avif` 时临时转为 JPEG，响应始终带 `Vary: Accept`，参数和缓存行为同上 |
@@ -605,7 +605,7 @@
 | `auto_adjust` | `false` | 自动用 RawLab 为 RAW 生成调整后的预览 |
 | `people_enabled` | `false` | 在本地识别并分组人物 |
 | `group_similar` | `true` | 收拢连拍照片和聊天压缩图 |
-| `tuck_screenshots` | `true` | 把手机截图、证件和单据默认从照片墙、时间线、地图、旅行、人物和总张数中收起（文件夹、相册与搜索照常可见）；关闭后全部混在一起 |
+| `tuck_screenshots` | `true` | 自动归档手机截图、证件和单据，不出现在照片墙、时间线、地图、旅行、人物和总张数里（文件夹、相册与搜索照常可见）；关闭后全部混在一起 |
 | `small_video_dirs` | `[]` | 生成小视频的文件夹 `[{"folder_id", "dir"}]`，建议用 `POST /small-videos/folders` 修改 |
 | `small_video_limit_gb` | `50` | 小视频最多占多少 GB（1 到 100000），满了就停下，不自动删已有的 |
 | `small_video_paused` | `false` | 暂停生成小视频，正在生成的立刻停下 |

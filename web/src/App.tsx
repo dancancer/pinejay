@@ -1,4 +1,4 @@
-import { Album as AlbumIcon, Eye, EyeOff, Image as ImageIcon, Images, ListFilter, ListTodo, LogOut, Map as MapIcon, Pencil, Play, Search, Settings as Gear, SquarePen, Share2, Star, StarOff, Trash2, UserRoundX, UsersRound, X } from "lucide-react";
+import { Album as AlbumIcon, Archive, ArchiveRestore, Image as ImageIcon, Images, ListFilter, ListTodo, LogOut, Map as MapIcon, Pencil, Play, Search, Settings as Gear, Share2, SquarePen, Star, StarOff, Trash2, UserRoundX, UsersRound, X } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { ErrorMsg } from "@/components/ErrorMsg";
@@ -709,15 +709,24 @@ function PhotoLibrary({ filters, playFilters, byMonth, by, flat, compact, hideYe
     try { await api.star(ids, on); if (!on && leaveOnUnstar) source.drop(ids); } catch (e) { source.patch(ids, { starred: !on }); viewerSource?.patch(ids, { starred: !on }); say((e as Error).message); }
   }, [source, viewerSource, leaveOnUnstar, say]);
   const tuckPhotos = useCallback(async (ids: number[], next: boolean) => {
+    const changed = ids.filter(id => Boolean((source.find(id) ?? viewerSource?.find(id))?.tucked) !== next); // 撤销时不动本来就归档了的
     source.patch(ids, { tucked: next });
     viewerSource?.patch(ids, { tucked: next });
     try {
       await api.tuck(ids, next);
       const dropHere = !filters.folder_id && !filters.dir && !filters.album_id && !filters.q
         && ((next && (!filters.tucked || filters.tucked === "hide")) || (!next && filters.tucked === "only"));
+      const open = new Set(source.sections.filter(s => s.photos.length).map(s => s.key));
       if (dropHere) { source.drop(ids); viewerSource?.drop(ids); }
       onTuckChange?.();
-      say(next ? t.tuckedDone : t.untuckedDone);
+      const undo = async () => {
+        try {
+          await api.tuck(changed, !next);
+          if (dropHere) await source.refresh(open); else source.patch(changed, { tucked: !next });
+          onTuckChange?.();
+        } catch (e) { say((e as Error).message); }
+      };
+      toast(next ? t.tuckedDone : t.untuckedDone, changed.length ? { action: { label: t.undo, onClick: () => void undo() } } : undefined);
     } catch (e) {
       source.patch(ids, { tucked: !next }); viewerSource?.patch(ids, { tucked: !next });
       say((e as Error).message);
@@ -844,7 +853,7 @@ function PhotoLibrary({ filters, playFilters, byMonth, by, flat, compact, hideYe
       {!readonly && <Button variant="secondary" disabled={todoBusy} onClick={() => void toggleTodo(ids, !inTodoAlbum).then(tid => { if (tid) setPicked(new Set()); })}><ListTodo className="size-4" />{inTodoAlbum ? t.removeFromTodo : t.addToTodo}</Button>}
       {openRawlab && rawlabPhotos.length > 0 && <Button variant="secondary" onClick={() => openRawlab(rawlabPhotos)}><SquarePen className="size-4" />{t.openRawlab}</Button>}
       {can("albums") && <Button variant="secondary" onClick={() => act("choose")}><AlbumIcon className="size-4" />{t.addToAlbum}</Button>}
-      {!readonly && <Button variant="secondary" onClick={() => void tuckPhotos(ids, !allTucked).then(() => setPicked(new Set()))}>{allTucked ? <Eye className="size-4" /> : <EyeOff className="size-4" />}{allTucked ? t.untuck : t.tuck}</Button>}
+      {!readonly && <Button variant="secondary" onClick={() => void tuckPhotos(ids, !allTucked).then(() => setPicked(new Set()))}>{allTucked ? <ArchiveRestore className="size-4" /> : <Archive className="size-4" />}{allTucked ? t.untuck : t.tuck}</Button>}
       {can("albums") && album && picked.size === 1 && <Button variant="secondary" onClick={() => void api.editAlbum(album.id, { cover_photo_id: ids[0]! }).then(a => { putAlbum(a); reloadAlbums(); setPicked(new Set()); say(t.coverSet); }, (e: Error) => say(e.message))}><ImageIcon className="size-4" />{t.setCover}</Button>}
       {can("albums") && album && sort === "album" && <>
         <Button variant="secondary" disabled={!firstUnselected} onClick={() => firstUnselected && void move(firstUnselected.id)}>{t.albumFirst}</Button>
