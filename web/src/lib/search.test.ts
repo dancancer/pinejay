@@ -53,6 +53,7 @@ describe("searchUrl / exitSearchUrl / withoutScopeUrl / withPlainUrl", () => {
     expect(exitSearchUrl("/search", new URLSearchParams(u5.split("?")[1]))).toBe("/?raw=1&view=folders");
 
     // 保留 tucked 筛选条件（搜索、清空搜索）
+    expect(searchUrl("2024", "/archive", new URLSearchParams("iso=ge3200&by=year"))).toBe("/search?q=2024&iso=ge3200&tucked=only&by=year");
     const u6 = searchUrl("2024", "/", new URLSearchParams("tucked=only"));
     expect(u6).toBe("/search?q=2024&tucked=only");
     expect(exitSearchUrl("/search", new URLSearchParams(u6.split("?")[1]))).toBe("/?tucked=only");

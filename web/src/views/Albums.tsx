@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowUp, ListTodo, Plus } from "lucide-react";
+import { Archive, ArrowDown, ArrowUp, ListTodo, Plus } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -15,7 +15,7 @@ import type { Album, Trip } from "../types";
 const day = (text: string) => new Date(`${text}T00:00:00`);
 export const span = (trip: Pick<Trip, "from" | "to">) => t.span(day(trip.from), day(trip.to));
 
-export function Albums({ albums, todoAlbumId, readonly, onOpen, onNew, reload }: { albums: Album[] | undefined; todoAlbumId?: number | null; readonly?: boolean; onOpen(id: number): void; onNew(): void; reload(): void }) {
+export function Albums({ albums, archived = 0, todoAlbumId, readonly, onOpen, onArchive, onNew, reload }: { albums: Album[] | undefined; archived?: number; todoAlbumId?: number | null; readonly?: boolean; onOpen(id: number): void; onArchive(): void; onNew(): void; reload(): void }) {
   const spec = useLookSpec();
   const { data: trips } = useAsync(api.trips, []), [all, showAll] = useState(false);
   const [tripOrder, setTripOrder] = useState(() => parseOrder(readStorage("trip-order"), TRIP_ORDERS, "newest"));
@@ -44,7 +44,11 @@ export function Albums({ albums, todoAlbumId, readonly, onOpen, onNew, reload }:
     <header className={`title flex-wrap gap-y-2.5${trips?.length ? " albums-section-title" : ""}`}>
       <h1>{t.albums}</h1>
       {sortable && <div className="ml-auto max-sm:order-last max-sm:ml-0 max-sm:basis-full"><OrderSwitch value={albumOrder} options={ALBUM_LIST_ORDERS} onChange={pickAlbumOrder} label={t.albumListOrder} /></div>}
-      {!readonly && <Button variant="secondary" className={sortable ? "max-sm:ml-auto" : "ml-auto"} onClick={onNew}><Plus className="size-4" />{t.newAlbum}</Button>}
+      {(archived > 0 || !readonly) && <div className={`flex flex-wrap justify-end gap-2 ${sortable ? "max-sm:ml-auto" : "ml-auto"}`}>
+        {/* 归档里常有证件和病历，只放文字入口，不拿照片当封面 */}
+        {archived > 0 && <Button variant="secondary" aria-label={`${t.archive} ${archived.toLocaleString()}`} onClick={onArchive}><Archive className="size-4" />{t.archive}<span className="soft num font-normal">{archived.toLocaleString()}</span></Button>}
+        {!readonly && <Button variant="secondary" onClick={onNew}><Plus className="size-4" />{t.newAlbum}</Button>}
+      </div>}
     </header>
     {ordered && !ordered.length && <div className="empty"><h2>{t.emptyAlbums}</h2><p>{t.emptyAlbumsHint}</p></div>}
     <ul className="albums">

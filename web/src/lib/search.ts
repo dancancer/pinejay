@@ -107,6 +107,7 @@ export function searchUrl(text: string, path: string, q: URLSearchParams): strin
   if (!scope && q.get("view") === "folders") next.set("view", "folders");
   // 旅行页的 from/to 写进 trip 范围，这样点掉旅行范围后不会残留旅行日期
   appendFilters(next, q, path === "/trip");
+  if (path === "/archive") next.set("tucked", "only"); // 在归档页里搜，只找归档的
   if (!next.has("view")) appendBy(next, q);
   return `/search?${next}`;
 }

@@ -1191,7 +1191,7 @@ test("两套主题下手机宽度都没有横向滚动条，主题示意图并�
       assert.ok(Math.abs(cards[0].y - cards[1].y) < 4, `${look} 手机上两张主题卡片未并排`);
       assert.ok(cards[1].right <= 390.5, `${look} 主题卡片超出手机右缘`);
 
-      for (const route of ["/", "/albums", "/people", "/starred", "/settings", "/map"]) {
+      for (const route of ["/", "/albums", "/archive", "/people", "/starred", "/settings", "/map"]) {
         await mp.goto(`${address.url}${route}`);
         await mp.waitForTimeout(150);
         const overflow = await mp.evaluate(() => {
@@ -4770,6 +4770,35 @@ store.close()
       await p.getByText("已取消归档").waitFor();
       await p.locator(".title", { hasText: "1 张" }).waitFor();
 
+      // 相册页标题旁有【归档】入口 -> 归档页列出全部归档照片，筛选里不再重复给“归档的照片”
+      await p.getByRole("link", { name: "相册" }).click();
+      await p.getByRole("button", { name: "归档 1", exact: true }).click();
+      await p.getByRole("heading", { name: "归档", exact: true }).waitFor();
+      assert.equal(new URL(p.url()).pathname, "/archive");
+      assert.equal(await p.getByRole("link", { name: "相册" }).getAttribute("aria-current"), "page");
+      await p.locator(".title", { hasText: "1 张" }).waitFor();
+      await p.getByText("归档的照片不出现在照片墙").waitFor();
+      await p.getByRole("button", { name: "筛选" }).click();
+      await p.getByText("相机", { exact: true }).waitFor();
+      assert.equal(await p.getByRole("radio", { name: "只看归档" }).count(), 0);
+      await p.keyboard.press("Escape");
+
+      // 在归档页取消最后一张 -> 空状态；撤销后回来，相册页的张数跟着变
+      await p.locator(".tile .open").first().click();
+      await p.locator(".vbar").getByRole("button", { name: "取消归档" }).click();
+      await p.locator(".viewer").waitFor({ state: "detached" });
+      await p.getByRole("heading", { name: "没有归档的照片" }).waitFor();
+      await p.locator('[data-sonner-toast][data-front="true"]').getByRole("button", { name: "撤销" }).click(); // 前面几步的提示还叠在下面
+      await p.locator(".title", { hasText: "1 张" }).waitFor();
+      await p.locator(".tile img").first().waitFor();
+
+      // 在归档页里搜索，只找归档的
+      await p.getByRole("searchbox").fill("png");
+      await p.keyboard.press("Enter");
+      await p.waitForURL(u => u.pathname === "/search" && u.searchParams.get("tucked") === "only");
+      await p.goto(`${baseUrl}/albums`);
+      await p.getByRole("button", { name: "归档 1", exact: true }).waitFor();
+
       // 文件夹视图下 5 张照常全部出现；点击全屏轮播时请求必带 tucked=hide，不把截图播上大屏
       await p.goto(`${baseUrl}/?view=folders`);
       await p.locator(".title", { hasText: "5 张" }).waitFor();
@@ -4807,6 +4836,9 @@ store.close()
       await p.getByText("相机", { exact: true }).waitFor();
       assert.equal(await p.getByText("归档的照片").count(), 0, "关闭开关后筛选里不应显示归档的照片");
       await p.keyboard.press("Escape");
+      await p.getByRole("link", { name: "相册" }).click();
+      await p.getByRole("button", { name: "新建相册" }).waitFor();
+      assert.equal(await p.getByRole("button", { name: /^归档/ }).count(), 0, "关闭开关后相册页不应显示归档入口");
 
       // 重新开启并按需做双主题 × 深浅 × 桌面/手机截图与横向溢出检查
       await p.getByRole("link", { name: "设置" }).click();
@@ -4829,6 +4861,14 @@ store.close()
                 const ov = await p1.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
                 assert.ok(ov <= 0, `tuck-${look}-${theme}-${kind} 横向溢出 ${ov}px`);
                 await p1.screenshot({ path: join(shotDir, `tuck-filter-${look}-${theme}-${kind}.png`), animations: "disabled" });
+                for (const [route, ready] of [["albums", ".title button"], ["archive", ".tile img"]]) {
+                  await p1.goto(`${baseUrl}/${route}`);
+                  await p1.locator(ready).first().waitFor();
+                  await p1.waitForTimeout(150);
+                  const wide = await p1.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+                  assert.ok(wide <= 0, `${route}-${look}-${theme}-${kind} 横向溢出 ${wide}px`);
+                  await p1.screenshot({ path: join(shotDir, `${route}-${look}-${theme}-${kind}.png`), animations: "disabled" });
+                }
               } finally { await c1.close(); }
             }
           }
