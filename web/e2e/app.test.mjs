@@ -683,6 +683,145 @@ test("看大图缩放：双击、按钮、键盘，放大后滑动不翻页，�
   assert.deepEqual(errors, []);
 });
 
+test("看大图：缩略图列表换边和收起、收起工具条、全屏几秒不动就藏、自动播放、归档后接着看下一张还能撤销", async () => {
+  await home();
+  const img = page.locator(".stage > img"), film = page.locator(".film"), now = film.locator('button[aria-current="true"]'), bar = page.locator(".vbar");
+  const src = () => img.getAttribute("src"), moved = old => page.waitForFunction(o => document.querySelector(".stage > img")?.getAttribute("src") !== o, old);
+  const open = n => page.locator(".tile .open").nth(n).click();
+  await open(3);
+  await img.waitFor(); await now.waitFor();
+  assert.ok((await film.boundingBox()).y > (await img.boundingBox()).y, "默认在照片下方");
+
+  // 点缩略图换照片，方向键翻页时高亮跟着走
+  let old = await src();
+  await film.locator('button[aria-current="true"] + button').click();
+  await moved(old);
+  const label = await now.getAttribute("aria-label");
+  await page.keyboard.press("ArrowRight");
+  await page.waitForFunction(l => document.querySelector('.film button[aria-current="true"]')?.getAttribute("aria-label") !== l, label);
+
+  // 放到左侧，刷新后还记得；直接打开很早以前的照片，前后翻页和列表也接得上
+  await page.getByRole("button", { name: "放到左侧" }).click();
+  await page.locator(".film.left").waitFor();
+  assert.ok((await film.boundingBox()).x < (await img.boundingBox()).x);
+  const early = await page.evaluate(async () => (await (await fetch("/api/v1/photos?sort=oldest&limit=5")).json()).photos[3].id);
+  await page.goto(`${address.url}/?photo=${early}`);
+  await page.locator(".film.left").waitFor(); await now.waitFor();
+  old = await src();
+  await page.keyboard.press("ArrowLeft");
+  await moved(old);
+
+  // 收起列表和工具条，照片变大；都能再放出来
+  await page.getByRole("button", { name: "放到下方" }).click();
+  const height = async () => (await page.locator(".stage").evaluate(s => { const c = getComputedStyle(s); return s.clientHeight - parseFloat(c.paddingTop) - parseFloat(c.paddingBottom); }));
+  const h0 = await height();
+  await film.getByRole("button", { name: "收起缩略图列表" }).click();
+  await film.waitFor({ state: "detached" });
+  const h1 = await height();
+  await bar.getByRole("button", { name: "收起工具条" }).click();
+  await bar.waitFor({ state: "detached" });
+  assert.ok(h1 > h0 + 60 && await height() > h1 + 40);
+  await page.getByRole("button", { name: "展开工具条" }).click();
+  await bar.waitFor();
+  await page.keyboard.press("t");
+  await film.waitFor();
+
+  // 全屏：照片贴满屏幕，信息栏先让开，三秒不动全藏起来；Esc 先退全屏，不关大图
+  const isFull = want => page.waitForFunction(w => !!document.fullscreenElement === w, want);
+  await bar.getByRole("button", { name: "全屏", exact: true }).click();
+  await isFull(true);
+  await page.locator(".viewer.full").waitFor();
+  assert.equal(await page.locator(".details").count(), 0);
+  const fit = await img.evaluate(el => Math.min(Math.abs(el.offsetWidth - innerWidth), Math.abs(el.offsetHeight - innerHeight)));
+  assert.ok(fit <= 1, `照片没有贴满屏幕，差 ${fit}px`);
+  await page.mouse.move(600, 400);
+  await page.locator(".viewer.idle").waitFor({ timeout: 6000 });
+  await page.waitForFunction(() => getComputedStyle(document.querySelector(".vbar")).visibility === "hidden");
+  await page.mouse.move(660, 440);
+  await page.waitForFunction(() => !document.querySelector(".viewer.idle"));
+  await page.keyboard.press("Escape");
+  await isFull(false);
+  assert.equal(await page.locator(".viewer").count(), 1);
+
+  // 在全屏里直接关掉大图，也会退出全屏
+  await page.keyboard.press("f");
+  await isFull(true);
+  await bar.getByRole("button", { name: "返回" }).click();
+  await page.locator(".viewer").waitFor({ state: "detached" });
+  await isFull(false);
+
+  // 自动播放：按设好的秒数往后翻，放大时先停住，暂停后不再动
+  await page.evaluate(() => localStorage.setItem("viewer.seconds", "3"));
+  await home();
+  await open(1);
+  await img.waitFor();
+  old = await src();
+  await page.keyboard.press(" ");
+  await bar.getByRole("button", { name: "暂停自动播放" }).waitFor();
+  await moved(old);
+  await page.keyboard.press("+");
+  old = await src();
+  await page.waitForTimeout(3600);
+  assert.equal(await src(), old);
+  await page.keyboard.press("0");
+  await moved(old);
+  await bar.getByRole("button", { name: "暂停自动播放" }).click();
+  old = await src();
+  await page.waitForTimeout(3600);
+  assert.equal(await src(), old);
+
+  // 放到最后一张就停下并说一声
+  const last = await page.evaluate(async () => (await (await fetch("/api/v1/photos?sort=oldest&limit=1")).json()).photos[0].id);
+  await page.goto(`${address.url}/?photo=${last}`);
+  await now.waitFor();
+  await bar.getByRole("button", { name: "自动播放", exact: true }).click();
+  await page.getByText("已经放到最后一张").waitFor({ timeout: 8000 });
+  await bar.getByRole("button", { name: "自动播放", exact: true }).waitFor();
+
+  // 用键盘按工具条上的按钮，名字变了焦点也还在上面
+  const starBtn = bar.locator("button.star");
+  await starBtn.focus();
+  await page.keyboard.press("Enter");
+  await bar.getByRole("button", { name: "取消星标" }).waitFor();
+  assert.ok(await starBtn.evaluate(b => b === document.activeElement));
+  await page.keyboard.press("Enter");
+  await bar.getByRole("button", { name: "加星标" }).waitFor();
+
+  // 归档：直接点工具条上的按钮，接着看下一张；撤销后照片回到照片墙
+  await home();
+  const total = () => page.locator(".title .num").first().textContent(), before = await total();
+  await open(2);
+  await img.waitFor();
+  old = await src();
+  await bar.getByRole("button", { name: "归档", exact: true }).click();
+  await moved(old);
+  await now.waitFor();
+  await page.getByText("已归档，不再显示在照片墙").waitFor();
+  await page.getByRole("button", { name: "撤销" }).click();
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(b => document.querySelector(".title .num")?.textContent === b, before);
+
+  // 手机宽度：放不下的收进“更多操作”，缩略图列表默认不开，只能放下方
+  const phone = await browser.newContext({ viewport: { width: 360, height: 740 }, locale: "zh-CN", hasTouch: true, isMobile: true, storageState: { cookies: await page.context().cookies(), origins: [] } });
+  try {
+    const m = await phone.newPage();
+    await m.goto(address.url);
+    await m.locator(".tile .open").first().click();
+    await m.locator(".vbar").waitFor();
+    assert.equal(await m.locator(".film").count(), 0);
+    await m.getByRole("button", { name: "更多操作" }).click();
+    await m.getByRole("menuitem", { name: "缩略图列表" }).click();
+    await m.locator(".film.bottom").waitFor();
+    assert.equal(await m.getByRole("button", { name: "放到左侧" }).count(), 0);
+    await m.getByRole("button", { name: "更多操作" }).click();
+    await m.getByRole("menuitem", { name: "自动播放" }).click();
+    await m.getByRole("button", { name: "暂停自动播放" }).waitFor();
+    assert.ok(await m.evaluate(() => { const v = document.querySelector(".vbar"); return v.scrollWidth <= v.clientWidth && document.documentElement.scrollWidth <= innerWidth; }), "手机工具条超出屏幕");
+  } finally { await phone.close(); }
+  await page.evaluate(() => { for (const k of ["viewer.seconds", "viewer.film", "viewer.film.side", "viewer.bar"]) localStorage.removeItem(k); });
+  assert.deepEqual(errors, []);
+});
+
 test("信息页写一句话：手写后模型原话可展开且两边都能搜到，清空后恢复", async () => {
   await home();
   await page.locator(".tile .open").first().click();
@@ -4491,7 +4630,7 @@ test("全屏轮播：多入口、顺序/随机、暂停、键盘、刷新直播�
   assert.deepEqual(errors, []);
 });
 
-test("截图和证件默认收起：筛选三态、大图更多菜单、批量收起放回与设置开关（真服务端）", async () => {
+test("截图和证件自动归档：筛选三态、大图归档按钮、批量归档和取消、设置开关（真服务端）", async () => {
   const tuckDir = mkdtempSync(join(tmpdir(), "pinejay-tuck-e2e-"));
   const photoRoot = join(tuckDir, "photos");
   const dataDir = join(tuckDir, "data");
@@ -4559,75 +4698,76 @@ store.close()
 
       // 人物照片全被收起时，人物页显示明确引导文案而非“正在准备这张照片”
       await p.goto(`${baseUrl}/people/1`);
-      await p.getByRole("heading", { name: "这个人的照片都收起来了，可以在筛选里看截图和证件" }).waitFor();
+      await p.getByRole("heading", { name: "这个人的照片都归档了，可以在筛选里选“只看归档”" }).waitFor();
       assert.equal(await p.getByText("正在准备这张照片").count(), 0);
       await p.goto(baseUrl);
       await p.locator(".title", { hasText: "3 张" }).waitFor();
 
-      // 打开筛选：看到“截图和证件”与“收起了 2 张”
+      // 打开筛选：看到“归档的照片”与“已归档 2 张”
       await p.getByRole("button", { name: "筛选" }).click();
-      await p.getByText("截图和证件").waitFor();
-      await p.getByText("收起了 2 张").waitFor();
+      await p.getByText("归档的照片").waitFor();
+      await p.getByText("已归档 2 张").waitFor();
       if (shotDir) {
         await p.waitForTimeout(150);
         await p.screenshot({ path: join(shotDir, "filter-tabs-light-desktop.png"), animations: "disabled" });
       }
 
-      // 切到“只看这些” -> 看到 2 张截图
-      await p.getByRole("radio", { name: "只看这些" }).click();
+      // 切到“只看归档” -> 看到 2 张截图
+      await p.getByRole("radio", { name: "只看归档" }).click();
       await p.locator(".title", { hasText: "2 张" }).waitFor();
       await p.locator(".tile img").first().waitFor();
       assert.equal(await p.locator(".tile").count(), 2);
       await p.keyboard.press("Escape");
 
-      // 打开第一张截图大图 -> 更多菜单显示“放回照片墙” -> 点放回 -> 列表剩 1 张
+      // 打开第一张截图大图 -> 工具条显示“取消归档” -> 点它 -> 列表剩 1 张
       await p.locator(".tile .open").first().click();
       await p.locator(".stage > img").waitFor();
-      await p.locator(".vbar").getByRole("button", { name: "更多操作" }).click();
-      await p.getByRole("menuitem", { name: "放回照片墙" }).waitFor();
+      const back = p.locator(".vbar").getByRole("button", { name: "取消归档" });
+      await back.waitFor();
       if (shotDir) {
         await p.waitForTimeout(150);
-        await p.screenshot({ path: join(shotDir, "viewer-menu-tabs-light-desktop.png"), animations: "disabled" });
+        await p.screenshot({ path: join(shotDir, "viewer-tabs-light-desktop.png"), animations: "disabled" });
       }
-      await p.getByRole("menuitem", { name: "放回照片墙" }).click();
-      await p.getByText("已放回照片墙").waitFor();
-      await p.locator('[role="menu"]').waitFor({ state: "detached" });
+      const first = p.url();
+      await back.click();
+      await p.getByText("已取消归档").waitFor();
+      await p.waitForFunction(u => location.href !== u, first); // 这张不在“只看归档”里了，接着看下一张
       await p.keyboard.press("Escape");
       await p.locator(".viewer").waitFor({ state: "detached" });
       await p.locator(".title", { hasText: "1 张" }).waitFor();
 
-      // 切回默认“收起” -> 照片墙变成 4 张；再切到“和照片混在一起” -> 5 张
+      // 切回默认“不显示” -> 照片墙变成 4 张；再切到“一起显示” -> 5 张
       await p.getByRole("button", { name: /筛选/ }).click();
-      await p.getByText("收起了 1 张").waitFor();
-      await p.getByRole("radio", { name: "收起" }).click();
+      await p.getByText("已归档 1 张").waitFor();
+      await p.getByRole("radio", { name: "不显示" }).click();
       await p.locator(".title", { hasText: "4 张" }).waitFor();
-      await p.getByRole("radio", { name: "和照片混在一起" }).click();
+      await p.getByRole("radio", { name: "一起显示" }).click();
       await p.locator(".title", { hasText: "5 张" }).waitFor();
-      await p.getByRole("radio", { name: "收起" }).click();
+      await p.getByRole("radio", { name: "不显示" }).click();
       await p.locator(".title", { hasText: "4 张" }).waitFor();
       await p.keyboard.press("Escape");
 
-      // 多选 2 张批量“收起来” -> 墙上剩 2 张
+      // 多选 2 张批量“归档” -> 墙上剩 2 张
       for (const i of [0, 1]) {
         await p.locator(".tile").nth(i).hover();
         await p.locator(".tile .pick").nth(i).click();
       }
-      await p.locator(".bar").getByRole("button", { name: "收起来" }).click();
-      await p.getByText("已收起").waitFor();
+      await p.locator(".bar").getByRole("button", { name: "归档", exact: true }).click();
+      await p.getByText("已归档，不再显示在照片墙").waitFor();
       await p.locator(".title", { hasText: "2 张" }).waitFor();
 
-      // 切到“只看这些”后多选 2 张批量“放回照片墙” -> 剩 1 张收起
+      // 切到“只看归档”后多选 2 张批量“取消归档” -> 剩 1 张归档
       await p.getByRole("button", { name: /筛选/ }).click();
-      await p.getByText("收起了 3 张").waitFor();
-      await p.getByRole("radio", { name: "只看这些" }).click();
+      await p.getByText("已归档 3 张").waitFor();
+      await p.getByRole("radio", { name: "只看归档" }).click();
       await p.locator(".title", { hasText: "3 张" }).waitFor();
       await p.keyboard.press("Escape");
       for (const i of [0, 1]) {
         await p.locator(".tile").nth(i).hover();
         await p.locator(".tile .pick").nth(i).click();
       }
-      await p.locator(".bar").getByRole("button", { name: "放回照片墙" }).click();
-      await p.getByText("已放回照片墙").waitFor();
+      await p.locator(".bar").getByRole("button", { name: "取消归档" }).click();
+      await p.getByText("已取消归档").waitFor();
       await p.locator(".title", { hasText: "1 张" }).waitFor();
 
       // 文件夹视图下 5 张照常全部出现；点击全屏轮播时请求必带 tucked=hide，不把截图播上大屏
@@ -4649,9 +4789,9 @@ store.close()
       await p.getByRole("radio", { name: "日", exact: true }).click();
       await p.waitForFunction(() => new URL(location.href).searchParams.get("tucked") === "only");
 
-      // 设置里关闭“把截图和证件收起来” -> 照片墙 5 张，筛选里不显示“截图和证件”
+      // 设置里关闭“自动归档截图和证件” -> 照片墙 5 张，筛选里不显示“归档的照片”
       await p.getByRole("link", { name: "设置" }).click();
-      const tuckSwitch = p.getByRole("switch", { name: "把截图和证件收起来" });
+      const tuckSwitch = p.getByRole("switch", { name: "自动归档截图和证件" });
       await tuckSwitch.waitFor();
       assert.equal(await tuckSwitch.getAttribute("aria-checked"), "true");
       if (shotDir) {
@@ -4665,12 +4805,12 @@ store.close()
       await p.locator(".title", { hasText: "5 张" }).waitFor();
       await p.getByRole("button", { name: "筛选" }).click();
       await p.getByText("相机", { exact: true }).waitFor();
-      assert.equal(await p.getByText("截图和证件").count(), 0, "关闭收起开关后筛选里不应显示截图和证件");
+      assert.equal(await p.getByText("归档的照片").count(), 0, "关闭开关后筛选里不应显示归档的照片");
       await p.keyboard.press("Escape");
 
       // 重新开启并按需做双主题 × 深浅 × 桌面/手机截图与横向溢出检查
       await p.getByRole("link", { name: "设置" }).click();
-      await p.getByRole("switch", { name: "把截图和证件收起来" }).click();
+      await p.getByRole("switch", { name: "自动归档截图和证件" }).click();
       await p.waitForFunction(() => document.querySelector("#sw-tuck")?.getAttribute("aria-checked") === "true");
       if (shotDir) {
         const state = await ctx.storageState();
@@ -4684,7 +4824,7 @@ store.close()
                 await p1.goto(baseUrl);
                 await p1.locator(".tile img").first().waitFor();
                 await p1.getByRole("button", { name: "筛选" }).click();
-                await p1.getByText("截图和证件").waitFor();
+                await p1.getByText("归档的照片").waitFor();
                 await p1.waitForTimeout(150);
                 const ov = await p1.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
                 assert.ok(ov <= 0, `tuck-${look}-${theme}-${kind} 横向溢出 ${ov}px`);

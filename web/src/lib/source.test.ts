@@ -50,6 +50,20 @@ test("往前翻到还没打开的大月份，落在那个月的最后一张", as
   expect((await s.neighbour(651, -1))?.id).toBe(650);
 });
 
+test("直接打开的照片在没取过的月份里：取到有它为止，前后就接得上", async () => {
+  const { backend, calls } = fake({ "2024-06": 5, "2024-01": 900 });
+  const s = new PhotoSource(backend, {}, true);
+  await s.start();
+  expect(await s.neighbour(400, 1)).toBeNull();
+  await s.reveal(400, "2024-01");
+  expect((await s.neighbour(400, 1))?.id).toBe(401);
+  expect(calls).toHaveLength(1);
+  await s.reveal(9999, "2024-01"); // 不在这份列表里：取完这个月就停
+  expect(calls).toHaveLength(2);
+  await s.reveal(1, "1999-01");
+  expect(calls).toHaveLength(2);
+});
+
 test("同一段同时只发一个请求", async () => {
   const { backend, calls } = fake({ "2024-06": 10 });
   const s = new PhotoSource(backend, {}, true);

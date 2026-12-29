@@ -1,27 +1,39 @@
 import { useCan } from "./lib/permissions";
-import { Aperture, ChevronDown, ChevronLeft, ChevronRight, Copy, Download, Eye, EyeOff, File, Film, Images, Info, ListTodo, MapPin, MessageSquareText, MoreHorizontal, Play, ScanSearch, SlidersHorizontal, SquarePen, Star, UsersRound, X, ZoomIn, ZoomOut } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Aperture, Archive, ArchiveRestore, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Copy, Download, File, Film, GalleryThumbnails, Images, Info, ListTodo, MapPin, Maximize, MessageSquareText, Minimize, MoreHorizontal, Pause, Play, ScanSearch, SlidersHorizontal, SquarePen, Star, UsersRound, X, ZoomIn, ZoomOut, type LucideIcon } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { toast } from "sonner";
 import { ErrorMsg } from "@/components/ErrorMsg";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Separator } from "@/components/ui/separator";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { api, signedOut } from "./api";
+import { Filmstrip, type FilmSide } from "./Filmstrip";
 import { lang, t } from "./i18n";
-import { go } from "./lib/hooks";
+import { go, useMedia, useWakeLock } from "./lib/hooks";
 import { duration, size } from "./lib/size";
+import { canFullscreen, exitFullscreen, isFullscreen } from "./lib/slideshow";
 import type { PhotoSource } from "./lib/source";
 import { readStorage, writeStorage } from "./lib/theme";
+import { AUTOPLAY_SECONDS, readAutoplaySeconds, useFullscreen, useIdle, useStored } from "./lib/viewing";
 import { clamp, FIT, MIN_SCALE, pan, pinch, toggleZoom, zoomAt, type Bounds, type Point, type Zoom } from "./lib/zoom";
 import { useLookSpec } from "./looks";
 import type { AdjustField, ClockScope, Photo, PhotoDetail, PhotoFile, PhotoRender, PlaceCandidate } from "./types";
 import { folderUrl } from "./views/Folders";
+
+const TOOL = "size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15";
+/** 照片区窄到排不下时，这些按钮收进“更多操作”。按照片区自己的宽度算，信息栏开着也对。 */
+const FOLD = "@max-[700px]:hidden", UNFOLD = "hidden @max-[700px]:inline-flex";
+
+interface Tool { id: string; icon: LucideIcon; label: string; hint?: string; tip?: string; run(): void; pressed?: boolean; disabled?: boolean; fold?: boolean; className?: string }
+function ToolButton({ tool: x }: { tool: Tool }) {
+  return <Button variant="ghost" size="icon" className={`${TOOL} aria-pressed:bg-white/20 ${x.fold ? FOLD : ""} ${x.className ?? ""}`} aria-label={x.label} title={`${x.tip ?? x.label}${x.hint ? `  ${x.hint}` : ""}`} aria-pressed={x.pressed} disabled={x.disabled} onClick={x.run}><x.icon className="size-6" /></Button>;
+}
 
 const USE_SMALL = typeof matchMedia === "function" && matchMedia("(max-width: 760px) and (orientation: portrait)").matches;
 const place = (p: PhotoDetail["place"]) => { if (!p) return ""; const names = [...new Set([p.country, p.province, p.city].filter(Boolean))]; return lang === "en" ? names.reverse().join(", ") : names.join(" "); };
@@ -124,6 +136,17 @@ export function Viewer({ id, source, openRawlab, canFindSimilar, singleFolder, t
   const [todoBusy, setTodoBusy] = useState(false);
   const [tuckBusy, setTuckBusy] = useState(false);
   const [showInfo, setInfo] = useState(() => readStorage("info") !== "off" && innerWidth > 900);
+  const [full, toggleFull] = useFullscreen(), idle = useIdle(full, box);
+  // 进全屏先把信息栏让开；全屏里再打开的，退出后不影响平时的选择
+  const [fullInfo, setFullInfo] = useState(false);
+  useEffect(() => { if (!full) setFullInfo(false); }, [full]);
+  const infoOpen = full ? fullInfo : showInfo;
+  const [bar, setBar] = useStored<"on" | "off">("viewer.bar", () => readStorage("viewer.bar") === "off" ? "off" : "on");
+  const [film, setFilm] = useStored<"on" | "off">("viewer.film", () => { const v = readStorage("viewer.film"); return v === "on" || v === "off" ? v : innerWidth > 900 ? "on" : "off"; });
+  const [side, setSide] = useStored<FilmSide>("viewer.film.side", () => readStorage("viewer.film.side") === "left" ? "left" : "bottom");
+  const narrow = useMedia("(max-width: 760px)");
+  const [auto, setAuto] = useState(false), [seconds, setSeconds] = useState(readAutoplaySeconds);
+  const [loaded, setLoaded] = useState<{ src: string; ratio: number } | null>(null);
   const [ends, setEnds] = useState({ prev: true, next: true });
   const [zoom, setZoom] = useState<Zoom>(FIT);
   const [playing, setPlaying] = useState(false);
@@ -229,6 +252,8 @@ export function Viewer({ id, source, openRawlab, canFindSimilar, singleFolder, t
     });
     return () => { live = false; };
   }, [anchor, source, source.version]);
+  const month = p?.taken.at.slice(0, 7);
+  useEffect(() => { if (month && source.state === "ready" && !source.find(anchor)) void source.reveal(anchor, month); }, [anchor, month, source, source.state]);
   const move = async (step: 1 | -1) => { const n = await source.neighbour(anchor, step); if (n) onMove(n.id); };
   const star = () => { if (!shown) return; setDetail(d => d && { ...d, starred: !shown.starred }); onStar({ id, starred: shown.starred }); };
   const inTodo = !!(todoAlbumId && p?.album_ids.includes(todoAlbumId));
@@ -243,14 +268,17 @@ export function Viewer({ id, source, openRawlab, canFindSimilar, singleFolder, t
       setTodoBusy(false);
     }
   };
-  const isTucked = Boolean(p?.tucked ?? shown?.tucked);
+  const isTucked = Boolean(listed?.tucked ?? p?.tucked ?? shown?.tucked);
   const toggleTuck = async () => {
     if (!onTuck || tuckBusy) return;
-    const next = !isTucked;
+    const next = !isTucked, had = !!source.find(anchor);
     setTuckBusy(true);
     try {
-      await onTuck(id, next);
+      const beside = await source.neighbour(anchor, 1) ?? await source.neighbour(anchor, -1);
+      await onTuck(anchor, next);
       setDetail(d => d && d.id === id ? { ...d, tucked: next } : d);
+      // 这张已经不在当前列表里了，接着看旁边那张；等结果时用户自己翻走了就不动
+      if (had && !source.find(anchor) && act.current.id === id) { if (beside) onMove(beside.id); else onClose(); }
     } finally {
       setTuckBusy(false);
     }
@@ -270,8 +298,14 @@ export function Viewer({ id, source, openRawlab, canFindSimilar, singleFolder, t
   };
 
   const edit = openRawlab && p && !vid ? () => openRawlab([id]) : undefined;
-  const act = useRef({ move, star, onClose, zoomBy, resetZoom, togglePlay, edit });
-  act.current = { move, star, onClose, zoomBy, resetZoom, togglePlay, edit };
+  const toggleInfo = () => { if (full) setFullInfo(v => !v); else setInfo(v => !v); };
+  const toggleFilm = () => setFilm(film === "on" ? "off" : "on");
+  const toggleBar = () => setBar(bar === "on" ? "off" : "on");
+  const toggleAuto = () => setAuto(v => !v);
+  const leave = () => { if (isFullscreen()) exitFullscreen(); else onClose(); };
+  const now = { id, move, star, leave, onClose, zoomBy, resetZoom, togglePlay, edit, toggleInfo, toggleFilm, toggleBar, toggleAuto, toggleFull };
+  const act = useRef(now);
+  act.current = now;
   useEffect(() => {
     const back = from.current;
     box.current?.focus();
@@ -288,16 +322,19 @@ export function Viewer({ id, source, openRawlab, canFindSimilar, singleFolder, t
       }
       if ((target as HTMLElement | null)?.closest('input,textarea,select,dialog,[role="radiogroup"],[role="combobox"],[role="listbox"],[role="menu"]') || e.metaKey || e.ctrlKey || e.altKey) return;
       const a = act.current;
-      if (e.key === "Escape") a.onClose();
+      if (e.key === "Escape") a.leave();
       else if (e.key === "ArrowLeft") void a.move(-1);
       else if (e.key === "ArrowRight") void a.move(1);
       else if (e.key === " " && !(target as HTMLElement | null)?.closest("button,a")) {
         if (!playFailedRef.current && canPlayVideo(vidRef.current)) a.togglePlay();
-        else return;
+        else if (!e.repeat) a.toggleAuto();
       }
       else if (e.key.toLowerCase() === "s" && can("star")) a.star();
       else if (e.key.toLowerCase() === "r" && !e.repeat) a.edit?.();
-      else if (e.key.toLowerCase() === "i") setInfo(v => !v);
+      else if (e.key.toLowerCase() === "i") a.toggleInfo();
+      else if (e.key.toLowerCase() === "t" && !e.repeat) a.toggleFilm();
+      else if (e.key.toLowerCase() === "h" && !e.repeat) a.toggleBar();
+      else if (e.key.toLowerCase() === "f" && !e.repeat && canFullscreen()) a.toggleFull();
       else if (e.key === "+" || e.key === "=") a.zoomBy(1.4);
       else if (e.key === "-" || e.key === "_") a.zoomBy(1 / 1.4);
       else if (e.key === "0") a.resetZoom();
@@ -443,6 +480,37 @@ export function Viewer({ id, source, openRawlab, canFindSimilar, singleFolder, t
   const playParts = vidState === "ready" && vid ? (vid.playable && vid.parts.length > 0 ? vid.parts : (vid.original?.parts ?? [])) : [];
   const originalOnly = Boolean(vidState === "ready" && vid && !(vid.playable && vid.parts.length > 0) && vid.original && vid.original.parts.length > 0);
   const activePart = vid && playing && !playFailed ? playParts[partIdx] ?? null : null;
+  // 自动播放：照片显示出来后停够时间再翻；视频有小副本的放完再翻，要放原文件的太大，只停在封面上
+  const autoVideo = auto && !playFailed && vidState === "ready" && !!vid?.playable && vid.parts.length > 0;
+  useEffect(() => { if (autoVideo) { setPartIdx(0); setPlaying(true); } }, [autoVideo, id]);
+  useEffect(() => {
+    const v = videoEl.current;
+    // 有的浏览器不让自己出声播放，改成静音继续放
+    if (auto && activePart && v) void v.play().catch(e => { if (e?.name === "NotAllowedError") { v.muted = true; void v.play().catch(() => setPlayFailed(true)); } });
+  }, [auto, activePart?.url]);
+  const advance = async () => {
+    const n = await source.neighbour(anchor, 1);
+    if (act.current.id !== id) return true;
+    if (n) { onMove(n.id); return true; }
+    if (source.sections.some(s => s.failed)) return false; // 断网了，等会儿再试
+    setAuto(false); toast(t.autoplayEnd);
+    return true;
+  };
+  const advanceRef = useRef(advance);
+  advanceRef.current = advance;
+  const settled = !!shown && (failed || (!previewSrc ? !!p : loaded?.src === previewSrc));
+  useEffect(() => {
+    if (!auto || autoVideo || activePart || !settled || zoomed) return;
+    let live = true, timer = 0;
+    const wait = (ms: number) => { timer = window.setTimeout(() => void turn(), ms); };
+    const turn = async () => {
+      const busy = document.hidden || document.querySelector('[role="menu"]') || box.current?.querySelector(".details form");
+      if (busy || !await advanceRef.current()) { if (live) wait(1000); }
+    };
+    wait(seconds * 1000);
+    return () => { live = false; clearTimeout(timer); };
+  }, [auto, autoVideo, activePart, settled, zoomed, seconds, id]);
+  useWakeLock(auto);
   const videoNotice = !vid ? null
     : vidState === "pending" ? t.videoPending
     : vidState === "failed" ? t.videoFailed
@@ -454,36 +522,59 @@ export function Viewer({ id, source, openRawlab, canFindSimilar, singleFolder, t
   const smallNote = !smallState ? null : smallState.state === "queued" ? t.smallQueued : smallState.state === "working" ? t.smallWorking : smallState.state === "paused" ? t.smallPausedOne : smallState.state === "failed" ? t.smallFailedOne(smallState.message ?? "") : t.smallCan;
   const originalLabel = originalOnly && vid?.original ? t.playOriginal(size(vid.original.size)) : null;
   const originalTitle = originalOnly && vid?.original ? t.playOriginalHint(size(vid.original.size)) : null;
-  return <div ref={box} className={showInfo ? "viewer with-info" : "viewer"} role="dialog" aria-modal="true" aria-label={t.photos} tabIndex={-1}>
+  // 全屏时按比例放到贴满屏幕；读到真图之前先用登记的宽高
+  const ratio = (loaded?.src === previewSrc && loaded?.ratio) || (!showingOriginal && shown?.width && shown.height ? shown.width / shown.height : 1.5);
+  const barOn = bar === "on";
+  const autoTool: Tool = { id: "auto", icon: auto ? Pause : Play, label: auto ? t.autoplayPause : t.autoplay, hint: vid ? undefined : t.spaceKey, pressed: auto, run: toggleAuto, fold: !auto };
+  const viewTools: Tool[] = [
+    ...(canFullscreen() ? [{ id: "full", icon: full ? Minimize : Maximize, label: full ? t.exitFullscreen : t.fullscreen, hint: "F", run: toggleFull, fold: true }] : []),
+    ...(previewSrc && !vid ? [{ id: "zoom", icon: zoomed ? ZoomOut : ZoomIn, label: zoomed ? t.zoomReset : t.zoomIn, hint: "+ / - / 0", pressed: zoomed, run: () => setZoom(z => toggleZoom(z, bounds())), fold: true }] : []),
+    ...(canFindSimilar ? [{ id: "similar", icon: ScanSearch, label: t.findSimilar, run: () => go(`/similar/${id}`), fold: true }] : []),
+  ];
+  const photoTools: Tool[] = [
+    ...(!readonly ? [{ id: "todo", icon: ListTodo, label: inTodo ? t.removeFromTodo : t.addToTodo, pressed: inTodo, disabled: !p || todoBusy, run: () => void toggleTodo(), fold: auto, className: "aria-pressed:bg-white/25 aria-pressed:ring-1 aria-pressed:ring-white/45" }] : []),
+    ...(can("star") ? [{ id: "star", icon: Star, label: shown?.starred ? t.unstar : t.star, hint: "S", pressed: !!shown?.starred, run: star, className: "star aria-pressed:bg-transparent" }] : []),
+    ...(!readonly && onTuck ? [{ id: "archive", icon: isTucked ? ArchiveRestore : Archive, label: isTucked ? t.untuck : t.tuck, tip: isTucked ? undefined : t.tuckTip, disabled: tuckBusy, run: () => void toggleTuck() }] : []),
+    ...(edit ? [{ id: "rawlab", icon: SquarePen, label: t.openRawlab, hint: "R", run: edit, fold: true }] : []),
+    { id: "thumbs", icon: GalleryThumbnails, label: t.thumbs, hint: "T", pressed: film === "on", run: toggleFilm, fold: true },
+  ];
+  const hideBar: Tool = { id: "bar", icon: ChevronUp, label: t.barHide, hint: "H", run: toggleBar, fold: true };
+  const folded = [autoTool, ...viewTools, ...photoTools, hideBar].filter(x => x.fold);
+  const cls = ["viewer", infoOpen && "with-info", full && "full", !barOn && "bare", idle && "idle"].filter(Boolean).join(" ");
+  return <div ref={box} className={cls} role="dialog" aria-modal="true" aria-label={t.photos} tabIndex={-1}>
     <div ref={stage} className={burst.length ? "stage has-strip" : "stage"} onDoubleClick={onDoubleClick} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={endDrag} onPointerCancel={endDrag}>
-      <div className="vbar">
-        <Button variant="ghost" size="icon" className="size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15" aria-label={t.back} title={t.back} onClick={onClose}><X className="size-6" /></Button>
+      {!barOn && <Button variant="ghost" size="icon" className={`vshow ${TOOL}`} aria-label={t.barShow} title={`${t.barShow}  H`} onClick={toggleBar}><ChevronDown className="size-6" /></Button>}
+      {barOn && <div className="vbar">
+        <ToolButton tool={{ id: "close", icon: X, label: t.back, run: onClose }} />
         {activePart && playParts.length > 1 && <span className="vpart num">{t.videoPart(partIdx + 1, playParts.length)}</span>}
         <span className="grow" />
-        {previewSrc && !vid && <Button variant="ghost" size="icon" className="size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15 aria-pressed:bg-white/20" aria-label={zoomed ? t.zoomReset : t.zoomIn} title={`${zoomed ? t.zoomReset : t.zoomIn}  + / - / 0`} aria-pressed={zoomed} onClick={() => setZoom(z => toggleZoom(z, bounds()))}>{zoomed ? <ZoomOut className="size-6" /> : <ZoomIn className="size-6" />}</Button>}
-        {canFindSimilar && <Button variant="ghost" size="icon" className="size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15" aria-label={t.findSimilar} title={t.findSimilar} onClick={() => go(`/similar/${id}`)}><ScanSearch className="size-6" /></Button>}
-        {can("download") && <DownloadButton available={shown?.available ?? true} files={downloadFiles} isVideo={!!vid} edited={!vid && (p?.edited ?? shown?.edited ?? false)} render={vid ? null : (p?.render ?? null)} adjustment={vid || p?.edited ? null : (p?.adjustment ?? null)} />}
-        {!readonly && <Button variant="ghost" size="icon" className="size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15 aria-pressed:bg-white/25 aria-pressed:ring-1 aria-pressed:ring-white/45" aria-label={inTodo ? t.removeFromTodo : t.addToTodo} title={inTodo ? t.removeFromTodo : t.addToTodo} aria-pressed={inTodo} disabled={!p || todoBusy} onClick={() => void toggleTodo()}><ListTodo className="size-6" /></Button>}
-        {can("star") && <Button variant="ghost" size="icon" className="star size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15" aria-label={shown?.starred ? t.unstar : t.star} title={`${shown?.starred ? t.unstar : t.star}  S`} aria-pressed={!!shown?.starred} onClick={star}><Star className="size-6" /></Button>}
-        {edit && <Button variant="ghost" size="icon" className="size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15" aria-label={t.openRawlab} title={`${t.openRawlab}  R`} onClick={edit}><SquarePen className="size-6" /></Button>}
-        {!readonly && onTuck && <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button variant="ghost" size="icon" className="size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15" aria-label={t.moreActions} title={t.moreActions}><MoreHorizontal className="size-6" /></Button>
-          </DropdownMenuTrigger>
+        <ToolButton tool={autoTool} />
+        {auto && <DropdownMenu>
+          <DropdownMenuTrigger asChild><Button variant="ghost" className="num h-11 min-w-10 rounded-full px-1.5 text-[13px] text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15" aria-label={`${t.ssInterval} ${t.ssSeconds(seconds)}`} title={t.ssInterval}>{t.ssSeconds(seconds)}</Button></DropdownMenuTrigger>
           <DropdownMenuContent align="end">
-            <DropdownMenuItem disabled={tuckBusy} className="gap-2 py-2 text-[14px]" onSelect={() => void toggleTuck()}>
-              {isTucked ? <Eye className="size-4" /> : <EyeOff className="size-4" />}
-              <span>{isTucked ? t.untuck : t.tuck}</span>
-            </DropdownMenuItem>
+            <DropdownMenuLabel className="font-normal text-muted-foreground">{t.ssInterval}</DropdownMenuLabel>
+            <DropdownMenuRadioGroup value={String(seconds)} onValueChange={v => { setSeconds(Number(v)); writeStorage("viewer.seconds", v); }}>
+              {AUTOPLAY_SECONDS.map(n => <DropdownMenuRadioItem key={n} value={String(n)} className="num py-2 text-[14px]">{t.ssSeconds(n)}</DropdownMenuRadioItem>)}
+            </DropdownMenuRadioGroup>
           </DropdownMenuContent>
         </DropdownMenu>}
-        <Button variant="ghost" size="icon" className="size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15 aria-pressed:bg-white/20" aria-label={t.info} title={`${t.info}  I`} aria-pressed={showInfo} onClick={() => setInfo(v => !v)}><Info className="size-6" /></Button>
-      </div>
+        {viewTools.map(x => <ToolButton key={x.id} tool={x} />)}
+        {can("download") && <DownloadButton available={shown?.available ?? true} files={downloadFiles} isVideo={!!vid} edited={!vid && (p?.edited ?? shown?.edited ?? false)} render={vid ? null : (p?.render ?? null)} adjustment={vid || p?.edited ? null : (p?.adjustment ?? null)} />}
+        {photoTools.map(x => <ToolButton key={x.id} tool={x} />)}
+        <ToolButton tool={{ id: "info", icon: Info, label: t.info, hint: "I", pressed: infoOpen, run: toggleInfo }} />
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild><Button variant="ghost" size="icon" className={`${TOOL} ${UNFOLD}`} aria-label={t.moreActions} title={t.moreActions}><MoreHorizontal className="size-6" /></Button></DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            {folded.map(x => <DropdownMenuItem key={x.id} disabled={x.disabled} className="gap-2.5 py-2.5 text-[15px]" onSelect={x.run}><x.icon className="size-[18px]" /><span>{x.id === "thumbs" && x.pressed ? t.thumbsHide : x.label}</span></DropdownMenuItem>)}
+          </DropdownMenuContent>
+        </DropdownMenu>
+        <ToolButton tool={hideBar} />
+      </div>}
       {activePart
-        ? <video ref={videoEl} key={`${id}:${partIdx}`} className="vplayer" src={activePart.url} poster={shown?.preview_url ?? undefined} controls autoPlay playsInline onKeyDown={e => { if (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === " ") e.preventDefault(); }} onError={() => { setPlaying(false); setPlayFailed(true); }} onEnded={() => { if (partIdx + 1 < playParts.length) setPartIdx(i => i + 1); }} />
+        ? <video ref={videoEl} key={`${id}:${partIdx}`} className="vplayer" src={activePart.url} poster={shown?.preview_url ?? undefined} controls autoPlay playsInline onKeyDown={e => { if (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === " ") e.preventDefault(); }} onError={() => { setPlaying(false); setPlayFailed(true); }} onEnded={() => { if (partIdx + 1 < playParts.length) setPartIdx(i => i + 1); else if (auto) { setPlaying(false); void advance().then(ok => { if (!ok) { setAuto(false); toast(t.loadFailed); } }); } }} />
         : <>
           {previewSrc
-            ? <img ref={pic} key={previewSrc} src={previewSrc} alt={listed?.description ?? p?.description?.text ?? ""} data-scale={zoom.scale.toFixed(2)} style={{ ...(thumbBg && { backgroundImage: `url("${thumbBg}")` }), ...(!vid && zoomed && { transform: `translate3d(${zoom.x}px, ${zoom.y}px, 0) scale(${zoom.scale})`, cursor: dragging ? "grabbing" : "grab" }) }} width={showingOriginal ? undefined : (shown?.width ?? undefined)} height={showingOriginal ? undefined : (shown?.height ?? undefined)} draggable={false} />
+            ? <img ref={pic} key={previewSrc} src={previewSrc} alt={listed?.description ?? p?.description?.text ?? ""} data-scale={zoom.scale.toFixed(2)} onLoad={e => setLoaded({ src: previewSrc, ratio: e.currentTarget.naturalWidth / (e.currentTarget.naturalHeight || 1) })} onError={() => setLoaded({ src: previewSrc, ratio: 0 })} style={{ "--ar": ratio, ...(thumbBg && { backgroundImage: `url("${thumbBg}")` }), ...(!vid && zoomed && { transform: `translate3d(${zoom.x}px, ${zoom.y}px, 0) scale(${zoom.scale})`, cursor: dragging ? "grabbing" : "grab" }) } as CSSProperties} width={showingOriginal ? undefined : (shown?.width ?? undefined)} height={showingOriginal ? undefined : (shown?.height ?? undefined)} draggable={false} />
             : (vid && !failed ? <Film className="size-12 text-white/35" aria-hidden="true" /> : <p className="soft">{failed ? t.loadFailed : t.noPreview}</p>)}
           {vid && !playFailed && playParts.length > 0 && <div className="vplay-wrap">
             <button type="button" className="vplay" aria-label={originalLabel ?? t.playVideo} title={originalTitle ?? t.playVideoHint} onClick={() => { setPartIdx(0); setPlaying(true); }}><Play className="size-8 translate-x-0.5" fill="currentColor" /></button>
@@ -495,7 +586,8 @@ export function Viewer({ id, source, openRawlab, canFindSimilar, singleFolder, t
       <Button variant="ghost" size="icon" className="turn right size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15 disabled:opacity-0 max-[760px]:hidden" aria-label={t.next} disabled={!ends.next} onClick={() => void move(1)}><ChevronRight className="size-[30px]" /></Button>
       {burst.length > 0 && <Strip burst={burst} start={detail!.similar.burst_start} total={detail!.similar.burst_total} id={id} onMove={onMove} />}
     </div>
-    {showInfo && <aside className="details" aria-label={t.info}>{p && <Details key={p.id} p={p} singleFolder={singleFolder} readonly={readonly} viewOriginal={viewOriginal} onViewOriginal={switchOriginal} onChange={d => { if (d.preview_url !== detail?.preview_url) setZoom(FIT); setDetail(d); source.patch([d.id], { taken: d.taken, adjusted: d.adjusted, edited: d.edited, small_url: d.small_url, thumb_url: d.thumb_url, preview_url: d.preview_url, color: d.color, width: d.width, height: d.height, place_name: d.place_name, place_inferred: d.place_inferred, description: d.description?.text ?? null, video: d.video }); }} />}</aside>}
+    {film === "on" && <Filmstrip key={narrow ? "bottom" : side} source={source} id={anchor} side={narrow ? "bottom" : side} movable={!narrow} onMove={n => { if (n !== id) onMove(n); box.current?.focus({ preventScroll: true }); }} onSide={setSide} onHide={() => setFilm("off")} />}
+    {infoOpen && <aside className="details" aria-label={t.info}>{p && <Details key={p.id} p={p} singleFolder={singleFolder} readonly={readonly} viewOriginal={viewOriginal} onViewOriginal={switchOriginal} onChange={d => { if (d.preview_url !== detail?.preview_url) setZoom(FIT); setDetail(d); source.patch([d.id], { taken: d.taken, adjusted: d.adjusted, edited: d.edited, small_url: d.small_url, thumb_url: d.thumb_url, preview_url: d.preview_url, color: d.color, width: d.width, height: d.height, place_name: d.place_name, place_inferred: d.place_inferred, description: d.description?.text ?? null, video: d.video }); }} />}</aside>}
   </div>;
 }
 

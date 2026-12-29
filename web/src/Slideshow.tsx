@@ -7,6 +7,7 @@ import { Switch } from "@/components/ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { api } from "./api";
 import { t } from "./i18n";
+import { useWakeLock } from "./lib/hooks";
 import {
   ambientBackground, checkServerHealth, exitFullscreen, isLandscapeViewport, playableVideoParts,
   readSlideshowPrefs, saveSlideshowPrefs, SlideDeck, SlidePreloader, slidePhotoUrl,
@@ -243,32 +244,7 @@ export function Slideshow({ filters, onClose }: Props) {
     return () => { if (v) { v.pause(); v.removeAttribute("src"); v.load(); } };
   }, [active?.key, videoPartIdx, currentVideoPart?.url]);
 
-  // 屏幕常亮 Wake Lock：串行防并发重入，切回前台重新申请
-  useEffect(() => {
-    if (paused) return;
-    const wl = (navigator as Navigator & { wakeLock?: { request(type: "screen"): Promise<{ release(): Promise<void> }> } }).wakeLock;
-    if (!wl) return;
-    let alive = true, requesting = false;
-    let sentinel: { release(): Promise<void> } | null = null;
-    const acquire = async () => {
-      if (!alive || requesting || document.visibilityState !== "visible") return;
-      requesting = true;
-      try {
-        const lock = await wl.request("screen");
-        if (!alive) void lock.release().catch(() => {});
-        else { void sentinel?.release().catch(() => {}); sentinel = lock; }
-      } catch { /* 静默降级 */ } finally { requesting = false; }
-    };
-    void acquire();
-    const onVis = () => { if (document.visibilityState === "visible") void acquire(); };
-    document.addEventListener("visibilitychange", onVis);
-    return () => {
-      alive = false;
-      document.removeEventListener("visibilitychange", onVis);
-      void sentinel?.release().catch(() => {});
-      sentinel = null;
-    };
-  }, [paused]);
+  useWakeLock(!paused);
 
   useEffect(() => {
     const onFs = () => {

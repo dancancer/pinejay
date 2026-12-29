@@ -291,6 +291,47 @@ export function useScrollRestore(loc: Place) {
   }, [key, loc.kind]);
 }
 
+/* ---- 屏幕 ---- */
+export function useMedia(query: string): boolean {
+  const [on, set] = useState(() => matchMedia(query).matches);
+  useEffect(() => {
+    const m = matchMedia(query), change = () => set(m.matches);
+    change();
+    m.addEventListener("change", change);
+    return () => m.removeEventListener("change", change);
+  }, [query]);
+  return on;
+}
+
+/** 播放期间不让屏幕熄灭：串行防并发重入，切回前台重新申请。 */
+export function useWakeLock(on: boolean) {
+  useEffect(() => {
+    if (!on) return;
+    const wl = (navigator as Navigator & { wakeLock?: { request(type: "screen"): Promise<{ release(): Promise<void> }> } }).wakeLock;
+    if (!wl) return;
+    let alive = true, requesting = false;
+    let sentinel: { release(): Promise<void> } | null = null;
+    const acquire = async () => {
+      if (!alive || requesting || document.visibilityState !== "visible") return;
+      requesting = true;
+      try {
+        const lock = await wl.request("screen");
+        if (!alive) void lock.release().catch(() => {});
+        else { void sentinel?.release().catch(() => {}); sentinel = lock; }
+      } catch { /* 静默降级 */ } finally { requesting = false; }
+    };
+    void acquire();
+    const onVis = () => { if (document.visibilityState === "visible") void acquire(); };
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      alive = false;
+      document.removeEventListener("visibilitychange", onVis);
+      void sentinel?.release().catch(() => {});
+      sentinel = null;
+    };
+  }, [on]);
+}
+
 /* ---- 数据 ---- */
 export function useSource(filters: Filters, byMonth: boolean, by?: Zoom): PhotoSource {
   const key = JSON.stringify([filters, byMonth, by]);
