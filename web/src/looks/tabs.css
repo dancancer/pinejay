@@ -151,8 +151,7 @@
     .day-main { flex: none; font-size: 17px; font-weight: 600; color: var(--foreground); letter-spacing: -.005em; }
     .day-year { flex: none; display: inline-flex; align-items: center; justify-content: center; height: 20px; padding: 0 7px; border-radius: 4px; background: var(--y); color: var(--y-on); font-size: 13px; font-weight: 700; line-height: 1; letter-spacing: .01em; }
     .day-meta { display: inline-flex; align-items: center; gap: 6px; min-width: 0; font-size: 15px; color: var(--muted-foreground); }
-    .day-meta .pl { overflow: hidden; text-overflow: ellipsis; color: var(--muted-foreground); }
-    .day-meta .guess { border-bottom: 1px dashed var(--muted-foreground); line-height: 1.3; }
+    .day-meta .pl { overflow: hidden; text-overflow: ellipsis; line-height: 1.6; color: var(--muted-foreground); }
     .day-meta .sep { flex: none; }
     .day-meta .day-cnt { flex: none; }
 

@@ -3454,7 +3454,7 @@ test("修图成片：角标、筛选“修过的”、大图原片切换、RawLa
     assert.equal(await page.locator(`.tile[data-id="${unedited.id}"] .edited-mark`).count(), 0);
 
     await page.getByRole("button", { name: "筛选" }).click();
-    await page.getByLabel("修过的").click();
+    await page.getByRole("switch", { name: "只看修过的" }).click();
     await page.keyboard.press("Escape");
     await page.waitForFunction(id => {
       const tiles = [...document.querySelectorAll(".tile")];
@@ -3675,7 +3675,7 @@ for i in range(3):
       }
 
       const secLi = ownerPage.locator(".folders li", { hasText: "secret_photos" });
-      await secLi.getByLabel("不给家人看").click();
+      await secLi.getByRole("switch", { name: "不给家人看" }).click();
       await secLi.getByText("家人不可见").waitFor();
 
       // 主人建一本相册并生成分享链接（开启允许下载原图，确认提示“原图里可能带有拍摄地点”与局域网复制提示）

@@ -7,6 +7,7 @@ import { go } from "../lib/hooks";
 import type { Metrics } from "../lib/layout";
 import { yearHue } from "../lib/theme";
 import type { Album, Trip } from "../types";
+import { DayPlace } from "../components/DayPlace";
 import { OrderSwitch } from "../components/OrderSwitch";
 import { TRIP_ORDERS } from "../lib/source";
 import { pickDayPlace, type AlbumCoverProps, type DayHeaderProps, type FolderCoverProps, type LookSpec, type TileMetaProps, type TripsListProps, type ViewerDateProps, type YearsProps } from "./index";
@@ -22,10 +23,9 @@ function TabsYearSep() {
 
 function TabsDayHeader({ block: b, photos, offsetY }: DayHeaderProps) {
   const d = day(b.date), yr = b.date.slice(0, 4), dhue = yearHue(yr);
-  const placeInfo = pickDayPlace(photos);
   const hasVideo = photos.some(p => !!p.video);
   const showCount = b.width >= 220;
-  const showPlace = !!placeInfo && b.width >= 300;
+  const showPlace = b.width >= 300 && !!pickDayPlace(photos);
   return (
     <h2 className="day" data-hue={dhue ?? undefined} style={{ top: b.top + offsetY, left: b.left, width: b.width, height: b.height }}>
       <span className="sr">{t.day(d)}</span>
@@ -33,12 +33,7 @@ function TabsDayHeader({ block: b, photos, offsetY }: DayHeaderProps) {
       <span className="day-year digits">{yr}</span>
       {(showPlace || showCount) && (
         <span className="day-meta">
-          {showPlace && (
-            <span className={placeInfo.sure ? "pl" : "pl guess"} title={placeInfo.sure ? undefined : t.guessedPlace}>
-              {placeInfo.text}
-              {!placeInfo.sure && <span className="sr">{t.guessedPlace}</span>}
-            </span>
-          )}
+          {showPlace && <DayPlace photos={photos} />}
           {showPlace && showCount && <span className="sep" aria-hidden="true">·</span>}
           {showCount && <span className="day-cnt num">{hasVideo ? t.items(b.count) : t.count(b.count)}</span>}
         </span>

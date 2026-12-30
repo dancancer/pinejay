@@ -7,9 +7,10 @@ import { calendarDay } from "../lib/calendar";
 import { go } from "../lib/hooks";
 import type { Metrics } from "../lib/layout";
 import type { Trip } from "../types";
+import { DayPlace } from "../components/DayPlace";
 import { OrderSwitch } from "../components/OrderSwitch";
 import { TRIP_ORDERS } from "../lib/source";
-import { pickDayPlace, type AlbumCoverProps, type DayHeaderProps, type FolderCoverProps, type LookSpec, type TileMetaProps, type TripsListProps, type ViewerDateProps, type YearsProps } from "./index";
+import { type AlbumCoverProps, type DayHeaderProps, type FolderCoverProps, type LookSpec, type TileMetaProps, type TripsListProps, type ViewerDateProps, type YearsProps } from "./index";
 
 const FIRST_TRIPS = 6;
 const day = (s: string) => new Date(`${s.slice(0, 10)}T12:00`);
@@ -18,17 +19,6 @@ const shortSpan = (trip: Pick<Trip, "from" | "to">) => t.tripSpan(tripDay(trip.f
 
 function CalendarYearSep({ year, height }: { year: string; height: number }) {
   return <div className="year-sep digits" style={{ height }}>{lang === "zh" ? `${year}年` : year}</div>;
-}
-
-function CalendarDayPlace({ photos }: { photos: DayHeaderProps["photos"] }) {
-  const info = pickDayPlace(photos);
-  if (!info) return null;
-  return (
-    <span className={info.sure ? "pl" : "pl guess"} title={info.sure ? undefined : t.guessedPlace}>
-      {info.sure ? info.text : <span className="guess-text">{info.text}</span>}
-      {!info.sure && <span className="sr">{t.guessedPlace}</span>}
-    </span>
-  );
 }
 
 function CalendarDayHeader({ block: b, photos, sectionKey, offsetY, useSide }: DayHeaderProps) {
@@ -47,7 +37,7 @@ function CalendarDayHeader({ block: b, photos, sectionKey, offsetY, useSide }: D
           {lang === "zh" && (info.festival
             ? <div className="day-fest">{info.festival}</div>
             : info.lunar && <div className="day-lunar">{info.lunar}</div>)}
-          <CalendarDayPlace photos={photos} />
+          <DayPlace photos={photos} />
           <div className="day-count num">{countText}</div>
         </div>
       </div>
@@ -65,7 +55,7 @@ function CalendarDayHeader({ block: b, photos, sectionKey, offsetY, useSide }: D
             : info.lunar && <><span className="day-dot" aria-hidden="true">·</span><span className="day-lunar">{info.lunar}</span></>)}
         </div>
         <div className="day-line2">
-          <CalendarDayPlace photos={photos} />
+          <DayPlace photos={photos} />
           <span className="day-count num">{countText}</span>
         </div>
       </div>
