@@ -245,6 +245,7 @@ const SETTINGS_SECTIONS = [
   ["set-similar", () => t.tocSimilar],
   ["set-look", () => t.lookAndFeel],
   ["set-backup", () => t.backup],
+  ["set-keys", () => t.keysTitle],
   ["set-advanced", () => t.advanced],
 ] as const;
 
@@ -437,6 +438,8 @@ export function Settings({ look, setLook, theme, setTheme, palette, setPalette, 
         </div></section>
         <Care {...{ scan, changed }} />
         <Separator />
+        <section id="set-keys" className="set"><h2>{t.keysTitle}</h2><div className="set-body"><p className="soft">{t.keysHint}</p>
+          <div className="acts"><Button variant="secondary" onClick={() => dispatchEvent(new Event("show-shortcuts"))}>{t.keysShow}</Button></div></div></section>
         <section id="set-advanced" className="set"><h2>{t.advanced}</h2><div className="set-body">
           <details ref={advancedRef} className="advanced" onToggle={e => { if (e.currentTarget.open) { lockTocUntil.current = Date.now() + 300; setActiveSection("set-advanced"); } }}>
             <summary className="advanced-sum"><ChevronRight className="size-4 shrink-0 advanced-arrow" aria-hidden="true" /><span>{t.advancedSummary}</span></summary>

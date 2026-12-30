@@ -1,5 +1,5 @@
 /*
- * 默认主题：颜色全部来自图标。外框（侧栏、顶栏、右侧底板）深浅都是图标的炭灰，中间是照片。
+ * 默认主题：颜色全部来自图标。外框（侧栏、顶栏、右侧底板）深色时是图标的炭灰，浅色时是浅灰，中间是照片。
  * 黄色只表示“当前、选中、主要操作”和星标，和 RawLab 一致；链接和焦点用青或钴蓝。
  */
 [data-look="wing"] {
@@ -10,9 +10,9 @@
   --border: #e2e2e2; --input: #8e8e8e; --segment-on: #ffffff;
   --primary: #242424; --primary-foreground: #ffd23f; --accent: #fff0b8; --accent-foreground: #3d3000;
   --link: #0843da; --ring: #0843da; --swatch: #242424;
-  --sidebar: #242424; --sidebar-foreground: #f2f2f2; --sidebar-border: #3d3d3d;
-  --sidebar-primary: #ffd23f; --sidebar-primary-foreground: #242424; --sidebar-accent: #3d3828; --sidebar-accent-foreground: #ffffff; --sidebar-ring: #4dd9e8;
-  --frame-muted: #b0b0b0; --frame-field: #353535;
+  --sidebar: #f3f3f3; --sidebar-foreground: #1b1b1b; --sidebar-border: #dcdcdc;
+  --sidebar-primary: #ffd23f; --sidebar-primary-foreground: #242424; --sidebar-accent: #ffe48a; --sidebar-accent-foreground: #1b1b1b; --sidebar-ring: #0843da;
+  --frame-muted: #5a5a5a; --frame-field: #ffffff; --frame-line: #cfcfcf; --frame-hover: #e6e6e6; --frame-tool: #e4e4e4; --frame-icon-on: #1b1b1b;
   --sheet: #cfcfcf;
   --star: #ffb61f; --guess: #95503a; --well: #ececec; --sea: #bfe3f2;
   --shade: 0 12px 32px -10px #00000033, 0 2px 6px #00000014;
@@ -26,11 +26,19 @@
   --border: #3a3a3a; --input: #757575; --segment-on: #525252;
   --primary: #ffd23f; --primary-foreground: #242424; --accent: #3d3828; --accent-foreground: #ffdf7a;
   --link: #6fe0ec; --ring: #4dd9e8; --swatch: #ffd23f;
+  --sidebar: #242424; --sidebar-foreground: #f2f2f2; --sidebar-border: #3d3d3d;
+  --sidebar-accent: #3d3828; --sidebar-accent-foreground: #ffffff; --sidebar-ring: #4dd9e8;
+  --frame-muted: #b0b0b0; --frame-field: #353535; --frame-line: #353535; --frame-hover: #353535; --frame-tool: #363636; --frame-icon-on: #ffd23f;
   --sheet: #484848;
   --star: #ffd23f; --guess: #eaa98f; --well: #222222; --sea: #14263a;
   --shade: 0 14px 36px -8px #000a, 0 2px 6px #0006;
 }
 
+/* 图标统一成细线、直角收口，和 RawLab 的面板图标一致；方角用 square，圆点图标才不会消失 */
+[data-look="wing"] svg.lucide { stroke-linecap: square; stroke-linejoin: miter; }
+[data-look="wing"] svg.lucide rect { rx: 1px; }
+[data-look="wing"] .viewer :is(.vbar, .vshow, .turn, .film-tools, .details section > svg, .details header) svg.lucide,
+[data-look="wing"] .viewer .details section > svg.lucide { stroke-width: 1.6; }
 /* 焦点圈一律实色；按钮自带的半透明圈在浅色底上不够清楚 */
 [data-look="wing"] [data-slot]:focus-visible { --tw-ring-color: var(--ring); }
 /* 链接用青或钴蓝；按钮自带的文字色在更高的层里，所以放在层外 */
@@ -39,8 +47,10 @@
 
 @layer looks {
   :where([data-look="wing"]) {
-    /* 外框里的控件（顶栏）和看大图的信息栏不分深浅，都用深色这组 */
-    :is(.top, .details) {
+    .vbar { --primary: #ffd23f; --primary-foreground: #242424; --ring: #4dd9e8; }
+    /* 看大图是黑底，旁边的信息栏不分深浅，都用深色这组 */
+    .details {
+      --sidebar: #242424; --sidebar-border: #3d3d3d;
       --background: #242424; --foreground: #f2f2f2; --secondary: #353535; --secondary-foreground: #f2f2f2;
       --muted: #353535; --muted-foreground: #b0b0b0; --border: #3d3d3d; --input: #7a7a7a; --segment-on: #555555; --well: #353535;
       --primary: #ffd23f; --primary-foreground: #242424; --accent: #3d3828; --accent-foreground: #ffdf7a;
@@ -56,28 +66,30 @@
     main > :is(.scroll, .mapview) { background: var(--background); }
 
     .side { gap: 2px; border-right: 1px solid var(--sidebar-border); padding: calc(6px + env(safe-area-inset-top)) 10px calc(12px + env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left)); }
-    .side > :is(a, button):not(.brand) { gap: 11px; height: 36px; font-size: 14px; color: #d6d6d6; border-radius: 7px; }
+    .side > :is(a, button):not(.brand) { gap: 11px; height: 36px; font-size: 14px; color: var(--sidebar-foreground); border-radius: 7px; }
     .side > :is(a, button):not(.brand) svg { flex: none; color: var(--frame-muted); transition: color .16s ease-out; }
-    .side > :is(a, button):not(.brand):not([aria-current]):hover { background: var(--frame-field); color: #ffffff; }
-    .side > a[aria-current] { background: var(--sidebar-accent); color: #ffffff; font-weight: 600; }
-    .side > a[aria-current] svg { color: var(--f-yellow); }
+    .side > :is(a, button):not(.brand):not([aria-current]):hover { background: var(--frame-hover); }
+    .side > a[aria-current] { background: var(--sidebar-accent); color: var(--sidebar-accent-foreground); font-weight: 600; }
+    .side > a[aria-current] svg { color: var(--frame-icon-on); }
     .side > :is(a, button):focus-visible { outline-color: var(--sidebar-ring); }
-    .brand { gap: 6px; height: 40px; margin-bottom: 14px; padding: 0 4px 0 2px; }
-    .brand img { width: 38px; height: 38px; }
-    .brand b { font-size: 15px; font-weight: 700; letter-spacing: -.01em; white-space: nowrap; color: #ffffff; }
-    .brand b span { font-weight: 400; color: #d6d6d6; }
+    /* 浅色时图标带着自己的炭灰圆角底，像应用图标；深色时底和外框同色，只看得见图案 */
+    .brand { gap: 10px; height: 40px; margin-bottom: 14px; padding: 0 4px 0 8px; }
+    .brand img { width: 28px; height: 28px; border-radius: 7px; }
+    .brand b { font-size: 15px; font-weight: 700; letter-spacing: -.01em; white-space: nowrap; color: var(--sidebar-foreground); }
+    .brand b span { font-weight: 400; color: var(--frame-muted); }
 
     /* 顶栏：左边搜索和筛选，右边是这一页的播放和看法 */
     .top { flex: none; display: flex; height: calc(52px + env(safe-area-inset-top)); box-sizing: border-box; padding: env(safe-area-inset-top) max(20px, env(safe-area-inset-right)) 0 20px; border-bottom: 1px solid var(--sidebar-border); }
     .top-end { margin-left: auto; flex: none; }
     .top-end .title-end { flex-wrap: nowrap; }
-    .search { flex: 0 1 520px; min-width: 0; gap: 10px; height: 36px; padding: 0 4px 0 12px; border-radius: 7px; background: var(--frame-field); outline: 2px solid transparent; outline-offset: -2px; transition: outline-color .16s ease-out; }
-    .search:hover:not(:focus-within) { background: #3d3d3d; }
-    .search:focus-within { outline-color: var(--f-cyan); }
+    .search { flex: 0 1 520px; min-width: 0; gap: 10px; height: 36px; padding: 0 4px 0 12px; border-radius: 7px; background: var(--frame-field); box-shadow: inset 0 0 0 1px var(--frame-line); outline: 2px solid transparent; outline-offset: -2px; transition: outline-color .16s ease-out; }
+    .search:hover:not(:focus-within) { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--frame-line) 80%, var(--sidebar-foreground)); }
+    .search:focus-within { outline-color: var(--ring); }
+    .top { --secondary: var(--frame-tool); --muted: var(--frame-tool); }
 
     .status { padding: 10px 12px; color: var(--frame-muted); }
-    .status b { color: #ffffff; }
-    .status [data-slot="progress"] { background: #ffffff2e; }
+    .status b { color: var(--sidebar-foreground); }
+    .status [data-slot="progress"] { background: color-mix(in srgb, var(--sidebar-foreground) 18%, transparent); }
     .status [data-slot="progress-indicator"] { background: var(--f-yellow); }
 
     /* 照片墙 */
@@ -99,6 +111,12 @@
 
     .day { position: absolute; display: flex; align-items: baseline; gap: 10px; font-size: 13px; font-weight: 400; line-height: 20px; white-space: nowrap; overflow: hidden; box-sizing: border-box; padding-top: 8px; }
     .day-main { flex: none; font-size: 16px; font-weight: 600; }
+
+    /* 选这一天：鼠标移到日期上才出现，正在选照片时一直在 */
+    .day-pick { flex: none; align-self: flex-start; margin-top: 1px; position: relative; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 5px; border: 1.5px solid var(--input); color: transparent; opacity: 0; transition: opacity .12s ease-out; }
+    .day-pick::before { content: ""; position: absolute; inset: -8px; }
+    :is(.day:hover, .picking) .day-pick, .day-pick:focus-visible, .day-pick[aria-pressed="true"] { opacity: 1; }
+    .day-pick[aria-pressed="true"] { background: var(--f-yellow); border-color: var(--f-yellow); color: #1c1c1c; }
 
     /* 滚动时留在顶上的日期 */
     .now-day { position: sticky; top: 0; z-index: 3; height: 0; pointer-events: none; }
@@ -144,9 +162,9 @@
     .year-mark { position: absolute; left: 0; top: 0; width: 100%; padding: 2px 6px; box-sizing: border-box; pointer-events: none; transition: transform linear; }
     .year-mark::before { content: ""; display: block; height: 100%; border-radius: 6px; background: var(--f-yellow); }
     .year-tab { position: relative; flex: none; width: 100%; display: flex; align-items: center; justify-content: center; color: var(--frame-muted); font-size: 13px; font-weight: 500; line-height: 1; transition: color .12s ease-out; }
-    @media (hover: hover) { .year-tab:hover { color: #ffffff; } }
+    @media (hover: hover) { .year-tab:hover { color: var(--sidebar-foreground); } }
     .year-tab[data-lit] { color: #242424; font-weight: 700; }
-    .year-tab:focus-visible { outline: 2px solid var(--f-cyan); outline-offset: -4px; border-radius: 9px; }
+    .year-tab:focus-visible { outline: 2px solid var(--ring); outline-offset: -4px; border-radius: 9px; }
     .year-drag-bubble { display: none; }
 
     .year-pop { position: fixed; right: 66px; z-index: 25; padding: 11px 12px 12px; border-radius: 10px; background: var(--popover); color: var(--popover-foreground); border: 1px solid var(--border); box-shadow: var(--shade); }
@@ -214,14 +232,13 @@
     .set-body { min-width: 0; }
     .fresh { border-radius: 8px; }
 
-    /* 地图：标记是水滴形，尖角正好落在地点上 */
+    /* 地图 */
     .mapview.split { grid-template-columns: minmax(0, 1fr) minmax(320px, 38%); }
     .here .library { padding: 12px 18px 60px; }
     .here .title h1 { font-size: 17px; }
     .here .year-sep { font-size: 22px; }
     .here .shut { top: 10px; right: 12px; }
-    .pin { --pin-bg: #242424; --pin-fg: #ffffff; border-radius: 50% 50% 50% 0; translate: 50% -50%; }
-    .pin img { border-radius: 50% 50% 50% 0; }
+    .pin { --pin-bg: #242424; --pin-fg: #ffffff; }
     .pin span { font-size: 12px; font-weight: 700; line-height: 20px; }
     .pin.on { z-index: 2; border-color: var(--f-yellow); outline: 2px solid #242424; outline-offset: 0; }
     .pin.on:not(.guess) span { background: var(--f-yellow); color: #242424; }
@@ -246,8 +263,10 @@
       .rail-board { display: none; }
       .side { padding: 4px max(4px, env(safe-area-inset-right)) calc(4px + env(safe-area-inset-bottom)) max(4px, env(safe-area-inset-left)); }
       .side > :is(a, button):not(.brand) { color: var(--frame-muted); }
-      .side > :is(a, button):not(.brand):not([aria-current]):hover { background: none; color: #ffffff; }
-      .side > a[aria-current] { background: none; color: var(--f-yellow); }
+      .side > :is(a, button):not(.brand):not([aria-current]):hover { background: none; color: var(--sidebar-foreground); }
+      .side > a[aria-current] { background: none; color: var(--frame-icon-on); }
+      .side > :is(a, button) svg { box-sizing: content-box; padding: 3px 14px; border-radius: 13px; }
+      .side > a[aria-current] svg { background: var(--sidebar-accent); }
       .side { border-right: 0; border-top: 1px solid var(--sidebar-border); }
       .top { height: calc(54px + env(safe-area-inset-top)); gap: 4px; padding: env(safe-area-inset-top) max(12px, env(safe-area-inset-right)) 0 max(12px, env(safe-area-inset-left)); }
       .search { flex: 1; height: 40px; }

@@ -25,13 +25,14 @@ RawLab Photos 提供三套正式外观主题，在“设置 -> 外观”通过�
 ## 各自规矩
 
 - **默认主题（`web/src/looks/wing.tsx`、`wing.css`）**：
-  - 用色全部取自图标：炭灰 `#242424`、黄 `#ffd23f`、白、青 `#4dd9e8`、蓝 `#1a82ff`、钴蓝 `#0843da`，其余只用纯灰。侧栏、顶栏、右侧底板和看大图信息栏深浅两种模式都是炭灰，和照片区之间用 1 像素细线分开；侧栏图标的底和外框同色，所以只看得见羽毛。
+  - 用色全部取自图标：炭灰 `#242424`、黄 `#ffd23f`、白、青 `#4dd9e8`、蓝 `#1a82ff`、钴蓝 `#0843da`，其余只用纯灰。侧栏、顶栏和右侧底板深色时是炭灰，浅色时是浅灰 `#f3f3f3`，和照片区之间用 1 像素细线分开；看大图是黑底，旁边的信息栏深浅都用炭灰。侧栏图标带炭灰圆角底，深色时和外框同色，所以只看得见图案。
+  - 图标是细线、直角收口（全局 `svg.lucide` 规则），看大图工具条 20 像素、方形按钮。工具条只留放大、下载、待修、星标、信息；其余在“更多操作”里带名字和快捷键，连着 RawLab 时另有一个带字的主按钮。
   - 黄色只给当前、选中、主要操作和星标；链接和焦点用青（深底）或钴蓝（浅底）。浅色下主按钮是炭灰底黄字，深色下是黄底炭灰字。
-  - 侧栏、设置目录和年份列表都用普通的圆角块标当前项。只有地图标记是左下尖的水滴形，尖角正好落在地点上。
+  - 侧栏、设置目录和年份列表都用普通的圆角块标当前项。地图标记是圆形，服务端把会互相盖住的点合成一个（`search.py` 的 `pin_size` 要和 `MapView.tsx` 的 `pinSize` 一致）。
   - 右侧是普通的年份列表，和年份标签共用 `TabsYears`（传 `glide`）：浅灰数字，每行等高、最高 30 像素，黄色滑块标出当前年份。换年份时滑块一年一年滑到新的那年，隔得越远每步越快，总共约半秒；系统要求减少动效时直接到位。手机上平时不出现，滚动时右缘淡入当前年份，按住它上下拖才换年；其余地方不接收点按，否则会挡住最右一列照片。
   - 用户试过羽毛形状的年份导航和彩色斜片封面，都觉得难看，不要再往这个方向做。
   - 和 RawLab 一样紧凑：顶栏 52 像素，左边搜索和筛选，宽屏时播放、年月日等按钮放在右端（`toolsInTop`，`TitleEnd`）；标题 20 像素。全部用系统字体，年份 28 像素、日期 16 像素，同一串日期不分大小字，不让数字抢过照片。
-  - 日期标题滚走后，顶上留一条 32 像素的日期（`stickyDate`），下一个标题快到时收起，不盖住它。
+  - 日期标题滚走后，顶上留一条 32 像素的日期（`stickyDate`），下一个标题快到时收起，不盖住它。星标和人物页里平均每月不到 8 张的年份合成一段（`joinSparse`），几个月的照片能排在同一行。
   - 照片圆角 2 像素、间距 4 像素。选中的照片是一圈 3 像素黄框加黄底黑勾。相册和旅行封面圆角 8 像素，不止一张时后面往上露出一条灰边；文件夹不露。
   - 分段按钮选中的那段比底色亮（`--segment-on`），和 RawLab 一致。弹层、按钮和底色是三档不同的灰，按钮放在弹层里也看得出边界。
 - **年份标签（`web/src/looks/tabs.tsx`、`tabs.css`）**：
@@ -48,7 +49,7 @@ RawLab Photos 提供三套正式外观主题，在“设置 -> 外观”通过�
 1. **注册标识**：在 `web/src/lib/theme.ts` 的 `LOOKS` 加入新键，并在 `web/public/theme-init.js` 放行该值；在 `web/src/i18n.ts` 补齐中英文名称（`look_<id>`）。
 2. **主题样式**：新建 `web/src/looks/<id>.css` 并在 `web/src/main.tsx` 引入。样式层级在 `web/src/styles.css` 顶部固定为 `@layer theme, base, components, looks, phone, utilities;`：基础变量写成 `[data-look="<id>"]` 和 `:root[data-theme="dark"][data-look="<id>"], :root[data-theme="dark"] [data-look="<id>"]`，六套配色用 `:not([data-look])` 隔离，保证设置页里的小示意图可以独立指定主题并跟随深浅切换；桌面独有规则放 `@layer looks`、手机独有规则放 `@layer phone`，外层均用零优先级 `:where([data-look="<id>"])` 包裹，不压过共用窄屏规则；若用数字字体需起独立 `@font-face` 名称并写入 `--font-digits`。颜色固定的主题不写六套配色，把 `hasPalettes` 设为 `false`，并在 `theme.test.ts` 单独测对比度。
 3. **实现主题表**：新建 `web/src/looks/<id>.tsx` 导出 `LookSpec`，并在 `web/src/looks/index.ts` 的 `LOOK_SPECS` 中登记，补全以下统一字段：
-   - 骨架开关：`hasBoard`（右侧底板）、`syncYearHue`（是否同步当前年份色到 `.app`）、`hasPalettes`（是否跟着六套配色变）、`mapByMonth`（地图侧栏是否按月分段加载），以及可选的 `toolsInTop`（宽屏时标题行按钮放进顶栏）和 `stickyDate`（滚动时顶上留日期）；
+   - 骨架开关：`hasBoard`（右侧底板）、`syncYearHue`（是否同步当前年份色到 `.app`）、`hasPalettes`（是否跟着六套配色变）、`mapByMonth`（地图侧栏是否按月分段加载），以及可选的 `toolsInTop`（宽屏时标题行按钮放进顶栏）、`stickyDate`（滚动时顶上留日期）和 `joinSparse`（零散年份几个月排在一起）；
    - 照片墙排版：`metrics`（行高、间距、日期栏）、`sectionSpacing`（跨段/跨年留白与换年标题高度）、`jumpOffset`（跳转后顶部留白）；
    - 视图部件：`YearSep`（换年分隔）、`DayHeader`（一天日期标题）、`Years`（右侧年份导航）、`TileMeta`（缩略图左下标记）、`ViewerDate`（大图信息日期头）、`TripsList`（旅行列表）、`AlbumCover`（相册封面）。
 4. **设置示意图与测试**：在 `web/src/views/Settings.tsx` 的 `LookPreview` 补一张纯 HTML/CSS 小示意图（不触发未激活主题的数字字体下载），运行 `web/src/lib/theme.test.ts` 与 `web/e2e/app.test.mjs` 验证对比度、切换和移动端无溢出。

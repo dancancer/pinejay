@@ -102,6 +102,15 @@
   .filter-trigger.active { color: var(--primary); }
   .scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; position: relative; scroll-padding-bottom: calc(16px + env(safe-area-inset-bottom)); }
 
+  /* 快捷键 */
+  kbd { font: 500 12px/18px var(--font-sans); color: var(--muted-foreground); }
+  .keys { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 32px; }
+  .keys h3 { margin-bottom: 6px; font-size: 13px; color: var(--muted-foreground); }
+  .keys dl > div { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 32px; font-size: 14px; }
+  .keys dd { display: flex; flex: none; gap: 4px; }
+  .keys kbd { min-width: 22px; padding: 1px 6px; border: 1px solid var(--border); border-radius: 5px; background: var(--secondary); color: var(--foreground); text-align: center; }
+  @media (max-width: 560px) { .keys { grid-template-columns: minmax(0, 1fr); gap: 18px; } }
+
   /* 整理进度 */
   .status { display: grid; gap: 3px; font-size: 13px; }
   .status b { font-size: 13px; font-weight: 600; }
@@ -292,13 +301,13 @@
   .look-shot-wing { grid-template-columns: 22% 1fr 17%; background: var(--sidebar); }
   .look-shot-wing .lp-main { background: var(--sidebar); }
   .look-shot-wing .lp-top { justify-content: flex-start; padding: 0 8px 0 0; }
-  .look-shot-wing .lp-search { background: var(--frame-field); border: 0; border-radius: 2px; }
+  .look-shot-wing .lp-search { background: var(--frame-field); border-color: var(--frame-line); border-radius: 2px; }
   .look-shot-wing .lp-sheet { background: var(--background); gap: 3px; }
   .look-shot-wing .lp-nav.on { background: var(--sidebar-accent); border-radius: 3px; }
   .look-shot-wing .lp-dot { width: 4px; height: 4px; border-radius: 50%; background: var(--f-yellow); flex: none; }
   .lp-year-bar { width: 20px; height: 6px; border-radius: 1px; background: var(--foreground); }
   .lp-years { display: flex; flex-direction: column; align-items: center; gap: 7px; padding-top: 24px; }
-  .lp-years .lp-y { width: 13px; background: #ffffff; opacity: .35; }
+  .lp-years .lp-y { width: 13px; background: var(--sidebar-foreground); opacity: .35; }
   .lp-years .lp-y.on { width: 19px; height: 9px; margin: -3px 0; border-radius: 3px; background: var(--f-yellow); opacity: 1; }
   .look-shot-tabs { grid-template-columns: 22% 1fr 14%; }
   .look-shot-cal { grid-template-columns: 24% 1fr; }

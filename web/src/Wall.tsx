@@ -29,11 +29,11 @@ interface Props {
   source: PhotoSource; picked: Set<number>; label: string;
   flat?: boolean; compact?: boolean; hideYears?: boolean; readonly?: boolean;
   onYearChange?(year: string | null): void;
-  onOpen(id: number): void; onPick(id: number, range: boolean): void; onStar(p: Photo): void;
+  onOpen(id: number): void; onPick(id: number, range: boolean): void; onPickMany?(ids: number[], on: boolean): void; onStar(p: Photo): void;
 }
 
 /** 照片墙：只画屏幕附近的行。没取回的月份先占估计的高度，取回后保持眼前的照片不动。 */
-export function Wall({ source, picked, label, flat, compact, hideYears, readonly, onYearChange, onOpen, onPick, onStar }: Props) {
+export function Wall({ source, picked, label, flat, compact, hideYears, readonly, onYearChange, onOpen, onPick, onPickMany, onStar }: Props) {
   const spec = useLookSpec();
   const box = useRef<HTMLDivElement>(null), scroller = useRef<HTMLElement | null>(null);
   const [width, setWidth] = useState(0), [view, setView] = useState({ top: 0, height: 900 });
@@ -325,11 +325,13 @@ export function Wall({ source, picked, label, flat, compact, hideYears, readonly
       restoring.current = null;
       r.done();
     }
-    const p = placed.find(p => oldest ? p.s.key >= key : p.s.key <= key) ?? placed.at(-1);
+    const p = placed.find(p => p.s.months?.includes(key)) ?? placed.find(p => oldest ? p.s.key >= key : p.s.key <= key) ?? placed.at(-1);
     const el = box.current, sc = scroller.current;
     if (p && el && sc) {
       const offset = -spec.jumpOffset;
-      const target = p.top === 0 ? 0 : Math.max(0, Math.round(p.top + el.offsetTop + offset));
+      // 整年合成一段的，跳到那个月的第一天；还没取回来就先到这一年开头
+      const day = p.s.months && key !== p.s.key ? p.laid.blocks.find(b => b.kind === "day" && b.date.startsWith(key)) : undefined, top = p.top + (day ? p.yearHead + day.top : 0);
+      const target = top === 0 ? 0 : Math.max(0, Math.round(top + el.offsetTop + offset));
       anchor.current = { key: p.s.key, photo: -1, offset: target - el.offsetTop - p.top };
       applyScroll(sc, el, target);
     }
@@ -369,7 +371,7 @@ export function Wall({ source, picked, label, flat, compact, hideYears, readonly
     const days = p.laid.blocks.filter(b => b.kind === "day");
     if (days.some(b => b.top + b.height > at && b.top < at + BAND)) return null;
     const last = days.findLast(b => b.top <= at), row = days.filter(b => b.top === last?.top);
-    const month = { text: t.month(p.s.key.slice(0, 4), p.s.key.slice(5, 7)), photos: [] as Photo[] };
+    const on = last?.date ?? p.s.key, month = { text: t.month(on.slice(0, 4), on.slice(5, 7)), photos: [] as Photo[] };
     if (!last || row.length > 1 || at > p.laid.height) return month;
     const d = new Date(`${last.date}T12:00`);
     return { text: `${t.day(d)} ${t.weekday(d)}`, photos: p.s.photos.slice(last.first, last.first + last.count) };
@@ -377,24 +379,30 @@ export function Wall({ source, picked, label, flat, compact, hideYears, readonly
   // 断网时一屏可能有好几段没取到，只在最上面那段提示一次，重试时一起重试
   const failed = near.filter(p => p.s.failed), firstFailed = failed.find(p => p.top + p.height > view.top && p.top < view.top + view.height) ?? failed[0];
 
+  // Tab 只停一张照片，其余用方向键走；停过的那张滚出去了，就换成屏幕里的第一张
+  const [cursor, setCursor] = useState(0);
+  const shownIds = near.flatMap(p => visible(p.laid.blocks, view.top - p.top - p.yearHead, view.top - p.top - p.yearHead + view.height).flatMap(b => b.kind === "row" ? p.s.photos.slice(b.start, b.end).map(x => x.id) : []));
+  const tabId = shownIds.includes(cursor) ? cursor : shownIds[0] ?? 0;
+
   const Years = spec.Years;
   return <>
-    <div ref={box} className={picked.size ? "wall picking" : "wall"} role="group" aria-label={label} style={{ height: total }} onKeyDown={onKey}>
+    <div ref={box} className={picked.size ? "wall picking" : "wall"} role="group" aria-label={label} style={{ height: total }} onKeyDown={onKey}
+      onFocus={e => { const id = Number((e.target as HTMLElement).closest<HTMLElement>("[data-id]")?.dataset.id); if (id) setCursor(id); }}>
       {stuck && <div className="now-day" aria-hidden="true"><p><b className="num">{stuck.text}</b>{stuck.photos.length > 0 && <DayPlace photos={stuck.photos} />}</p></div>}
       {near.map(p => <SectionView key={p.s.key} s={p.s} top={p.top} yearHead={p.yearHead} year={p.year} laid={p.laid} height={p.height}
         from={view.top - p.top - view.height} to={view.top - p.top + view.height * 2}
         visFrom={view.top - p.top} visTo={view.top - p.top + view.height}
         dir={motion.dir} fast={motion.fast} idle={motion.idle}
-        m={m} flat={isFlat} useSide={useSide} readonly={readonly} spec={spec} picked={picked} onOpen={onOpen} onPick={onPick} onStar={onStar} quiet={p !== firstFailed} retry={() => { for (const x of failed) void source.more(x.s); }} />)}
+        m={m} flat={isFlat} useSide={useSide} readonly={readonly} spec={spec} picked={picked} tabId={tabId} onOpen={onOpen} onPick={onPick} onPickMany={onPickMany} onStar={onStar} quiet={p !== firstFailed} retry={() => { for (const x of failed) void source.more(x.s); }} />)}
     </div>
     {source.byMonth && !isFlat && !hideYears && <Years sections={source.sections} current={current} jump={jump} />}
   </>;
 }
 
 interface SectionProps extends Omit<Props, "source" | "label" | "flat" | "compact" | "hideYears" | "onYearChange"> {
-  s: Section; top: number; yearHead: number; year: string; laid: Laid; height: number; from: number; to: number; visFrom: number; visTo: number; dir: 1 | -1; fast: boolean; idle: boolean; m: Metrics; flat: boolean; useSide: boolean; readonly?: boolean; spec: LookSpec; quiet: boolean; retry(): void;
+  s: Section; top: number; yearHead: number; year: string; laid: Laid; height: number; from: number; to: number; visFrom: number; visTo: number; dir: 1 | -1; fast: boolean; idle: boolean; m: Metrics; flat: boolean; useSide: boolean; readonly?: boolean; spec: LookSpec; tabId: number; quiet: boolean; retry(): void;
 }
-function SectionView({ s, top, yearHead, year, laid, height, from, to, visFrom, visTo, dir, fast, idle, m, flat, useSide, readonly, spec, picked, onOpen, onPick, onStar, quiet, retry }: SectionProps) {
+function SectionView({ s, top, yearHead, year, laid, height, from, to, visFrom, visTo, dir, fast, idle, m, flat, useSide, readonly, spec, picked, tabId, onOpen, onPick, onPickMany, onStar, quiet, retry }: SectionProps) {
   const YearSep = spec.YearSep;
   const DayHeader = spec.DayHeader;
   return <section style={{ position: "absolute", top, left: 0, right: 0, height }}>
@@ -402,7 +410,10 @@ function SectionView({ s, top, yearHead, year, laid, height, from, to, visFrom, 
     {visible(laid.blocks, from - yearHead, to - yearHead).map(b => {
       if (b.kind === "day") {
         const list = s.photos.slice(b.first, b.first + b.count);
-        return <DayHeader key={b.date} block={b} photos={list} sectionKey={s.key} offsetY={yearHead} useSide={useSide} />;
+        // 一段还没取完时，最后那天可能不全，先不给“选这一天”
+        const whole = s.done || b.first + b.count < s.photos.length, all = list.every(p => picked.has(p.id));
+        return <DayHeader key={b.date} block={b} photos={list} sectionKey={s.key} offsetY={yearHead} useSide={useSide}
+          pick={onPickMany && !readonly && whole ? { all, toggle: () => onPickMany(list.map(p => p.id), !all) } : undefined} />;
       }
       let left = b.left;
       const y = b.top + yearHead;
@@ -413,7 +424,7 @@ function SectionView({ s, top, yearHead, year, laid, height, from, to, visFrom, 
       return s.photos.slice(b.start, b.end).map(p => {
         const w = ratio(p) * b.height, x = left;
         left += w + m.gap;
-        return <Tile key={p.id} p={p} x={x} y={y} w={w} h={b.height} rank={rank} fast={fast} idle={idle} flat={flat} readonly={readonly} TileMeta={spec.TileMeta} picked={picked.has(p.id)} picking={picked.size > 0} onOpen={onOpen} onPick={onPick} onStar={onStar} />;
+        return <Tile key={p.id} p={p} x={x} y={y} w={w} h={b.height} rank={rank} fast={fast} idle={idle} flat={flat} readonly={readonly} TileMeta={spec.TileMeta} picked={picked.has(p.id)} picking={picked.size > 0} tab={p.id === tabId} onOpen={onOpen} onPick={onPick} onStar={onStar} />;
       });
     })}
     {!s.done && (s.failed
@@ -422,8 +433,8 @@ function SectionView({ s, top, yearHead, year, laid, height, from, to, visFrom, 
   </section>;
 }
 
-interface TileProps { p: Photo; x: number; y: number; w: number; h: number; rank: 0 | 1 | 2; fast: boolean; idle: boolean; flat: boolean; readonly?: boolean; TileMeta: LookSpec["TileMeta"]; picked: boolean; picking: boolean; onOpen(id: number): void; onPick(id: number, range: boolean): void; onStar(p: Photo): void }
-const Tile = memo(function Tile({ p, x, y, w, h, rank, fast, idle, flat, readonly, TileMeta, picked, picking, onOpen, onPick, onStar }: TileProps) {
+interface TileProps { p: Photo; x: number; y: number; w: number; h: number; rank: 0 | 1 | 2; fast: boolean; idle: boolean; flat: boolean; readonly?: boolean; TileMeta: LookSpec["TileMeta"]; picked: boolean; picking: boolean; tab: boolean; onOpen(id: number): void; onPick(id: number, range: boolean): void; onStar(p: Photo): void }
+const Tile = memo(function Tile({ p, x, y, w, h, rank, fast, idle, flat, readonly, TileMeta, picked, picking, tab, onOpen, onPick, onStar }: TileProps) {
   const can = useCan();
   const click = (e: MouseEvent) => !readonly && (picking || e.metaKey || e.ctrlKey || e.shiftKey) ? onPick(p.id, e.shiftKey) : onOpen(p.id);
   const dur = p.video ? duration(p.video.duration) : "";
@@ -461,9 +472,9 @@ const Tile = memo(function Tile({ p, x, y, w, h, rank, fast, idle, flat, readonl
 
   return <div data-id={p.id} className={`tile${p.starred ? " starred" : ""}${picked ? " picked" : ""}`}
     style={{ transform: `translate(${x.toFixed(2)}px,${y.toFixed(2)}px)`, width: w, height: h, ...(p.color && !picked && { backgroundColor: p.color }) }}>
-    <button className="open" aria-label={name} onClick={click}>{activeSrc ? <img ref={bindImg} src={activeSrc} alt="" decoding="async" fetchPriority={IS_PHONE ? (rank === 0 ? "high" : "low") : undefined} draggable={false} onLoad={IS_PHONE ? () => rememberLoaded(activeSrc) : undefined} /> : null}</button>
-    {!readonly && <button className="pick" aria-label={t.select} aria-pressed={picked} onClick={e => onPick(p.id, e.shiftKey)}><Check size={14} strokeWidth={3} /></button>}
-    {can("star") && <button className="fav" aria-label={p.starred ? t.unstar : t.star} aria-pressed={p.starred} onClick={() => onStar(p)}><Star size={18} /></button>}
+    <button className="open" tabIndex={tab ? 0 : -1} aria-keyshortcuts={readonly ? undefined : "X S"} aria-label={name} onClick={click}>{activeSrc ? <img ref={bindImg} src={activeSrc} alt="" decoding="async" fetchPriority={IS_PHONE ? (rank === 0 ? "high" : "low") : undefined} draggable={false} onLoad={IS_PHONE ? () => rememberLoaded(activeSrc) : undefined} /> : null}</button>
+    {!readonly && <button className="pick" tabIndex={-1} aria-label={t.select} aria-pressed={picked} onClick={e => onPick(p.id, e.shiftKey)}><Check size={14} strokeWidth={3} /></button>}
+    {can("star") && <button className="fav" tabIndex={-1} aria-label={p.starred ? t.unstar : t.star} aria-pressed={p.starred} onClick={() => onStar(p)}><Star size={18} /></button>}
     <TileMeta photo={p} flat={flat} />
     {((!p.video && p.edited) || p.video || p.burst > 0) && <span className="tile-badges" aria-hidden="true">
       {!p.video && p.edited && <span className="edited-mark" data-edited="true"><SlidersHorizontal size={12} /></span>}

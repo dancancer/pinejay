@@ -100,14 +100,14 @@ export function TabsYears({ sections, current, jump, glide }: YearsProps & { gli
   const years = useMemo<YearEntry[]>(() => {
     const map = new Map<string, YearEntry>();
     for (const s of sections) {
-      const y = s.key.slice(0, 4), raw = s.key.slice(5, 7);
+      const y = s.key.slice(0, 4);
       let entry = map.get(y);
       if (!entry) {
         entry = { year: y, hue: yearHue(y) ?? 0, firstKey: s.key, total: 0, weight: 1, months: [] };
         map.set(y, entry);
       }
       entry.total += s.count;
-      entry.months.push({ key: s.key, num: Number(raw), raw });
+      for (const key of s.months ?? [s.key]) entry.months.push({ key, num: Number(key.slice(5, 7)), raw: key.slice(5, 7) });
     }
     for (const e of map.values()) {
       e.weight = Math.sqrt(Math.max(1, e.total));

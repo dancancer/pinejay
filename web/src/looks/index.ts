@@ -14,6 +14,8 @@ export interface DayHeaderProps {
   sectionKey: string;
   offsetY: number;
   useSide: boolean;
+  /** 选中这一天的全部照片；还没取全或不能选时不给。 */
+  pick?: { all: boolean; toggle(): void };
 }
 
 export interface YearsProps {
@@ -68,6 +70,8 @@ export interface LookSpec {
   toolsInTop?: boolean;
   /** 日期标题滚出去以后，在顶上留一条写着现在是哪天。 */
   stickyDate?: boolean;
+  /** 星标和人物页里照片零散的年份，几个月排在一起。 */
+  joinSparse?: boolean;
   /** 照片墙尺寸：行高、间距、日期栏 */
   metrics(width: number, flat: boolean, compact: boolean): { m: Metrics; useSide: boolean };
   /** 跨段/跨年留白与年份标题高度 */

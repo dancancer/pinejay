@@ -81,6 +81,16 @@ def query_int(query, name: str, default: int) -> int:
     return int(raw)
 
 
+def query_zoom(query) -> float:
+    """地图缩放可以是小数，合并挨得近的点要按屏幕上真实的大小算。"""
+    raw = query.get("zoom")
+    if raw is None:
+        return 2.0
+    if not re.fullmatch(r"-?\d{1,9}(\.\d{1,4})?", raw):
+        raise search.bad("zoom", "应为数字")
+    return float(raw)
+
+
 class Views:
     def __init__(self, store, indexer, checker: auth.Auth):
         self.store, self.indexer, self.auth = store, indexer, checker
@@ -270,7 +280,7 @@ class Views:
 
     def map(self, request):
         q = request.query_params
-        found = search.map_points(self.store.conn, search.parse_filters(_without(q, ("zoom", "view"))), query_int(q, "zoom", 2), q.get("view"), access=self._access(request))
+        found = search.map_points(self.store.conn, search.parse_filters(_without(q, ("zoom", "view"))), query_zoom(q), q.get("view"), access=self._access(request))
         return found | {"relief": relief.top(self.store.cfg, settings.load(self.store.conn))}
 
     def places(self, request):

@@ -1,6 +1,6 @@
 const zh = {
   photos: "照片", map: "地图", albums: "相册", starred: "星标", settings: "设置", mainNav: "主导航",
-  skipToContent: "跳到内容", dropFilters: "取消筛选", pictureSearchNote: "按画面找的，可能不准", albumArrange: "调整顺序", jumpMonth: "点月份跳转",
+  skipToContent: "跳到内容", pickDay: "选这一天", unpickDay: "取消这一天", tooManyToPick: "照片太多，先筛选到 2,000 张以内再全选", keysTitle: "快捷键", keysHint: "随时按 ? 查看全部快捷键。", keysShow: "查看快捷键", keysWall: "照片墙", keysViewer: "看大图", keysMove: "在照片之间移动", keysOpen: "打开照片", keysPick: "选中或取消", keysStar: "加或取消星标", keysAll: "全选", keysTurn: "上一张、下一张", keysZoom: "放大、缩小、还原", dropFilters: "取消筛选", pictureSearchNote: "按画面找的，可能不准", albumArrange: "调整顺序", jumpMonth: "点月份跳转",
   searchHint: "说说你要找的画面", searchLabel: "搜索照片", clear: "清除", filter: "筛选", camera: "相机", lens: "镜头", from: "从", to: "到", anyCamera: "全部相机", anyLens: "全部镜头", onlyRaw: "只看 RAW", reset: "全部清除",
   count: (n: number) => `${n.toLocaleString("zh-CN")} 张`, selected: (n: number) => `已选 ${n} 张`,
   star: "加星标", unstar: "取消星标", select: "选择", addToAlbum: "放进相册", removeFromAlbum: "移出相册", cancelSelect: "取消选择", newAlbum: "新建相册", albumName: "相册名称", create: "新建", rename: "改名", save: "保存", cancel: "取消", deleteAlbum: "删除相册",
@@ -102,7 +102,7 @@ const zh = {
 type Words = { [K in keyof typeof zh]: (typeof zh)[K] extends (...a: infer A) => string ? (...a: A) => string : (typeof zh)[K] extends string ? string : (typeof zh)[K] };
 const en: Words = {
   photos: "Photos", map: "Map", albums: "Albums", starred: "Starred", settings: "Settings", mainNav: "Main",
-  skipToContent: "Skip to content", dropFilters: "Remove filters", pictureSearchNote: "Matched by picture, may be off", albumArrange: "Rearrange", jumpMonth: "Pick a month to jump",
+  skipToContent: "Skip to content", pickDay: "Select this day", unpickDay: "Deselect this day", tooManyToPick: "Too many photos. Filter down to 2,000 or fewer to select all", keysTitle: "Keyboard shortcuts", keysHint: "Press ? at any time to see all shortcuts.", keysShow: "Show shortcuts", keysWall: "Photo wall", keysViewer: "Viewing a photo", keysMove: "Move between photos", keysOpen: "Open photo", keysPick: "Select or deselect", keysStar: "Star or unstar", keysAll: "Select all", keysTurn: "Previous, next", keysZoom: "Zoom in, out, reset", dropFilters: "Remove filters", pictureSearchNote: "Matched by picture, may be off", albumArrange: "Rearrange", jumpMonth: "Pick a month to jump",
   searchHint: "Describe the picture you want", searchLabel: "Search photos", clear: "Clear", filter: "Filter", camera: "Camera", lens: "Lens", from: "From", to: "To", anyCamera: "Any camera", anyLens: "Any lens", onlyRaw: "RAW only", reset: "Clear all",
   count: n => `${n.toLocaleString("en")} ${n === 1 ? "photo" : "photos"}`, selected: n => `${n} selected`,
   star: "Star", unstar: "Remove star", select: "Select", addToAlbum: "Add to album", removeFromAlbum: "Remove from album", cancelSelect: "Clear selection", newAlbum: "New album", albumName: "Album name", create: "Create", rename: "Rename", save: "Save", cancel: "Cancel", deleteAlbum: "Delete album",

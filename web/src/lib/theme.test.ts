@@ -154,7 +154,7 @@ describe("theme palettes", () => {
       }
     }
   });
-  it("keeps wing colours readable in both modes, on the charcoal frame and in the year list", () => {
+  it("keeps wing colours readable in both modes, on the frame and in the year list", () => {
     const css = cssByLook.wing;
     const light = baseVars("wing", "light");
     for (const mode of ["light", "dark"] as const) {
@@ -167,8 +167,8 @@ describe("theme palettes", () => {
       ];
       for (const [fg, bg] of pairs) expect(contrast(v[fg]!, v[bg]!), `${mode} ${fg} on ${bg}`).toBeGreaterThanOrEqual(4.5);
     }
-    // 顶栏和看大图信息栏不分深浅，固定用深色这组
-    const frame = parseVars(css, /:is\(\.top, \.details\)\s*\{([^}]+)\}/);
+    // 看大图信息栏不分深浅，固定用深色这组
+    const frame = parseVars(css, /\.details \{\s*(--sidebar[^}]+)\}/);
     for (const [fg, bg] of [["--foreground", "--background"], ["--muted-foreground", "--background"], ["--muted-foreground", "--secondary"], ["--link", "--background"], ["--guess", "--background"], ["--destructive", "--background"]] as const) {
       expect(contrast(frame[fg]!, frame[bg]!), `frame ${fg} on ${bg}`).toBeGreaterThanOrEqual(4.5);
     }
@@ -178,7 +178,7 @@ describe("theme palettes", () => {
   });
 
   it("keeps themeColor matched with top bar background across looks and modes", () => {
-    for (const mode of ["light", "dark"] as const) expect(themeColor("wing", mode)).toBe(baseVars("wing", "light")["--sidebar"]);
+    for (const mode of ["light", "dark"] as const) expect(themeColor("wing", mode)).toBe(baseVars("wing", mode)["--sidebar"]);
     for (const look of PALETTE_LOOKS) {
       for (const mode of ["light", "dark"] as const) {
         const base = baseVars(look, mode);

@@ -26,11 +26,12 @@ import { permissions } from "./types";
 import { size } from "./lib/size";
 import { enterFullscreen } from "./lib/slideshow";
 import { OrderSwitch } from "./components/OrderSwitch";
+import { Shortcuts, typing } from "./components/Shortcuts";
 import { TitleEnd, TopEnd } from "./components/TitleEnd";
 import { parseOrder, PhotoSource, TRIP_ORDERS } from "./lib/source";
 import { readLook, readPalette, readTheme, resolveTheme, saveLook, savePalette, saveTheme, syncThemeColor, themeColor, yearHue, type Look, type Palette, type Theme } from "./lib/theme";
 import { cn } from "./lib/utils";
-import { LOOK_SPECS, LookContext } from "./looks";
+import { LOOK_SPECS, LookContext, useLookSpec } from "./looks";
 import { clearUploads, UploadBar, UploadButton } from "./Uploads";
 import type { Album, Facets, Filters, Folder, FolderChildren, Photo, Scan, SessionRole, UnderstandPart, UnderstandResult, Zoom } from "./types";
 import { span, Albums } from "./views/Albums";
@@ -184,6 +185,7 @@ function Main({ mode, role, look, setLook, theme, now, palette, setTheme, setPal
         : path === "/albums" ? <div className="scroll" data-scroll><AlbumsPage albums={albums} archived={library?.tucked} todoAlbumId={todoAlbumId} readonly={readonly} error={albumsError} reload={reloadAlbums} put={putAlbum} /></div>
         : <div className="scroll" data-scroll><PhotoPage key={path} {...{ path, q, albumId, personId, similarId, text, smart, singleFolder, readonly, scope, scopeName, photo, play, folders, albums, albumsError, reloadAlbums, putAlbum, openRawlab, todoAlbumId, onTodoAlbumChange, onTuckChange: changed, scan, uploadRev: readonly ? tuckRev : undefined, canUpload: can("upload") && !!library?.inbox_folder_id, onYearChange: setActiveYear, onRailChange: setHasRail }} /></div>}</Suspense></Guard>
       <UploadBar onScan={changed} />
+      <Shortcuts />
     </main>
     {showBoard && <div className="rail-board" aria-hidden="true" />}
   </div></TopEnd.Provider>;
@@ -700,7 +702,8 @@ interface LibraryProps extends Shared { filters: Filters; playFilters?: Filters;
 function PhotoLibrary({ filters, playFilters, byMonth, by, flat, compact, hideYears, sort, title, titleEnd, hideTitleEndWhenEmpty, hidePlay, totalOverride, hasVideosOverride, belowTitle, viewerSource, hideEmpty, empty, emptyAction, album, person, photo, play, albums, reloadAlbums, putAlbum, openRawlab, todoAlbumId, onTodoAlbumChange, onTuckChange, scan, smart, singleFolder, readonly, uploadRev, leaveOnUnstar, onYearChange, onRailChange }: LibraryProps) {
   const can = useCan();
   const effectiveFilters = useMemo(() => ({ ...filters, ...(sort && { sort }) }), [JSON.stringify(filters), sort]);
-  const source = useSource(effectiveFilters, byMonth, by);
+  const spec = useLookSpec();
+  const source = useSource(effectiveFilters, byMonth, by, !by && !!spec.joinSparse && !!(filters.starred || filters.person_id));
   const [picked, setPicked] = useState<Set<number>>(() => new Set()), last = useRef(0);
   const [doing, act] = useState<"choose" | "new" | null>(null);
   const [todoBusy, setTodoBusy] = useState(false), todoLock = useRef(false);
@@ -798,6 +801,7 @@ function PhotoLibrary({ filters, playFilters, byMonth, by, flat, compact, hideYe
       return next;
     });
   }, [source]);
+  const pickMany = useCallback((list: number[], on: boolean) => setPicked(old => { const next = new Set(old); for (const id of list) on ? next.add(id) : next.delete(id); return next; }), []);
   const openPhoto = useCallback((id: number) => setParams({ photo: String(id) }), []);
   const starOne = useCallback((p: Photo) => void star([p.id], !p.starred), [star]);
   useEffect(() => {
@@ -806,6 +810,30 @@ function PhotoLibrary({ filters, playFilters, byMonth, by, flat, compact, hideYe
     addEventListener("keydown", key);
     return () => removeEventListener("keydown", key);
   }, [picked.size, photo, play]);
+
+  // 照片墙的快捷键：对准键盘停着的那张，没有就是鼠标下面那张
+  const onWall = useRef<(e: KeyboardEvent) => void>(() => {});
+  onWall.current = e => {
+    if (photo || play || compact || by || source.state !== "ready" || !source.total || typing(e) || e.altKey) return;
+    const key = e.key.toLowerCase();
+    if (key === "a" && (e.metaKey || e.ctrlKey) && !e.shiftKey && (can("star") || can("albums"))) {
+      e.preventDefault();
+      if (source.total > 2000) { say(t.tooManyToPick); return; }
+      void (async () => {
+        for (const s of [...source.sections]) while (!s.done && !s.failed) await source.more(s, 500);
+        if (source.sections.some(s => s.failed)) say(t.loadFailed);
+        pickMany(source.sections.flatMap(s => s.photos.map(p => p.id)), true);
+      })();
+      return;
+    }
+    if (e.metaKey || e.ctrlKey || e.repeat || key !== "x" && key !== "s") return;
+    if (key === "s" && picked.size && can("star")) { e.preventDefault(); void star(ids, !allStarred); return; }
+    const el = document.activeElement?.closest<HTMLElement>(".tile[data-id]") ?? document.querySelector<HTMLElement>(".tile[data-id]:hover"), item = el && source.find(Number(el.dataset.id));
+    if (!item) return;
+    if (key === "s" && can("star")) { e.preventDefault(); starOne(item); }
+    if (key === "x" && (can("star") || can("albums"))) { e.preventDefault(); pick(item.id, false); }
+  };
+  useEffect(() => { const on = (e: KeyboardEvent) => onWall.current(e); addEventListener("keydown", on); return () => removeEventListener("keydown", on); }, []);
 
   const ids = [...picked], allStarred = ids.length > 0 && ids.every(id => source.find(id)?.starred), allTucked = ids.length > 0 && ids.every(id => source.find(id)?.tucked);
   const firstUnselected = album && source.sections[0]?.photos.find(p => !picked.has(p.id));
@@ -859,7 +887,7 @@ function PhotoLibrary({ filters, playFilters, byMonth, by, flat, compact, hideYe
     {source.state === "failed" && <div className="empty"><h2>{failText}</h2><Button variant="secondary" onClick={() => void source.start()}>{t.retry}</Button></div>}
     {none && !hideEmpty && (!checkingPersonTucked || personTucked !== null) && <div className="empty"><h2>{emptyText[0]}</h2>{emptyText[1] && <p>{emptyText[1]}</p>}{!compact && narrowedBy > 0 && <Button variant="secondary" className="mt-2" onClick={() => setParams(clearFilters(inTrip), true)}>{t.dropFilters}</Button>}{emptyAction}</div>}
     {source.state === "ready" && !none && by && <Overview key={by} source={source} by={by} label={t.photos} onYearChange={onYearChange} />}
-    {source.state === "ready" && !none && !by && <Wall source={source} picked={picked} label={t.photos} flat={flat} compact={compact} hideYears={hideYears} readonly={!can("albums") && !can("star")} onYearChange={onYearChange} onOpen={openPhoto} onPick={pick} onStar={starOne} />}
+    {source.state === "ready" && !none && !by && <Wall source={source} picked={picked} label={t.photos} flat={flat} compact={compact} hideYears={hideYears} readonly={!can("albums") && !can("star")} onYearChange={onYearChange} onOpen={openPhoto} onPick={pick} onPickMany={compact ? undefined : pickMany} onStar={starOne} />}
     {source.state === "ready" && source.lessSimilar > 0 && <p className="less"><Button variant="secondary" onClick={() => source.showLessSimilar()}>{t.lessSimilar(source.lessSimilar)}</Button></p>}
     {(can("star") || can("albums")) && picked.size > 0 && !photo && !play && <div className="bar" role="toolbar" aria-label={t.selected(picked.size)}><b>{t.selected(picked.size)}</b>
       {can("star") && <Button variant="secondary" onClick={() => void star(ids, !allStarred)}>{allStarred ? <StarOff className="size-4" /> : <Star className="size-4" />}{allStarred ? t.unstar : t.star}</Button>}

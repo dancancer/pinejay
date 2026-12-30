@@ -55,6 +55,8 @@ const useLook = async look => {
   await page.getByRole("button", { name: LOOK_NAMES[look] }).click();
   await page.waitForFunction(v => document.documentElement.dataset.look === v, look);
 };
+/** 大图工具条上不常用的按钮都在“更多操作”里。 */
+const viewerMenu = async (p, name) => { await p.locator(".vbar").getByRole("button", { name: "更多操作" }).click(); await p.getByRole("menuitem", { name }).click(); };
 const home = async () => { await page.goto(address.url); await page.locator(".tile img").first().waitFor(); };
 
 test("只画屏幕附近的照片，跳到最早的年份也对得上", async () => {
@@ -704,7 +706,7 @@ test("看大图：缩略图列表换边和收起、收起工具条、全屏几�
   await home();
   const img = page.locator(".stage > img"), film = page.locator(".film"), now = film.locator('button[aria-current="true"]'), bar = page.locator(".vbar");
   const src = () => img.getAttribute("src"), moved = old => page.waitForFunction(o => document.querySelector(".stage > img")?.getAttribute("src") !== o, old);
-  const open = n => page.locator(".tile .open").nth(n).click();
+  const open = n => page.locator(".tile .open").nth(n).click(), more = name => viewerMenu(page, name);
   await open(3);
   await img.waitFor(); await now.waitFor();
   assert.ok((await film.boundingBox()).y > (await img.boundingBox()).y, "默认在照片下方");
@@ -735,7 +737,7 @@ test("看大图：缩略图列表换边和收起、收起工具条、全屏几�
   await film.getByRole("button", { name: "收起缩略图列表" }).click();
   await film.waitFor({ state: "detached" });
   const h1 = await height();
-  await bar.getByRole("button", { name: "收起工具条" }).click();
+  await more("收起工具条");
   await bar.waitFor({ state: "detached" });
   assert.ok(h1 > h0 + 60 && await height() > h1 + 40);
   await page.getByRole("button", { name: "展开工具条" }).click();
@@ -745,7 +747,7 @@ test("看大图：缩略图列表换边和收起、收起工具条、全屏几�
 
   // 全屏：照片贴满屏幕，信息栏先让开，三秒不动全藏起来；Esc 先退全屏，不关大图
   const isFull = want => page.waitForFunction(w => !!document.fullscreenElement === w, want);
-  await bar.getByRole("button", { name: "全屏", exact: true }).click();
+  await more("全屏");
   await isFull(true);
   await page.locator(".viewer.full").waitFor();
   assert.equal(await page.locator(".details").count(), 0);
@@ -791,9 +793,9 @@ test("看大图：缩略图列表换边和收起、收起工具条、全屏几�
   const last = await page.evaluate(async () => (await (await fetch("/api/v1/photos?sort=oldest&limit=1")).json()).photos[0].id);
   await page.goto(`${address.url}/?photo=${last}`);
   await now.waitFor();
-  await bar.getByRole("button", { name: "自动播放", exact: true }).click();
+  await more("自动播放");
   await page.getByText("已经放到最后一张").waitFor({ timeout: 8000 });
-  await bar.getByRole("button", { name: "自动播放", exact: true }).waitFor();
+  await bar.getByRole("button", { name: "暂停自动播放" }).waitFor({ state: "detached" });
 
   // 用键盘按工具条上的按钮，名字变了焦点也还在上面
   const starBtn = bar.locator("button.star");
@@ -810,7 +812,7 @@ test("看大图：缩略图列表换边和收起、收起工具条、全屏几�
   await open(2);
   await img.waitFor();
   old = await src();
-  await bar.getByRole("button", { name: "归档", exact: true }).click();
+  await more("归档");
   await moved(old);
   await now.waitFor();
   await page.getByText("已归档，不再显示在照片墙").waitFor();
@@ -915,7 +917,10 @@ test("找相似：未开启不显示，开启后走真服务端且无 date_to �
   await page.locator(".details h2").waitFor();
   const originUrl = page.url();
   const pid = Number(new URL(originUrl).searchParams.get("photo"));
-  assert.equal(await page.getByRole("button", { name: "找相似" }).count(), 0);
+  await page.locator(".vbar").getByRole("button", { name: "更多操作" }).click();
+  await page.getByRole("menuitem", { name: "归档" }).waitFor();
+  assert.equal(await page.getByRole("menuitem", { name: "找相似" }).count(), 0);
+  await page.keyboard.press("Escape");
   await page.keyboard.press("Escape");
 
   const saveSettings = change => page.evaluate(c => fetch("/api/v1/settings", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(c) }).then(r => r.json()), change);
@@ -951,7 +956,7 @@ s.close()
     await page.locator(".details h2").waitFor();
 
     const notReadyResp = page.waitForResponse(r => new URL(r.url()).pathname === "/api/v1/photos" && new URL(r.url()).searchParams.has("similar_to"));
-    await page.getByRole("button", { name: "找相似" }).click();
+    await viewerMenu(page, "找相似");
     const r409 = await notReadyResp;
     assert.equal(new URL(page.url()).pathname, `/similar/${pid}`);
     assert.equal(r409.status(), 409);
@@ -1005,7 +1010,7 @@ s.close()
     await page.goto(`${address.url}/search?q=${encodeURIComponent("京都")}`);
     await page.locator(".tile .open").first().click();
     const fromSearchResp = page.waitForResponse(r => new URL(r.url()).pathname === "/api/v1/photos" && new URL(r.url()).searchParams.has("similar_to"));
-    await page.getByRole("button", { name: "找相似" }).click();
+    await viewerMenu(page, "找相似");
     const rSearch = await fromSearchResp;
     assert.notEqual(rSearch.status(), 400);
     assert.equal(new URL(rSearch.url()).searchParams.has("date_to"), false);
@@ -1737,6 +1742,65 @@ test("相册改名没存上时弹窗留着并说明原因，再存一次能成",
     await page.unroute(`**/api/v1/albums/${album.id}`, broken);
     await page.evaluate(id => fetch(`/api/v1/albums/${id}`, { method: "DELETE" }), album.id);
   }
+});
+
+test("一次选一整天、全选、X 和 S 快捷键、按 ? 看说明；Tab 只在一张照片上停一次", async () => {
+  await page.goto(`${address.url}/trip?from=2022-07-10&to=2022-07-12`);
+  await page.locator(".tile img").first().waitFor();
+  const picked = () => page.locator(".tile.picked").count();
+  const day = page.locator(".day", { hasText: "7月10日" }).first();
+  await day.hover();
+  await day.getByRole("button", { name: /选这一天/ }).click();
+  assert.equal(await picked(), 3);
+  await day.getByRole("button", { name: /取消这一天/ }).click();
+  assert.equal(await picked(), 0);
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.waitForFunction(() => document.querySelectorAll(".tile.picked").length === 9);
+  await page.keyboard.press("Escape");
+  assert.equal(await picked(), 0);
+
+  await page.mouse.move(2, 2);
+  await page.locator(".tile .open").nth(1).focus();
+  await page.keyboard.press("x");
+  assert.equal(await picked(), 1);
+  await page.keyboard.press("x");
+  assert.equal(await picked(), 0);
+  const id = await page.evaluate(() => document.activeElement.closest(".tile").dataset.id);
+  await page.keyboard.press("s");
+  await page.locator(`.tile.starred[data-id="${id}"]`).waitFor();
+  await page.keyboard.press("s");
+  await page.locator(`.tile.starred[data-id="${id}"]`).waitFor({ state: "detached" });
+  assert.equal(await page.locator('.tile .open[tabindex="0"]').count(), 1);
+  await page.keyboard.press("Tab");
+  assert.equal(await page.evaluate(() => !!document.activeElement.closest(".tile")), false, "按一次 Tab 就该离开照片墙");
+
+  await page.keyboard.press("?");
+  const keys = page.getByRole("dialog", { name: "快捷键" });
+  await keys.waitFor();
+  await page.keyboard.press("x");
+  assert.equal(await picked(), 0, "开着说明时快捷键不生效");
+  await page.keyboard.press("Escape");
+  await keys.waitFor({ state: "detached" });
+  await page.locator(".search input").focus();
+  await page.keyboard.type("?");
+  assert.equal(await page.locator(".search input").inputValue(), "?");
+  assert.equal(await keys.count(), 0);
+});
+
+test("直接打开照片网址，翻过页再返回是回到照片墙，不会退到之前的网页", async () => {
+  await home();
+  const id = await page.locator(".tile").nth(3).getAttribute("data-id");
+  await page.goto("about:blank");
+  await page.goto(`${address.url}/?photo=${id}`);
+  await page.locator(".details h2").waitFor();
+  await page.locator(".turn.right:enabled").waitFor();
+  await page.keyboard.press("ArrowRight");
+  await page.waitForFunction(old => new URLSearchParams(location.search).get("photo") !== old, id);
+  await page.locator(".vbar").getByRole("button", { name: "返回" }).click();
+  await page.waitForTimeout(500);
+  assert.equal(page.url(), `${address.url}/`);
+  assert.equal(await page.locator(".viewer").count(), 0);
+  await page.locator(".tile img").first().waitFor();
 });
 
 test("日期标题滚走后顶上写着这是哪天，下一个标题快到时让开", async () => {
@@ -4208,7 +4272,7 @@ test("全屏轮播：多入口、顺序/随机、暂停、键盘、刷新直播�
   // 状态栏 theme-color 跟随主题与深浅
   const storageState = await page.context().storageState();
   for (const [look, theme, expected] of [
-    ["wing", "light", "#242424"],
+    ["wing", "light", "#f3f3f3"],
     ["wing", "dark", "#242424"],
     ["tabs", "light", "#ffffff"],
     ["tabs", "dark", "#131416"],
@@ -4877,7 +4941,8 @@ store.close()
       // 打开第一张截图大图 -> 工具条显示“取消归档” -> 点它 -> 列表剩 1 张
       await p.locator(".tile .open").first().click();
       await p.locator(".stage > img").waitFor();
-      const back = p.locator(".vbar").getByRole("button", { name: "取消归档" });
+      await p.locator(".vbar").getByRole("button", { name: "更多操作" }).click();
+      const back = p.getByRole("menuitem", { name: "取消归档" });
       await back.waitFor();
       if (shotDir) {
         await p.waitForTimeout(150);
@@ -4940,7 +5005,7 @@ store.close()
 
       // 在归档页取消最后一张 -> 空状态；撤销后回来，相册页的张数跟着变
       await p.locator(".tile .open").first().click();
-      await p.locator(".vbar").getByRole("button", { name: "取消归档" }).click();
+      await viewerMenu(p, "取消归档");
       await p.locator(".viewer").waitFor({ state: "detached" });
       await p.getByRole("heading", { name: "没有归档的照片" }).waitFor();
       await p.locator('[data-sonner-toast][data-front="true"]').getByRole("button", { name: "撤销" }).click(); // 前面几步的提示还叠在下面
