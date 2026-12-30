@@ -25,7 +25,7 @@ function TabsDayHeader({ block: b, photos, offsetY }: DayHeaderProps) {
   const d = day(b.date), yr = b.date.slice(0, 4), dhue = yearHue(yr);
   const hasVideo = photos.some(p => !!p.video);
   const showCount = b.width >= 220;
-  const showPlace = b.width >= 300 && !!pickDayPlace(photos);
+  const showPlace = b.width >= 300 && pickDayPlace(photos).length > 0;
   return (
     <h2 className="day" data-hue={dhue ?? undefined} style={{ top: b.top + offsetY, left: b.left, width: b.width, height: b.height }}>
       <span className="sr">{t.day(d)}</span>

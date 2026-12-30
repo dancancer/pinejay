@@ -195,6 +195,7 @@ test("英文界面里的地名是英文", async () => {
   await p.goto(`${address.url}/albums`);
   await p.locator(".trips button", { hasText: "Kyoto, Japan" }).click();
   await p.locator(".day .pl", { hasText: "Kyoto" }).first().waitFor();
+  assert.ok(await p.locator(".day .pl .place-pin").count(), "照片自带定位的地名前应有定位图标");
   if (process.env.SHOT) await p.screenshot({ path: `${process.env.SHOT}/en-trip.png` });
   await p.locator(".tile .open, .tile button").first().click();
   await p.locator("aside", { hasText: "Kyoto, Japan" }).waitFor();
