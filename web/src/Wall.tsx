@@ -230,7 +230,7 @@ export function Wall({ source, picked, label, flat, compact, hideYears, readonly
         if (b) {
           const target = Math.max(0, Math.round(el.offsetTop + p.top + p.yearHead + b.top + a.offset));
           applyScroll(sc, el, target);
-          anchor.current = { key: a.key, photo: b.start, photoId: p.s.photos[b.start]?.id, offset: a.offset };
+          anchor.current = a;
           restoring.current = null;
           r.done();
           return;
@@ -265,6 +265,10 @@ export function Wall({ source, picked, label, flat, compact, hideYears, readonly
 
   useLayoutEffect(() => {
     if (restoring.current) return;
+    // 记住的那张还在原位就不改记：一个月没取完时每行排哪几张还会变，改记成同一行的第一张，取完重排后就会跟着它错开
+    const a = anchor.current, sc = scroller.current, el = box.current;
+    const p = a?.photoId != null ? placed.find(p => p.s.key === a.key) : undefined, b = p && findRow(p, a!, false);
+    if (b && sc && el && Math.abs(p!.top + p!.yearHead + b.top + a!.offset - (sc.scrollTop - el.offsetTop)) <= 1) return;
     anchor.current = captureAnchor();
   }, [placed, view, m.head, useSide, captureAnchor]);
 
