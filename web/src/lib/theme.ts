@@ -53,7 +53,7 @@ export function resolveTheme(theme: Theme, systemDark: boolean): "light" | "dark
   return theme === "auto" ? (systemDark ? "dark" : "light") : theme;
 }
 
-/** 与顶栏背景一致的状态栏颜色，随主题与深浅切换。展翼的外框深浅都是图标的炭灰。 */
+/** 与顶栏背景一致的状态栏颜色，随主题与深浅切换。默认主题的外框深浅都是图标的炭灰。 */
 export function themeColor(look: Look, mode: "light" | "dark"): string {
   if (look === "wing") return "#242424";
   return mode === "dark" ? (look === "calendar" ? "#121417" : "#131416") : "#ffffff";

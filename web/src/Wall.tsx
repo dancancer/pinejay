@@ -2,6 +2,7 @@ import { useCan } from "./lib/permissions";
 import { Layers, Check, Play, SlidersHorizontal, Star } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { Button } from "@/components/ui/button";
+import { DayPlace } from "./components/DayPlace";
 import { lang, t } from "./i18n";
 import { claimWallRestore, isRestoringScroll, registerHistoryView, type WallAnchor } from "./lib/hooks";
 import { estimateMonth, layoutDays, layoutFlat, ratio, visible, type Block, type Metrics } from "./lib/layout";
@@ -357,23 +358,43 @@ export function Wall({ source, picked, label, flat, compact, hideYears, readonly
     to?.scrollIntoView({ block: "nearest" });
   };
 
+  // 日期标题滚出去以后，顶上留一条写着这是哪天；下一个标题快到顶时收起，不盖住它
+  const BAND = 34;
+  const stuck = (() => {
+    if (!spec.stickyDate || isFlat || compact || useSide || view.top <= 0) return null;
+    const i = placed.findLastIndex(p => p.top <= view.top), p = placed[i];
+    if (!p) return null;
+    const at = view.top - p.top - p.yearHead, next = placed[i + 1];
+    if (at < 0 || next && next.top - view.top < BAND) return null;
+    const days = p.laid.blocks.filter(b => b.kind === "day");
+    if (days.some(b => b.top + b.height > at && b.top < at + BAND)) return null;
+    const last = days.findLast(b => b.top <= at), row = days.filter(b => b.top === last?.top);
+    const month = { text: t.month(p.s.key.slice(0, 4), p.s.key.slice(5, 7)), photos: [] as Photo[] };
+    if (!last || row.length > 1 || at > p.laid.height) return month;
+    const d = new Date(`${last.date}T12:00`);
+    return { text: `${t.day(d)} ${t.weekday(d)}`, photos: p.s.photos.slice(last.first, last.first + last.count) };
+  })();
+  // 断网时一屏可能有好几段没取到，只在最上面那段提示一次，重试时一起重试
+  const failed = near.filter(p => p.s.failed), firstFailed = failed.find(p => p.top + p.height > view.top && p.top < view.top + view.height) ?? failed[0];
+
   const Years = spec.Years;
   return <>
     <div ref={box} className={picked.size ? "wall picking" : "wall"} role="group" aria-label={label} style={{ height: total }} onKeyDown={onKey}>
+      {stuck && <div className="now-day" aria-hidden="true"><p><b className="num">{stuck.text}</b>{stuck.photos.length > 0 && <DayPlace photos={stuck.photos} />}</p></div>}
       {near.map(p => <SectionView key={p.s.key} s={p.s} top={p.top} yearHead={p.yearHead} year={p.year} laid={p.laid} height={p.height}
         from={view.top - p.top - view.height} to={view.top - p.top + view.height * 2}
         visFrom={view.top - p.top} visTo={view.top - p.top + view.height}
         dir={motion.dir} fast={motion.fast} idle={motion.idle}
-        m={m} flat={isFlat} useSide={useSide} readonly={readonly} spec={spec} picked={picked} onOpen={onOpen} onPick={onPick} onStar={onStar} retry={() => void source.more(p.s)} />)}
+        m={m} flat={isFlat} useSide={useSide} readonly={readonly} spec={spec} picked={picked} onOpen={onOpen} onPick={onPick} onStar={onStar} quiet={p !== firstFailed} retry={() => { for (const x of failed) void source.more(x.s); }} />)}
     </div>
     {source.byMonth && !isFlat && !hideYears && <Years sections={source.sections} current={current} jump={jump} />}
   </>;
 }
 
 interface SectionProps extends Omit<Props, "source" | "label" | "flat" | "compact" | "hideYears" | "onYearChange"> {
-  s: Section; top: number; yearHead: number; year: string; laid: Laid; height: number; from: number; to: number; visFrom: number; visTo: number; dir: 1 | -1; fast: boolean; idle: boolean; m: Metrics; flat: boolean; useSide: boolean; readonly?: boolean; spec: LookSpec; retry(): void;
+  s: Section; top: number; yearHead: number; year: string; laid: Laid; height: number; from: number; to: number; visFrom: number; visTo: number; dir: 1 | -1; fast: boolean; idle: boolean; m: Metrics; flat: boolean; useSide: boolean; readonly?: boolean; spec: LookSpec; quiet: boolean; retry(): void;
 }
-function SectionView({ s, top, yearHead, year, laid, height, from, to, visFrom, visTo, dir, fast, idle, m, flat, useSide, readonly, spec, picked, onOpen, onPick, onStar, retry }: SectionProps) {
+function SectionView({ s, top, yearHead, year, laid, height, from, to, visFrom, visTo, dir, fast, idle, m, flat, useSide, readonly, spec, picked, onOpen, onPick, onStar, quiet, retry }: SectionProps) {
   const YearSep = spec.YearSep;
   const DayHeader = spec.DayHeader;
   return <section style={{ position: "absolute", top, left: 0, right: 0, height }}>
@@ -396,7 +417,7 @@ function SectionView({ s, top, yearHead, year, laid, height, from, to, visFrom, 
       });
     })}
     {!s.done && (s.failed
-      ? <div className="gap failed" style={{ top: yearHead + laid.height, height: Math.max(0, height - yearHead - laid.height) }}><p>{t.loadFailed}<Button variant="secondary" onClick={retry}>{t.retry}</Button></p></div>
+      ? <div className="gap failed" style={{ top: yearHead + laid.height, height: Math.max(0, height - yearHead - laid.height) }}>{!quiet && <p>{t.loadFailed}<Button variant="secondary" onClick={retry}>{t.retry}</Button></p>}</div>
       : <div className="gap" aria-hidden="true" style={{ top: yearHead + laid.height + (laid.height || useSide ? 0 : m.head), height: Math.max(0, height - yearHead - laid.height - (useSide ? 0 : m.head)), ["--row" as string]: `${m.row + m.gap}px` }}>{s.key && !laid.height && !useSide && <span>{t.month(s.key.slice(0, 4), s.key.slice(5))}</span>}</div>)}
   </section>;
 }

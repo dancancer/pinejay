@@ -17,11 +17,6 @@ const day = (s: string) => new Date(`${s.slice(0, 10)}T12:00`);
 const tripDay = (text: string) => new Date(`${text}T00:00:00`);
 const span = (trip: Pick<Trip, "from" | "to">) => t.span(tripDay(trip.from), tripDay(trip.to));
 
-/** 日期里的数字用大号数字字体，“月”“日”或英文月份保持小字，中英文共用。 */
-function BigDate({ date }: { date: Date }) {
-  return <>{t.monthDay(date).match(/\d+|\D+/g)?.map((x, i) => /\d/.test(x) ? <b key={i} className="digits">{x}</b> : <i key={i}>{x}</i>)}</>;
-}
-
 function WingYearSep({ year, height }: { year: string; height: number }) {
   return <div className="year-sep digits" style={{ height }}>{year}</div>;
 }
@@ -29,12 +24,12 @@ function WingYearSep({ year, height }: { year: string; height: number }) {
 function WingDayHeader({ block: b, photos, offsetY }: DayHeaderProps) {
   const d = day(b.date);
   const hasVideo = photos.some(p => !!p.video);
-  const showCount = b.width >= 220;
-  const showPlace = b.width >= 280 && pickDayPlace(photos).length > 0;
+  const showCount = b.width >= 180;
+  const showPlace = b.width >= 250 && pickDayPlace(photos).length > 0;
   return (
     <h2 className="day" style={{ top: b.top + offsetY, left: b.left, width: b.width, height: b.height }}>
       <span className="sr">{t.day(d)}</span>
-      <span className="day-main" aria-hidden="true"><BigDate date={d} /></span>
+      <span className="day-main num" aria-hidden="true">{t.monthDay(d)}</span>
       <span className="day-meta">
         <span className="day-wk">{t.weekday(d)}</span>
         {showPlace && <DayPlace photos={photos} />}
@@ -54,9 +49,9 @@ function WingTileMeta({ photo: p, flat }: TileMetaProps) {
   );
 }
 
-/** 普通的年份列表，每行最高 34；黄色滑块标出当前年份，换年份时一年一年滑过去。 */
+/** 普通的年份列表，每行最高 30；黄色滑块标出当前年份，换年份时一年一年滑过去。 */
 function WingYears(props: YearsProps) {
-  return <TabsYears {...props} glide={34} />;
+  return <TabsYears {...props} glide={30} />;
 }
 
 function WingViewerDate({ photo: p, editing, readonly, onBeginEdit, onUndoFix, editForm }: ViewerDateProps) {
@@ -65,7 +60,7 @@ function WingViewerDate({ photo: p, editing, readonly, onBeginEdit, onUndoFix, e
     <header>
       <h2 className="detail-date">
         <span className="sr">{t.day(d)}</span>
-        <span className="detail-day" aria-hidden="true"><BigDate date={d} /></span>
+        <span className="detail-day num" aria-hidden="true">{t.monthDay(d)}</span>
         <span className="detail-year digits" aria-hidden="true">{d.getFullYear()}</span>
       </h2>
       {!editing && (
@@ -83,12 +78,11 @@ function WingViewerDate({ photo: p, editing, readonly, onBeginEdit, onUndoFix, e
   );
 }
 
-/** 封面后面露出两条底边，表示里面有一叠照片。 */
-function StackCover({ src, children }: { src: string | null; children: ReactNode }) {
+/** 不止一张照片的封面，后面露出一条底边表示有一叠。 */
+function StackCover({ src, stack, children }: { src: string | null; stack?: boolean; children: ReactNode }) {
   return (
     <span className="cover-wrap">
-      <span className="sheet far" aria-hidden="true" />
-      <span className="sheet near" aria-hidden="true" />
+      {stack && <span className="sheet" aria-hidden="true" />}
       <span className="cover">
         {src ? <img src={src} alt="" loading="lazy" decoding="async" onError={e => { e.currentTarget.style.visibility = "hidden"; }} /> : children}
       </span>
@@ -96,8 +90,12 @@ function StackCover({ src, children }: { src: string | null; children: ReactNode
   );
 }
 
-function WingAlbumCover({ id, url }: Pick<AlbumCoverProps, "id" | "url">) {
-  return <StackCover src={url ?? (id ? `/api/v1/photos/${id}/small` : null)}><Images size={30} strokeWidth={1.4} /></StackCover>;
+function WingAlbumCover({ id, url, album }: AlbumCoverProps) {
+  return <WingCover id={id} url={url} photos={album?.photos ?? 0} />;
+}
+
+function WingCover({ id, url, photos }: Pick<AlbumCoverProps, "id" | "url"> & { photos: number }) {
+  return <StackCover stack={photos > 1} src={url ?? (id ? `/api/v1/photos/${id}/small` : null)}><Images size={30} strokeWidth={1.4} /></StackCover>;
 }
 
 function WingFolderCover({ url }: FolderCoverProps) {
@@ -121,7 +119,7 @@ function WingTripsList({ trips, order, onOrder, all, onToggleAll }: TripsListPro
       {trips.slice(0, all ? undefined : FIRST_TRIPS).map(x => (
         <li key={x.from}>
           <button onClick={() => go(`/trip?from=${x.from}&to=${x.to}`)}>
-            <WingAlbumCover id={x.cover_photo_id} url={x.cover_url} />
+            <WingCover id={x.cover_photo_id} url={x.cover_url} photos={x.photos} />
             <b>{x.title}</b>
             <span className="soft num">{span(x)}</span>
             <span className="soft num">{t.count(x.photos)}</span>
@@ -137,6 +135,8 @@ export const wingLook: LookSpec = {
   syncYearHue: false,
   hasPalettes: false,
   mapByMonth: true,
+  toolsInTop: true,
+  stickyDate: true,
   metrics(width: number, flat: boolean): { m: Metrics; useSide: boolean } {
     return {
       useSide: false,
@@ -144,15 +144,16 @@ export const wingLook: LookSpec = {
         width,
         row: width < 560 ? 116 : width < 1300 ? 188 : 212,
         gap: width < 560 ? 2 : 4,
-        head: flat ? 0 : width < 560 ? 36 : 44,
-        space: flat ? 0 : width < 560 ? 16 : 30,
+        head: flat ? 0 : width < 560 ? 32 : 36,
+        space: flat ? 0 : width < 560 ? 14 : 24,
+        minDay: 190,
       },
     };
   },
   sectionSpacing(prevYear: string, year: string, idx: number, flat: boolean, m: Metrics) {
     if (flat) return { gapBefore: 0, yearHead: 0 };
-    // 第一段也写年份，滚到哪一年都先看到大字
-    const yearHead = year && year !== prevYear ? (m.width < 560 ? 48 : 72) : 0;
+    // 第一段也写年份，滚到哪一年都先看到
+    const yearHead = year && year !== prevYear ? (m.width < 560 ? 36 : 44) : 0;
     return { gapBefore: idx === 0 ? 0 : m.space, yearHead };
   },
   jumpOffset: 14,

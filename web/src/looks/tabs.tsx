@@ -85,7 +85,7 @@ const mobileQuery = matchMedia("(max-width: 760px)");
 
 /**
  * 右侧年份标签：从照片区右缘向右伸到底板上，悬停或聚焦 0.15 秒在左侧弹出月份网格。
- * 展翼主题也用它，只换样式：给了 glide 就多画一个标出当前年份的滑块，换年份时一年一年滑过去，glide 是每一行最多多高。
+ * 默认主题也用它，只换样式：给了 glide 就多画一个标出当前年份的滑块，换年份时一年一年滑过去，glide 是每一行最多多高。
  */
 export function TabsYears({ sections, current, jump, glide }: YearsProps & { glide?: number }) {
   const nav = useRef<HTMLElement>(null), popRef = useRef<HTMLDivElement>(null);
@@ -172,6 +172,17 @@ export function TabsYears({ sections, current, jump, glide }: YearsProps & { gli
     return () => clearTimeout(timer);
   }, [glide, lit, nowIdx, dragging]);
 
+  // 手机上年份块平时不出现，免得挡照片；滚动时淡入，停下 1.4 秒后淡出
+  const [awake, setAwake] = useState(false);
+  useEffect(() => {
+    const sc = glide && mobile ? nav.current?.closest("[data-scroll]") : null;
+    if (!sc) return;
+    let timer = 0;
+    const on = () => { setAwake(true); clearTimeout(timer); timer = window.setTimeout(() => setAwake(false), 1400); };
+    sc.addEventListener("scroll", on, { passive: true });
+    return () => { clearTimeout(timer); sc.removeEventListener("scroll", on); };
+  }, [glide, mobile, years.length]);
+
   if (years.length < 2) return null;
 
   const GAP = mobile ? 1 : 0;
@@ -179,13 +190,13 @@ export function TabsYears({ sections, current, jump, glide }: YearsProps & { gli
   const avail = Math.max(years.length * 14, navH - totalGaps);
   const avg = avail / years.length;
   const minH = mobile ? Math.max(12, avg * 0.7) : Math.max(18, avg * 0.75);
-  const maxH = glide ?? (mobile ? 56 : Math.max(avg * 1.35, 96));
-  const proportional = distributeHeights(years.map(y => y.weight), avail, minH, maxH);
+  const maxH = mobile ? 56 : Math.max(avg * 1.35, 96);
+  const proportional = glide ? years.map(() => mobile ? avg : Math.min(glide, avg)) : distributeHeights(years.map(y => y.weight), avail, minH, maxH);
   // 桌面整条统一方向：最矮放不下竖写(<34)时先改成等高；等高仍放不下就整条横写
   const VERT_MIN = 34;
-  const equalDesktop = !mobile && Math.min(...proportional) < VERT_MIN;
+  const equalDesktop = !glide && !mobile && Math.min(...proportional) < VERT_MIN;
   const heights = equalDesktop ? years.map(() => Math.min(maxH, avg)) : proportional;
-  const railMode = mobile ? "" : (equalDesktop && avg < VERT_MIN) ? " horiz" : avg < 54 ? " compact" : "";
+  const railMode = mobile || glide ? "" : (equalDesktop && avg < VERT_MIN) ? " horiz" : avg < 54 ? " compact" : "";
 
   const scheduleOpen = (year: string, el: HTMLElement, fromFocus = false) => {
     if (mobile || dragging || (fromFocus && suppressFocusOpen.current)) return;
@@ -250,7 +261,7 @@ export function TabsYears({ sections, current, jump, glide }: YearsProps & { gli
     dragRef.current = null;
     if (d.captured) {
       setDragging(null);
-    } else if (e.target === nav.current) {
+    } else if (!mobile && e.target === nav.current) {
       const hit = pickByY(e.clientY);
       if (hit && hit.rel < totalUsed) jump(hit.entry.firstKey);
     }
@@ -263,7 +274,7 @@ export function TabsYears({ sections, current, jump, glide }: YearsProps & { gli
   const popTop = popover ? Math.max(12, Math.min(innerHeight - popEstH - 12, Math.round(popover.centerY - popEstH / 2))) : 0;
 
   return <>
-    <nav ref={nav} className={dragging ? "years dragging" : "years"} aria-label={t.years}
+    <nav ref={nav} className={["years", dragging && "dragging", awake && "awake"].filter(Boolean).join(" ")} aria-label={t.years}
       onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp}>
       {glide && !mobile && lit >= 0 && lit < years.length && (
         <span className="year-mark" aria-hidden="true" style={{
@@ -301,6 +312,7 @@ export function TabsYears({ sections, current, jump, glide }: YearsProps & { gli
         <div className="year-pop-head num">
           <span className="year-pop-dot" aria-hidden="true" />
           <b>{t.yearCount(popEntry.year, popEntry.total)}</b>
+          {glide && <span className="soft">{t.jumpMonth}</span>}
         </div>
         <div className="year-pop-grid">
           {popEntry.months.map(mo => (
@@ -308,7 +320,7 @@ export function TabsYears({ sections, current, jump, glide }: YearsProps & { gli
               data-active={mo.key === current ? "true" : undefined}
               aria-label={t.month(popEntry.year, mo.raw)}
               onClick={() => { closePopover(true); jump(mo.key); }}>
-              {mo.num}
+              {glide ? t.monthShort(new Date(2000, mo.num - 1, 1)) : mo.num}
             </button>
           ))}
         </div>

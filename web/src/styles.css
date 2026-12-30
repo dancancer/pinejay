@@ -75,6 +75,8 @@
   .num { font-variant-numeric: tabular-nums; }
   .digits { font-family: var(--font-digits); font-variant-numeric: tabular-nums; }
   .grow { flex: 1; min-width: 0; }
+  .skip { position: fixed; z-index: 50; left: 12px; top: 8px; padding: 8px 14px; border-radius: 8px; background: var(--primary); color: var(--primary-foreground); font-size: 14px; }
+  .skip:not(:focus-visible) { clip-path: inset(50%); pointer-events: none; }
   .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .err { display: inline-flex; align-items: flex-start; gap: 6px; color: var(--destructive); margin-top: 10px; font-size: 13px; line-height: 1.45; }
   .err > svg { flex: none; margin-top: 2px; }
@@ -92,6 +94,7 @@
   main { display: flex; flex-direction: column; min-width: 0; height: 100%; position: relative; }
   .top { display: grid; align-items: center; gap: 10px; }
   .top .search { grid-column: 2; }
+  .top-end:empty { display: none; }
   .search { display: flex; align-items: center; color: var(--muted-foreground); }
   .search input { flex: 1; min-width: 0; height: 100%; border: 0; background: none; outline: 0; font-size: 15px; color: var(--foreground); }
   .search input::placeholder { color: var(--muted-foreground); opacity: 1; }
@@ -131,7 +134,7 @@
   .tile .fav, .tile .pick { position: absolute; z-index: 1; width: 38px; height: 38px; display: grid; place-items: center; color: #fff; opacity: 0; transition: opacity .15s ease-out; }
   .tile .fav { right: 0; top: 0; }
   .tile .pick { left: 0; top: 0; }
-  .tile .pick svg { width: 22px; height: 22px; padding: 3px; border-radius: 50%; border: 1.5px solid #fff; stroke: transparent; }
+  .tile .pick svg { width: 22px; height: 22px; padding: 3px; border-radius: 50%; border: 1.5px solid #fff; stroke: transparent; background: #0005; box-shadow: 0 0 0 1px #0004; }
   .raw { position: absolute; z-index: 1; left: 9px; bottom: 7px; color: #fff; font: 600 12px/1 var(--font-sans); letter-spacing: .02em; opacity: 0; transition: opacity .15s ease-out; pointer-events: none; }
   .tile:focus-within::after, .tile:focus-within .fav, .tile:focus-within .pick, .tile.starred .fav, .picking .pick { opacity: 1; }
   @media (hover: hover) { .tile:hover::after, .tile:hover .fav, .tile:hover .pick, .tile:hover .raw { opacity: 1; } }
@@ -293,7 +296,7 @@
   .look-shot-wing .lp-sheet { background: var(--background); gap: 3px; }
   .look-shot-wing .lp-nav.on { background: var(--sidebar-accent); border-radius: 3px; }
   .look-shot-wing .lp-dot { width: 4px; height: 4px; border-radius: 50%; background: var(--f-yellow); flex: none; }
-  .lp-year-bar { width: 24px; height: 9px; border-radius: 1px; background: var(--foreground); }
+  .lp-year-bar { width: 20px; height: 6px; border-radius: 1px; background: var(--foreground); }
   .lp-years { display: flex; flex-direction: column; align-items: center; gap: 7px; padding-top: 24px; }
   .lp-years .lp-y { width: 13px; background: #ffffff; opacity: .35; }
   .lp-years .lp-y.on { width: 19px; height: 9px; margin: -3px 0; border-radius: 3px; background: var(--f-yellow); opacity: 1; }

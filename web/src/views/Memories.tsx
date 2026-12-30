@@ -101,7 +101,7 @@ export function MemoriesStrip({ scan, readonly, onLoaded, onOpen }: Props) {
               </span>
               <span className="memory-meta">
                 <b>{ago}</b>
-                {p.place_name && <span title={p.place_name}>{p.place_name}</span>}
+                <span title={p.place_name ?? undefined}>{[t.monthDay(new Date(p.taken.at)), p.place_name].filter(Boolean).join(" · ")}</span>
               </span>
             </button>
           );

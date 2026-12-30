@@ -9,7 +9,7 @@ const cssByLook: Record<Look, string> = {
   calendar: readFileSync(resolve(import.meta.dirname, "../looks/calendar.css"), "utf8"),
 };
 
-/** 展翼的颜色固定，不跟六套配色变，单独测。 */
+/** 默认主题的颜色固定，不跟六套配色变，单独测。 */
 const PALETTE_LOOKS = ["tabs", "calendar"] as const;
 
 function parseVars(css: string, selectorPattern: RegExp): Record<string, string> {

@@ -48,8 +48,8 @@ after(async () => {
   await gone;
   rmSync(dir, { recursive: true, force: true });
 });
-// 默认主题是展翼，各项按主题循环的检查都覆盖三套
-const LOOKS = ["wing", "tabs", "calendar"], LOOK_NAMES = { wing: "展翼", tabs: "年份标签", calendar: "挂历" };
+// 默认主题的标识是 wing，各项按主题循环的检查都覆盖三套
+const LOOKS = ["wing", "tabs", "calendar"], LOOK_NAMES = { wing: "默认主题", tabs: "年份标签", calendar: "挂历" };
 const useLook = async look => {
   await page.goto(`${address.url}/settings`);
   await page.getByRole("button", { name: LOOK_NAMES[look] }).click();
@@ -341,9 +341,9 @@ test("问不到整理进度时，地图的底图照样画", async () => {
   }
 });
 
-test("设置里切换主题配色马上生效，刷新后仍然保持；展翼颜色固定，不显示配色", async () => {
+test("设置里切换主题配色马上生效，刷新后仍然保持；默认主题颜色固定，不显示配色", async () => {
   await page.goto(`${address.url}/settings`);
-  await page.getByRole("button", { name: "展翼" }).waitFor();
+  await page.getByRole("button", { name: "默认主题" }).waitFor();
   assert.equal(await page.getByRole("group", { name: "配色" }).count(), 0);
   await useLook("tabs");
   const group = page.getByRole("group", { name: "配色" });
@@ -1131,7 +1131,7 @@ test("设置里切换主题立即生效且刷新后保留，挂历下点年份�
   try {
     await page.goto(`${address.url}/settings`);
     const calBtn = page.getByRole("button", { name: "挂历" });
-    const wingBtn = page.getByRole("button", { name: "展翼" });
+    const wingBtn = page.getByRole("button", { name: "默认主题" });
     await calBtn.waitFor();
     assert.equal(await wingBtn.getAttribute("aria-pressed"), "true");
     await calBtn.click();
@@ -1153,13 +1153,13 @@ test("设置里切换主题立即生效且刷新后保留，挂历下点年份�
     assert.ok(box && box.y >= 0 && box.y < 800, `2008年日期不在视口内：${JSON.stringify(box)}`);
   } finally {
     await page.goto(`${address.url}/settings`);
-    await page.getByRole("button", { name: "展翼" }).click();
+    await page.getByRole("button", { name: "默认主题" }).click();
     assert.equal(await page.evaluate(() => document.documentElement.dataset.look), "wing");
   }
   assert.deepEqual(errors, []);
 });
 
-test("点年份后第一天（展翼是年份大字）离顶栏留白合适，不露前一天照片且改宽仍准", async () => {
+test("点年份后第一天（默认主题是年份大字）离顶栏留白合适，不露前一天照片且改宽仍准", async () => {
   try {
     for (const look of ["wing", "tabs"]) {
       await useLook(look);
@@ -1294,7 +1294,7 @@ test("年份标签点当前年份回到年初，拖动同一年不反复跳，�
 
   // 年份排不满整列时，点下面的空白不跳
   const strip = await page.locator(".years").boundingBox(), lastTab = await page.locator(".years button").last().boundingBox();
-  assert.ok(strip.y + strip.height > lastTab.y + lastTab.height + 40, "展翼的年份应排不满整列");
+  assert.ok(strip.y + strip.height > lastTab.y + lastTab.height + 40, "默认主题的年份应排不满整列");
   await page.mouse.click(strip.x + 20, strip.y + strip.height - 10);
   await page.waitForTimeout(120);
   assert.equal(await page.evaluate(() => document.querySelector(".scroll").scrollTop), yAfterStay22, "点年份下面的空白不应跳转");
@@ -1362,10 +1362,10 @@ test("某个人页面标题头像是 52 像素，设置页切换主题外观一�
     await sec.scrollIntoViewIfNeeded();
     await page.waitForTimeout(120);
     const yBefore = (await sec.boundingBox()).y;
-    await page.getByRole("button", { name: "展翼" }).click();
+    await page.getByRole("button", { name: "默认主题" }).click();
     await page.waitForFunction(() => document.documentElement.dataset.look === "wing");
     const yAfter = (await sec.boundingBox()).y;
-    assert.ok(Math.abs(yAfter - yBefore) <= 2, `切回展翼后外观节跳动：${yBefore} -> ${yAfter}`);
+    assert.ok(Math.abs(yAfter - yBefore) <= 2, `切回默认主题后外观节跳动：${yBefore} -> ${yAfter}`);
   } finally {
     await page.unroute("**/api/v1/people/999");
   }
@@ -1395,7 +1395,7 @@ test("localStorage 抛错时首屏仍有默认主题和系统深浅，手机地�
     }));
     assert.equal(firstPaint.look, "wing");
     assert.equal(firstPaint.theme, "dark");
-    assert.equal(firstPaint.bg, "rgb(20, 20, 20)");
+    assert.equal(firstPaint.bg, "rgb(22, 22, 22)");
   } finally {
     await restricted.close();
   }
@@ -1629,7 +1629,7 @@ test("三套主题下地图地形按钮与放大缩小对齐，手机抽屉打�
   } finally {
     await mobile.close();
     await page.goto(`${address.url}/settings`);
-    await page.getByRole("button", { name: "展翼" }).click();
+    await page.getByRole("button", { name: "默认主题" }).click();
     await page.waitForFunction(() => document.documentElement.dataset.look === "wing");
   }
   assert.deepEqual(errors, []);
@@ -1662,6 +1662,104 @@ test("相册页的旅行可以选先看最早还是最近的，刷新后还记�
   }
 });
 
+test("手机上点最右边的照片会打开它，不会跳到别的年份；按住年份块拖动才换年", async () => {
+  const c = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, locale: "zh-CN" }), p = await c.newPage();
+  try {
+    await p.goto(`${address.url}/open?token=${address.token}`);
+    await p.locator(".tile img").first().waitFor();
+    const scroll = () => p.evaluate(() => document.querySelector(".scroll").scrollTop);
+    // 测试照片多数一天一两张，铺不到右边；往下找到有一行铺满的地方
+    let at = null;
+    for (let y = 900; !at && y < 15000; y += 400) {
+      await p.evaluate(y => { document.querySelector(".scroll").scrollTop = y; }, y);
+      await p.waitForTimeout(160);
+      at = await p.evaluate(() => {
+        const x = [...document.querySelectorAll(".tile")].map(x => ({ id: x.dataset.id, r: x.getBoundingClientRect() })).find(x => x.r.right > 385 && x.r.top > 200 && x.r.bottom < 700);
+        return x ? { id: x.id, y: x.r.top + x.r.height * 0.7 } : null;
+      });
+    }
+    assert.ok(at, "应该能找到一张贴着右边的照片");
+    await p.waitForTimeout(1800);
+    const before = await scroll();
+    await p.touchscreen.tap(382, at.y);
+    await p.waitForFunction(id => new URLSearchParams(location.search).get("photo") === id, at.id);
+    await p.goBack();
+    await p.waitForFunction(() => !location.search);
+    await p.waitForTimeout(300);
+    assert.ok(Math.abs(await scroll() - before) <= 2, "点照片不该换位置");
+
+    await p.evaluate(() => { document.querySelector(".scroll").scrollTop += 40; });
+    const now = p.locator(".years.awake .year-tab[aria-current]");
+    await now.waitFor();
+    const b = await now.boundingBox(), year = await now.textContent();
+    const cdp = await c.newCDPSession(p), y0 = b.y + b.height / 2;
+    const touch = (type, y) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x: b.x + 30, y }] });
+    await touch("touchStart", y0);
+    for (let k = 1; k <= 8; k++) await touch("touchMove", y0 + (y0 < 420 ? k : -k) * 35);
+    await p.locator(".year-drag-bubble").waitFor({ timeout: 5000 });
+    await touch("touchEnd");
+    await p.locator(".year-drag-bubble").waitFor({ state: "detached" });
+    assert.notEqual(await p.locator(".years [aria-current]").textContent(), year, "拖动后应换到别的年份");
+  } finally { await c.close(); }
+});
+
+test("旅行页的日期不算筛选，全部清除后还是这次旅行", async () => {
+  await page.goto(`${address.url}/trip?from=2022-07-10&to=2022-07-12`);
+  await page.locator(".tile img").first().waitFor();
+  assert.equal(await page.locator(".filter-badge").count(), 0);
+  await page.goto(`${address.url}/trip?from=2022-07-10&to=2022-07-12&media=photo`);
+  await page.locator(".tile img").first().waitFor();
+  assert.equal(await page.locator(".filter-badge").textContent(), "1");
+  await page.locator(".filter-trigger").click();
+  assert.equal(await page.locator("#filter-from").count(), 0);
+  await page.getByRole("button", { name: "全部清除" }).click();
+  await page.waitForFunction(() => location.search === "?from=2022-07-10&to=2022-07-12");
+  await page.goto(`${address.url}/trip`);
+  await page.waitForFunction(() => location.pathname === "/albums");
+});
+
+test("相册改名没存上时弹窗留着并说明原因，再存一次能成", async () => {
+  const album = await page.evaluate(() => fetch("/api/v1/albums", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ title: "改名测试", photo_ids: [] }) }).then(r => r.json()));
+  const broken = r => r.request().method() === "PATCH" ? r.fulfill({ status: 500, json: { error: { code: "internal", message: "磁盘写不进去" } } }) : r.continue();
+  try {
+    await page.route(`**/api/v1/albums/${album.id}`, broken);
+    await page.goto(`${address.url}/albums/${album.id}`);
+    await page.getByRole("button", { name: "改名" }).click();
+    await page.getByLabel("相册名称").fill("新名字");
+    await page.getByRole("button", { name: "保存" }).click();
+    await page.locator('[role="dialog"] .err').waitFor();
+    assert.equal(await page.getByLabel("相册名称").inputValue(), "新名字");
+    await page.unroute(`**/api/v1/albums/${album.id}`, broken);
+    await page.getByRole("button", { name: "保存" }).click();
+    await page.locator(".title h1", { hasText: "新名字" }).waitFor();
+    assert.equal(await page.locator('[role="dialog"]').count(), 0);
+  } finally {
+    await page.unroute(`**/api/v1/albums/${album.id}`, broken);
+    await page.evaluate(id => fetch(`/api/v1/albums/${id}`, { method: "DELETE" }), album.id);
+  }
+});
+
+test("日期标题滚走后顶上写着这是哪天，下一个标题快到时让开", async () => {
+  await home();
+  const look = y => page.evaluate(y => { document.querySelector(".scroll").scrollTop = y; }, y);
+  assert.equal(await page.locator(".now-day").count(), 0);
+  // 每隔 25 像素停一下：这条日期出现时，不能压着任何日期标题
+  let seen = 0;
+  for (let y = 100; y < 2600; y += 25) {
+    await look(y);
+    await page.waitForTimeout(24);
+    const hit = await page.evaluate(() => {
+      const bar = document.querySelector(".now-day p")?.getBoundingClientRect();
+      return bar && { over: [...document.querySelectorAll(".day, .year-sep")].some(d => { const r = d.getBoundingClientRect(); return r.bottom > bar.top + 1 && r.top < bar.bottom - 1; }), text: document.querySelector(".now-day").textContent };
+    });
+    if (!hit) continue;
+    seen++;
+    assert.ok(!hit.over, `滚到 ${y} 时盖住了日期标题`);
+    assert.match(hit.text, /^\d{4}年\d{1,2}月/);
+  }
+  assert.ok(seen > 5, `应该常能看到：${seen}`);
+});
+
 test("相册可以按照片时间排，待修仍在最前，没有时间的在最后，刷新后还记得", async () => {
   // 只改接口回答：五本相册，其中一本是待修
   const book = (id, title, from, to) => ({ id, title, photos: 1, not_found: 0, cover_photo_id: null, cover_url: null, cover_chosen: false, filters: null, taken_from: from, taken_to: to });
@@ -1676,6 +1774,8 @@ test("相册可以按照片时间排，待修仍在最前，没有时间的在�
     await group.waitFor();
     assert.deepEqual(await group.getByRole("radio").allTextContents(), ["手动", "从晚到早", "从早到晚"]);
     assert.deepEqual(await names(), ["放着要修", "没有时间", "跨很多年", "老照片", "近几年"]);
+    assert.equal(await arrows.count(), 0, "没点调整顺序时不该有箭头");
+    await page.getByRole("button", { name: "调整顺序" }).click();
     assert.equal(await arrows.count(), 4);
     await group.getByRole("radio", { name: "从早到晚" }).click();
     assert.deepEqual(await names(), ["放着要修", "跨很多年", "老照片", "近几年", "没有时间"]);
@@ -1850,7 +1950,7 @@ test("相册换顺序、刷新不闪错序、正序年份条跳转与普通相�
     await page.locator(".bar", { hasText: "已选 3 张" }).waitFor();
     await page.keyboard.press("Escape");
 
-    // 切到挂历主题，同样验证正序年份条顺序与跳转，再切回展翼
+    // 切到挂历主题，同样验证正序年份条顺序与跳转，再切回默认主题
     await page.goto(`${address.url}/settings`);
     await page.getByRole("button", { name: "挂历" }).click();
     await page.waitForFunction(() => document.documentElement.dataset.look === "calendar");
@@ -1860,7 +1960,7 @@ test("相册换顺序、刷新不闪错序、正序年份条跳转与普通相�
     await page.locator(".years button").last().click();
     await page.waitForFunction(y => document.querySelector(".years [aria-current]")?.textContent === y, setup.years.at(-1));
     await page.goto(`${address.url}/settings`);
-    await page.getByRole("button", { name: "展翼" }).click();
+    await page.getByRole("button", { name: "默认主题" }).click();
     await page.waitForFunction(() => document.documentElement.dataset.look === "wing");
 
     // 3. 刷新直达自动相册与普通相册，相册信息没回来前不先按错顺序发请求
@@ -4005,6 +4105,7 @@ for i in range(3):
           await mobile.getByLabel("相册名称").fill("手机照片");
           await mobile.getByRole("button", { name: "新建", exact: true }).click();
           await mobile.getByRole("link", { name: "相册" }).click();
+          await mobile.getByRole("button", { name: "调整顺序" }).click();
           await mobile.locator(".albums li", { hasText: "手机照片" }).getByRole("button", { name: "相册前移" }).click();
           await mobile.locator(".albums li").first().getByText("手机照片", { exact: true }).click();
           await mobile.getByRole("button", { name: "改名" }).click();
@@ -5356,19 +5457,20 @@ make_photo(root / "new.jpg", seed=20, taken="2005-01-01T00:01:00", size=(180, 12
         await p.waitForTimeout(500);
         assert.ok(Math.abs(await top() - yearTop) <= 2, `${where} 后退没回到原来的年份`);
 
-        // 年份条照样能跳；从导航进来总是“日”
+        // 年份条照样能跳；从导航进来总是“日”。默认主题的手机版只有当前年份接收点按，其余年份只给读屏软件用
+        const pickYear = async l => await l.evaluate(el => getComputedStyle(el).pointerEvents) === "none" ? l.dispatchEvent("click") : l.click();
         await p.getByRole("radio", { name: "月", exact: true }).click();
         await by("month");
         await p.locator(month).waitFor();
         for (const y of ["2008", "2005", "2004"]) {
-          await p.locator(".years button", { hasText: y }).click();
+          await pickYear(p.locator(".years button", { hasText: y }));
           await p.waitForTimeout(150);
           assert.equal(await p.locator(".years [aria-current]").textContent(), y, `${where} 点了 ${y} 年，亮着的不是它`);
         }
         assert.notEqual(await seen('.overview [data-key="2004-12"] h2'), null, `${where} 年份条没跳到 2004 年`);
         // 跳转落点只挡一次：滚走再滚回落点，亮着的要跟着画面走
         const newest = await p.locator(".years button").first().textContent();
-        await p.locator(".years button").first().click();
+        await pickYear(p.locator(".years button").first());
         await p.waitForTimeout(150);
         const landing = await p.evaluate(() => document.querySelector("[data-scroll]").scrollTop);
         await p.evaluate(() => document.querySelector('.overview [data-key="2005-08"]').scrollIntoView());

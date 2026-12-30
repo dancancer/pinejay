@@ -19,6 +19,13 @@ maplibregl.setWorkerUrl(workerUrl);
 /** 照片圆圈的直径，照片越多越大。 */
 const pinSize = (count: number) => Math.round(40 + Math.min(26, Math.log10(count) * 9));
 
+/** 选中的范围是“南,西,北,东”。地图变窄后重取的点范围会变，所以按点在不在范围里判断，不比对范围本身。 */
+const inArea = (area: string | null, p: { lat: number; lon: number }) => {
+  if (!area) return false;
+  const [s, w, n, e] = area.split(",").map(Number) as [number, number, number, number];
+  return p.lat >= s && p.lat <= n && (w <= e ? p.lon >= w && p.lon <= e : p.lon >= w || p.lon <= e);
+};
+
 /** relief 是地形画到了第几级，0 是没有，还没问到时不给。 */
 export function MapView({ area, setArea, children, theme, relief, reliefState, readonly, onReliefChange }: {
   area: string | null; setArea(a: string | null): void; children: ReactNode; theme: Theme; relief?: number; reliefState?: Scan["relief"] | null; readonly?: boolean; onReliefChange?(): void;
@@ -101,11 +108,15 @@ export function MapView({ area, setArea, children, theme, relief, reliefState, r
         img.alt = ""; img.src = p.thumb_url ?? `/api/v1/photos/${p.photo_id}/small`; img.onerror = () => img.remove();
         b.append(img);
         if (p.count > 1) { const n = document.createElement("span"); n.textContent = p.count > 9999 ? `${Math.round(p.count / 1000)}k` : String(p.count); b.append(n); }
-        b.onclick = e => { e.stopPropagation(); choose.current(p.bbox); };
+        b.onclick = e => {
+          e.stopPropagation(); choose.current(p.bbox);
+          // 照片栏打开后地图变窄，把点的地方移到剩下部分的中间
+          requestAnimationFrame(() => { m.resize(); m.easeTo({ center: [p.lon, p.lat], duration: matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 240 }); });
+        };
         mark = new maplibregl.Marker({ element: b }).setLngLat([p.lon, p.lat]).addTo(m);
         marks.current.set(key, mark);
       }
-      mark.getElement().classList.toggle("on", area === p.bbox);
+      mark.getElement().classList.toggle("on", area === p.bbox || inArea(area, p));
     }
     for (const [key, mark] of marks.current) if (!keep.has(key)) { mark.remove(); marks.current.delete(key); }
   }, [points, area]);
@@ -127,7 +138,7 @@ export function MapView({ area, setArea, children, theme, relief, reliefState, r
   const dl = reliefState?.download, problem = reliefState?.problem;
   const dlPct = dl?.total ? Math.min(100, Math.round((dl.done / dl.total) * 100)) : 0;
   return <div className={area ? "mapview split" : "mapview"}>
-    <div className="mapbox"><div ref={box} className="canvas" />
+    <h1 className="sr">{t.map}</h1><div className="mapbox"><div ref={box} className="canvas" />
       {(dl || problem || error) && <div className="map-status" role="status">
         {dl && <><span className="num">{`${t.working_relief} ${size(dl.done)} / ${size(dl.total)}`}</span><Progress value={dlPct} aria-label={t.working_relief} className="h-1" /></>}
         {problem && <><ErrorMsg>{problem}</ErrorMsg><span className="soft small">{t.reliefRetry}</span></>}

@@ -325,7 +325,7 @@ export function Settings({ look, setLook, theme, setTheme, palette, setPalette, 
       <div className="settings-body">
         <section id="set-folders" className="set"><h2>{t.folders}</h2><div className="set-body"><p className="soft">{t.foldersHint}</p>
           <ul className="folders">{folders?.map(f => <li key={f.id}><HardDrive size={20} /><div className="grow"><div className="flex flex-wrap items-center gap-2"><b>{f.name || f.path}</b>{f.family_hidden && <Badge variant="secondary" className="font-normal">{t.hiddenFromFamily}</Badge>}</div>{f.path && <span className="soft path">{f.path}</span>}
-            <span className={`soft st num ${f.status}`}>{t[`st_${f.status}`]}{f.status !== "pending" && `，${t.count(f.photos)}`}</span>{f.message && <span className="note">{f.message}</span>}
+            <span className={`soft st num ${f.status}`}>{t[`st_${f.status}`]}{f.status !== "pending" && `${lang === "en" ? ", " : "，"}${t.count(f.photos)}`}</span>{f.message && <span className="note">{f.message}</span>}
             {f.status === "suspicious" && <Button variant="link" className="h-auto p-0 font-normal" onClick={() => void run(api.startScan([f.id]))}>{t.acceptMissing}</Button>}
             {f.status === "offline" && <div className="mt-1.5"><Button variant="secondary" size="sm" onClick={e => { setDialogReturn(e.currentTarget); setMoving(f); }}>{t.moveFolder}</Button></div>}
             {mode === "password" && <label htmlFor={`folder-hide-${f.id}`} className="inline-flex items-center gap-2 mt-2 text-sm cursor-pointer">
