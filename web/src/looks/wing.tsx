@@ -1,4 +1,4 @@
-import { Check, Folder as FolderIcon, Images } from "lucide-react";
+import { Folder as FolderIcon, Images } from "lucide-react";
 import type { ReactNode } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -6,6 +6,7 @@ import { t } from "../i18n";
 import { go } from "../lib/hooks";
 import type { Metrics } from "../lib/layout";
 import type { Trip } from "../types";
+import { DayPick } from "../components/DayPick";
 import { DayPlace } from "../components/DayPlace";
 import { OrderSwitch } from "../components/OrderSwitch";
 import { TRIP_ORDERS } from "../lib/source";
@@ -35,7 +36,7 @@ function WingDayHeader({ block: b, photos, offsetY, pick }: DayHeaderProps) {
         {showPlace && <DayPlace photos={photos} />}
         {showCount && <span className="day-cnt num">{hasVideo ? t.items(b.count) : t.count(b.count)}</span>}
       </span>
-      {pick && <button type="button" className="day-pick" aria-pressed={pick.all} aria-label={`${pick.all ? t.unpickDay : t.pickDay} ${t.monthDay(d)}`} title={pick.all ? t.unpickDay : t.pickDay} onClick={pick.toggle}><Check size={14} strokeWidth={3} /></button>}
+      <DayPick pick={pick} date={d} />
     </h2>
   );
 }
@@ -136,9 +137,6 @@ export const wingLook: LookSpec = {
   syncYearHue: false,
   hasPalettes: false,
   mapByMonth: true,
-  toolsInTop: true,
-  stickyDate: true,
-  joinSparse: true,
   metrics(width: number, flat: boolean): { m: Metrics; useSide: boolean } {
     return {
       useSide: false,

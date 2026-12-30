@@ -3,10 +3,12 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEven
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { t } from "../i18n";
+import { useAwake } from "../lib/awake";
 import { go } from "../lib/hooks";
 import type { Metrics } from "../lib/layout";
 import { yearHue } from "../lib/theme";
 import type { Album, Trip } from "../types";
+import { DayPick } from "../components/DayPick";
 import { DayPlace } from "../components/DayPlace";
 import { OrderSwitch } from "../components/OrderSwitch";
 import { TRIP_ORDERS } from "../lib/source";
@@ -17,20 +19,20 @@ const day = (s: string) => new Date(`${s.slice(0, 10)}T12:00`);
 const tripDay = (text: string) => new Date(`${text}T00:00:00`);
 const span = (trip: Pick<Trip, "from" | "to">) => t.span(tripDay(trip.from), tripDay(trip.to));
 
-function TabsYearSep() {
-  return null;
+function TabsYearSep({ year, height }: { year: string; height: number }) {
+  return <div className="year-sep" data-hue={yearHue(year) ?? undefined} style={{ height }}><span className="ov-year digits">{year}</span></div>;
 }
 
-function TabsDayHeader({ block: b, photos, offsetY }: DayHeaderProps) {
+function TabsDayHeader({ block: b, photos, sectionKey, offsetY, pick }: DayHeaderProps) {
   const d = day(b.date), yr = b.date.slice(0, 4), dhue = yearHue(yr);
   const hasVideo = photos.some(p => !!p.video);
   const showCount = b.width >= 220;
-  const showPlace = b.width >= 300 && pickDayPlace(photos).length > 0;
+  const showPlace = b.width >= 240 && pickDayPlace(photos).length > 0;
   return (
     <h2 className="day" data-hue={dhue ?? undefined} style={{ top: b.top + offsetY, left: b.left, width: b.width, height: b.height }}>
       <span className="sr">{t.day(d)}</span>
       <span className="day-main num">{t.monthDay(d)} {t.weekday(d)}</span>
-      <span className="day-year digits">{yr}</span>
+      {!sectionKey && <span className="day-year digits">{yr}</span>}
       {(showPlace || showCount) && (
         <span className="day-meta">
           {showPlace && <DayPlace photos={photos} />}
@@ -38,6 +40,7 @@ function TabsDayHeader({ block: b, photos, offsetY }: DayHeaderProps) {
           {showCount && <span className="day-cnt num">{hasVideo ? t.items(b.count) : t.count(b.count)}</span>}
         </span>
       )}
+      <DayPick pick={pick} date={d} />
     </h2>
   );
 }
@@ -172,16 +175,7 @@ export function TabsYears({ sections, current, jump, glide }: YearsProps & { gli
     return () => clearTimeout(timer);
   }, [glide, lit, nowIdx, dragging]);
 
-  // 手机上年份块平时不出现，免得挡照片；滚动时淡入，停下 1.4 秒后淡出
-  const [awake, setAwake] = useState(false);
-  useEffect(() => {
-    const sc = glide && mobile ? nav.current?.closest("[data-scroll]") : null;
-    if (!sc) return;
-    let timer = 0;
-    const on = () => { setAwake(true); clearTimeout(timer); timer = window.setTimeout(() => setAwake(false), 1400); };
-    sc.addEventListener("scroll", on, { passive: true });
-    return () => { clearTimeout(timer); sc.removeEventListener("scroll", on); };
-  }, [glide, mobile, years.length]);
+  const awake = useAwake(nav, years.length);
 
   if (years.length < 2) return null;
 
@@ -434,17 +428,17 @@ export const tabsLook: LookSpec = {
       m: {
         width,
         row: width < 560 ? 116 : width < 1300 ? 176 : 196,
-        gap: width < 560 ? 3 : 5,
-        head: flat ? 0 : width < 560 ? 32 : 36,
-        space: flat ? 0 : width < 560 ? 18 : width < 1000 ? 34 : 43,
+        gap: width < 560 ? 2 : 4,
+        head: flat ? 0 : width < 560 ? 30 : 34,
+        space: flat ? 0 : width < 560 ? 14 : 26,
       },
     };
   },
   sectionSpacing(prevYear: string, year: string, idx: number, flat: boolean, m: Metrics) {
-    if (flat || idx === 0) return { gapBefore: 0, yearHead: 0 };
-    // 跨年时多留 20 像素，保证新一年首个日期标题前有更清晰的呼吸感
-    const extra = year && prevYear && year !== prevYear ? 20 : 0;
-    return { gapBefore: m.space + extra, yearHead: 0 };
+    if (flat) return { gapBefore: 0, yearHead: 0 };
+    // 每年开头写一次年份，不在每一天旁边重复；第一段也写
+    const yearHead = year && year !== prevYear ? (m.width < 560 ? 36 : 42) : 0;
+    return { gapBefore: idx === 0 ? 0 : m.space, yearHead };
   },
   jumpOffset: 18,
   YearSep: TabsYearSep,

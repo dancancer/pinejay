@@ -14,6 +14,7 @@
   --sidebar-primary: #ffd23f; --sidebar-primary-foreground: #242424; --sidebar-accent: #ffe48a; --sidebar-accent-foreground: #1b1b1b; --sidebar-ring: #0843da;
   --frame-muted: #5a5a5a; --frame-field: #ffffff; --frame-line: #cfcfcf; --frame-hover: #e6e6e6; --frame-tool: #e4e4e4; --frame-icon-on: #1b1b1b;
   --sheet: #cfcfcf;
+  --pick: #ffd23f; --pick-on: #1c1c1c;
   --star: #ffb61f; --guess: #95503a; --well: #ececec; --sea: #bfe3f2;
   --shade: 0 12px 32px -10px #00000033, 0 2px 6px #00000014;
   --radius: 8px;
@@ -34,11 +35,6 @@
   --shade: 0 14px 36px -8px #000a, 0 2px 6px #0006;
 }
 
-/* 图标统一成细线、直角收口，和 RawLab 的面板图标一致；方角用 square，圆点图标才不会消失 */
-[data-look="wing"] svg.lucide { stroke-linecap: square; stroke-linejoin: miter; }
-[data-look="wing"] svg.lucide rect { rx: 1px; }
-[data-look="wing"] .viewer :is(.vbar, .vshow, .turn, .film-tools, .details section > svg, .details header) svg.lucide,
-[data-look="wing"] .viewer .details section > svg.lucide { stroke-width: 1.6; }
 /* 主要按钮深浅都是黄底黑字；浅色时 --primary 是炭灰，留给勾选、开关这些要看得清的小东西 */
 [data-look="wing"] [data-slot="button"][data-variant="default"] { --primary: #ffd23f; --primary-foreground: #242424; }
 /* 焦点圈一律实色；按钮自带的半透明圈在浅色底上不够清楚 */
@@ -81,10 +77,8 @@
     .brand b span { font-weight: 400; color: var(--frame-muted); }
 
     /* 顶栏：左边搜索和筛选，右边是这一页的播放和看法 */
-    .top { flex: none; display: flex; height: calc(52px + env(safe-area-inset-top)); box-sizing: border-box; padding: env(safe-area-inset-top) max(20px, env(safe-area-inset-right)) 0 20px; border-bottom: 1px solid var(--sidebar-border); }
-    .top-end { margin-left: auto; flex: none; }
-    .top-end .title-end { flex-wrap: nowrap; }
-    .search { flex: 0 1 520px; min-width: 0; gap: 10px; height: 36px; padding: 0 4px 0 12px; border-radius: 7px; background: var(--frame-field); box-shadow: inset 0 0 0 1px var(--frame-line); outline: 2px solid transparent; outline-offset: -2px; transition: outline-color .16s ease-out; }
+    .top { height: calc(52px + env(safe-area-inset-top)); border-bottom: 1px solid var(--sidebar-border); }
+    .search { height: 36px; padding: 0 4px 0 12px; border-radius: 7px; background: var(--frame-field); box-shadow: inset 0 0 0 1px var(--frame-line); outline: 2px solid transparent; outline-offset: -2px; transition: outline-color .16s ease-out; }
     .search:hover:not(:focus-within) { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--frame-line) 80%, var(--sidebar-foreground)); }
     .search:focus-within { outline-color: var(--ring); }
     .top { --secondary: var(--frame-tool); --muted: var(--frame-tool); }
@@ -101,32 +95,12 @@
     .title { min-height: 40px; gap: 12px; }
     .title h1 { font-size: 20px; font-weight: 650; line-height: 1.25; letter-spacing: -.01em; }
 
-    /* 往年这几天：小图在左、字在右，不把照片挤到下半屏 */
-    .memories { margin: 0 0 14px; }
-    .memories-head { margin-bottom: 4px; }
-    .memories-row { gap: 8px; margin: 0; padding: 2px 0 6px; }
-    .memory-card { width: auto; max-width: 260px; display: flex; align-items: center; gap: 10px; padding-right: 14px; border-radius: 6px; }
-    .memory-card .memory-thumb { flex: none; width: 88px; }
-    .memory-meta { display: grid; gap: 2px; padding: 0; }
-
     .year-sep { position: absolute; left: 0; right: 0; top: 0; display: flex; align-items: center; box-sizing: border-box; font-size: 28px; font-weight: 650; line-height: 1; letter-spacing: -.02em; color: var(--foreground); }
 
     .day { position: absolute; display: flex; align-items: baseline; gap: 10px; font-size: 13px; font-weight: 400; line-height: 20px; white-space: nowrap; overflow: hidden; box-sizing: border-box; padding-top: 8px; }
     .day-main { flex: none; font-size: 16px; font-weight: 600; }
 
-    /* 选这一天：鼠标移到日期上才出现，正在选照片时一直在 */
-    .day-pick { flex: none; align-self: flex-start; margin-top: 1px; position: relative; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 5px; border: 1.5px solid var(--input); color: transparent; opacity: 0; transition: opacity .12s ease-out; }
-    .day-pick::before { content: ""; position: absolute; inset: -8px; }
-    :is(.day:hover, .picking) .day-pick, .day-pick:focus-visible, .day-pick[aria-pressed="true"] { opacity: 1; }
-    .day-pick[aria-pressed="true"] { background: var(--f-yellow); border-color: var(--f-yellow); color: #1c1c1c; }
-
-    /* 滚动时留在顶上的日期 */
-    .now-day { position: sticky; top: 0; z-index: 3; height: 0; pointer-events: none; }
-    .now-day p { display: flex; align-items: center; gap: 10px; height: 32px; margin: 0 -20px; padding: 0 20px; background: color-mix(in srgb, var(--background) 92%, transparent); border-bottom: 1px solid var(--border); font-size: 13px; }
-    .now-day b { font-weight: 600; }
-    .now-day .pl { color: var(--muted-foreground); }
-    .now-day .place-pin { display: inline-block; width: .9em; height: .9em; margin-right: 3px; vertical-align: -.1em; }
-    .tile { scroll-margin: 36px 0 8px; }
+    .day-pick { align-self: flex-start; margin-top: 1px; }
     .day-meta { display: inline-flex; align-items: baseline; gap: 10px; min-width: 0; font-size: 13px; color: var(--muted-foreground); }
     .day-wk, .day-cnt { flex: none; }
     .day-meta .pl { overflow: hidden; text-overflow: ellipsis; color: var(--foreground); }
@@ -137,7 +111,6 @@
     .ov-year { font-size: 28px; font-weight: 650; line-height: 1; letter-spacing: -.02em; }
     .by-month .ov-year { font-size: 24px; letter-spacing: -.02em; }
     .ov-nian { display: none; }
-    .overview .blank .memory-thumb { opacity: 1; background: none; box-shadow: inset 0 0 0 1px var(--border); }
     .ov-name { font-size: 24px; font-weight: 650; }
 
     .tile { border-radius: 2px; }
@@ -146,14 +119,6 @@
     .tile-meta .raw { position: static; opacity: 1; text-shadow: 0 1px 2px #000a; }
     .tile:focus-within .tile-meta { opacity: 1; }
     @media (hover: hover) { .tile:hover .tile-meta { opacity: 1; } }
-    .tile .many { border-radius: 4px; height: 22px; padding: 0 6px; }
-    /* 选中：和 RawLab 一样，一圈黄框、黄底黑勾 */
-    .picked { background: var(--f-yellow); }
-    .picked .open { padding: 3px; }
-    .tile .pick svg { border-radius: 4px; }
-    .marquee { border-color: var(--f-yellow); background: #ffd23f33; box-shadow: 0 0 0 1px #0006; }
-    .picked .pick svg { background: var(--f-yellow); border-color: var(--f-yellow); stroke: #1c1c1c; }
-    .picked .pick { left: 1px; top: 1px; }
     /* 照片上的东西不跟页面深浅走 */
     .tile { --star: var(--f-yellow); }
     .tile :is(.open, .pick, .fav):focus-visible { outline: 2px solid var(--f-yellow); outline-offset: -4px; border-radius: 6px; box-shadow: inset 0 0 0 2px #000a; }
@@ -192,7 +157,6 @@
     .detail-date { font-size: 20px; font-weight: 650; }
     .detail-year { font-size: 15px; font-weight: 500; color: var(--muted-foreground); }
     .detail-time { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; margin-top: 10px; font-size: 14px; color: var(--muted-foreground); }
-    :is(.film-all > button[aria-current], .strip button[aria-pressed="true"]) { outline-color: var(--f-yellow); }
 
     /* 人物、相册、旅行、重复照片 */
     .page { padding: 10px 20px 64px; }
@@ -272,22 +236,14 @@
       .side > a[aria-current] svg { background: var(--sidebar-accent); }
       .side { border-right: 0; border-top: 1px solid var(--sidebar-border); }
       .top { height: calc(54px + env(safe-area-inset-top)); gap: 4px; padding: env(safe-area-inset-top) max(12px, env(safe-area-inset-right)) 0 max(12px, env(safe-area-inset-left)); }
-      .search { flex: 1; height: 40px; }
-      .top:has(.filter-trigger) { padding-right: 4px; }
-      .top-end { display: none; }
+      .search { height: 40px; }
       .library, .library:has(> .title) { padding: 8px 0 44px; }
       .library > .title, .day, .year-sep { padding-left: 12px; padding-right: 12px; }
       .library > .title { padding-bottom: 0; }
-      .library > .title::before { content: ""; width: 0; height: 40px; margin-right: -12px; } /* 第一行和其他页一样高 */
-      .library > .title > .title-end { order: 2; flex: 1 0 100%; margin-left: 0; justify-content: space-between; }
-      .now-day p { margin: 0; padding: 0 12px; }
-      .tile :is(.fav, .pick) { width: 44px; height: 44px; }
       .here .library { padding: 12px 0 44px; }
       .here .title { padding-left: 12px; padding-right: 48px; }
       .search-chips, .memories-head, .folder-grid, .overview, .together-selected, .together-label { padding: 0 12px; }
       .memories-bar { margin-left: 10px; }
-      .memories-toggle { min-height: 40px; }
-      .memory-card { width: auto; max-width: 240px; }
       .memories-row { padding: 2px 12px 6px; scroll-padding-inline: 12px; }
       .together-row { padding: 1px 12px 4px; scroll-padding-inline: 12px; }
       .folder-path, .folder-note { padding-left: 12px; padding-right: 12px; }

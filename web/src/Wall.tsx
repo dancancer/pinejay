@@ -375,7 +375,7 @@ export function Wall({ source, picked, label, flat, compact, hideYears, readonly
   // 日期标题滚出去以后，顶上留一条写着这是哪天；下一个标题快到顶时收起，不盖住它
   const BAND = 34;
   const stuck = (() => {
-    if (!spec.stickyDate || isFlat || compact || useSide || view.top <= 0) return null;
+    if (isFlat || compact || useSide || view.top <= 0) return null;
     const i = placed.findLastIndex(p => p.top <= view.top), p = placed[i];
     if (!p) return null;
     const at = view.top - p.top - p.yearHead, next = placed[i + 1];

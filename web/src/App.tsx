@@ -32,7 +32,7 @@ import { TitleEnd, TopEnd } from "./components/TitleEnd";
 import { parseOrder, PhotoSource, TRIP_ORDERS } from "./lib/source";
 import { readLook, readPalette, readTheme, resolveTheme, saveLook, savePalette, saveTheme, syncThemeColor, themeColor, yearHue, type Look, type Palette, type Theme } from "./lib/theme";
 import { cn } from "./lib/utils";
-import { LOOK_SPECS, LookContext, useLookSpec } from "./looks";
+import { LOOK_SPECS, LookContext } from "./looks";
 import { clearUploads, UploadBar, UploadButton } from "./Uploads";
 import type { Album, Facets, Filters, Folder, FolderChildren, Photo, Scan, SessionRole, UnderstandPart, UnderstandResult, Zoom } from "./types";
 import { span, Albums } from "./views/Albums";
@@ -162,7 +162,7 @@ function Main({ mode, role, look, setLook, theme, now, palette, setTheme, setPal
   }
   const showBoard = spec.hasBoard && hasRail;
   const activeHue = wall && !isFolderView && spec.syncYearHue ? yearHue(activeYear) : null;
-  return <TopEnd.Provider value={spec.toolsInTop && wide ? topEnd : null}><div className={showBoard ? "app with-rail" : "app"} data-hue={activeHue ?? undefined}>
+  return <TopEnd.Provider value={wide ? topEnd : null}><div className={showBoard ? "app with-rail" : "app"} data-hue={activeHue ?? undefined}>
     <button type="button" className="skip" onClick={() => document.querySelector<HTMLElement>("main .scroll .open, main .scroll button, main .scroll a")?.focus()}>{t.skipToContent}</button>
     <nav className="side" aria-label={t.mainNav}>
       <a className="brand" href="/" onClick={e => { e.preventDefault(); go("/"); }}>
@@ -703,8 +703,7 @@ interface LibraryProps extends Shared { filters: Filters; playFilters?: Filters;
 function PhotoLibrary({ filters, playFilters, byMonth, by, flat, compact, hideYears, sort, title, titleEnd, hideTitleEndWhenEmpty, hidePlay, totalOverride, hasVideosOverride, belowTitle, viewerSource, hideEmpty, empty, emptyAction, album, person, photo, play, albums, reloadAlbums, putAlbum, openRawlab, todoAlbumId, onTodoAlbumChange, onTuckChange, scan, smart, singleFolder, readonly, uploadRev, leaveOnUnstar, onYearChange, onRailChange }: LibraryProps) {
   const can = useCan();
   const effectiveFilters = useMemo(() => ({ ...filters, ...(sort && { sort }) }), [JSON.stringify(filters), sort]);
-  const spec = useLookSpec();
-  const source = useSource(effectiveFilters, byMonth, by, !by && !!spec.joinSparse && !!(filters.starred || filters.person_id));
+  const source = useSource(effectiveFilters, byMonth, by, !by && !!(filters.starred || filters.person_id));
   const [picked, setPicked] = useState<Set<number>>(() => new Set()), last = useRef(0);
   const [doing, act] = useState<"choose" | "new" | null>(null);
   const [todoBusy, setTodoBusy] = useState(false), todoLock = useRef(false);

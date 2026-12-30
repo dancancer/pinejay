@@ -1162,16 +1162,16 @@ test("设置里切换主题立即生效且刷新后保留，挂历下点年份�
   assert.deepEqual(errors, []);
 });
 
-test("点年份后第一天（默认主题是年份大字）离顶栏留白合适，不露前一天照片且改宽仍准", async () => {
+test("点年份后那一年的开头离顶栏留白合适，不露前一天照片且改宽仍准", async () => {
   try {
-    for (const look of ["wing", "tabs"]) {
+    for (const look of LOOKS) {
       await useLook(look);
       await home();
       await page.locator('.years button[data-year="2016"]').click();
       await page.locator(".day", { hasText: "2016年" }).first().waitFor();
       await page.waitForTimeout(250);
 
-      const [low, high] = look === "wing" ? [11.5, 16.5] : [15.5, 20.5];
+      const [low, high] = { wing: [11.5, 16.5], tabs: [15.5, 20.5], calendar: [9.5, 14.5] }[look];
       const checkLanding = () => page.evaluate(sel => {
         const topBottom = document.querySelector(".top").getBoundingClientRect().bottom;
         const first2016 = [...document.querySelectorAll(sel)].find(d => d.textContent?.includes("2016"));
@@ -1180,7 +1180,7 @@ test("点年份后第一天（默认主题是年份大字）离顶栏留白合�
         const tiles = [...document.querySelectorAll(".tile")].map(t => t.getBoundingClientRect());
         const peeking = tiles.filter(r => r.top < head.top && r.bottom > topBottom + 0.5);
         return { gap: head.top - topBottom, peeking: peeking.length };
-      }, look === "wing" ? ".year-sep" : ".day");
+      }, ".year-sep");
 
       const beforeResize = await checkLanding();
       assert.ok(beforeResize, `${look} 未找到 2016 年开头`);
@@ -1352,7 +1352,7 @@ test("某个人页面标题头像是 52 像素，设置页切换主题外观一�
       await page.locator(".day").first().waitFor();
       const gap = await page.evaluate(() => {
         const chips = document.querySelector(".search-chips").getBoundingClientRect();
-        const firstDay = document.querySelector(document.documentElement.dataset.look === "wing" ? ".year-sep" : ".day-side .day-num, .day").getBoundingClientRect();
+        const firstDay = document.querySelector(".year-sep").getBoundingClientRect();
         return firstDay.top - chips.bottom;
       });
       assert.ok(gap >= 12 && gap <= 20, `${look} 搜索条件标签与首日间距异常：${gap}`);
@@ -1664,8 +1664,10 @@ test("相册页的旅行可以选先看最早还是最近的，刷新后还记�
   }
 });
 
-test("手机上点最右边的照片会打开它，不会跳到别的年份；按住年份块拖动才换年", async () => {
+test("手机上点最右边的照片会打开它，不会跳到别的年份；按住年份块拖动才换年（三套主题）", async () => {
+  await Promise.all(LOOKS.map(async look => {
   const c = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, locale: "zh-CN" }), p = await c.newPage();
+  await p.addInitScript(l => localStorage.setItem("look", l), look);
   try {
     await p.goto(`${address.url}/open?token=${address.token}`);
     await p.locator(".tile img").first().waitFor();
@@ -1691,18 +1693,19 @@ test("手机上点最右边的照片会打开它，不会跳到别的年份；�
     assert.ok(Math.abs(await scroll() - before) <= 2, "点照片不该换位置");
 
     await p.evaluate(() => { document.querySelector(".scroll").scrollTop += 40; });
-    const now = p.locator(".years.awake .year-tab[aria-current]");
+    const now = p.locator(".years.awake [aria-current]");
     await now.waitFor();
     const b = await now.boundingBox(), year = await now.textContent();
     const cdp = await c.newCDPSession(p), y0 = b.y + b.height / 2;
     const touch = (type, y) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x: b.x + 30, y }] });
     await touch("touchStart", y0);
     for (let k = 1; k <= 8; k++) await touch("touchMove", y0 + (y0 < 420 ? k : -k) * 35);
-    await p.locator(".year-drag-bubble").waitFor({ timeout: 5000 });
+    if (look !== "calendar") await p.locator(".year-drag-bubble").waitFor({ timeout: 5000 });
     await touch("touchEnd");
     await p.locator(".year-drag-bubble").waitFor({ state: "detached" });
-    assert.notEqual(await p.locator(".years [aria-current]").textContent(), year, "拖动后应换到别的年份");
+    assert.notEqual(await p.locator(".years [aria-current]").textContent(), year, `${look} 拖动后应换到别的年份`);
   } finally { await c.close(); }
+  }));
 });
 
 test("旅行页的日期不算筛选，全部清除后还是这次旅行", async () => {
@@ -1855,6 +1858,27 @@ test("直接打开照片网址，翻过页再返回是回到照片墙，不会�
   assert.equal(page.url(), `${address.url}/`);
   assert.equal(await page.locator(".viewer").count(), 0);
   await page.locator(".tile img").first().waitFor();
+});
+
+test("另外两套主题也能一次选一整天；看大图的信息栏在浅色下也是深底", async () => {
+  try {
+    for (const look of ["tabs", "calendar"]) {
+      await useLook(look);
+      await page.emulateMedia({ colorScheme: "light" });
+      await page.goto(`${address.url}/trip?from=2022-07-10&to=2022-07-12`);
+      await page.locator(".tile img").first().waitFor();
+      const day = page.locator(".day", { hasText: "7月10日" }).first();
+      await day.hover();
+      await day.getByRole("button", { name: /选这一天/ }).click();
+      assert.equal(await page.locator(".tile.picked").count(), 3, look);
+      await page.keyboard.press("Escape");
+      await page.locator(".tile .open").first().click();
+      await page.locator(".details h2").waitFor();
+      const [bg, fg] = await page.locator(".details").evaluate(e => [getComputedStyle(e).backgroundColor, getComputedStyle(e.querySelector("h2")).color].map(c => c.match(/\d+/g).slice(0, 3).reduce((a, b) => a + Number(b), 0) / 3));
+      assert.ok(bg < 60 && fg > 90, `${look} 信息栏底色 ${bg}，文字 ${fg}`);
+      await page.keyboard.press("Escape");
+    }
+  } finally { await useLook("wing"); }
 });
 
 test("日期标题滚走后顶上写着这是哪天，下一个标题快到时让开", async () => {

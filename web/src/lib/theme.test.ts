@@ -130,6 +130,14 @@ describe("theme palettes", () => {
     }
   });
 
+  it("keeps the viewer info panel readable on its fixed dark background", () => {
+    for (const look of PALETTE_LOOKS) {
+      const v = parseVars(cssByLook[look], /\.details \{\s*(--background[^}]+)\}/);
+      for (const fg of ["--foreground", "--muted-foreground", "--guess", "--destructive"]) expect(contrast(v[fg]!, v["--background"]!), `${look} ${fg}`).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(v["--muted-foreground"]!, v["--secondary"]!), `${look} muted on secondary`).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
   it("never overrides photo neutrals, star yellow, destructive red, or map colors in palettes", () => {
     const fixed = ["--background", "--well", "--star", "--guess", "--destructive", "--sea"];
     for (const look of PALETTE_LOOKS) {
