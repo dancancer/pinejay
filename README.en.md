@@ -1,7 +1,7 @@
 <p align="center">
-  <img src="web/public/icon-256.png" alt="Pinejay logo" width="96" />
+  <img src="web/public/icon-256.png" alt="RawLab Photos logo" width="96" />
 </p>
-<h1 align="center">Pinejay</h1>
+<h1 align="center">RawLab Photos</h1>
 <p align="center">Photo and video management software for desktop and NAS</p>
 <p align="center">
   <a href="README.md">简体中文</a>
@@ -10,7 +10,7 @@
 ![Photos timeline](docs/images/wall-en.webp)
 
 > [!WARNING]
-> Pinejay is in early development with no release installers yet. Back up your photos separately.
+> RawLab Photos is in early development with no release installers yet. Back up your photos separately.
 
 ## Links
 

@@ -93,8 +93,8 @@
     .side > :is(a, button):not(.brand):not([aria-current]):hover { background: rgb(255 255 255 / 0.1); }
     .side > a[aria-current] { background: var(--cal-red-fill); color: var(--cal-red-foreground); font-weight: 600; }
     .side > :is(a, button):focus-visible { outline-color: #ffffff; }
-    .brand { gap: 11px; padding: 2px 10px 22px; font-size: 19px; color: var(--sidebar-foreground); }
-    .brand b { font-weight: 700; letter-spacing: -0.01em; }
+    .brand { gap: 11px; padding: 2px 10px 22px; font-size: 17px; color: var(--sidebar-foreground); }
+    .brand b { font-weight: 700; letter-spacing: -0.01em; white-space: nowrap; }
     .top { grid-template-columns: 1fr minmax(0, 520px) 1fr; padding: calc(15px + env(safe-area-inset-top)) max(24px, env(safe-area-inset-right)) 16px 24px; }
     .search { gap: 11px; height: 45px; padding: 0 8px 0 18px; border-radius: 999px; background: var(--secondary); transition: background-color .16s ease-out; }
     .search:focus-within { background: var(--background); outline: 2px solid var(--ring); }

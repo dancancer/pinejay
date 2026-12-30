@@ -228,7 +228,7 @@ export function SignIn({ onDone }: { onDone(): void }) {
       fail(a.code === "too_many_attempts" ? t.tooMany(Number(a.details.retry_after ?? 30)) : a.code === "wrong_password" ? t.wrongPassword : a.message);
     } finally { work(false); }
   };
-  return <form className="welcome" onSubmit={e => { e.preventDefault(); void submit(); }}><img src="/icon-256.png" width={96} height={96} alt="" /><h1>{t.photos === "照片" ? "松鸦" : "Pinejay"}</h1>
+  return <form className="welcome" onSubmit={e => { e.preventDefault(); void submit(); }}><img src="/icon-256.png" width={96} height={96} alt="" /><h1>RawLab Photos</h1>
     <Input className="w-[280px] h-[46px]" type="password" autoComplete="current-password" aria-label={t.password} placeholder={t.password} value={password} onChange={e => set(e.target.value)} autoFocus required />
     <Button size="lg" className="mt-3 h-12 rounded-xl px-6 text-[16px]" disabled={busy}>{t.signIn}</Button><ErrorMsg>{error}</ErrorMsg></form>;
 }

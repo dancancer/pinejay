@@ -33,7 +33,7 @@ async function call<T>(method: string, path: string, body?: unknown, signal?: Ab
     });
   } catch (error) {
     if ((error as Error).name === "AbortError") throw error;
-    throw new ApiError("offline", "连不上 Pinejay 服务", 0);
+    throw new ApiError("offline", "连不上 RawLab Photos 服务", 0);
   }
   if (response.status === 204) return undefined as T;
   const data = await response.json().catch(() => null);
@@ -62,7 +62,7 @@ export function putUpload(file: File, batch: string, onSent: (bytes: number) => 
     xhr.upload.onprogress = e => { onSent(e.loaded); watch(); };
     xhr.upload.onload = () => clearTimeout(timer);
     xhr.onload = () => { if (xhr.status === 200 && xhr.response) resolve(xhr.response as UploadResult); else reject(failure(xhr.status, xhr.response)); };
-    xhr.onerror = xhr.onabort = () => reject(new ApiError("offline", "连不上 Pinejay 服务", 0));
+    xhr.onerror = xhr.onabort = () => reject(new ApiError("offline", "连不上 RawLab Photos 服务", 0));
     xhr.onloadend = () => { clearTimeout(timer); signal.removeEventListener("abort", stop); };
     const stop = () => xhr.abort();
     signal.addEventListener("abort", stop);

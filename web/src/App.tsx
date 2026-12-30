@@ -87,7 +87,7 @@ export function App() {
   if (!session) return null;
   const rights = session.can ?? (session.role === "family" ? [] : permissions);
   const content = !session.authenticated
-    ? (session.mode === "password" ? <Suspense><SignIn onDone={reload} /></Suspense> : <div className="welcome outline-none" tabIndex={-1}><img src="/icon-256.png" width={96} height={96} alt="" /><h1>Pinejay</h1><p>{t.offline}</p></div>)
+    ? (session.mode === "password" ? <Suspense><SignIn onDone={reload} /></Suspense> : <div className="welcome outline-none" tabIndex={-1}><img src="/icon-256.png" width={96} height={96} alt="" /><h1>RawLab Photos</h1><p>{t.offline}</p></div>)
     : <Permissions.Provider value={rights}><Main key={[session.role, ...rights].join()} mode={session.mode} role={session.role ?? "owner"} {...theme} /></Permissions.Provider>;
   return <LookContext.Provider value={theme.look}>{content}<Toaster theme={theme.now} position="bottom-center" /></LookContext.Provider>;
 }
@@ -156,12 +156,11 @@ function Main({ mode, role, look, setLook, theme, now, palette, setTheme, setPal
   }
   const showBoard = spec.hasBoard && hasRail;
   const activeHue = wall && !isFolderView && spec.syncYearHue ? yearHue(activeYear) : null;
-  const isZh = t.photos === "照片";
   return <div className={showBoard ? "app with-rail" : "app"} data-hue={activeHue ?? undefined}>
     <nav className="side" aria-label={t.mainNav}>
       <a className="brand" href="/" onClick={e => { e.preventDefault(); go("/"); }}>
         <img src="/icon-64.png" width={32} height={32} alt="" />
-        <span className="brand-text"><b>{isZh ? "松鸦" : "Pinejay"}</b>{spec.brandSub && isZh && <small>Pinejay</small>}</span>
+        <span className="brand-text"><b>RawLab Photos</b></span>
       </a>
       {NAV.map(([href, name, Icon]) => <a key={href} href={href} aria-current={open === name ? "page" : undefined} onClick={e => { if (e.metaKey || e.ctrlKey) return; e.preventDefault(); go(href); }}><Icon size={19} strokeWidth={1.8} /><span>{t[name]}</span></a>)}
       <span className="grow" />

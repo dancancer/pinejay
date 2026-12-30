@@ -101,7 +101,7 @@ export function SharedAlbum({ token }: { token: string | null }) {
       setPhotos(b.data.photos);
       setCursor(b.data.next_cursor);
       setStatus("ready");
-      document.title = `${a.data.title} · Pinejay`;
+      document.title = `${a.data.title} · RawLab Photos`;
     }, () => {
       if (!stop.signal.aborted) setStatus("error");
     });
@@ -185,7 +185,7 @@ export function SharedAlbum({ token }: { token: string | null }) {
         <header className="shared-head">
           <div className="shared-brand">
             <img src="/icon-64.png" width={28} height={28} alt="" />
-            <span className="soft small">{t.shareFromPinejay}</span>
+            <span className="soft small">{t.shareFromApp}</span>
           </div>
           {info && <div className="shared-title-row">
             <h1>{info.title}</h1>

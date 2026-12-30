@@ -218,7 +218,7 @@ def test_exclude_and_restore_preserves_stars_albums_and_files(library, client, m
     userdata.set_star(library.store, [library.id("a/p00.jpg")], True)
     album_id = userdata.create_album(library.store, "合集", [library.id("b/keep.jpg"), library.id("a/p00.jpg"), library.id("a/p01.jpg")])
 
-    # 排除占大半数量的子文件夹：照片从松鸦里消失、原文件不动、不误判为 suspicious
+    # 排除占大半数量的子文件夹：照片从 RawLab Photos 里消失、原文件不动、不误判为 suspicious
     r = client.patch(f"/api/v1/folders/{library.folder_id}", json={"exclude": ["a"]})
     assert r.status_code == 200 and r.json()["exclude"] == ["a"]
     library.index()

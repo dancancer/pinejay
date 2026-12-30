@@ -185,7 +185,6 @@ function CalendarTripsList({ trips, order, onOrder, all, onToggleAll }: TripsLis
 }
 
 export const calendarLook: LookSpec = {
-  brandSub: false,
   hasBoard: false,
   syncYearHue: false,
   mapByMonth: false,

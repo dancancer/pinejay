@@ -1,6 +1,6 @@
 """把手机、电脑上选的照片存进收件箱。
 
-照片文件夹里只有这里会写，而且只新建文件：不覆盖、不改动、不删除已有的。松鸦把同一文件夹里主名相同的文件当成一张照片，
+照片文件夹里只有这里会写，而且只新建文件：不覆盖、不改动、不删除已有的。RawLab Photos 把同一文件夹里主名相同的文件当成一张照片，
 两部手机又都有 IMG_0001，所以每一批单独放一个文件夹。
 """
 import errno
@@ -107,7 +107,7 @@ def clean_name(raw: str) -> tuple[str, str]:
     name = "".join(ch for ch in name if unicodedata.category(ch) not in ("Cc", "Cs") and ch not in '<>:"|?*').strip()
     stem, dot, ext = name.rpartition(".")
     if not dot or ext.lower() not in PHOTO_KINDS and ext.lower() not in VIDEO_EXT:
-        raise ApiError("unsupported_file", "松鸦不认识这种格式的文件", 415, {"name": name})
+        raise ApiError("unsupported_file", "RawLab Photos 不认识这种格式的文件", 415, {"name": name})
     stem = stem.lstrip(".@# ").encode()[:MAX_STEM].decode(errors="ignore").rstrip(". ")
     return f"_{stem}" if RESERVED.match(stem) else stem or "photo", ext
 

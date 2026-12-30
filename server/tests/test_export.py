@@ -68,7 +68,7 @@ def test_export_zip_csv_xmp_and_exiftool_readback(library, client, tmp_path):
     resp = client.get("/api/v1/backups/export")
     assert resp.status_code == 200
     assert resp.headers["content-type"] == "application/zip"
-    assert "pinejay-export-" in resp.headers["content-disposition"]
+    assert "rawlab-photos-export-" in resp.headers["content-disposition"]
 
     zf = zipfile.ZipFile(io.BytesIO(resp.content))
     assert zf.testzip() is None

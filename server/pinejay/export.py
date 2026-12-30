@@ -45,10 +45,10 @@ PLACE_SOURCE_LABELS = {
     "model": "推测的",
 }
 
-README_TEXT = """松鸦（Pinejay）整理结果导出说明
+README_TEXT = """RawLab Photos 整理结果导出说明
 ================================
 
-本压缩包只包含你在松鸦里整理的信息，不包含照片和视频原文件。
+本压缩包只包含你在 RawLab Photos 里整理的信息，不包含照片和视频原文件。
 
 一、压缩包里的文件
 ------------------
@@ -57,8 +57,8 @@ README_TEXT = """松鸦（Pinejay）整理结果导出说明
    地点、纬度、经度与地点来源。文件带有 UTF-8 BOM，可直接用 Excel、Numbers 或 LibreOffice 打开。
    时间与地点来源说明：
    - 照片自带：来自照片原文件里的拍摄时间或 GPS 坐标
-   - 你改过的：你在松鸦里手动修改过的时间、相机校时或地点
-   - 推测的：由松鸦根据文件夹名、文件时间、相邻照片或模型推测得出
+   - 你改过的：你在 RawLab Photos 里手动修改过的时间、相机校时或地点
+   - 推测的：由 RawLab Photos 根据文件夹名、文件时间、相邻照片或模型推测得出
 
 2. 相册.csv
    记录每个手动相册的相册名、说明、照片顺序和所在位置（文件夹、相对位置）；
@@ -360,7 +360,7 @@ def _csv_chunk_stream(header: list[str], rows_iter: Iterator[list]) -> Iterator[
 
 
 def filename() -> str:
-    return f"pinejay-export-{datetime.now().astimezone().strftime('%Y%m%d')}.zip"
+    return f"rawlab-photos-export-{datetime.now().astimezone().strftime('%Y%m%d')}.zip"
 
 
 def stream_zip(store) -> Iterator[bytes]:

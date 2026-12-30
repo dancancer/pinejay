@@ -1,10 +1,10 @@
 # 外观约定
 
-图标原图是 `design/icon.png`。控件来自 [shadcn/ui](https://ui.shadcn.com/)（基于 Tailwind CSS 和 Radix UI，代码放在 `web/src/components/ui/`）。两套主题共用的基础样式放在 `web/src/styles.css`，各自独有的变量、排版与组件放在 `web/src/looks/`。
+图标是 `design/icon/` 里的两份矢量图：`original.svg`（五片羽毛，正在用）和 `overlap.svg`（黄青重叠变白，与 RawLab 图标同一个规矩）；用同目录的 `export.py` 导出各种尺寸。控件来自 [shadcn/ui](https://ui.shadcn.com/)（基于 Tailwind CSS 和 Radix UI，代码放在 `web/src/components/ui/`）。两套主题共用的基础样式放在 `web/src/styles.css`，各自独有的变量、排版与组件放在 `web/src/looks/`。
 
 ## 两套主题、各有深浅
 
-松鸦提供两套正式外观主题，在“设置 -> 外观”通过示意图点击即时切换，无需刷新，按设备保存在 `localStorage` 的 `look` 键，并由 `web/public/theme-init.js` 在首帧绘制前写入根元素的 `data-look` 避免闪烁：
+RawLab Photos 提供两套正式外观主题，在“设置 -> 外观”通过示意图点击即时切换，无需刷新，按设备保存在 `localStorage` 的 `look` 键，并由 `web/public/theme-init.js` 在首帧绘制前写入根元素的 `data-look` 避免闪烁：
 
 - **年份标签（`tabs`，默认）**：以白纸照片页、右侧深绿底板与按年份分色的索引标签为核心。
 - **挂历（`calendar`）**：以深色侧栏、桌面端左侧大号日期栏（中文含农历与节日）与红丸当前标记为核心。
@@ -24,7 +24,7 @@
 ## 各自规矩
 
 - **年份标签（`web/src/looks/tabs.tsx`、`tabs.css`）**：
-  - 206 像素侧栏（中文品牌带英文副标题）、71 像素带底线顶栏；照片墙右侧有 4 像素年份色竖线与 52 像素深绿底板，年份标签向右伸出（`PJ Barlow Digits`），按 `year % 7` 固定分七色（窗口较矮时整条统一先等高、仍放不下时全部横写），悬停或聚焦 0.15 秒在左侧弹出不透明月份网格。
+  - 206 像素侧栏、71 像素带底线顶栏；照片墙右侧有 4 像素年份色竖线与 52 像素深绿底板，年份标签向右伸出（`PJ Barlow Digits`），按 `year % 7` 固定分七色（窗口较矮时整条统一先等高、仍放不下时全部横写），悬停或聚焦 0.15 秒在左侧弹出不透明月份网格。
   - 单行日期标题（`月日 周X [年份] 地名 · 张数`），点击年份或月份跳转后第一天日期与顶栏分隔线保持 16–20 像素留白且不露出前一天照片边；照片圆角 6 像素，旅行和同年自动相册的 4:3 封面左上角带突出年份小耳；看大图信息栏顶部带年份色块；设置页宽屏带左侧粘性目录。
   - 六套配色调节左侧栏淡底、主按钮和无年份色页面的选中色。
 - **挂历（`web/src/looks/calendar.tsx`、`calendar.css`）**：
@@ -37,7 +37,7 @@
 1. **注册标识**：在 `web/src/lib/theme.ts` 的 `LOOKS` 加入新键，并在 `web/public/theme-init.js` 放行该值；在 `web/src/i18n.ts` 补齐中英文名称（`look_<id>`）。
 2. **主题样式**：新建 `web/src/looks/<id>.css` 并在 `web/src/main.tsx` 引入。样式层级在 `web/src/styles.css` 顶部固定为 `@layer theme, base, components, looks, phone, utilities;`：基础变量写成 `[data-look="<id>"]` 和 `:root[data-theme="dark"][data-look="<id>"], :root[data-theme="dark"] [data-look="<id>"]`，六套配色用 `:not([data-look])` 隔离，保证设置页里的小示意图可以独立指定主题并跟随深浅切换；桌面独有规则放 `@layer looks`、手机独有规则放 `@layer phone`，外层均用零优先级 `:where([data-look="<id>"])` 包裹，不压过共用窄屏规则；若用数字字体需起独立 `@font-face` 名称并写入 `--font-digits`。
 3. **实现主题表**：新建 `web/src/looks/<id>.tsx` 导出 `LookSpec`，并在 `web/src/looks/index.ts` 的 `LOOK_SPECS` 中登记，补全以下统一字段：
-   - 骨架开关：`brandSub`（品牌副标题）、`hasBoard`（右侧底板）、`syncYearHue`（是否同步当前年份色到 `.app`）、`mapByMonth`（地图侧栏是否按月分段加载）；
+   - 骨架开关：`hasBoard`（右侧底板）、`syncYearHue`（是否同步当前年份色到 `.app`）、`mapByMonth`（地图侧栏是否按月分段加载）；
    - 照片墙排版：`metrics`（行高、间距、日期栏）、`sectionSpacing`（跨段/跨年留白与换年标题高度）、`jumpOffset`（跳转后顶部留白）；
    - 视图部件：`YearSep`（换年分隔）、`DayHeader`（一天日期标题）、`Years`（右侧年份导航）、`TileMeta`（缩略图左下标记）、`ViewerDate`（大图信息日期头）、`TripsList`（旅行列表）、`AlbumCover`（相册封面）。
 4. **设置示意图与测试**：在 `web/src/views/Settings.tsx` 的 `LookPreview` 补一张纯 HTML/CSS 小示意图（不触发未激活主题的数字字体下载），运行 `web/src/lib/theme.test.ts` 与 `web/e2e/app.test.mjs` 验证对比度、切换和移动端无溢出。

@@ -59,7 +59,7 @@ def _check(store, raw: str, own_id: int | None = None) -> Path:
     data = store.cfg.data_dir
     # 数据目录放在照片文件夹里，就等于往原片目录写东西；反过来则会把预览图当成照片
     if data == path or path in data.parents or data in path.parents:
-        raise ApiError("folder_contains_data", "这个文件夹里有 Pinejay 自己的数据，不能作为照片文件夹",
+        raise ApiError("folder_contains_data", "这个文件夹里有 RawLab Photos 自己的数据，不能作为照片文件夹",
                        details={"data_dir": str(data)})
     for f in rows(store.conn):
         other = Path(f["path"])
@@ -127,7 +127,7 @@ def update(store, folder_id: int, changes: dict) -> None:
 
 
 def remove(store, folder_id: int) -> None:
-    """从 Pinejay 里移除，不碰磁盘上的照片。星标和相册留在 user.db，重新添加后接回。"""
+    """从 RawLab Photos 里移除，不碰磁盘上的照片。星标和相册留在 user.db，重新添加后接回。"""
     from . import copies, scan, scan_report, similar, tuck, userdata
     if folder_id not in paths(store.conn):
         raise ApiError("not_found", "没有这个照片文件夹", 404)

@@ -55,8 +55,6 @@ export interface FolderCoverProps {
 }
 
 export interface LookSpec {
-  /** 中文界面下，侧栏品牌名下方是否显示英文副标题 */
-  brandSub: boolean;
   /** 桌面端是否有右侧底板（需要为 .app 加 with-rail 和 .rail-board） */
   hasBoard: boolean;
   /** 是否把当前年份色挂到 .app 的 data-hue 上 */

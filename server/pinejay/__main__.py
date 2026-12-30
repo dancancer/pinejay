@@ -23,7 +23,7 @@ BLOCKED_PORTS = {1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 656
 
 
 def _lock(cfg):
-    """同一个数据目录只能有一个 Pinejay 在写。文件由系统在进程结束时自动解锁，崩溃后不会留下死锁。"""
+    """同一个数据目录只能有一个 RawLab Photos 在写。文件由系统在进程结束时自动解锁，崩溃后不会留下死锁。"""
     cfg.data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     f = open(cfg.data_dir / "pinejay.lock", "w")
     try:
@@ -34,7 +34,7 @@ def _lock(cfg):
             import fcntl
             fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
-        raise SystemExit(f"已经有一个 Pinejay 在使用这个数据目录：{cfg.data_dir}") from None
+        raise SystemExit(f"已经有一个 RawLab Photos 在使用这个数据目录：{cfg.data_dir}") from None
     return f
 
 
@@ -130,9 +130,9 @@ def serve(cfg, args) -> int:
             # 桌面外壳从标准输出读这一行；令牌不放在命令行参数里，免得同机其他用户从进程列表看到
             print(json.dumps({"event": "ready", "url": url, "token": token}), flush=True)
         elif token:
-            print(f"Pinejay 已启动，在这台电脑的浏览器里打开：{url}/open?token={token}", flush=True)
+            print(f"RawLab Photos 已启动，在这台电脑的浏览器里打开：{url}/open?token={token}", flush=True)
         else:
-            print(f"Pinejay 已启动：{url}", flush=True)
+            print(f"RawLab Photos 已启动：{url}", flush=True)
 
     server.startup = startup
     # uvicorn 停下后会把收到的信号再发一遍；先换掉默认处理，否则进程当场结束，来不及收尾
@@ -158,7 +158,7 @@ def serve(cfg, args) -> int:
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(prog="pinejay", description="Pinejay（松鸦）照片管理服务端")
+    ap = argparse.ArgumentParser(prog="pinejay", description="RawLab Photos 照片管理服务端")
     ap.add_argument("--version", action="version", version=__version__)
     ap.add_argument("--data-dir", help="数据目录，默认按系统习惯存放，也可用环境变量 PINEJAY_DATA_DIR")
     sub = ap.add_subparsers(dest="cmd", required=True)

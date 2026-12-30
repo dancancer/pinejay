@@ -1,7 +1,7 @@
 <p align="center">
-  <img src="web/public/icon-256.png" alt="松鸦图标" width="96" />
+  <img src="web/public/icon-256.png" alt="RawLab Photos 图标" width="96" />
 </p>
-<h1 align="center">松鸦 Pinejay</h1>
+<h1 align="center">RawLab Photos</h1>
 <p align="center">电脑和 NAS 上的照片和视频管理软件</p>
 <p align="center">
   <a href="README.en.md">English</a>

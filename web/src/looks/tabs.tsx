@@ -389,7 +389,6 @@ function TabsTripsList({ trips, order, onOrder, all, onToggleAll }: TripsListPro
 }
 
 export const tabsLook: LookSpec = {
-  brandSub: true,
   hasBoard: true,
   syncYearHue: true,
   mapByMonth: true,

@@ -3697,7 +3697,7 @@ for i in range(3):
       assert.equal(await ownerPage.getByText("可以播放视频").count(), 0, "纯照片相册不应显示“可以播放视频”");
       await ownerPage.getByLabel(/允许下载原图/).click();
       await ownerPage.getByRole("button", { name: "生成分享链接" }).click();
-      await ownerPage.getByText("这个链接只有这台电脑能打开。请用局域网地址打开松鸦，再复制链接").waitFor();
+      await ownerPage.getByText("这个链接只有这台电脑能打开。请用局域网地址打开 RawLab Photos，再复制链接").waitFor();
       assert.equal(await ownerPage.locator('[role="dialog"] .fresh').count(), 0, "刚生成的链接不应在上方重复显示");
       const shareUrl = (await ownerPage.locator('[role="dialog"] ul.lines.short code').first().innerText()).trim();
       assert.match(shareUrl, /\/s\/[A-Za-z0-9_-]{43}$/);
@@ -3707,7 +3707,7 @@ for i in range(3):
         Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined });
       });
       await ownerPage.locator('[role="dialog"] ul.lines.short').getByRole("button", { name: "复制链接" }).first().click();
-      await ownerPage.getByText("这个链接只有这台电脑能打开。请用局域网地址打开松鸦，再复制链接").waitFor();
+      await ownerPage.getByText("这个链接只有这台电脑能打开。请用局域网地址打开 RawLab Photos，再复制链接").waitFor();
       await ownerPage.evaluate(() => { document.execCommand = () => false; });
       await ownerPage.locator('[role="dialog"] ul.lines.short').getByRole("button", { name: "复制链接" }).first().click();
       await ownerPage.getByText("按 Ctrl+C / ⌘C 复制").waitFor();
@@ -4045,7 +4045,7 @@ test("全屏轮播：多入口、顺序/随机、暂停、键盘、刷新直播�
   assert.equal(manifestRes.status, 200);
   assert.ok(manifestRes.type.includes("application/manifest+json"), `manifest content-type 应为 application/manifest+json，实际 ${manifestRes.type}`);
   assert.equal(manifestRes.json.display, "standalone");
-  assert.ok(manifestRes.json.name.includes("松鸦") && manifestRes.json.name.includes("Pinejay"));
+  assert.equal(manifestRes.json.name, "RawLab Photos");
   assert.ok(manifestRes.iconStatuses.some(i => i.purpose === "maskable" && i.status === 200));
   for (const ic of manifestRes.iconStatuses) {
     assert.equal(ic.status, 200, `图标 ${ic.src} 应可访问`);
@@ -5661,7 +5661,7 @@ test("导出整理结果：设置备份区可下载 zip，内含照片和相册 
   const dlPromise = page.waitForEvent("download");
   await link.click();
   const dl = await dlPromise;
-  assert.match(dl.suggestedFilename(), /^pinejay-export-\d{8}\.zip$/);
+  assert.match(dl.suggestedFilename(), /^rawlab-photos-export-\d{8}\.zip$/);
   const savePath = join(dir, "exported.zip");
   await dl.saveAs(savePath);
   const listing = execFileSync("uv", ["run", "python", "-c", `
@@ -6024,7 +6024,7 @@ test("还没有添加文件夹时显示欢迎页，不是空白", async () => {
     const line = await new Promise(resolve => srv.stdout.once("data", d => resolve(JSON.parse(String(d).split("\n")[0]))));
     const p = await ctx.newPage();
     await p.goto(`${line.url}/open?token=${line.token}`);
-    await p.getByRole("heading", { name: "先告诉松鸦照片放在哪里" }).waitFor({ timeout: 10000 });
+    await p.getByRole("heading", { name: "先告诉 RawLab Photos 照片放在哪里" }).waitFor({ timeout: 10000 });
   } finally {
     await ctx.close();
     const gone = new Promise(resolve => srv.once("exit", resolve));
