@@ -45,10 +45,10 @@ PLACE_SOURCE_LABELS = {
     "model": "推测的",
 }
 
-README_TEXT = """松鸦（Pinejay）整理结果导出说明
+README_TEXT = """RawLab Photos 整理结果导出说明
 ================================
 
-本压缩包只包含你在松鸦里整理的信息，不包含照片和视频原文件。
+本压缩包只包含你在 RawLab Photos 里整理的信息，不包含照片和视频原文件。
 
 一、压缩包里的文件
 ------------------
@@ -57,8 +57,8 @@ README_TEXT = """松鸦（Pinejay）整理结果导出说明
    地点、纬度、经度与地点来源。文件带有 UTF-8 BOM，可直接用 Excel、Numbers 或 LibreOffice 打开。
    时间与地点来源说明：
    - 照片自带：来自照片原文件里的拍摄时间或 GPS 坐标
-   - 你改过的：你在松鸦里手动修改过的时间、相机校时或地点
-   - 推测的：由松鸦根据文件夹名、文件时间、相邻照片或模型推测得出
+   - 你改过的：你在 RawLab Photos 里手动修改过的时间、相机校时或地点
+   - 推测的：由 RawLab Photos 根据文件夹名、文件时间、相邻照片或模型推测得出
 
 2. 相册.csv
    记录每个手动相册的相册名、说明、照片顺序和所在位置（文件夹、相对位置）；
@@ -137,20 +137,24 @@ class _StreamZip:
         yield self._emit(header + name_b + compressed)
         self._entries.append((name_b, flags, ZIP_DEFLATE, self._dos_time, self._dos_date, crc, comp_size, uncomp_size, local_offset))
 
-    def write_stream(self, arcname: str, chunks: Iterator[bytes]) -> Iterator[bytes]:
+    def write_stream(self, arcname: str, chunks: Iterator[bytes], *, level: int = 6, size: int = 0, mtime: float | None = None) -> Iterator[bytes]:
+        """level=0 不压缩（照片本来就压过）；size 是事先知道的大小，快到 4 GB 时改用 64 位的长度。"""
         name_b = arcname.encode("utf-8")
         local_offset = self._offset
         flags = ZIP_UTF8 | ZIP_DATA_DESC
+        dos_time, dos_date = (self._dos_time, self._dos_date) if mtime is None else _dos_datetime(mtime)
+        big = size >= ZIP64_LIMIT_SIZE - (64 << 20)  # 不压缩时每 64 KB 多几个字节，留出余量
+        extra, hole = (struct.pack("<HHQQ", 0x0001, 16, 0, 0), ZIP64_LIMIT_SIZE) if big else (b"", 0)
         # 流式条目先发长度与 CRC 为 0 的本地头，结束后跟 16/24 字节数据描述符
         header = struct.pack(
             "<4sHHHHHIIIHH",
-            b"PK\x03\x04", 20, flags, ZIP_DEFLATE,
-            self._dos_time, self._dos_date, 0, 0, 0,
-            len(name_b), 0,
+            b"PK\x03\x04", 45 if big else 20, flags, ZIP_DEFLATE,
+            dos_time, dos_date, 0, hole, hole,
+            len(name_b), len(extra),
         )
-        yield self._emit(header + name_b)
+        yield self._emit(header + name_b + extra)
 
-        comp = zlib.compressobj(6, zlib.DEFLATED, -15)
+        comp = zlib.compressobj(level, zlib.DEFLATED, -15)
         crc = 0
         uncomp_size = 0
         comp_size = 0
@@ -168,9 +172,9 @@ class _StreamZip:
             comp_size += len(tail)
             yield self._emit(tail)
 
-        desc = struct.pack("<4sIII", b"PK\x07\x08", crc, comp_size, uncomp_size)
+        desc = struct.pack("<4sIQQ" if big else "<4sIII", b"PK\x07\x08", crc, comp_size, uncomp_size)
         yield self._emit(desc)
-        self._entries.append((name_b, flags, ZIP_DEFLATE, self._dos_time, self._dos_date, crc, comp_size, uncomp_size, local_offset))
+        self._entries.append((name_b, flags, ZIP_DEFLATE, dos_time, dos_date, crc, comp_size, uncomp_size, local_offset))
 
     def finish(self) -> Iterator[bytes]:
         cd_offset = self._offset
@@ -360,7 +364,36 @@ def _csv_chunk_stream(header: list[str], rows_iter: Iterator[list]) -> Iterator[
 
 
 def filename() -> str:
-    return f"pinejay-export-{datetime.now().astimezone().strftime('%Y%m%d')}.zip"
+    return f"rawlab-photos-export-{datetime.now().astimezone().strftime('%Y%m%d')}.zip"
+
+
+def _read(path, size: int) -> Iterator[bytes]:
+    """按登记的大小读；中途变短就断开，让浏览器报下载失败，不交出一份坏文件。"""
+    left = size
+    with open(path, "rb") as f:
+        while left:
+            data = f.read(min(left, 1 << 20))
+            if not data:
+                raise OSError(f"文件在下载途中变短了：{path}")
+            left -= len(data)
+            yield data
+
+
+def originals_zip(found: list, missing: list[tuple[str, str]]) -> Iterator[bytes]:
+    """把几张照片的原文件打成一包。重名的加序号；拿不到的写进清单，不悄悄少给。"""
+    zipper, used = _StreamZip(), set()
+    for f in found:
+        stem, ext = os.path.splitext(f.name)
+        name, n = f.name, 1
+        while name.casefold() in used:
+            n += 1
+            name = f"{stem} ({n}){ext}"
+        used.add(name.casefold())
+        yield from zipper.write_stream(name, _read(f.path, f.stat.st_size), level=0, size=f.stat.st_size, mtime=f.stat.st_mtime)
+    if missing:
+        text = "\r\n".join(["下面这些文件没能放进来：", "", *(f"{name}：{why}" for name, why in missing), ""])
+        yield from zipper.write_bytes("没有下载到的文件.txt", b"\xef\xbb\xbf" + text.encode())
+    yield from zipper.finish()
 
 
 def stream_zip(store) -> Iterator[bytes]:

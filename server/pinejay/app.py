@@ -301,7 +301,7 @@ def build(store, indexer, token: str | None = None, allowed_hosts=(), strict_hos
         """桌面外壳和“在浏览器里打开”用：换成 Cookie 后立即跳走，令牌不留在地址栏和历史里。"""
         given = request.query_params.get("token", "")
         if checker.mode != "token" or checker.check(given) is None:
-            return Response("链接已失效，请重新打开 Pinejay", status_code=403, media_type="text/plain; charset=utf-8")
+            return Response("链接已失效，请重新打开 RawLab Photos", status_code=403, media_type="text/plain; charset=utf-8")
         response = RedirectResponse("/", status_code=303)
         api.set_cookie(response, given, secure=False)
         return response

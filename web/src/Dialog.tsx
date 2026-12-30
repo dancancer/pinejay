@@ -9,6 +9,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { ErrorMsg } from "@/components/ErrorMsg";
 import { Button } from "@/components/ui/button";
 import {
   Dialog as ShadcnDialog,
@@ -72,16 +73,24 @@ export function Ask({ title, text, yes, onYes, onNo, returnFocus }: { title: str
   );
 }
 
-export function NameAlbum({ title, value = "", label = t.albumName, description, yes, onYes, onNo, returnFocus }: { title: string; value?: string; label?: string; yes: string; description?: string; onYes(name: string, description?: string): void; onNo(): void; returnFocus?: HTMLElement | null }) {
-  const [name, set] = useState(value), [note, setNote] = useState(description);
+export function NameAlbum({ title, value = "", label = t.albumName, description, yes, onYes, onNo, returnFocus }: { title: string; value?: string; label?: string; yes: string; description?: string; onYes(name: string, description?: string): void | Promise<unknown>; onNo(): void; returnFocus?: HTMLElement | null }) {
+  const [name, set] = useState(value), [note, setNote] = useState(description), [error, fail] = useState(""), [busy, setBusy] = useState(false);
+  // 交回 Promise 的由调用方在成功后关掉弹窗；没存上就留在这里，写的字不丢
+  const submit = () => {
+    const saving = onYes(name.trim(), note);
+    if (!saving) return;
+    setBusy(true); fail("");
+    saving.catch((e: Error) => { fail(e.message); setBusy(false); });
+  };
   return (
     <Dialog title={title} onClose={onNo} returnFocus={returnFocus}>
-      <form onSubmit={e => { e.preventDefault(); if (name.trim()) onYes(name.trim(), note); }}>
+      <form onSubmit={e => { e.preventDefault(); if (name.trim() && !busy) submit(); }}>
         <Input autoFocus aria-label={label} placeholder={label} value={name} onChange={e => set(e.target.value)} maxLength={200} />
         {description !== undefined && <Input className="mt-3" aria-label={t.albumDescription} placeholder={t.albumDescription} value={note} onChange={e => setNote(e.target.value)} maxLength={5000} />}
+        <ErrorMsg>{error}</ErrorMsg>
         <DialogFooter className="mt-5">
           <Button type="button" variant="secondary" onClick={onNo}>{t.cancel}</Button>
-          <Button type="submit" disabled={!name.trim()}>{yes}</Button>
+          <Button type="submit" disabled={!name.trim() || busy}>{yes}</Button>
         </DialogFooter>
       </form>
     </Dialog>

@@ -73,7 +73,7 @@ def test_desktop_mode_end_to_end(spawn, tmp_path):
     assert ready["event"] == "ready" and ready["url"].startswith("http://127.0.0.1:") and len(ready["token"]) >= 40
     with httpx.Client(base_url=ready["url"], follow_redirects=True) as c:
         assert c.get("/api/v1/library").status_code == 401
-        assert "Pinejay" in c.get("/open", params={"token": ready["token"]}).text
+        assert "RawLab Photos" in c.get("/open", params={"token": ready["token"]}).text
         headers = {"Origin": ready["url"]}
         assert c.post("/api/v1/folders", json={"path": str(tmp_path / "photos")}, headers=headers).status_code == 201
         wait_for(lambda: c.get("/api/v1/scan").json()["progress"]["preview"]["done"] == 3)

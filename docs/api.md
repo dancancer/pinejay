@@ -1,4 +1,4 @@
-# Pinejay API v1
+# RawLab Photos API v1
 
 所有接口都在 `/api/v1` 路径下，请求和响应体都使用 UTF-8 编码的 JSON。网页界面、桌面版和后续手机 App 共用这一套接口。小版本更新只会新增字段，不会修改或删除已有字段。需要做不兼容改动时，会另开 `/api/v2`。
 
@@ -40,7 +40,7 @@
 | 权限 | 接口和范围 |
 |---|---|
 | `upload` | `PUT /uploads`、`POST /files/lookup`、`POST /scan`（仅空对象，返回 202 和 `{}`，不能确认移除或查询状态） |
-| `download` | `GET /files/{id}/original`、`GET /files/{id}/edited` |
+| `download` | `GET /photos/download`、`GET /files/{id}/original`、`GET /files/{id}/edited` |
 | `star` | `POST /photos/star`、`PATCH /photos/{id}` 的 `starred` |
 | `albums` | `POST /albums`、`PATCH /albums/{id}`、`PUT /albums/order`、`POST /albums/{id}/photos` 及其 `/remove`、`/move`。家人新建时必须有可见照片，排序只传可见编号 |
 | `info` | `PATCH /photos/{id}` 的 `description`、`taken_at`、`place`，`GET /places` 和 `PATCH /people/{id}` 的 `name` |
@@ -355,7 +355,7 @@
 - `files` 为关联文件列表 `[{"id", "rel_path", "name", "kind", "role", "size", "fingerprint", "download_url"}]`。
 - `file` 为按与 `GET /photos?include=file` 同一规则选出的主要文件 `{"id", "name", "kind", "size", "fingerprint", "download_url"}`（无文件时为 `null`）。
 - `edits` 为这张照片上未清除的 RawLab 手动编辑摘要列表 `[{"file_id", "file_name", "version", "seq", "fingerprint", "summary", "updated_at"}]`，按最近修改排序；没有时为空数组。
-- `render` 为这张照片当前已传到松鸦的 RawLab 修图成片摘要 `{"version", "current", "full", "width", "height", "size", "download_url"}`，没有时为 `null`。同一张照片有多个文件（如 RAW + JPEG）时，先按与 `file` 相同的优先级定出主编辑文件，只用那个文件的成片，不借用另一文件的成片。其中 `current` 表示成片对应的编辑版本是否与当前编辑版本一致；`full` 为 `true` 时是全尺寸图、`download_url` 指向 `/api/v1/files/{id}/edited`，`false` 时为 `null`。
+- `render` 为这张照片当前已传到 RawLab Photos 的 RawLab 修图成片摘要 `{"version", "current", "full", "width", "height", "size", "download_url"}`，没有时为 `null`。同一张照片有多个文件（如 RAW + JPEG）时，先按与 `file` 相同的优先级定出主编辑文件，只用那个文件的成片，不借用另一文件的成片。其中 `current` 表示成片对应的编辑版本是否与当前编辑版本一致；`full` 为 `true` 时是全尺寸图、`download_url` 指向 `/api/v1/files/{id}/edited`，`false` 时为 `null`。
 - `copies` 为内容完全相同的其他照片位置列表，格式同 `/copies`。
 - `similar` 为 `{"burst": [...], "burst_start": 0, "burst_total": 0, "burst_cover": null, "small": [...]}`，其中 `burst` 是这一叠连拍里前后各 100 张以内的照片，按时间排序。`burst_start` 是其中第一张在整叠里的序号，从 0 开始，`burst_total` 是整叠张数，`burst_cover` 是封面照片的编号。`small` 是归在这张下面的压缩小图位置。
 - `album_ids` 为所属相册编号数组。
@@ -365,7 +365,7 @@
 
 ### `PATCH /photos/{id}`
 
-只提交需要修改的字段，返回更新后的完整详情。所有改动只保存在松鸦数据库里，不写入照片文件。
+只提交需要修改的字段，返回更新后的完整详情。所有改动只保存在 RawLab Photos 数据库里，不写入照片文件。
 
 | 字段 | 说明 |
 | --- | --- |
@@ -388,6 +388,7 @@
 | `GET /photos/{id}/preview` | 返回长边 1600 像素的 AVIF；当请求头 `Accept` 不含 `image/avif` 时临时转为 JPEG，响应始终带 `Vary: Accept`，参数和缓存行为同上 |
 | `GET /photos/{id}/video` | 播放视频流（可选查询参数 `part`，从 0 开始，默认 0，对应分段视频的各段；可选 `source=original` 按原片分段读取 `.mp4`/`.mov` 原文件）。不传 `source` 时优先返回小副本（`Content-Type: video/mp4`），其次返回浏览器可直接播放的原片，再其次返回后台生成好的 720p 小视频（见[小视频](#小视频)），都没有返回 404 `not_playable`；`source=original` 在原片不是 `.mp4`/`.mov` 时返回 404 `not_playable`，非法 `source` 返回 400。复用原文件校验与分段读取（`Range`、`ETag`、304、离线 503、越权 403） |
 | `GET /photos/{id}/adjusted` | 下载自动修图的结果，`Content-Type: image/jpeg`，文件名固定为 `原名-自动修图.jpg`，带相机、镜头、时间和曝光信息，不带定位和机身序列号。装了 RawLab 命令行程序时按存着的参数现做全尺寸图，要等几秒到几十秒，同时只做一张，做完不保存；没装时返回存着的那张预览（长边 1600 像素）。要用到 RAW 原文件，文件夹断开、文件不在或被改动时的错误与下载原文件相同；没有自动修图的结果返回 404 `not_ready`，RawLab 没做成返回 500 `render_failed` |
+| `GET /photos/download` | 把几张照片的原文件打成一个 zip 边读边下（支持 `HEAD`）。`ids` 是逗号隔开的照片编号，最多 500 张；RAW 和 JPEG 都在内，相机自带的小视频和缩略图不在内；重名的加序号。有文件拿不到时其余照给，包里的 `没有下载到的文件.txt` 写明是哪些和原因；一个都拿不到时返回第一个的错误 |
 | `GET /files/{id}/original` | 流式下载已登记的原文件（支持 `GET` 和 `HEAD`），以 `Content-Disposition: attachment` 返回正确的中英文文件名。支持 `Range`、`If-Range`、`ETag` 与 `If-None-Match`（304）。文件夹断开返回 503 `folder_offline`，文件不存在返回 404 `file_missing`，文件在磁盘上被改动返回 409 `file_changed`，符号链接或越界路径返回 403 `path_not_allowed` |
 | `GET /files/{id}/edited` | 流式下载该文件对应的 RawLab 全尺寸修图成片（支持 `GET`、`HEAD`、`Range`、`ETag` 与 304），`Content-Type: image/jpeg`，下载文件名固定为 `原名-已修.jpg`。尚未传全尺寸图或编辑已清除时返回 404 `not_ready` |
 
@@ -395,7 +396,7 @@
 
 ## RawLab 编辑与文件指纹
 
-编辑记录以 32 位小写十六进制文件内容指纹为主键保存在 `user.db`，与星标标记、照片编号和文件编号都无关。同一张照片里的 RAW、JPEG、增强 DNG 指纹不同，编辑各自独立；相同内容放在两个位置时共用同一条编辑，两处都会显示为已修；连拍组里修过的照片会直接显示并在整理时作为连拍封面优先保留。松鸦原样保存 `state` 和 `unknown_slices` 两个 JSON 对象，不解读也不裁剪未知字段；单条编辑的 `state` 加 `unknown_slices` 最多 2 MB，超过返回 413 `request_too_large`。`summary` 为可选只读摘要 `{"look", "monochrome", "hdr", "local_adjustments", "crop_aspect"}`，会写入照片详情和搜索词。
+编辑记录以 32 位小写十六进制文件内容指纹为主键保存在 `user.db`，与星标标记、照片编号和文件编号都无关。同一张照片里的 RAW、JPEG、增强 DNG 指纹不同，编辑各自独立；相同内容放在两个位置时共用同一条编辑，两处都会显示为已修；连拍组里修过的照片会直接显示并在整理时作为连拍封面优先保留。RawLab Photos 原样保存 `state` 和 `unknown_slices` 两个 JSON 对象，不解读也不裁剪未知字段；单条编辑的 `state` 加 `unknown_slices` 最多 2 MB，超过返回 413 `request_too_large`。`summary` 为可选只读摘要 `{"look", "monochrome", "hdr", "local_adjustments", "crop_aspect"}`，会写入照片详情和搜索词。
 
 筛选、详情、搜索都只认指纹相同；记录的文件位置只作为提示：当某个文件自己没有编辑记录、内容不是从别处搬来的、且有一条未清除的编辑记着这个位置（忽略大小写）时，`GET /files/{id}/edit` 会通过 `previous` 给出旧编辑内容，由 RawLab 询问用户要不要沿用。用户沿用时直接往返回的当前 `fingerprint` 写 `PUT /edits/{fingerprint}`（`expected_version: 0`）；选不沿用时往当前 `fingerprint` 调 `DELETE /edits/{fingerprint}?expected_version=0`，以后不再提示（旧指纹记录原样保留，万一旧文件拷回仍按指纹自动接上）。
 
@@ -411,7 +412,7 @@
 | `POST /edits/{fingerprint}/snapshots` | 保存一份本地冲突版本作为快照，传 `{"version", "state", "unknown_slices"?, "summary"?}`，返回 201；该指纹还没有编辑记录时返回 404；超过 3 份自动删掉最旧的 |
 | `GET /edits/{fingerprint}/snapshots/{snapshot_id}` | 读取指定快照完整内容（含 `fingerprint`、`state`、`unknown_slices`、`summary`） |
 | `GET /edits/changes` | 按递增序号分页查询变化，参数 `after`（默认 `0`）和 `limit`（1 到 500，默认 100）。每个指纹只出现一次，每条带 `files: [{"file_id", "photo_id"}]`（当前库里没有对应文件时为空数组）；返回 `{"epoch", "changes": [...], "next_after", "has_more", "latest_seq"}`。文件改名、换位置、硬盘插拔或重建索引都不发新序号，编号随时会变，要用时拿指纹查 `POST /files/lookup` |
-| `POST /edits/import` | 首次批量导入，传 `{"items": [{"fingerprint", "state", "unknown_slices"?, "summary"?}]}`（1 到 500 条，整批请求体须控制在 4 MB 以内）。指纹格式正确即写入（不要求文件已在库里），松鸦里已有记录的（含已清除的）一律跳过不覆盖，返回 `{"imported": [...], "skipped": [...]}` |
+| `POST /edits/import` | 首次批量导入，传 `{"items": [{"fingerprint", "state", "unknown_slices"?, "summary"?}]}`（1 到 500 条，整批请求体须控制在 4 MB 以内）。指纹格式正确即写入（不要求文件已在库里），RawLab Photos 里已有记录的（含已清除的）一律跳过不覆盖，返回 `{"imported": [...], "skipped": [...]}` |
 | `POST /files/lookup` | 家人仅返回可见文件是否存在 `{"matches":{"指纹":true或false}}`，不返回路径、编号、编辑信息或待处理数。主人按内容指纹批量查照片和文件编号，传 `{"fingerprints": [...], "on_disk"?}`（1 到 1000 个；`on_disk: true` 时再核对文件此刻是否还在磁盘上，刚被删掉、还没重新扫描的不算有，没连上的文件夹仍算有），返回 `{"matches": {"指纹": [{"photo_id", "file_id", "folder_id", "rel_path", "name", "kind", "role", "size"}]}, "pending": 0}`。命中的重复照片自动对应到主照片；`pending` 表示当前还有多少在线文件尚未算出指纹，客户端可据此决定是否稍后再查 |
 
 ## 相机时间校正
@@ -488,7 +489,7 @@
 | `PATCH /folders/{id}` | 修改 `path`、`name`、`exclude` 或 `family_hidden`（布尔值，是否不给家人看），并触发扫描 |
 | `POST /folders/{id}/check` | 传 `{"path"}`，核对新位置里有没有原来登记的文件，不修改任何数据。从已有文件均匀抽最多 50 个比对相对路径和大小（不跟随软链接），返回 `{"checked", "found", "missing"}`（`missing` 最多列 5 个）。路径不存在、包含数据目录或与其他文件夹重叠时按添加文件夹的规则报错 |
 | `POST /folders/{id}/exclude` | 传 `{"path"}`（完整路径），服务端解析真实路径并校验在该文件夹之下后加入 `exclude`，触发扫描并返回更新后的文件夹 |
-| `DELETE /folders/{id}` | 从松鸦中移除文件夹，不碰磁盘文件，保留星标和相册记录，返回 204 |
+| `DELETE /folders/{id}` | 从 RawLab Photos 中移除文件夹，不碰磁盘文件，保留星标和相册记录，返回 204 |
 | `GET /folders/browse` | 传查询参数 `path`，列出服务端该目录下的子目录，用于 NAS 版网页选择文件夹；传 `parent=true` 时从 `path` 最近一个还存在的上级目录开始。桌面版用 `window.pinejayDesktop.chooseFolder()` |
 | `POST /folders/compare` | 启动两个文件夹的只读内容比较，返回 202。`left` 和 `right` 各传 `{"folder_id", "dir"}` 或 `{"path"}`。两边为同一文件夹或互相包含时返回 400；已有任务运行时返回 409 |
 | `GET /folders/compare` | 查询当前或最近一次比较任务的状态、进度与统计（`only_left`、`only_right`、`different_path`、`same_path`、`unreadable`），结果只保存在内存中 |
@@ -505,7 +506,7 @@
 
 - 请求头为 `Content-Type: application/octet-stream`，正文就是文件内容，单个文件上限 8 GB。
 - `batch` 必填，格式固定为 `年-月-日 时.分.秒`。每一批照片存进收件箱里以它命名的文件夹，同一批的请求都传同一个值，重试时也不变。
-- `name` 必填。只取最后一段，去掉各系统不允许的字符，扩展名必须是松鸦支持的照片或视频格式。同名的不覆盖，改存为 `IMG_0001 (2).HEIC`；RAW 和同名的 JPEG 或 HEIC 保留原名，配成一张。
+- `name` 必填。只取最后一段，去掉各系统不允许的字符，扩展名必须是 RawLab Photos 支持的照片或视频格式。同名的不覆盖，改存为 `IMG_0001 (2).HEIC`；RAW 和同名的 JPEG 或 HEIC 保留原名，配成一张。
 - `modified` 可选，文件修改时间的毫秒时间戳，晚于现在的不理。没有拍摄参数的照片靠它推测时间。
 
 存好时返回 `{"status": "saved", "folder_id", "dir", "name"}`，`dir` 和 `name` 是实际存放的位置；库里已有相同内容时不保存，返回 `{"status": "exists"}`；iPhone 由 HEIC 转成的 JPEG，库里有同名、同机型、同一秒拍的 HEIC 且画面几乎没有差别时也一样。中途断开、出错或超限都不留下半截文件。磁盘空间不够（存完后剩余会少于 1 GB）返回 507 `disk_full`，文件夹没连上返回 503 `folder_offline`，不能写返回 409 `folder_not_writable`，没设收件箱返回 409 `inbox_not_set`。

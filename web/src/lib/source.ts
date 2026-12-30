@@ -6,7 +6,7 @@ export type TripOrder = (typeof TRIP_ORDERS)[number];
 /** 相册列表的排法：自己排的顺序，或按里面照片的拍摄时间。 */
 export const ALBUM_LIST_ORDERS = ["manual", "newest", "oldest"] as const;
 export type AlbumListOrder = (typeof ALBUM_LIST_ORDERS)[number];
-export interface Section { key: string; count: number; photos: Photo[]; cursor: string | null; done: boolean; loading: boolean; failed: boolean; /** 按年、按月看时这个月的代表照片 */ picks?: Highlight[] }
+export interface Section { key: string; count: number; photos: Photo[]; cursor: string | null; done: boolean; loading: boolean; failed: boolean; /** 按年、按月看时这个月的代表照片 */ picks?: Highlight[]; /** 照片很少的一年整年合成一段时，里面有哪些月份 */ months?: string[] }
 export interface Backend {
   timeline(f: Filters, signal?: AbortSignal): Promise<{ total: number; has_videos?: boolean; months: MonthCount[] }>;
   photos(f: Filters, signal?: AbortSignal): Promise<PhotoPage>;
@@ -50,7 +50,7 @@ export class PhotoSource {
   private stop = new AbortController();
   private pending = new Map<Section, Promise<void>>();
 
-  constructor(private backend: Backend, readonly filters: Filters, readonly byMonth: boolean, readonly pageSize: number = DEFAULT_PAGE) {}
+  constructor(private backend: Backend, readonly filters: Filters, readonly byMonth: boolean, readonly pageSize: number = DEFAULT_PAGE, readonly joinSparse = false) {}
 
   /** 用现成的照片列表构造只读数据源（供“往年今天”大图左右翻页）。 */
   static fromList(photos: Photo[]): PhotoSource {
@@ -87,7 +87,8 @@ export class PhotoSource {
       const { total, has_videos, months } = await this.backend.timeline(rest, this.stop.signal);
       this.total = total;
       this.hasVideos = Boolean(has_videos);
-      return (sort === "oldest" ? [...months].reverse() : months).map(m => ({ ...section(m.month, m.count), picks: m.photos }));
+      const list = (sort === "oldest" ? [...months].reverse() : months).map(m => ({ ...section(m.month, m.count), picks: m.photos }));
+      return this.joinSparse ? joinYears(list) : list;
     }
     const page = await this.backend.photos({ ...this.filters, ...(this.loose && { loose: true }), limit: this.pageSize }, this.stop.signal);
     this.total = page.total ?? page.photos.length;
@@ -104,7 +105,7 @@ export class PhotoSource {
     if (running) return running;
     s.loading = true; s.failed = false;
     const loose = this.loose;
-    const job = this.backend.photos({ ...this.filters, ...(s.key && { month: s.key }), ...(this.loose && { loose: true }), limit, ...(s.cursor && { cursor: s.cursor }) }, this.stop.signal)
+    const job = this.backend.photos({ ...this.filters, ...(s.months ? { year: Number(s.key.slice(0, 4)) } : s.key && { month: s.key }), ...(this.loose && { loose: true }), limit, ...(s.cursor && { cursor: s.cursor }) }, this.stop.signal)
       .then(page => {
         const seen = new Set(s.photos.map(p => p.id));
         s.photos = s.photos.concat(page.photos.filter(p => !seen.has(p.id)));
@@ -140,6 +141,7 @@ export class PhotoSource {
       for (const s of next) {
         const was = old.get(s.key);
         if (!was || !this.byMonth) continue;
+        if (!!was.months !== !!s.months) continue;
         if (!open.has(s.key)) { if (was.count === s.count && was.photos.every(p => p.thumb_url)) Object.assign(s, was, { loading: false, picks: s.picks }); continue; }
         while (!s.done && s.photos.length < was.photos.length) {
           const before = s.photos.length;
@@ -184,7 +186,7 @@ export class PhotoSource {
 
   /** 直接打开的大图（刷新或点网址进来）所在的月份可能还没取过：取到有它为止，前后翻页才接得上。 */
   async reveal(id: number, month: string): Promise<void> {
-    const s = this.byMonth ? this.sections.find(s => s.key === month) : undefined;
+    const s = this.byMonth ? this.sections.find(s => s.key === month || s.months?.includes(month)) : undefined;
     while (s && !s.done && !s.photos.some(p => p.id === id)) { await this.more(s, 500); if (s.failed) return; }
   }
 
@@ -206,3 +208,15 @@ export class PhotoSource {
 }
 
 const section = (key: string, count: number): Section => ({ key, count, photos: [], cursor: null, done: false, loading: false, failed: false });
+
+/** 星标、人物这类零散的照片一个月往往只有一两张，按月分段会留下大片空白：平均每月不到 8 张的年份合成一段，几个月的照片就能排在同一行。 */
+function joinYears(list: Section[]): Section[] {
+  const out: Section[] = [];
+  for (let i = 0; i < list.length;) {
+    const year = list[i]!.key.slice(0, 4), group = list.slice(i).filter(s => s.key.startsWith(year)), count = group.reduce((n, s) => n + s.count, 0);
+    if (group.length > 1 && count < group.length * 8) out.push({ ...group[0]!, count, months: group.map(s => s.key) });
+    else out.push(...group);
+    i += group.length;
+  }
+  return out;
+}

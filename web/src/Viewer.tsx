@@ -12,11 +12,12 @@ import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Separator } from "@/components/ui/separator";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { api, signedOut } from "./api";
+import { api } from "./api";
 import { Filmstrip, type FilmSide } from "./Filmstrip";
 import { lang, t } from "./i18n";
 import { go, useMedia, useWakeLock } from "./lib/hooks";
 import { duration, size } from "./lib/size";
+import { downloadUrl, saveAs, showDownloadError } from "./lib/download";
 import { canFullscreen, exitFullscreen, isFullscreen } from "./lib/slideshow";
 import type { PhotoSource } from "./lib/source";
 import { readStorage, writeStorage } from "./lib/theme";
@@ -26,13 +27,14 @@ import { useLookSpec } from "./looks";
 import type { AdjustField, ClockScope, Photo, PhotoDetail, PhotoFile, PhotoRender, PlaceCandidate } from "./types";
 import { folderUrl } from "./views/Folders";
 
-const TOOL = "size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15";
-/** 照片区窄到排不下时，这些按钮收进“更多操作”。按照片区自己的宽度算，信息栏开着也对。 */
-const FOLD = "@max-[700px]:hidden", UNFOLD = "hidden @max-[700px]:inline-flex";
+const TOOL = "size-10 max-[760px]:size-11 rounded-lg text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15";
+/** 放得下就全摆在工具条上；照片区窄到排不下时，fold 的收进“更多操作”，带名字和快捷键。按照片区自己的宽度算，信息栏开着也对。 */
+const FOLD = "@max-[700px]:hidden", UNFOLD = "hidden @max-[700px]:flex";
 
-interface Tool { id: string; icon: LucideIcon; label: string; hint?: string; tip?: string; run(): void; pressed?: boolean; disabled?: boolean; fold?: boolean; className?: string }
+interface Tool { id: string; icon: LucideIcon; label: string; hint?: string; tip?: string; run(): void; pressed?: boolean; disabled?: boolean; fold?: boolean; text?: boolean; className?: string }
 function ToolButton({ tool: x }: { tool: Tool }) {
-  return <Button variant="ghost" size="icon" className={`${TOOL} aria-pressed:bg-white/20 ${x.fold ? FOLD : ""} ${x.className ?? ""}`} aria-label={x.label} title={`${x.tip ?? x.label}${x.hint ? `  ${x.hint}` : ""}`} aria-pressed={x.pressed} disabled={x.disabled} onClick={x.run}><x.icon className="size-6" /></Button>;
+  if (x.text) return <Button className="mr-1 h-9 self-center rounded-lg px-3 @max-[700px]:hidden" title={x.hint} onClick={x.run}><x.icon className="size-4" />{x.label}</Button>;
+  return <Button variant="ghost" size="icon" className={`${TOOL} aria-pressed:bg-white/20 ${x.fold ? FOLD : ""} ${x.className ?? ""}`} aria-label={x.label} title={`${x.tip ?? x.label}${x.hint ? `  ${x.hint}` : ""}`} aria-pressed={x.pressed} disabled={x.disabled} onClick={x.run}><x.icon className="size-5" /></Button>;
 }
 
 const USE_SMALL = typeof matchMedia === "function" && matchMedia("(max-width: 760px) and (orientation: portrait)").matches;
@@ -58,44 +60,6 @@ const formatCodec = (codec: string | null) => {
   if (low === "hevc" || low === "h265") return "HEVC";
   return codec.toUpperCase();
 };
-
-/** 按错误码给出当前语言的提示，避免英文界面弹出服务端中文兜底文案。 */
-const downloadErrorText = (code?: string) => {
-  if (code === "not_ready") return t.downloadEditedNotReady;
-  if (code === "folder_offline") return t.downloadOffline;
-  if (code === "file_missing" || code === "not_found") return t.downloadMissing;
-  if (code === "file_changed") return t.downloadChanged;
-  if (code === "path_not_allowed") return t.downloadForbidden;
-  if (code === "render_failed") return t.adjustedFailed;
-  return t.downloadFailed;
-};
-
-async function showDownloadError(res: Response) {
-  const body = await res.json().catch(() => null);
-  const code = body?.error?.code as string | undefined;
-  if (res.status === 401 && code === "not_authenticated") signedOut.dispatchEvent(new Event("change"));
-  else toast.error(downloadErrorText(code));
-}
-
-function saveAs(url: string, name: string) {
-  const a = document.createElement("a");
-  a.href = url;
-  a.setAttribute("download", name);
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-}
-
-/** 先用 HEAD 确认文件可读再交给浏览器流式下载，既不把大文件读进内存，也能在文件变动或断连时弹出对应语言提示。 */
-async function downloadUrl(url: string) {
-  try {
-    const r = await fetch(url, { method: "HEAD", credentials: "same-origin" });
-    if (!r.ok) return void await showDownloadError(await fetch(url, { credentials: "same-origin" }));
-    saveAs(url, "");
-  } catch {
-    toast.error(t.downloadFailed);
-  }
-}
 
 const making = new Set<string>();
 
@@ -534,20 +498,21 @@ export function Viewer({ id, source, openRawlab, canFindSimilar, singleFolder, t
   const photoTools: Tool[] = [
     ...(!readonly ? [{ id: "todo", icon: ListTodo, label: inTodo ? t.removeFromTodo : t.addToTodo, pressed: inTodo, disabled: !p || todoBusy, run: () => void toggleTodo(), fold: auto, className: "aria-pressed:bg-white/25 aria-pressed:ring-1 aria-pressed:ring-white/45" }] : []),
     ...(can("star") ? [{ id: "star", icon: Star, label: shown?.starred ? t.unstar : t.star, hint: "S", pressed: !!shown?.starred, run: star, className: "star aria-pressed:bg-transparent" }] : []),
-    ...(!readonly && onTuck ? [{ id: "archive", icon: isTucked ? ArchiveRestore : Archive, label: isTucked ? t.untuck : t.tuck, tip: isTucked ? undefined : t.tuckTip, disabled: tuckBusy, run: () => void toggleTuck() }] : []),
-    ...(edit ? [{ id: "rawlab", icon: SquarePen, label: t.openRawlab, hint: "R", run: edit, fold: true }] : []),
+    ...(!readonly && onTuck ? [{ id: "archive", icon: isTucked ? ArchiveRestore : Archive, label: isTucked ? t.untuck : t.tuck, tip: isTucked ? undefined : t.tuckTip, disabled: tuckBusy, run: () => void toggleTuck(), fold: true }] : []),
+    ...(edit ? [{ id: "rawlab", icon: SquarePen, label: t.openRawlab, hint: "R", run: edit, fold: true, text: true }] : []),
     { id: "thumbs", icon: GalleryThumbnails, label: t.thumbs, hint: "T", pressed: film === "on", run: toggleFilm, fold: true },
   ];
   const hideBar: Tool = { id: "bar", icon: ChevronUp, label: t.barHide, hint: "H", run: toggleBar, fold: true };
-  const folded = [autoTool, ...viewTools, ...photoTools, hideBar].filter(x => x.fold);
+  const folded = [...photoTools.filter(x => x.id === "rawlab"), autoTool, ...viewTools, ...photoTools.filter(x => x.id !== "rawlab"), hideBar].filter(x => x.fold);
   const cls = ["viewer", infoOpen && "with-info", full && "full", !barOn && "bare", idle && "idle"].filter(Boolean).join(" ");
   return <div ref={box} className={cls} role="dialog" aria-modal="true" aria-label={t.photos} tabIndex={-1}>
     <div ref={stage} className={burst.length ? "stage has-strip" : "stage"} onDoubleClick={onDoubleClick} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={endDrag} onPointerCancel={endDrag}>
-      {!barOn && <Button variant="ghost" size="icon" className={`vshow ${TOOL}`} aria-label={t.barShow} title={`${t.barShow}  H`} onClick={toggleBar}><ChevronDown className="size-6" /></Button>}
+      {!barOn && <Button variant="ghost" size="icon" className={`vshow ${TOOL}`} aria-label={t.barShow} title={`${t.barShow}  H`} onClick={toggleBar}><ChevronDown className="size-5" /></Button>}
       {barOn && <div className="vbar">
         <ToolButton tool={{ id: "close", icon: X, label: t.back, run: onClose }} />
         {activePart && playParts.length > 1 && <span className="vpart num">{t.videoPart(partIdx + 1, playParts.length)}</span>}
         <span className="grow" />
+        {photoTools.filter(x => x.text).map(x => <ToolButton key={x.id} tool={x} />)}
         <ToolButton tool={autoTool} />
         {auto && <DropdownMenu>
           <DropdownMenuTrigger asChild><Button variant="ghost" className="num h-11 min-w-10 rounded-full px-1.5 text-[13px] text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15" aria-label={`${t.ssInterval} ${t.ssSeconds(seconds)}`} title={t.ssInterval}>{t.ssSeconds(seconds)}</Button></DropdownMenuTrigger>
@@ -560,15 +525,16 @@ export function Viewer({ id, source, openRawlab, canFindSimilar, singleFolder, t
         </DropdownMenu>}
         {viewTools.map(x => <ToolButton key={x.id} tool={x} />)}
         {can("download") && <DownloadButton available={shown?.available ?? true} files={downloadFiles} isVideo={!!vid} edited={!vid && (p?.edited ?? shown?.edited ?? false)} render={vid ? null : (p?.render ?? null)} adjustment={vid || p?.edited ? null : (p?.adjustment ?? null)} />}
-        {photoTools.map(x => <ToolButton key={x.id} tool={x} />)}
+        {photoTools.filter(x => !x.text).map(x => <ToolButton key={x.id} tool={x} />)}
         <ToolButton tool={{ id: "info", icon: Info, label: t.info, hint: "I", pressed: infoOpen, run: toggleInfo }} />
+        <ToolButton tool={hideBar} />
         <DropdownMenu>
-          <DropdownMenuTrigger asChild><Button variant="ghost" size="icon" className={`${TOOL} ${UNFOLD}`} aria-label={t.moreActions} title={t.moreActions}><MoreHorizontal className="size-6" /></Button></DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            {folded.map(x => <DropdownMenuItem key={x.id} disabled={x.disabled} className="gap-2.5 py-2.5 text-[15px]" onSelect={x.run}><x.icon className="size-[18px]" /><span>{x.id === "thumbs" && x.pressed ? t.thumbsHide : x.label}</span></DropdownMenuItem>)}
+          <DropdownMenuTrigger asChild><Button variant="ghost" size="icon" className={`${TOOL} ${UNFOLD}`} aria-label={t.moreActions} title={t.moreActions}><MoreHorizontal className="size-5" /></Button></DropdownMenuTrigger>
+          {/* 不淡出：淡出的那一会儿菜单还占着焦点，紧接着按的 Esc、方向键会被它吞掉 */}
+          <DropdownMenuContent align="end" className="data-[state=closed]:animate-none">
+            {folded.map(x => <DropdownMenuItem key={x.id} disabled={x.disabled} title={x.tip} className={`gap-2.5 py-2 text-[14px] max-[760px]:py-2.5`} onSelect={x.run}><x.icon className="size-[18px]" /><span>{x.id === "thumbs" && x.pressed ? t.thumbsHide : x.label}</span>{x.hint && <kbd className="ml-auto pl-6 max-[760px]:hidden">{x.hint}</kbd>}</DropdownMenuItem>)}
           </DropdownMenuContent>
         </DropdownMenu>
-        <ToolButton tool={hideBar} />
       </div>}
       {activePart
         ? <video ref={videoEl} key={`${id}:${partIdx}`} className="vplayer" src={activePart.url} poster={shown?.preview_url ?? undefined} controls autoPlay playsInline onKeyDown={e => { if (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === " ") e.preventDefault(); }} onError={() => { setPlaying(false); setPlayFailed(true); }} onEnded={() => { if (partIdx + 1 < playParts.length) setPartIdx(i => i + 1); else if (auto) { setPlaying(false); void advance().then(ok => { if (!ok) { setAuto(false); toast(t.loadFailed); } }); } }} />
@@ -582,8 +548,8 @@ export function Viewer({ id, source, openRawlab, canFindSimilar, singleFolder, t
           </div>}
           {(videoNotice || smallNote) && <p className="vnotice" role="status">{videoNotice}{smallNote && <span className="block">{smallNote}{smallState?.state === "none" && p && <button type="button" className="ml-1.5 py-0.5 font-medium underline underline-offset-2" onClick={() => go(folderUrl(p.folder.id, p.folder.dir))}>{t.smallGo}</button>}</span>}</p>}
         </>}
-      <Button variant="ghost" size="icon" className="turn left size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15 disabled:opacity-0 max-[760px]:hidden" aria-label={t.previous} disabled={!ends.prev} onClick={() => void move(-1)}><ChevronLeft className="size-[30px]" /></Button>
-      <Button variant="ghost" size="icon" className="turn right size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15 disabled:opacity-0 max-[760px]:hidden" aria-label={t.next} disabled={!ends.next} onClick={() => void move(1)}><ChevronRight className="size-[30px]" /></Button>
+      <Button variant="ghost" size="icon" className="turn left size-11 rounded-lg text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15 disabled:opacity-0 max-[760px]:hidden" aria-label={t.previous} disabled={!ends.prev} onClick={() => void move(-1)}><ChevronLeft className="size-7" /></Button>
+      <Button variant="ghost" size="icon" className="turn right size-11 rounded-lg text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15 disabled:opacity-0 max-[760px]:hidden" aria-label={t.next} disabled={!ends.next} onClick={() => void move(1)}><ChevronRight className="size-7" /></Button>
       {burst.length > 0 && <Strip burst={burst} start={detail!.similar.burst_start} total={detail!.similar.burst_total} id={id} onMove={onMove} />}
     </div>
     {film === "on" && <Filmstrip key={narrow ? "bottom" : side} source={source} id={anchor} side={narrow ? "bottom" : side} movable={!narrow} onMove={n => { if (n !== id) onMove(n); box.current?.focus({ preventScroll: true }); }} onSide={setSide} onHide={() => setFilm("off")} />}
@@ -592,22 +558,22 @@ export function Viewer({ id, source, openRawlab, canFindSimilar, singleFolder, t
 }
 
 function DownloadButton({ available, files, isVideo, edited, render, adjustment }: { available: boolean; files: PhotoFile[] | null; isVideo?: boolean; edited: boolean; render: PhotoRender | null; adjustment: PhotoDetail["adjustment"] }) {
-  const cls = "size-11 rounded-full text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15";
+  const cls = "size-10 max-[760px]:size-11 rounded-lg text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15";
   const label = isVideo ? t.downloadVideo : t.download;
   const showEdited = Boolean(!isVideo && edited);
   const canDownloadEdited = Boolean(showEdited && render?.full && render.current && render.download_url);
   if (!available && !canDownloadEdited) {
-    return <Button variant="ghost" size="icon" className={`${cls} opacity-45`} aria-disabled="true" aria-label={t.downloadOffline} title={t.downloadOffline} onClick={() => toast(t.downloadOffline)}><Download className="size-6" /></Button>;
+    return <Button variant="ghost" size="icon" className={`${cls} opacity-45`} aria-disabled="true" aria-label={t.downloadOffline} title={t.downloadOffline} onClick={() => toast(t.downloadOffline)}><Download className="size-5" /></Button>;
   }
   if ((!files || files.length === 0) && !showEdited) {
-    return <Button variant="ghost" size="icon" className={cls} disabled aria-label={label} title={label}><Download className="size-6" /></Button>;
+    return <Button variant="ghost" size="icon" className={cls} disabled aria-label={label} title={label}><Download className="size-5" /></Button>;
   }
   if (!showEdited && !adjustment && files && files.length === 1) {
-    return <Button variant="ghost" size="icon" className={cls} aria-label={label} title={label} onClick={() => void downloadUrl(files[0]!.download_url)}><Download className="size-6" /></Button>;
+    return <Button variant="ghost" size="icon" className={cls} aria-label={label} title={label} onClick={() => void downloadUrl(files[0]!.download_url)}><Download className="size-5" /></Button>;
   }
   return <DropdownMenu>
     <DropdownMenuTrigger asChild>
-      <Button variant="ghost" size="icon" className={cls} aria-label={label} title={label}><Download className="size-6" /></Button>
+      <Button variant="ghost" size="icon" className={cls} aria-label={label} title={label}><Download className="size-5" /></Button>
     </DropdownMenuTrigger>
     <DropdownMenuContent align="end" className="min-w-56">
       {showEdited && (canDownloadEdited

@@ -1,4 +1,4 @@
-import { Archive, ArrowDown, ArrowUp, ListTodo, Plus } from "lucide-react";
+import { Archive, ArrowLeft, ArrowLeftRight, ArrowRight, ListTodo, Plus } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -30,6 +30,7 @@ export function Albums({ albums, archived = 0, todoAlbumId, readonly, onOpen, on
     return [...(todo ? [todo] : []), ...orderAlbums(albums.filter(a => a !== todo), albumOrder)];
   }, [albums, todoAlbumId, albumOrder]);
   const sortable = (ordered?.filter(a => a.id !== todoAlbumId).length ?? 0) > 1;
+  const [arranging, arrange] = useState(false), canArrange = !readonly && sortable && albumOrder === "manual";
   const move = (id: number, delta: number) => {
     if (!ordered) return;
     const ids = ordered.map(a => a.id), from = ids.indexOf(id);
@@ -47,6 +48,7 @@ export function Albums({ albums, archived = 0, todoAlbumId, readonly, onOpen, on
       {(archived > 0 || !readonly) && <div className={`flex flex-wrap justify-end gap-2 ${sortable ? "max-sm:ml-auto" : "ml-auto"}`}>
         {/* 归档里常有证件和病历，只放文字入口，不拿照片当封面 */}
         {archived > 0 && <Button variant="secondary" aria-label={`${t.archive} ${archived.toLocaleString()}`} onClick={onArchive}><Archive className="size-4" />{t.archive}<span className="soft num font-normal">{archived.toLocaleString()}</span></Button>}
+        {canArrange && <Button variant={arranging ? "default" : "secondary"} aria-pressed={arranging} onClick={() => arrange(v => !v)}>{!arranging && <ArrowLeftRight className="size-4" />}{arranging ? t.done : t.albumArrange}</Button>}
         {!readonly && <Button variant="secondary" onClick={onNew}><Plus className="size-4" />{t.newAlbum}</Button>}
       </div>}
     </header>
@@ -68,9 +70,9 @@ export function Albums({ albums, archived = 0, todoAlbumId, readonly, onOpen, on
                 {a.filters && <Badge variant="secondary" className="bg-accent text-accent-foreground font-normal">{t.autoAlbum}</Badge>}
               </span>
             </button>
-            {!readonly && !isTodo && sortable && albumOrder === "manual" && <div className="flex gap-1">
-              <Button size="icon" variant="ghost" aria-label={t.albumEarlier} title={t.albumEarlier} disabled={!i || ordered[i - 1]?.id === todoAlbumId} onClick={() => move(a.id, -1)}><ArrowUp /></Button>
-              <Button size="icon" variant="ghost" aria-label={t.albumLater} title={t.albumLater} disabled={i === ordered.length - 1} onClick={() => move(a.id, 1)}><ArrowDown /></Button>
+            {arranging && canArrange && !isTodo && <div className="flex gap-1">
+              <Button size="icon" variant="ghost" aria-label={t.albumEarlier} title={t.albumEarlier} disabled={!i || ordered[i - 1]?.id === todoAlbumId} onClick={() => move(a.id, -1)}><ArrowLeft /></Button>
+              <Button size="icon" variant="ghost" aria-label={t.albumLater} title={t.albumLater} disabled={i === ordered.length - 1} onClick={() => move(a.id, 1)}><ArrowRight /></Button>
             </div>}
           </li>
         );

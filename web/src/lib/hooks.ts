@@ -6,6 +6,7 @@ import { PhotoSource } from "./source";
 /* ---- 地址与滚动恢复 ---- */
 export interface Place { path: string; query: URLSearchParams; kind: "init" | "push" | "replace" | "pop" }
 export interface WallAnchor { key: string; photo: number; photoId?: number; offset: number }
+/** inside：这一条后面还有站内的页面，点返回可以直接后退；直接打开网址进来的那条没有，后退会离开这里。 */
 interface HistoryExtra { inside?: boolean; scroll?: number; view?: Record<string, unknown> }
 type ViewSnapshot = () => Record<string, unknown> | null;
 
@@ -107,13 +108,13 @@ export function go(url: string, replace = false, start?: Record<string, unknown>
   const view = collectHistoryView(prev.view);
   if (!replace) {
     // 离开当前历史条目前先记下它的滚动位置与视图锚点，后退时可原位恢复
-    history.replaceState({ ...prev, inside: prev.inside ?? true, scroll, ...(view && { view }) }, "", location.href);
+    history.replaceState({ ...prev, scroll, ...(view && { view }) }, "", location.href);
     // 同页开关大图沿用原页滚动位置和视图状态，在大图里跳去别页再后退时不丢失原页位置
     const nextState: HistoryExtra = leaving === entering ? { ...prev, inside: true, scroll, ...(view && { view }) } : { inside: true, ...(start && { view: start }) };
     history.pushState(nextState, "", url);
     lastKind = "push";
   } else {
-    const nextState: HistoryExtra = leaving === entering ? { ...prev, inside: true, scroll, ...(view && { view }) } : { inside: true };
+    const nextState: HistoryExtra = leaving === entering ? { ...prev, scroll, ...(view && { view }) } : { inside: prev.inside };
     history.replaceState(nextState, "", url);
     lastKind = "replace";
   }
@@ -333,9 +334,9 @@ export function useWakeLock(on: boolean) {
 }
 
 /* ---- 数据 ---- */
-export function useSource(filters: Filters, byMonth: boolean, by?: Zoom): PhotoSource {
-  const key = JSON.stringify([filters, byMonth, by]);
-  const make = () => ({ key, source: new PhotoSource(by ? { ...api, timeline: (f, signal) => api.highlights(by, f, signal) } : api, filters, byMonth) });
+export function useSource(filters: Filters, byMonth: boolean, by?: Zoom, joinSparse = false): PhotoSource {
+  const key = JSON.stringify([filters, byMonth, by, joinSparse]);
+  const make = () => ({ key, source: new PhotoSource(by ? { ...api, timeline: (f, signal) => api.highlights(by, f, signal) } : api, filters, byMonth, undefined, joinSparse) });
   const [held, hold] = useState(make);
   let current = held;
   if (held.key !== key) { current = make(); hold(current); }

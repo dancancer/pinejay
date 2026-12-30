@@ -50,6 +50,7 @@ COVERED_FAMILY_ROUTES = {
 
 PERMISSION_ROUTES = {
     ("GET", "/photos/{id:int}/adjusted"): ("download",),
+    ("GET", "/photos/download"): ("download",),
     ("GET", "/files/{id:int}/original"): ("download",),
     ("GET", "/files/{id:int}/edited"): ("download",),
     ("PUT", "/uploads"): ("upload",),

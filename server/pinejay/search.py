@@ -1023,10 +1023,46 @@ def timeline(conn, f: dict, access: Access = OWNER) -> dict:
     return {"total": total, "has_videos": _has_videos(conn, where, args, opened, total), "months": months}
 
 
+TOUCH = .8  # 两个点的距离小到半径之和的几成才算盖住
+
+
+def pin_size(n: int) -> float:
+    """地图上一个点画多大，和网页 MapView.tsx 的 pinSize 一致。"""
+    return 40 + min(26.0, math.log10(n) * 9)
+
+
+def _apart(cells: dict[tuple, list], zoom: float) -> list[tuple]:
+    """按格子聚合后，挨着格子边的两堆仍会互相盖住：从大到小摆，会盖住已摆好的就并进去，边缘稍微碰到不算。"""
+    world, items = 256 * 2 ** zoom, [(key[0], cell) for key, cell in cells.items()]
+    while True:
+        items.sort(key=lambda x: -x[1][0])
+        near: dict[tuple, list] = {}
+        out = []
+        for approx, cell in items:
+            lat, lon = cell[1] / cell[0], cell[2] / cell[0]
+            x = (lon + 180) / 360 * world
+            y = (1 - math.asinh(math.tan(math.radians(max(-85.0, min(85.0, lat))))) / math.pi) / 2 * world
+            gx, gy = int(x // 70), int(y // 70)
+            hit = next((o for i in (-1, 0, 1) for j in (-1, 0, 1) for o in near.get((approx, gx + i, gy + j), ())
+                        if math.hypot(o[0] - x, o[1] - y) < (pin_size(o[2][0]) + pin_size(cell[0])) / 2 * TOUCH), None)
+            if hit is None:
+                near.setdefault((approx, gx, gy), []).append((x, y, cell))
+                out.append((approx, cell))
+                continue
+            into = hit[2]
+            into[0] += cell[0]
+            into[1] += cell[1]
+            into[2] += cell[2]
+            into[3:7] = min(into[3], cell[3]), min(into[4], cell[4]), max(into[5], cell[5]), max(into[6], cell[6])
+        if len(out) == len(items):
+            return out
+        items = out
+
+
 CLUSTER_PX = 56  # 地图上相距不到这么多像素的照片合成一个点
 
 
-def map_points(conn, f: dict, zoom: int, view: str | None, access: Access = OWNER) -> dict:
+def map_points(conn, f: dict, zoom: float, view: str | None, access: Access = OWNER) -> dict:
     """地图当前范围内的照片，按屏幕上的格子聚合。推测的只有大致位置，单独成点。"""
     south, west, north, east = parse_bbox(view) if view else (-90, -180, 90, 180)
     where, args = build_where(_opened(conn, f, access), access, tuck_enabled=tuck.enabled(conn))
@@ -1049,11 +1085,12 @@ def map_points(conn, f: dict, zoom: int, view: str | None, access: Access = OWNE
         cell[1] += lat
         cell[2] += lon
         cell[3:7] = min(cell[3], lat), min(cell[4], lon), max(cell[5], lat), max(cell[6], lon)
-    covers = cover_urls(conn, [cell[7] for cell in cells.values()])
-    points = [{"count": n, "lat": round(a / n, 5), "lon": round(b / n, 5), "inferred": key[0], "photo_id": pid,
+    pins = _apart(cells, max(0, min(zoom, 19)))
+    covers = cover_urls(conn, [cell[7] for _, cell in pins])
+    points = [{"count": n, "lat": round(a / n, 5), "lon": round(b / n, 5), "inferred": approx, "photo_id": pid,
                "thumb_url": covers.get(pid),
                "bbox": ",".join(f"{v:.5f}" for v in (max(-90, s - 1e-5), max(-180, w - 1e-5), min(90, t + 1e-5), min(180, e + 1e-5)))}
-              for key, (n, a, b, s, w, t, e, pid) in cells.items()]
+              for approx, (n, a, b, s, w, t, e, pid) in pins]
     return {"total": total, "in_view": shown, "without_place": total - placed, "points": points}
 
 
@@ -1280,6 +1317,28 @@ def original_file(conn, file_id: int, access: Access = OWNER) -> OriginalFile:
     # 固定按文件编号、大小和纳秒修改时间生成强 ETag，避免 identify 算完指纹后 ETag 突变打断续传
     etag = f'"{r["id"]}-{st.st_size}-{st.st_mtime_ns}"'
     return OriginalFile(resolved, r["name"], st, etag)
+
+
+def original_files(conn, photo_ids: list[int], access: Access = OWNER) -> tuple[list[OriginalFile], list[tuple[str, str]]]:
+    """几张照片的全部原文件（相机自带的小视频和缩略图不算），以及拿不到的文件和原因。一个都拿不到时按第一个的原因报错。"""
+    access.need_photos(conn, photo_ids)
+    rows = {}
+    for r in conn.execute(f"""SELECT id, photo_id, name FROM files WHERE photo_id IN ({','.join('?' * len(photo_ids))})
+                              AND kind NOT IN ('proxy','thumb') ORDER BY role='derivative', role<>'primary', rel_path""", photo_ids):
+        rows.setdefault(r["photo_id"], []).append(r)
+    for pid in photo_ids:
+        if pid not in rows:
+            raise ApiError("not_found", f"没有编号 {pid} 的照片", 404, {"photo_id": pid})
+    found, missing, first = [], [], None
+    for r in (r for pid in photo_ids for r in rows[pid]):
+        try:
+            found.append(original_file(conn, r["id"], access))
+        except ApiError as exc:
+            first = first or exc
+            missing.append((r["name"], exc.message))
+    if not found:
+        raise first
+    return found, missing
 
 
 def adjusted_source(conn, photo_id: int, access: Access = OWNER) -> tuple[OriginalFile, str, dict]:

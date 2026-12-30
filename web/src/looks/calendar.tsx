@@ -3,10 +3,12 @@ import { useMemo, useRef } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { lang, t } from "../i18n";
+import { useAwake } from "../lib/awake";
 import { calendarDay } from "../lib/calendar";
 import { go } from "../lib/hooks";
 import type { Metrics } from "../lib/layout";
 import type { Trip } from "../types";
+import { DayPick } from "../components/DayPick";
 import { DayPlace } from "../components/DayPlace";
 import { OrderSwitch } from "../components/OrderSwitch";
 import { TRIP_ORDERS } from "../lib/source";
@@ -21,7 +23,7 @@ function CalendarYearSep({ year, height }: { year: string; height: number }) {
   return <div className="year-sep digits" style={{ height }}>{lang === "zh" ? `${year}年` : year}</div>;
 }
 
-function CalendarDayHeader({ block: b, photos, sectionKey, offsetY, useSide }: DayHeaderProps) {
+function CalendarDayHeader({ block: b, photos, sectionKey, offsetY, useSide, pick }: DayHeaderProps) {
   const d = day(b.date), info = calendarDay(b.date), hasTimeline = !!sectionKey;
   const countText = photos.some(p => !!p.video) ? t.items(b.count) : t.count(b.count);
   if (useSide) {
@@ -38,7 +40,7 @@ function CalendarDayHeader({ block: b, photos, sectionKey, offsetY, useSide }: D
             ? <div className="day-fest">{info.festival}</div>
             : info.lunar && <div className="day-lunar">{info.lunar}</div>)}
           <DayPlace photos={photos} />
-          <div className="day-count num">{countText}</div>
+          <div className="day-count num">{countText}<DayPick pick={pick} date={d} /></div>
         </div>
       </div>
     );
@@ -59,6 +61,7 @@ function CalendarDayHeader({ block: b, photos, sectionKey, offsetY, useSide }: D
           <span className="day-count num">{countText}</span>
         </div>
       </div>
+      <DayPick pick={pick} date={d} />
     </div>
   );
 }
@@ -67,7 +70,7 @@ function CalendarTileMeta({ photo: p }: TileMetaProps) {
   return p.has_raw ? <span className="raw">RAW</span> : null;
 }
 
-/** 右侧年份条：间距按有照片的年份平均分，点一下或拖动都能跳。 */
+/** 右侧年份条：点一下或拖动都能跳；手机上滚动时才出现。 */
 function CalendarYears({ sections, current, jump }: YearsProps) {
   const nav = useRef<HTMLElement>(null);
   const years = useMemo(() => {
@@ -75,16 +78,18 @@ function CalendarYears({ sections, current, jump }: YearsProps) {
     for (const s of sections) if (!first.has(s.key.slice(0, 4))) first.set(s.key.slice(0, 4), s.key);
     return [...first];
   }, [sections]);
+  const awake = useAwake(nav, years.length);
   if (years.length < 2) return null;
   const now = current.slice(0, 4);
   const drag = (y: number) => {
-    const r = nav.current!.getBoundingClientRect();
-    const hit = years[Math.max(0, Math.min(years.length - 1, Math.floor((y - r.top) / r.height * years.length)))];
+    // 按每个年份实际的位置找，年份少时排不满整列
+    const at = [...nav.current!.children].findIndex(b => y < b.getBoundingClientRect().bottom);
+    const hit = years[at < 0 ? years.length - 1 : at];
     if (hit && hit[0] !== now) jump(hit[1]);
   };
   return (
-    <nav ref={nav} className="years" aria-label={t.years} onPointerMove={e => { if (e.buttons) drag(e.clientY); }}>
-      {years.map(([y, key]) => <button key={y} type="button" aria-current={y === now ? "true" : undefined} onClick={() => jump(key)}>{y}</button>)}
+    <nav ref={nav} className={awake ? "years awake" : "years"} aria-label={t.years} onPointerMove={e => { if (e.buttons) drag(e.clientY); }}>
+      {years.map(([y, key]) => <button key={y} type="button" data-year={y} aria-current={y === now ? "true" : undefined} onClick={() => jump(key)}>{y}</button>)}
     </nav>
   );
 }
@@ -185,22 +190,22 @@ function CalendarTripsList({ trips, order, onOrder, all, onToggleAll }: TripsLis
 }
 
 export const calendarLook: LookSpec = {
-  brandSub: false,
   hasBoard: false,
   syncYearHue: false,
+  hasPalettes: true,
   mapByMonth: false,
   metrics(width: number, flat: boolean, compact: boolean): { m: Metrics; useSide: boolean } {
     const useSide = !flat && !compact && width >= 680;
-    if (flat) return { useSide: false, m: { width, row: width < 560 ? 116 : width < 960 ? 190 : 222, gap: width < 560 ? 3 : 8, head: 0, space: 0 } };
-    if (useSide) return { useSide: true, m: { width, row: width < 860 ? 190 : 222, gap: 8, head: 0, space: 44, side: 112, sideGap: 16, minDayHeight: 186 } };
-    return { useSide: false, m: { width, row: width < 560 ? 116 : 156, gap: width < 560 ? 3 : 5, head: 56, space: 18 } };
+    if (flat) return { useSide: false, m: { width, row: width < 560 ? 116 : width < 960 ? 180 : 206, gap: width < 560 ? 2 : 6, head: 0, space: 0 } };
+    if (useSide) return { useSide: true, m: { width, row: width < 860 ? 180 : 206, gap: 6, head: 0, space: 32, side: 100, sideGap: 16, minDayHeight: 172 } };
+    return { useSide: false, m: { width, row: width < 560 ? 116 : 156, gap: width < 560 ? 2 : 4, head: 56, space: 14 } };
   },
   sectionSpacing(prevYear: string, year: string, idx: number, flat: boolean, m: Metrics, useSide: boolean) {
-    if (flat || idx === 0) return { gapBefore: 0, yearHead: 0 };
-    const yearHead = year && prevYear && year !== prevYear ? (useSide ? 36 : 32) : 0;
-    return { gapBefore: m.space, yearHead };
+    if (flat) return { gapBefore: 0, yearHead: 0 };
+    const yearHead = year && year !== prevYear ? (useSide ? 44 : 36) : 0;
+    return { gapBefore: idx === 0 ? 0 : m.space, yearHead };
   },
-  jumpOffset: 0,
+  jumpOffset: 12,
   YearSep: CalendarYearSep,
   DayHeader: CalendarDayHeader,
   Years: CalendarYears,
