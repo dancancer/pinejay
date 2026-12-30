@@ -55,8 +55,8 @@ const useLook = async look => {
   await page.getByRole("button", { name: LOOK_NAMES[look] }).click();
   await page.waitForFunction(v => document.documentElement.dataset.look === v, look);
 };
-/** 大图工具条上不常用的按钮都在“更多操作”里。 */
-const viewerMenu = async (p, name) => { await p.locator(".vbar").getByRole("button", { name: "更多操作" }).click(); await p.getByRole("menuitem", { name }).click(); };
+/** 大图工具条放得下就直接点，窄了在“更多操作”里。 */
+const viewerMenu = async (p, name) => { await p.locator(".vbar").waitFor(); const b = p.locator(".vbar").getByRole("button", { name, exact: true }); if (await b.isVisible()) return b.click(); await p.locator(".vbar").getByRole("button", { name: "更多操作" }).click(); await p.getByRole("menuitem", { name }).click(); };
 const home = async () => { await page.goto(address.url); await page.locator(".tile img").first().waitFor(); };
 
 test("只画屏幕附近的照片，跳到最早的年份也对得上", async () => {
@@ -147,7 +147,6 @@ test("改一张的时间，同一台相机的一起改；在设置里能撤销",
 
 test("令牌只显示一次，可以收回；备份能手动做", async () => {
   assert.equal(await page.locator("#set-backup h2").innerText(), "备份相册和标记");
-  await page.locator("#set-advanced summary").click();
   await page.getByPlaceholder(/给谁用/).fill("测试助手");
   await page.getByRole("button", { name: "发一个令牌" }).click();
   const token = await page.locator(".fresh code").innerText();
@@ -232,7 +231,7 @@ test("第一次接看图模型：选好的模型、同时看几张和跳过思�
   try {
     await save({ analysis_paused: true });
     await page.goto(`${address.url}/settings`);
-    const adv = page.locator("#set-advanced details");
+    const adv = page.locator("details#set-advanced");
     assert.equal(await adv.evaluate(el => el.open), false);
     await page.locator("#set-advanced summary").click();
     let saved = page.waitForResponse(r => r.url().endsWith("/settings") && r.request().method() === "PATCH");
@@ -917,10 +916,9 @@ test("找相似：未开启不显示，开启后走真服务端且无 date_to �
   await page.locator(".details h2").waitFor();
   const originUrl = page.url();
   const pid = Number(new URL(originUrl).searchParams.get("photo"));
-  await page.locator(".vbar").getByRole("button", { name: "更多操作" }).click();
-  await page.getByRole("menuitem", { name: "归档" }).waitFor();
-  assert.equal(await page.getByRole("menuitem", { name: "找相似" }).count(), 0);
-  await page.keyboard.press("Escape");
+  await page.locator(".vbar").getByRole("button", { name: "归档" }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "找相似" }).count(), 0);
+  assert.equal(await page.getByRole("button", { name: "更多操作" }).isVisible(), false, "放得下时不收起按钮");
   await page.keyboard.press("Escape");
 
   const saveSettings = change => page.evaluate(c => fetch("/api/v1/settings", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(c) }).then(r => r.json()), change);
@@ -1466,16 +1464,15 @@ make_photo(root / "skip/c.jpg", seed=503, taken="2024-06-03T10:00:00", size=(120
 
   try {
     await page.goto(`${address.url}/settings`);
-    // 目录里有“高级”，点了自动展开；直接点 <summary> 展开也会高亮目录里的“高级”；没有“地图”节
+    // 和模型有关的都在“AI 功能”一节，更多选项默认收着；没有“地图”“人物”“高级”这些单独的节
     assert.equal(await page.locator("#set-map").count(), 0);
-    assert.equal(await page.locator("#set-advanced details").evaluate(el => el.open), false);
+    assert.equal(await page.locator("details#set-advanced").evaluate(el => el.open), false);
     await page.locator("#set-advanced summary").click();
-    assert.equal(await page.locator("#set-advanced details").evaluate(el => el.open), true);
-    await page.waitForFunction(() => document.querySelector('.settings-toc button[aria-current="true"]')?.textContent === "高级");
-    await page.locator("#set-advanced summary").click();
-    await page.locator(".settings-toc button", { hasText: "照片文件夹" }).click();
-    await page.locator(".settings-toc button", { hasText: "高级" }).click();
-    assert.equal(await page.locator("#set-advanced details").evaluate(el => el.open), true);
+    assert.equal(await page.locator("details#set-advanced").evaluate(el => el.open), true);
+    const toc = await page.locator(".settings-toc button").allTextContents();
+    assert.ok(toc.includes("AI 功能") && !toc.some(x => ["人物", "自动修图", "高级"].includes(x)), toc.join());
+    for (const name of [/用一句话找图/, /找出照片里的人/, /把照片自动调到/, /暂停后台任务/]) assert.equal(await page.locator("#set-smart").getByRole("switch", { name }).count(), 1);
+    await page.locator("#set-smart").getByRole("button", { name: "发一个令牌" }).waitFor();
 
     // 1. 文件夹改名，以及弹窗关闭后焦点回到该文件夹的“更多操作”按钮
     const row = () => page.locator(".folders li", { hasText: /临时硬盘|旅游硬盘/ });
@@ -1785,6 +1782,63 @@ test("一次选一整天、全选、X 和 S 快捷键、按 ? 看说明；Tab �
   await page.keyboard.type("?");
   assert.equal(await page.locator(".search input").inputValue(), "?");
   assert.equal(await keys.count(), 0);
+});
+
+test("拖动鼠标框选：接着能批量操作和打包下载；原来选好的保留，Esc 放弃，手抖和手机不算", async () => {
+  await page.goto(`${address.url}/trip?from=2022-07-10&to=2022-07-12`);
+  await page.locator(".tile img").first().waitFor();
+  const picked = () => page.locator(".tile.picked").evaluateAll(els => els.map(e => e.dataset.id).sort());
+  const spot = async n => { const b = await page.locator(".tile").nth(n).boundingBox(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; };
+  const drag = async (a, b) => { await page.mouse.move(a.x, a.y); await page.mouse.down(); await page.mouse.move((a.x + b.x) / 2, (a.y + b.y) / 2, { steps: 4 }); await page.mouse.move(b.x, b.y, { steps: 4 }); await page.waitForTimeout(80); };
+  const id = n => page.locator(".tile").nth(n).getAttribute("data-id");
+  const two = [await id(0), await id(1)].sort(), other = await id(5);
+
+  await drag(await spot(0), await spot(1));
+  assert.ok(await page.locator(".marquee").isVisible());
+  await page.mouse.up();
+  assert.deepEqual(await picked(), two);
+  assert.equal(await page.locator(".viewer").count(), 0, "松手不能把照片打开");
+  assert.equal(await page.locator(".marquee").isVisible(), false);
+  assert.equal(await page.evaluate(() => getSelection().toString().trim()), "");
+
+  const p5 = await spot(5);
+  await drag(p5, { x: p5.x + 12, y: p5.y + 12 });
+  assert.deepEqual(await picked(), [...two, other].sort());
+  await page.keyboard.press("Escape");
+  assert.deepEqual(await picked(), two, "拖到一半按 Esc 只放弃这一次");
+  await page.mouse.up();
+  assert.deepEqual(await picked(), two);
+
+  const bar = page.locator(".bar");
+  for (const name of ["加星标", "加入待修", "放进相册", "下载", "归档"]) await bar.getByRole("button", { name, exact: true }).waitFor();
+  const [file] = await Promise.all([page.waitForEvent("download"), bar.getByRole("button", { name: "下载", exact: true }).click()]);
+  assert.equal(file.suggestedFilename(), "RawLab Photos 2 张.zip");
+  assert.equal(await file.failure(), null);
+  await page.keyboard.press("Escape");
+
+  // 手抖一两个像素仍是点开照片
+  const p0 = await spot(0);
+  await page.mouse.move(p0.x, p0.y); await page.mouse.down(); await page.mouse.move(p0.x + 2, p0.y + 1); await page.mouse.up();
+  await page.locator(".viewer").waitFor();
+  await page.keyboard.press("Escape");
+  await page.locator(".viewer").waitFor({ state: "detached" });
+});
+
+test("框选拖到底边会自动往下滚，滚出屏幕的也留着；松手后点照片照常", async () => {
+  await home();
+  const b = await page.locator(".tile").first().boundingBox(), size = page.viewportSize();
+  await page.mouse.move(b.x + 5, b.y + 5); await page.mouse.down();
+  await page.mouse.move(b.x + 60, size.height - 60, { steps: 5 });
+  await page.mouse.move(b.x + 60, size.height - 4, { steps: 3 });
+  await page.waitForFunction(() => document.querySelector("[data-scroll]").scrollTop > 900);
+  await page.mouse.up();
+  const top = await page.evaluate(() => document.querySelector("[data-scroll]").scrollTop);
+  await page.waitForTimeout(150);
+  assert.equal(await page.evaluate(() => document.querySelector("[data-scroll]").scrollTop), top, "松手就停");
+  const n = Number(/\d+/.exec(await page.locator(".bar b").innerText())[0]);
+  assert.ok(n > 5, `选中 ${n} 张`);
+  await page.locator(".bar").getByRole("button", { name: "取消选择" }).click();
+  assert.equal(await page.locator(".tile.picked").count(), 0);
 });
 
 test("直接打开照片网址，翻过页再返回是回到照片墙，不会退到之前的网页", async () => {
@@ -4941,8 +4995,7 @@ store.close()
       // 打开第一张截图大图 -> 工具条显示“取消归档” -> 点它 -> 列表剩 1 张
       await p.locator(".tile .open").first().click();
       await p.locator(".stage > img").waitFor();
-      await p.locator(".vbar").getByRole("button", { name: "更多操作" }).click();
-      const back = p.getByRole("menuitem", { name: "取消归档" });
+      const back = p.locator(".vbar").getByRole("button", { name: "取消归档" });
       await back.waitFor();
       if (shotDir) {
         await p.waitForTimeout(150);

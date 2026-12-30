@@ -143,11 +143,15 @@
   .tile .fav, .tile .pick { position: absolute; z-index: 1; width: 38px; height: 38px; display: grid; place-items: center; color: #fff; opacity: 0; transition: opacity .15s ease-out; }
   .tile .fav { right: 0; top: 0; }
   .tile .pick { left: 0; top: 0; }
-  .tile .pick svg { width: 22px; height: 22px; padding: 3px; border-radius: 50%; border: 1.5px solid #fff; stroke: transparent; background: #0005; box-shadow: 0 0 0 1px #0004; }
+  /* 框 18 像素，和旁边 22 像素的星标画出来一样大（星形四周有留白） */
+  .tile .pick svg { width: 18px; height: 18px; padding: 2px; border-radius: 50%; border: 1.5px solid #fff; stroke: transparent; background: #0005; box-shadow: 0 0 0 1px #0004; }
   .raw { position: absolute; z-index: 1; left: 9px; bottom: 7px; color: #fff; font: 600 12px/1 var(--font-sans); letter-spacing: .02em; opacity: 0; transition: opacity .15s ease-out; pointer-events: none; }
   .tile:focus-within::after, .tile:focus-within .fav, .tile:focus-within .pick, .tile.starred .fav, .picking .pick { opacity: 1; }
   @media (hover: hover) { .tile:hover::after, .tile:hover .fav, .tile:hover .pick, .tile:hover .raw { opacity: 1; } }
+  .tile .fav svg { stroke-width: 1.65; }
   .starred .fav svg { fill: var(--star); stroke: var(--star); filter: drop-shadow(0 1px 2px #0008); }
+  .wall, .framing { user-select: none; -webkit-user-select: none; }
+  .marquee { display: none; position: absolute; z-index: 5; pointer-events: none; border: 1px solid var(--primary); background: color-mix(in srgb, var(--primary) 16%, transparent); }
   .picked { background: var(--accent); }
   .picked .pick svg { background: var(--primary); border-color: var(--primary); stroke: var(--primary-foreground); }
   .picked::after { display: none; }

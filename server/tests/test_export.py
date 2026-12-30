@@ -242,3 +242,46 @@ def test_export_negative_coords_and_album_description_and_empty_album(library, c
     # 3) 说明.txt 提到了相册说明和空相册
     readme = zf.read("说明.txt").decode("utf-8")
     assert "相册名、说明" in readme and "空相册" in readme
+
+
+def _unzip(resp):
+    zf = zipfile.ZipFile(io.BytesIO(resp.content))
+    assert zf.testzip() is None
+    return {n: zf.read(n) for n in zf.namelist()}
+
+
+def test_download_several_originals(library, client):
+    """几张照片的原文件打成一包：内容一字不差，重名加序号，丢了的写进清单，一个都没有才报错。"""
+    for d, seed in (("a", 1), ("b", 2), ("c", 3)):
+        make_photo(library.root / d / "海边.jpg", seed=seed, taken="2024-06-01T10:00:00")
+    library.index()
+    paths = [library.root / d / "海边.jpg" for d in "abc"]
+    ids = [library.id(f"{d}/海边.jpg") for d in "abc"]
+    url = lambda x: f"/api/v1/photos/download?ids={','.join(map(str, x))}"
+
+    r = client.get(url([*ids[:2], ids[0]]))
+    assert r.headers["content-type"] == "application/zip" and "RawLab%20Photos%202%20" in r.headers["content-disposition"]
+    assert _unzip(r) == {"海边.jpg": paths[0].read_bytes(), "海边 (2).jpg": paths[1].read_bytes()}
+    head = client.head(url(ids))
+    assert head.status_code == 200 and head.content == b""
+
+    paths[1].unlink()
+    got = _unzip(client.get(url(ids)))
+    assert set(got) == {"海边.jpg", "海边 (2).jpg", "没有下载到的文件.txt"}
+    assert got["海边 (2).jpg"] == paths[2].read_bytes() and "海边.jpg：找不到" in got["没有下载到的文件.txt"].decode("utf-8-sig")
+    assert client.head(url([ids[1]])).status_code == 404 and client.get(url([ids[1]])).json()["error"]["code"] == "file_missing"
+
+    assert client.get(url([ids[0], 999999])).status_code == 404
+    for bad in ("", "1,,2", "x", ",".join(map(str, range(1, 502)))):
+        assert client.get(f"/api/v1/photos/download?ids={bad}").status_code == 400, bad
+
+
+def test_stream_zip_large_entry_uses_64_bit_sizes(monkeypatch):
+    """接近 4 GB 的单个文件用 64 位长度，标准工具照样能读。"""
+    monkeypatch.setattr(export, "ZIP64_LIMIT_SIZE", 0xFFFFFFFF)
+    z = export._StreamZip()
+    data = b"".join([*z.write_stream("大.mov", iter([b"x" * 70_000, b"y" * 9]), level=0, size=5 << 30), *z.write_stream("小.jpg", iter([b"z"]), level=0, size=1), *z.finish()])
+    zf = zipfile.ZipFile(io.BytesIO(data))
+    assert zf.testzip() is None and zf.read("大.mov") == b"x" * 70_000 + b"y" * 9 and zf.read("小.jpg") == b"z"
+    d = data.index(b"PK\x07\x08")
+    assert int.from_bytes(data[d + 16:d + 24], "little") == 70_009

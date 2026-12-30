@@ -13,7 +13,7 @@ export function ShortcutsDialog({ onClose }: { onClose(): void }) {
   const groups: [string, [string[], string][]][] = [
     [t.keysWall, [
       [["/"], t.searchLabel], [["↑", "↓", "←", "→"], t.keysMove], [["Enter"], t.keysOpen],
-      [["X"], t.keysPick], [["S"], t.keysStar], [[mac ? "⌘ A" : "Ctrl A"], t.keysAll], [["Esc"], t.cancelSelect],
+      [["X"], t.keysPick], [["S"], t.keysStar], [[t.keysDragKey], t.keysDrag], [[mac ? "⌘ A" : "Ctrl A"], t.keysAll], [["Esc"], t.cancelSelect],
     ]],
     [t.keysViewer, [
       [["←", "→"], t.keysTurn], [["S"], t.keysStar], [["+", "-", "0"], t.keysZoom], [["I"], t.info], [["T"], t.thumbs],

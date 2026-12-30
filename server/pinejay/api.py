@@ -24,6 +24,7 @@ from .indexer import FILE_STEPS
 log = logging.getLogger(__name__)
 
 MAX_IDS = 10_000
+MAX_DOWNLOAD = 500  # 编号都写在地址里，再多有的反向代理会嫌地址太长
 # 改单张照片的每一项要有哪项权限；没列的只有主人能改
 PHOTO_NEEDS = {"starred": "star", "taken_at": "info", "place": "info", "description": "info"}
 # 找相似只先列最像的这么多张，其余靠“看看不太像的”展开。不同照片、不同模型、图库大小差别都很大，按分数划线不合适。
@@ -665,6 +666,18 @@ class Views:
         media_type = mimetypes.guess_type(found.name)[0] or "application/octet-stream"
         return self._serve_file(request, found, media_type, headers)
 
+    async def photos_download(self, request):
+        """几张照片的原文件打成一包。编号放在地址里，浏览器才能边下边存。"""
+        raw = request.query_params.get("ids", "")
+        ids = list(dict.fromkeys(int(x) for x in raw.split(","))) if re.fullmatch(r"\d{1,15}(,\d{1,15})*", raw) else []
+        if not 1 <= len(ids) <= MAX_DOWNLOAD:
+            raise ApiError("invalid_request", f"ids 应为逗号隔开的照片编号，最多 {MAX_DOWNLOAD} 张", details={"field": "ids", "max": MAX_DOWNLOAD})
+        found, missing = await run_in_threadpool(lambda: search.original_files(self.store.conn, ids, self._access(request)))
+        headers = {"Content-Disposition": _attachment(f"RawLab Photos {len(ids)} 张.zip"), "Cache-Control": "no-store"}
+        if request.method == "HEAD":  # 只问能不能下
+            return Response(headers=headers, media_type="application/zip")
+        return StreamingResponse(export.originals_zip(found, missing), media_type="application/zip", headers=headers)
+
     async def photo_video(self, request):
         part = query_int(request.query_params, "part", 0)
         source = request.query_params.get("source") or None
@@ -1232,6 +1245,7 @@ def routes(store, indexer, checker: auth.Auth) -> list[Route]:
         *table("/photos/understand", GET=family(read(v.understand))),
         *table("/photos/map", GET=family(read(v.map))),
         *table("/places", GET=family(read(v.places), "info")),
+        *table("/photos/download", GET=family(v.photos_download, "download")),
         *table("/photos/star", POST=family(write(v.star), "star")),
         *table("/photos/tuck", POST=write(v.tuck)),
         *table("/photos/{id:int}", GET=family(read(v.photo)), PATCH=family(write(v.update_photo), "info", "star")),

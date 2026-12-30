@@ -6,6 +6,7 @@ import { DayPlace } from "./components/DayPlace";
 import { lang, t } from "./i18n";
 import { claimWallRestore, isRestoringScroll, registerHistoryView, type WallAnchor } from "./lib/hooks";
 import { estimateMonth, layoutDays, layoutFlat, ratio, visible, type Block, type Metrics } from "./lib/layout";
+import { useMarquee, type Area } from "./lib/marquee";
 import { duration } from "./lib/size";
 import type { PhotoSource, Section } from "./lib/source";
 import { useLookSpec, type LookSpec } from "./looks";
@@ -29,11 +30,11 @@ interface Props {
   source: PhotoSource; picked: Set<number>; label: string;
   flat?: boolean; compact?: boolean; hideYears?: boolean; readonly?: boolean;
   onYearChange?(year: string | null): void;
-  onOpen(id: number): void; onPick(id: number, range: boolean): void; onPickMany?(ids: number[], on: boolean): void; onStar(p: Photo): void;
+  onOpen(id: number): void; onPick(id: number, range: boolean): void; onPickMany?(ids: number[], on: boolean): void; onFrame?(next: Set<number>): void; onStar(p: Photo): void;
 }
 
 /** 照片墙：只画屏幕附近的行。没取回的月份先占估计的高度，取回后保持眼前的照片不动。 */
-export function Wall({ source, picked, label, flat, compact, hideYears, readonly, onYearChange, onOpen, onPick, onPickMany, onStar }: Props) {
+export function Wall({ source, picked, label, flat, compact, hideYears, readonly, onYearChange, onOpen, onPick, onPickMany, onFrame, onStar }: Props) {
   const spec = useLookSpec();
   const box = useRef<HTMLDivElement>(null), scroller = useRef<HTMLElement | null>(null);
   const [width, setWidth] = useState(0), [view, setView] = useState({ top: 0, height: 900 });
@@ -342,6 +343,17 @@ export function Wall({ source, picked, label, flat, compact, hideYears, readonly
   useEffect(() => { onYearChange?.(currentYear); }, [currentYear, onYearChange]);
   useEffect(() => () => onYearChange?.(null), [onYearChange]);
 
+  // 框选：按排版算框到了谁，滚出屏幕、没画出来的也算得到
+  const frame = useRef<HTMLDivElement>(null);
+  useMarquee({ box, frame, on: !!onFrame && !readonly, picked, onPick: next => onFrame?.(next), hit: (a: Area) => placedRef.current.flatMap(p => {
+    const down = p.top + p.yearHead;
+    return visible(p.laid.blocks, a.top - down, a.bottom - down).flatMap(b => {
+      if (b.kind !== "row") return [];
+      let left = b.left;
+      return p.s.photos.slice(b.start, b.end).filter(x => { const from = left, to = from + ratio(x) * b.height; left = to + layoutRef.current.m.gap; return from < a.right && to > a.left; }).map(x => x.id);
+    });
+  }) });
+
   // 键盘：方向键在照片之间移动
   const onKey = (e: KeyboardEvent<HTMLDivElement>) => {
     const from = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>("[data-id]");
@@ -389,6 +401,7 @@ export function Wall({ source, picked, label, flat, compact, hideYears, readonly
     <div ref={box} className={picked.size ? "wall picking" : "wall"} role="group" aria-label={label} style={{ height: total }} onKeyDown={onKey}
       onFocus={e => { const id = Number((e.target as HTMLElement).closest<HTMLElement>("[data-id]")?.dataset.id); if (id) setCursor(id); }}>
       {stuck && <div className="now-day" aria-hidden="true"><p><b className="num">{stuck.text}</b>{stuck.photos.length > 0 && <DayPlace photos={stuck.photos} />}</p></div>}
+      <div ref={frame} className="marquee" aria-hidden="true" />
       {near.map(p => <SectionView key={p.s.key} s={p.s} top={p.top} yearHead={p.yearHead} year={p.year} laid={p.laid} height={p.height}
         from={view.top - p.top - view.height} to={view.top - p.top + view.height * 2}
         visFrom={view.top - p.top} visTo={view.top - p.top + view.height}
@@ -399,7 +412,7 @@ export function Wall({ source, picked, label, flat, compact, hideYears, readonly
   </>;
 }
 
-interface SectionProps extends Omit<Props, "source" | "label" | "flat" | "compact" | "hideYears" | "onYearChange"> {
+interface SectionProps extends Omit<Props, "source" | "label" | "flat" | "compact" | "hideYears" | "onYearChange" | "onFrame"> {
   s: Section; top: number; yearHead: number; year: string; laid: Laid; height: number; from: number; to: number; visFrom: number; visTo: number; dir: 1 | -1; fast: boolean; idle: boolean; m: Metrics; flat: boolean; useSide: boolean; readonly?: boolean; spec: LookSpec; tabId: number; quiet: boolean; retry(): void;
 }
 function SectionView({ s, top, yearHead, year, laid, height, from, to, visFrom, visTo, dir, fast, idle, m, flat, useSide, readonly, spec, picked, tabId, onOpen, onPick, onPickMany, onStar, quiet, retry }: SectionProps) {
@@ -474,7 +487,7 @@ const Tile = memo(function Tile({ p, x, y, w, h, rank, fast, idle, flat, readonl
     style={{ transform: `translate(${x.toFixed(2)}px,${y.toFixed(2)}px)`, width: w, height: h, ...(p.color && !picked && { backgroundColor: p.color }) }}>
     <button className="open" tabIndex={tab ? 0 : -1} aria-keyshortcuts={readonly ? undefined : "X S"} aria-label={name} onClick={click}>{activeSrc ? <img ref={bindImg} src={activeSrc} alt="" decoding="async" fetchPriority={IS_PHONE ? (rank === 0 ? "high" : "low") : undefined} draggable={false} onLoad={IS_PHONE ? () => rememberLoaded(activeSrc) : undefined} /> : null}</button>
     {!readonly && <button className="pick" tabIndex={-1} aria-label={t.select} aria-pressed={picked} onClick={e => onPick(p.id, e.shiftKey)}><Check size={14} strokeWidth={3} /></button>}
-    {can("star") && <button className="fav" tabIndex={-1} aria-label={p.starred ? t.unstar : t.star} aria-pressed={p.starred} onClick={() => onStar(p)}><Star size={18} /></button>}
+    {can("star") && <button className="fav" tabIndex={-1} aria-label={p.starred ? t.unstar : t.star} aria-pressed={p.starred} onClick={() => onStar(p)}><Star size={22} /></button>}
     <TileMeta photo={p} flat={flat} />
     {((!p.video && p.edited) || p.video || p.burst > 0) && <span className="tile-badges" aria-hidden="true">
       {!p.video && p.edited && <span className="edited-mark" data-edited="true"><SlidersHorizontal size={12} /></span>}

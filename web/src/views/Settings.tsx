@@ -239,14 +239,11 @@ const SETTINGS_SECTIONS = [
   ["set-small", () => t.smallTitle],
   ["set-family", (mode: string) => mode === "password" ? t.familyAndShares : t.shareListTitle],
   ["set-smart", () => t.smart],
-  ["set-people", () => t.people],
-  ["set-adjust", () => t.autoAdjust],
   ["set-clock", () => t.clock],
   ["set-similar", () => t.tocSimilar],
   ["set-look", () => t.lookAndFeel],
   ["set-backup", () => t.backup],
   ["set-keys", () => t.keysTitle],
-  ["set-advanced", () => t.advanced],
 ] as const;
 
 export function Settings({ look, setLook, theme, setTheme, palette, setPalette, mode, library, changed, scan }: { look: Look; setLook(v: Look): void; theme: Theme; setTheme(v: Theme): void; palette: Palette; setPalette(v: Palette): void; mode: string; library?: Library; changed(): void; scan: Scan | null }) {
@@ -257,7 +254,7 @@ export function Settings({ look, setLook, theme, setTheme, palette, setPalette, 
   const menuBtns = useRef<Record<number, HTMLButtonElement | null>>({});
   const [error, fail] = useState(""), [advError, failAdv] = useState(""), scanning = !!scan?.running;
   const [activeSection, setActiveSection] = useState<string>("set-folders");
-  const pageRef = useRef<HTMLDivElement>(null), lookSecRef = useRef<HTMLElement>(null), keepLookY = useRef<number | null>(null), advancedRef = useRef<HTMLDetailsElement>(null), lockTocUntil = useRef(0);
+  const pageRef = useRef<HTMLDivElement>(null), lookSecRef = useRef<HTMLElement>(null), keepLookY = useRef<number | null>(null), lockTocUntil = useRef(0);
   const again = () => { reload(); changed(); };
   const excluding = folders?.find(f => f.id === excludingId) ?? null;
   const runAdv = async (job: Promise<unknown>) => { try { await job; failAdv(""); again(); } catch (e) { failAdv((e as Error).message); } };
@@ -306,7 +303,6 @@ export function Settings({ look, setLook, theme, setTheme, palette, setPalette, 
   }, []);
 
   const jumpSection = (id: string) => {
-    if (id === "set-advanced" && advancedRef.current) advancedRef.current.open = true;
     const el = document.getElementById(id);
     if (!el) return;
     lockTocUntil.current = Date.now() + 400;
@@ -377,20 +373,31 @@ export function Settings({ look, setLook, theme, setTheme, palette, setPalette, 
               {scan?.insight.semantic_problem && <span className="note">{scan.insight.semantic_problem}</span>}
             </>}
           </SwitchRow>
+          <SwitchRow id="sw-people" checked={!!settings?.people_enabled && faces !== "not_installed"} disabled={!settings || !faces || faces === "not_installed"} onChange={v => void run(api.saveSettings({ people_enabled: v }).then(reread))} title={t.peopleOnLabel}>
+            <span className="soft small">{faces === "not_installed" ? t.semanticMissing : faces === "off" ? t.peopleIntroHint : t.peopleOnHint}</span>
+          </SwitchRow>
+          <SwitchRow id="sw-adjust" checked={!!settings?.auto_adjust && auto !== "not_installed"} disabled={!settings || !auto || auto === "not_installed"} onChange={v => void run(api.saveSettings({ auto_adjust: v }).then(reread))} title={t.autoAdjustOn}>
+            <span className="soft small">{auto === "not_installed" ? t.autoAdjustMissing : t.autoAdjustHint}</span>
+          </SwitchRow>
           <Vision {...{ settings, reread, changed, library, scan }} />
           <SwitchRow id="sw-pause" checked={!!settings?.analysis_paused} disabled={!settings} onChange={v => void run(api.saveSettings({ analysis_paused: v }).then(reread))} title={t.pause}>
             <span className="soft small">{t.pauseHint}</span>
-          </SwitchRow></div></section>
-        <Separator />
-        <section id="set-people" className="set"><h2>{t.people}</h2><div className="set-body">
-          <SwitchRow id="sw-people" checked={!!settings?.people_enabled && faces !== "not_installed"} disabled={!settings || !faces || faces === "not_installed"} onChange={v => void run(api.saveSettings({ people_enabled: v }).then(reread))} title={t.peopleOnLabel}>
-            <span className="soft small">{faces === "not_installed" ? t.semanticMissing : faces === "off" ? t.peopleIntroHint : t.peopleOnHint}</span>
-          </SwitchRow></div></section>
-        <Separator />
-        <section id="set-adjust" className="set"><h2>{t.autoAdjust}</h2><div className="set-body">
-          <SwitchRow id="sw-adjust" checked={!!settings?.auto_adjust && auto !== "not_installed"} disabled={!settings || !auto || auto === "not_installed"} onChange={v => void run(api.saveSettings({ auto_adjust: v }).then(reread))} title={t.autoAdjustOn}>
-            <span className="soft small">{auto === "not_installed" ? t.autoAdjustMissing : t.autoAdjustHint}</span>
-          </SwitchRow></div></section>
+          </SwitchRow>
+          <details id="set-advanced" className="advanced">
+            <summary className="advanced-sum"><ChevronRight className="size-4 shrink-0 advanced-arrow" aria-hidden="true" /><span>{t.advancedSummary}</span></summary>
+            <div className="advanced-body">
+              {sem !== "not_installed" && <div className="form mt-0"><div className="grid gap-1.5"><Label htmlFor="semantic-model">{t.semanticModel}</Label>
+                <Select disabled={!settings} value={settings?.semantic_model ?? "standard"} onValueChange={v => void runAdv(api.saveSettings({ semantic_model: v }).then(reread))}>
+                  <SelectTrigger id="semantic-model" className="w-full"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {(["standard", "accurate"] as const).map(m => <SelectItem key={m} value={m}>{t[`model_${m}`]}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+                <span className="soft small">{t.semanticModelHint}</span><ErrorMsg>{advError}</ErrorMsg></div></div>}
+              <VisionAdvanced {...{ settings, reread, changed }} />
+            </div>
+          </details>
+          <Connections /></div></section>
         <Separator />
         <Clock {...{ settings, reread, changed }} />
         <Separator />
@@ -440,23 +447,6 @@ export function Settings({ look, setLook, theme, setTheme, palette, setPalette, 
         <Separator />
         <section id="set-keys" className="set"><h2>{t.keysTitle}</h2><div className="set-body"><p className="soft">{t.keysHint}</p>
           <div className="acts"><Button variant="secondary" onClick={() => dispatchEvent(new Event("show-shortcuts"))}>{t.keysShow}</Button></div></div></section>
-        <section id="set-advanced" className="set"><h2>{t.advanced}</h2><div className="set-body">
-          <details ref={advancedRef} className="advanced" onToggle={e => { if (e.currentTarget.open) { lockTocUntil.current = Date.now() + 300; setActiveSection("set-advanced"); } }}>
-            <summary className="advanced-sum"><ChevronRight className="size-4 shrink-0 advanced-arrow" aria-hidden="true" /><span>{t.advancedSummary}</span></summary>
-            <div className="advanced-body">
-              {sem !== "not_installed" && <div className="form mt-0"><div className="grid gap-1.5"><Label htmlFor="semantic-model">{t.semanticModel}</Label>
-                <Select disabled={!settings} value={settings?.semantic_model ?? "standard"} onValueChange={v => void runAdv(api.saveSettings({ semantic_model: v }).then(reread))}>
-                  <SelectTrigger id="semantic-model" className="w-full"><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    {(["standard", "accurate"] as const).map(m => <SelectItem key={m} value={m}>{t[`model_${m}`]}</SelectItem>)}
-                  </SelectContent>
-                </Select>
-                <span className="soft small">{t.semanticModelHint}</span><ErrorMsg>{advError}</ErrorMsg></div></div>}
-              <VisionAdvanced {...{ settings, reread, changed }} />
-              <Connections />
-            </div>
-          </details>
-        </div></section>
         {mode === "password" && <><Separator /><section className="set"><span className="set-spacer" aria-hidden="true" /><div className="set-body"><Button variant="secondary" onClick={() => void api.signOut().finally(() => location.assign("/"))}>{t.signOut}</Button></div></section></>}
       </div>
     </div>

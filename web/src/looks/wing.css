@@ -39,6 +39,8 @@
 [data-look="wing"] svg.lucide rect { rx: 1px; }
 [data-look="wing"] .viewer :is(.vbar, .vshow, .turn, .film-tools, .details section > svg, .details header) svg.lucide,
 [data-look="wing"] .viewer .details section > svg.lucide { stroke-width: 1.6; }
+/* 主要按钮深浅都是黄底黑字；浅色时 --primary 是炭灰，留给勾选、开关这些要看得清的小东西 */
+[data-look="wing"] [data-slot="button"][data-variant="default"] { --primary: #ffd23f; --primary-foreground: #242424; }
 /* 焦点圈一律实色；按钮自带的半透明圈在浅色底上不够清楚 */
 [data-look="wing"] [data-slot]:focus-visible { --tw-ring-color: var(--ring); }
 /* 链接用青或钴蓝；按钮自带的文字色在更高的层里，所以放在层外 */
@@ -148,7 +150,8 @@
     /* 选中：和 RawLab 一样，一圈黄框、黄底黑勾 */
     .picked { background: var(--f-yellow); }
     .picked .open { padding: 3px; }
-    .tile .pick svg { border-radius: 5px; }
+    .tile .pick svg { border-radius: 4px; }
+    .marquee { border-color: var(--f-yellow); background: #ffd23f33; box-shadow: 0 0 0 1px #0006; }
     .picked .pick svg { background: var(--f-yellow); border-color: var(--f-yellow); stroke: #1c1c1c; }
     .picked .pick { left: 1px; top: 1px; }
     /* 照片上的东西不跟页面深浅走 */

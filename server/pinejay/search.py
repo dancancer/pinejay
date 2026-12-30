@@ -1319,6 +1319,28 @@ def original_file(conn, file_id: int, access: Access = OWNER) -> OriginalFile:
     return OriginalFile(resolved, r["name"], st, etag)
 
 
+def original_files(conn, photo_ids: list[int], access: Access = OWNER) -> tuple[list[OriginalFile], list[tuple[str, str]]]:
+    """几张照片的全部原文件（相机自带的小视频和缩略图不算），以及拿不到的文件和原因。一个都拿不到时按第一个的原因报错。"""
+    access.need_photos(conn, photo_ids)
+    rows = {}
+    for r in conn.execute(f"""SELECT id, photo_id, name FROM files WHERE photo_id IN ({','.join('?' * len(photo_ids))})
+                              AND kind NOT IN ('proxy','thumb') ORDER BY role='derivative', role<>'primary', rel_path""", photo_ids):
+        rows.setdefault(r["photo_id"], []).append(r)
+    for pid in photo_ids:
+        if pid not in rows:
+            raise ApiError("not_found", f"没有编号 {pid} 的照片", 404, {"photo_id": pid})
+    found, missing, first = [], [], None
+    for r in (r for pid in photo_ids for r in rows[pid]):
+        try:
+            found.append(original_file(conn, r["id"], access))
+        except ApiError as exc:
+            first = first or exc
+            missing.append((r["name"], exc.message))
+    if not found:
+        raise first
+    return found, missing
+
+
 def adjusted_source(conn, photo_id: int, access: Access = OWNER) -> tuple[OriginalFile, str, dict]:
     """下载自动修图要用的东西：RAW 文件、它的指纹和存着的参数。"""
     r = conn.execute(f"SELECT p.folder_id, rf.id AS file_id, rc.fingerprint, a.recipe, {AUTO_ADJUST} AS auto_adjust FROM photos p{ADJUSTED} WHERE p.id=?", (photo_id,)).fetchone()

@@ -40,7 +40,7 @@
 | 权限 | 接口和范围 |
 |---|---|
 | `upload` | `PUT /uploads`、`POST /files/lookup`、`POST /scan`（仅空对象，返回 202 和 `{}`，不能确认移除或查询状态） |
-| `download` | `GET /files/{id}/original`、`GET /files/{id}/edited` |
+| `download` | `GET /photos/download`、`GET /files/{id}/original`、`GET /files/{id}/edited` |
 | `star` | `POST /photos/star`、`PATCH /photos/{id}` 的 `starred` |
 | `albums` | `POST /albums`、`PATCH /albums/{id}`、`PUT /albums/order`、`POST /albums/{id}/photos` 及其 `/remove`、`/move`。家人新建时必须有可见照片，排序只传可见编号 |
 | `info` | `PATCH /photos/{id}` 的 `description`、`taken_at`、`place`，`GET /places` 和 `PATCH /people/{id}` 的 `name` |
@@ -388,6 +388,7 @@
 | `GET /photos/{id}/preview` | 返回长边 1600 像素的 AVIF；当请求头 `Accept` 不含 `image/avif` 时临时转为 JPEG，响应始终带 `Vary: Accept`，参数和缓存行为同上 |
 | `GET /photos/{id}/video` | 播放视频流（可选查询参数 `part`，从 0 开始，默认 0，对应分段视频的各段；可选 `source=original` 按原片分段读取 `.mp4`/`.mov` 原文件）。不传 `source` 时优先返回小副本（`Content-Type: video/mp4`），其次返回浏览器可直接播放的原片，再其次返回后台生成好的 720p 小视频（见[小视频](#小视频)），都没有返回 404 `not_playable`；`source=original` 在原片不是 `.mp4`/`.mov` 时返回 404 `not_playable`，非法 `source` 返回 400。复用原文件校验与分段读取（`Range`、`ETag`、304、离线 503、越权 403） |
 | `GET /photos/{id}/adjusted` | 下载自动修图的结果，`Content-Type: image/jpeg`，文件名固定为 `原名-自动修图.jpg`，带相机、镜头、时间和曝光信息，不带定位和机身序列号。装了 RawLab 命令行程序时按存着的参数现做全尺寸图，要等几秒到几十秒，同时只做一张，做完不保存；没装时返回存着的那张预览（长边 1600 像素）。要用到 RAW 原文件，文件夹断开、文件不在或被改动时的错误与下载原文件相同；没有自动修图的结果返回 404 `not_ready`，RawLab 没做成返回 500 `render_failed` |
+| `GET /photos/download` | 把几张照片的原文件打成一个 zip 边读边下（支持 `HEAD`）。`ids` 是逗号隔开的照片编号，最多 500 张；RAW 和 JPEG 都在内，相机自带的小视频和缩略图不在内；重名的加序号。有文件拿不到时其余照给，包里的 `没有下载到的文件.txt` 写明是哪些和原因；一个都拿不到时返回第一个的错误 |
 | `GET /files/{id}/original` | 流式下载已登记的原文件（支持 `GET` 和 `HEAD`），以 `Content-Disposition: attachment` 返回正确的中英文文件名。支持 `Range`、`If-Range`、`ETag` 与 `If-None-Match`（304）。文件夹断开返回 503 `folder_offline`，文件不存在返回 404 `file_missing`，文件在磁盘上被改动返回 409 `file_changed`，符号链接或越界路径返回 403 `path_not_allowed` |
 | `GET /files/{id}/edited` | 流式下载该文件对应的 RawLab 全尺寸修图成片（支持 `GET`、`HEAD`、`Range`、`ETag` 与 304），`Content-Type: image/jpeg`，下载文件名固定为 `原名-已修.jpg`。尚未传全尺寸图或编辑已清除时返回 404 `not_ready` |
 

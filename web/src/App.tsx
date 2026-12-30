@@ -1,4 +1,4 @@
-import { Album as AlbumIcon, Archive, ArchiveRestore, Image as ImageIcon, Images, ListFilter, ListTodo, LogOut, Map as MapIcon, Pencil, Play, Search, Settings as Gear, Share2, SquarePen, Star, StarOff, Trash2, UserRoundX, UsersRound, X } from "lucide-react";
+import { Album as AlbumIcon, Archive, ArchiveRestore, Download, Image as ImageIcon, Images, ListFilter, ListTodo, LogOut, Map as MapIcon, Pencil, Play, Search, Settings as Gear, Share2, SquarePen, Star, StarOff, Trash2, UserRoundX, UsersRound, X } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { ErrorMsg } from "@/components/ErrorMsg";
@@ -24,6 +24,7 @@ import { Permissions, useCan } from "./lib/permissions";
 import { canOpenRawlab, rawlabLink } from "./lib/rawlab";
 import { permissions } from "./types";
 import { size } from "./lib/size";
+import { downloadUrl } from "./lib/download";
 import { enterFullscreen } from "./lib/slideshow";
 import { OrderSwitch } from "./components/OrderSwitch";
 import { Shortcuts, typing } from "./components/Shortcuts";
@@ -887,13 +888,14 @@ function PhotoLibrary({ filters, playFilters, byMonth, by, flat, compact, hideYe
     {source.state === "failed" && <div className="empty"><h2>{failText}</h2><Button variant="secondary" onClick={() => void source.start()}>{t.retry}</Button></div>}
     {none && !hideEmpty && (!checkingPersonTucked || personTucked !== null) && <div className="empty"><h2>{emptyText[0]}</h2>{emptyText[1] && <p>{emptyText[1]}</p>}{!compact && narrowedBy > 0 && <Button variant="secondary" className="mt-2" onClick={() => setParams(clearFilters(inTrip), true)}>{t.dropFilters}</Button>}{emptyAction}</div>}
     {source.state === "ready" && !none && by && <Overview key={by} source={source} by={by} label={t.photos} onYearChange={onYearChange} />}
-    {source.state === "ready" && !none && !by && <Wall source={source} picked={picked} label={t.photos} flat={flat} compact={compact} hideYears={hideYears} readonly={!can("albums") && !can("star")} onYearChange={onYearChange} onOpen={openPhoto} onPick={pick} onPickMany={compact ? undefined : pickMany} onStar={starOne} />}
+    {source.state === "ready" && !none && !by && <Wall source={source} picked={picked} label={t.photos} flat={flat} compact={compact} hideYears={hideYears} readonly={!can("albums") && !can("star")} onYearChange={onYearChange} onOpen={openPhoto} onPick={pick} onPickMany={compact ? undefined : pickMany} onFrame={setPicked} onStar={starOne} />}
     {source.state === "ready" && source.lessSimilar > 0 && <p className="less"><Button variant="secondary" onClick={() => source.showLessSimilar()}>{t.lessSimilar(source.lessSimilar)}</Button></p>}
     {(can("star") || can("albums")) && picked.size > 0 && !photo && !play && <div className="bar" role="toolbar" aria-label={t.selected(picked.size)}><b>{t.selected(picked.size)}</b>
       {can("star") && <Button variant="secondary" onClick={() => void star(ids, !allStarred)}>{allStarred ? <StarOff className="size-4" /> : <Star className="size-4" />}{allStarred ? t.unstar : t.star}</Button>}
       {!readonly && <Button variant="secondary" disabled={todoBusy} onClick={() => void toggleTodo(ids, !inTodoAlbum).then(tid => { if (tid) setPicked(new Set()); })}><ListTodo className="size-4" />{inTodoAlbum ? t.removeFromTodo : t.addToTodo}</Button>}
       {openRawlab && rawlabPhotos.length > 0 && <Button variant="secondary" onClick={() => openRawlab(rawlabPhotos)}><SquarePen className="size-4" />{t.openRawlab}</Button>}
       {can("albums") && <Button variant="secondary" onClick={() => act("choose")}><AlbumIcon className="size-4" />{t.addToAlbum}</Button>}
+      {can("download") && <Button variant="secondary" title={t.downloadPickedHint} onClick={() => ids.length > 500 ? say(t.downloadTooMany) : void downloadUrl(`/api/v1/photos/download?ids=${ids.join(",")}`)}><Download className="size-4" />{t.downloadPicked}</Button>}
       {!readonly && <Button variant="secondary" onClick={() => void tuckPhotos(ids, !allTucked).then(() => setPicked(new Set()))}>{allTucked ? <ArchiveRestore className="size-4" /> : <Archive className="size-4" />}{allTucked ? t.untuck : t.tuck}</Button>}
       {can("albums") && album && picked.size === 1 && <Button variant="secondary" onClick={() => void api.editAlbum(album.id, { cover_photo_id: ids[0]! }).then(a => { putAlbum(a); reloadAlbums(); setPicked(new Set()); say(t.coverSet); }, (e: Error) => say(e.message))}><ImageIcon className="size-4" />{t.setCover}</Button>}
       {can("albums") && album && sort === "album" && <>
