@@ -85,9 +85,10 @@ const mobileQuery = matchMedia("(max-width: 760px)");
 
 /**
  * 右侧年份标签：从照片区右缘向右伸到底板上，悬停或聚焦 0.15 秒在左侧弹出月份网格。
- * 展翼主题也用它，只换样式：data-dist 是离当前年份隔了几年（5 为更远），--turn 是朝上还是朝下张开。
+ * 展翼主题也用它，只换样式：data-dist 是离当前年份隔了几年（5 为更远），--turn 是在当前年份上面还是下面、隔几片。
+ * fan 是每片羽毛最多露出多高，给了就按羽毛叠放：下一年压着上一年，当前年份也不提到最上面，否则会盖住下面的年份。
  */
-export function TabsYears({ sections, current, jump, tallest }: YearsProps & { tallest?: number }) {
+export function TabsYears({ sections, current, jump, fan }: YearsProps & { fan?: number }) {
   const nav = useRef<HTMLElement>(null), popRef = useRef<HTMLDivElement>(null);
   const [navH, setNavH] = useState(650);
   const [mobile, setMobile] = useState(mobileQuery.matches);
@@ -166,7 +167,7 @@ export function TabsYears({ sections, current, jump, tallest }: YearsProps & { t
   const avail = Math.max(years.length * 14, navH - totalGaps);
   const avg = avail / years.length;
   const minH = mobile ? Math.max(12, avg * 0.7) : Math.max(18, avg * 0.75);
-  const maxH = tallest ?? (mobile ? 56 : Math.max(avg * 1.35, 96));
+  const maxH = fan ?? (mobile ? 56 : Math.max(avg * 1.35, 96));
   const proportional = distributeHeights(years.map(y => y.weight), avail, minH, maxH);
   // 桌面整条统一方向：最矮放不下竖写(<34)时先改成等高；等高仍放不下就整条横写
   const VERT_MIN = 34;
@@ -260,7 +261,7 @@ export function TabsYears({ sections, current, jump, tallest }: YearsProps & { t
           <button key={y.year} type="button" className={`year-tab digits${railMode}`} data-year={y.year} data-hue={y.hue}
             aria-current={active ? "true" : undefined}
             data-dist={nowIdx < 0 ? 5 : Math.min(5, Math.abs(idx - nowIdx))}
-            style={{ ["--turn" as string]: nowIdx < 0 ? 0 : Math.max(-4, Math.min(4, idx - nowIdx)), height: `${h.toFixed(1)}px`, zIndex: active ? years.length + 2 : years.length - idx }}
+            style={{ ["--turn" as string]: nowIdx < 0 ? 0 : Math.max(-4, Math.min(4, idx - nowIdx)), height: `${h.toFixed(1)}px`, zIndex: fan ? idx : active ? years.length + 2 : years.length - idx }}
             onMouseEnter={e => scheduleOpen(y.year, e.currentTarget)}
             onMouseLeave={scheduleClose}
             onFocus={e => scheduleOpen(y.year, e.currentTarget, true)}

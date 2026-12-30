@@ -26,7 +26,7 @@
   --star: #ffb61f; --guess: #95503a; --well: #ececec; --sea: #bfe3f2;
   --shade: 0 12px 32px -10px #00000033, 0 2px 6px #00000014;
   --radius: 8px;
-  --feather: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 40' preserveAspectRatio='none'%3E%3Cpath d='M0 22C22 13 46 0 78 0C93 0 100 9 100 19C100 31 92 40 78 40C50 40 26 31 0 22Z'/%3E%3C/svg%3E");
+  --feather: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 150' preserveAspectRatio='none'%3E%3Cpath d='M16 150C9 118 0 78 0 38C0 19 12 7 27 0C36 9 40 22 40 37C40 78 26 120 16 150Z'/%3E%3C/svg%3E");
 }
 :root[data-theme="dark"][data-look="wing"],
 :root[data-theme="dark"] [data-look="wing"] {
@@ -127,19 +127,36 @@
     .gap:not(.failed) { background: repeating-linear-gradient(var(--well) 0 calc(var(--row) - 4px), transparent 0 var(--row)); }
     .gap span { position: absolute; left: 0; top: -30px; font-size: 15px; font-weight: 600; color: var(--muted-foreground); }
 
-    /* 年份羽扇：根部贴着照片区右缘，当前年份最长、最黄，两侧按图标的顺序变成白、青、蓝、钴蓝 */
-    .years { position: fixed; z-index: 12; right: 0; top: calc(66px + env(safe-area-inset-top)); bottom: calc(18px + env(safe-area-inset-bottom)); width: 76px; display: flex; flex-direction: column; align-items: flex-start; touch-action: none; user-select: none; }
-    .year-tab { --f: #37404f; --on: #d8dfec; --len: 48px; position: relative; flex: none; width: var(--len); padding-right: 9px; color: var(--on); font-size: 13px; font-weight: 650; line-height: 1; letter-spacing: .01em; display: flex; align-items: center; justify-content: flex-end; transform: rotate(calc(var(--turn) * 2.6deg)); transform-origin: 0 50%; transition: width .2s cubic-bezier(.2, .8, .2, 1), transform .2s cubic-bezier(.2, .8, .2, 1), color .2s ease-out; }
-    .year-tab::before { content: ""; position: absolute; z-index: -1; inset: 1px 0; background: var(--f); -webkit-mask: var(--feather) center / 100% 100% no-repeat; mask: var(--feather) center / 100% 100% no-repeat; transition: background-color .2s ease-out; }
-    .year-tab[data-dist="4"] { --f: var(--f-cobalt); --on: #ffffff; --len: 51px; }
-    .year-tab[data-dist="3"] { --f: var(--f-blue); --on: #0c0f14; --len: 55px; }
-    .year-tab[data-dist="2"] { --f: var(--f-cyan); --on: #0c0f14; --len: 59px; }
-    .year-tab[data-dist="1"] { --f: var(--f-white); --on: #242424; --len: 63px; }
-    .year-tab[aria-current] { --f: var(--f-yellow); --on: #242424; --len: 72px; font-size: 16px; font-weight: 700; }
-    .year-tab.horiz { font-size: 11px; }
-    .year-tab.horiz[aria-current] { font-size: 13px; }
-    @media (hover: hover) { .year-tab:hover:not([aria-current]) { width: calc(var(--len) + 7px); } }
-    .year-tab:focus-visible { outline: 2px solid var(--f-cyan); outline-offset: 0; border-radius: 6px; }
+    /*
+     * 年份羽翼：羽毛竖着向上展开，下一年压着上一年，只露出羽尖和年份。
+     * 按钮只占露出的那一截，整片羽毛画在 ::before 里，绕羽尖转；上面的更直、下面的更斜，和图标张开的方向一样。
+     * 当前年份伸得最远、最黄，两侧按图标的顺序变成白、青、蓝、钴蓝；换年份时从新的这片往两边依次转开。
+     */
+    .years { --glide: .32s cubic-bezier(.2, .8, .2, 1); position: fixed; z-index: 12; right: 0; top: calc(74px + env(safe-area-inset-top)); bottom: calc(18px + env(safe-area-inset-bottom)); width: 76px; display: flex; flex-direction: column; clip-path: inset(-20px 0 -200px 0); touch-action: none; user-select: none; }
+    .year-tab { --f: #37404f; --on: #d8dfec; --out: 0px; --wait: 75ms; --part: 0deg; --slip: 0px; --tip: 25px; position: relative; flex: none; width: 100%; color: var(--on); font-size: 13px; font-weight: 650; line-height: 1; letter-spacing: .01em; filter: drop-shadow(0 -1px 2px #0009); transform: translate(var(--out), var(--slip)); transition: transform var(--glide) var(--wait), color .24s ease-out var(--wait); }
+    .year-tab::before { content: ""; position: absolute; left: 10px; top: calc(50% - var(--tip)); width: 40px; height: 150px; background: var(--f); -webkit-mask: var(--feather) center / 100% 100% no-repeat; mask: var(--feather) center / 100% 100% no-repeat; transform: rotate(calc(13deg + var(--turn) * 3deg + var(--part))); transform-origin: 50% var(--tip); pointer-events: none; transition: transform var(--glide) var(--wait), background-color .24s ease-out var(--wait); }
+    /* 最后一片下面没有别的羽毛压着，露出来的整片都能点 */
+    .year-tab:last-of-type::before { pointer-events: auto; }
+    .year-tab span { position: absolute; left: 30px; top: 50%; padding: 1px 2px; border-radius: 3px; transform: translate(-50%, -50%); transition: transform var(--glide) var(--wait); }
+    .year-tab[data-dist="4"] { --f: var(--f-cobalt); --on: #ffffff; --out: 3px; --wait: 60ms; }
+    .year-tab[data-dist="3"] { --f: var(--f-blue); --on: #0c0f14; --out: 6px; --wait: 45ms; }
+    .year-tab[data-dist="2"] { --f: var(--f-cyan); --on: #0c0f14; --out: 10px; --wait: 30ms; }
+    .year-tab[data-dist="1"] { --f: var(--f-white); --on: #242424; --out: 14px; --wait: 15ms; }
+    .year-tab[aria-current] { --f: var(--f-yellow); --on: #242424; --out: 20px; --wait: 0ms; font-weight: 700; }
+    .year-tab[aria-current] span { transform: translate(-50%, -50%) scale(1.16); }
+    .year-tab.horiz { --tip: 20px; font-size: 12px; }
+    /* 悬停：这片往外抽出来，上面一片收直、下面一片让开 */
+    @media (hover: hover) {
+      .years:hover .year-tab { --wait: 0ms; }
+      .year-tab:hover { --slip: -3px; --part: 3deg; }
+      .year-tab:hover:not([aria-current]) { transform: translate(calc(var(--out) + 7px), var(--slip)); }
+      .year-tab:hover:not([aria-current]) span { transform: translate(-50%, -50%) scale(1.12); }
+      .year-tab[data-dist="5"]:hover { --f: #4b5870; }
+      .year-tab:has(+ .year-tab:hover) { --slip: -3px; --part: -4deg; }
+      .year-tab:hover + .year-tab { --slip: 3px; --part: 7deg; }
+    }
+    .year-tab:focus-visible { outline: 0; }
+    .year-tab:focus-visible span { outline: 2px solid var(--on); }
     .year-drag-bubble { display: none; }
 
     .year-pop { position: fixed; right: 86px; z-index: 25; padding: 11px 12px 12px; border-radius: 10px 10px 3px 10px; background: var(--popover); color: var(--popover-foreground); border: 1px solid var(--border); box-shadow: var(--shade); }
@@ -267,15 +284,16 @@
       .page { padding: 8px 14px 44px; }
 
       /* 手机：平时是贴着右缘的一排小羽尖，当前年份伸出来，拖动时换成气泡 */
-      .years { top: calc(62px + env(safe-area-inset-top)); bottom: calc(66px + var(--upload-h, 0px) + env(safe-area-inset-bottom)); width: 28px; align-items: flex-end; }
-      .year-tab { --len: 4px; min-height: 12px; padding: 0; transform: none; transition: none; }
-      .year-tab::before { inset: 1px 0; border-radius: 4px 0 0 1px; -webkit-mask: none; mask: none; filter: drop-shadow(0 0 1px #0006); }
+      .years { top: calc(62px + env(safe-area-inset-top)); bottom: calc(66px + var(--upload-h, 0px) + env(safe-area-inset-bottom)); width: 28px; align-items: flex-end; clip-path: none; }
+      .year-tab { --len: 4px; width: var(--len); min-height: 12px; transform: none; filter: none; transition: width var(--glide); }
+      .year-tab::before { inset: 1px 0; width: auto; height: auto; border-radius: 4px 0 0 1px; -webkit-mask: none; mask: none; transform: none; filter: drop-shadow(0 0 1px #0006); }
       .year-tab:is([data-dist="3"], [data-dist="4"]) { --len: 5px; }
       .year-tab:is([data-dist="1"], [data-dist="2"]) { --len: 7px; }
       .year-tab:not([aria-current]) span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-      .year-tab[aria-current] { --len: 48px; min-height: 24px; padding: 0 6px 0 8px; font-size: 14px; }
+      .year-tab[aria-current] { --len: 48px; min-height: 24px; }
+      .year-tab[aria-current] span { left: 25px; }
       .year-tab[aria-current]::before { border-radius: 12px 0 0 3px; }
-      .years.dragging .year-tab[aria-current] { width: 12px; padding: 0; }
+      .years.dragging .year-tab[aria-current] { width: 12px; }
       .years.dragging .year-tab[aria-current] span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
       .year-drag-bubble { display: inline-flex; align-items: center; justify-content: center; position: absolute; right: 22px; transform: translateY(-50%); height: 40px; padding: 0 16px; border-radius: 20px 20px 3px 20px; background: var(--f-yellow); color: #242424; font-size: 20px; font-weight: 700; box-shadow: var(--shade); pointer-events: none; z-index: 20; }
 

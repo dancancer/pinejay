@@ -54,9 +54,9 @@ function WingTileMeta({ photo: p, flat }: TileMetaProps) {
   );
 }
 
-/** 每片羽毛最高 28，年份不多时聚在上方，不会拉成一条条宽带。 */
+/** 羽毛竖着一片压一片，每片最多露出 34；年份不多时聚在上方。 */
 function WingYears(props: YearsProps) {
-  return <TabsYears {...props} tallest={28} />;
+  return <TabsYears {...props} fan={34} />;
 }
 
 function WingViewerDate({ photo: p, editing, readonly, onBeginEdit, onUndoFix, editForm }: ViewerDateProps) {
