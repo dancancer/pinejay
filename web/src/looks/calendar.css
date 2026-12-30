@@ -130,7 +130,6 @@
     .day-side .day-fest { font-size: 16px; line-height: 24px; font-weight: 600; color: var(--cal-red); }
     .day-side .pl { font-size: 16px; line-height: 24px; color: var(--muted-foreground); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; max-width: 100%; }
     .day-side .day-count { font-size: 16px; line-height: 24px; color: var(--muted-foreground); }
-    .day .guess .guess-text { text-decoration: underline dashed var(--muted-foreground); text-underline-offset: 3px; text-decoration-thickness: 1px; }
 
     /* 手机与地图侧栏：照片上方水平日期条（高 56） */
     .day-bar { position: absolute; display: flex; align-items: center; gap: 12px; padding: 6px 0; overflow: hidden; }

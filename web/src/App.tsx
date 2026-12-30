@@ -4,7 +4,6 @@ import { toast } from "sonner";
 import { ErrorMsg } from "@/components/ErrorMsg";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
@@ -304,20 +303,22 @@ function FilterPanel({ q, n, tuckRev, libraryTucked, inArchive }: { q: URLSearch
             {SHUTTER_OPTIONS.map(v => <NativeSelectOption key={v} value={v}>{t[`shutter_${v}`]}</NativeSelectOption>)}
           </NativeSelect>
         </div>
-        <label htmlFor="filter-raw" className="flex min-h-9 items-center justify-between gap-2.5 py-1 text-sm cursor-pointer">
-          <span>{t.onlyWithRaw}</span>
-          <Switch id="filter-raw" checked={q.get("raw") === "1"} onCheckedChange={v => setParams({ raw: v ? "1" : null }, true)} />
-        </label>
       </div>
       <Separator />
       <div className="grid grid-cols-2 gap-2.5">
         <div className="grid gap-1.5"><Label htmlFor="filter-from" className="text-muted-foreground font-normal">{t.from}</Label><Input id="filter-from" type="date" value={q.get("from") ?? ""} max={q.get("to") ?? undefined} onChange={e => setParams({ from: e.target.value }, true)} /></div>
         <div className="grid gap-1.5"><Label htmlFor="filter-to" className="text-muted-foreground font-normal">{t.to}</Label><Input id="filter-to" type="date" value={q.get("to") ?? ""} min={q.get("from") ?? undefined} onChange={e => setParams({ to: e.target.value }, true)} /></div>
       </div>
-      <label htmlFor="filter-edited" className="flex min-h-9 items-center gap-2.5 py-1 text-sm cursor-pointer">
-        <Checkbox id="filter-edited" checked={q.get("edited") === "1"} onCheckedChange={v => setParams({ edited: v === true ? "1" : null }, true)} />
-        <span>{t.onlyEdited}</span>
-      </label>
+      <div className="grid gap-1">
+        <label htmlFor="filter-raw" className="flex min-h-9 items-center justify-between gap-2.5 py-1 text-sm cursor-pointer">
+          <span>{t.onlyWithRaw}</span>
+          <Switch id="filter-raw" checked={q.get("raw") === "1"} onCheckedChange={v => setParams({ raw: v ? "1" : null }, true)} />
+        </label>
+        <label htmlFor="filter-edited" className="flex min-h-9 items-center justify-between gap-2.5 py-1 text-sm cursor-pointer">
+          <span>{t.onlyEdited}</span>
+          <Switch id="filter-edited" checked={q.get("edited") === "1"} onCheckedChange={v => setParams({ edited: v ? "1" : null }, true)} />
+        </label>
+      </div>
     </div>
     {n > 0 && <div className="shrink-0 border-t border-border bg-popover px-[18px] py-3">
       <Button variant="secondary" className="w-full" onClick={() => setParams(CLEAR_FILTERS, true)}>{t.reset}</Button>

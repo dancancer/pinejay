@@ -328,7 +328,7 @@ export function Settings({ look, setLook, theme, setTheme, palette, setPalette, 
             {f.status === "suspicious" && <Button variant="link" className="h-auto p-0 font-normal" onClick={() => void run(api.startScan([f.id]))}>{t.acceptMissing}</Button>}
             {f.status === "offline" && <div className="mt-1.5"><Button variant="secondary" size="sm" onClick={e => { setDialogReturn(e.currentTarget); setMoving(f); }}>{t.moveFolder}</Button></div>}
             {mode === "password" && <label htmlFor={`folder-hide-${f.id}`} className="inline-flex items-center gap-2 mt-2 text-sm cursor-pointer">
-              <Checkbox id={`folder-hide-${f.id}`} checked={!!f.family_hidden} onCheckedChange={v => void run(api.editFolder(f.id, { family_hidden: v === true }))} />
+              <Switch id={`folder-hide-${f.id}`} checked={!!f.family_hidden} onCheckedChange={v => void run(api.editFolder(f.id, { family_hidden: v }))} />
               <span>{t.hideFromFamily}</span>
             </label>}
             {!!f.exclude?.length && <div className="excluded-tags"><span className="soft small">{t.excludedLabel}</span>

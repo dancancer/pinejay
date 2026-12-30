@@ -90,8 +90,8 @@ export interface LookSpec {
   FolderCover: ComponentType<FolderCoverProps>;
 }
 
-/** 当天去了哪里：最多列两个地名；只要有一张是照片自带的，就不算推测。 */
-export function pickDayPlace(list: Photo[]): { text: string; sure: boolean } | null {
+/** 当天去了哪里：最多列两个地名，各自标明是否确定；同一地名只要有一张不是推测的，就算确定。 */
+export function pickDayPlace(list: Photo[]): { name: string; sure: boolean }[] {
   const names = new Map<string, { n: number; sure: boolean }>();
   for (const p of list) {
     if (!p.place_name) continue;
@@ -100,9 +100,7 @@ export function pickDayPlace(list: Photo[]): { text: string; sure: boolean } | n
     v.sure ||= !p.place_inferred;
     names.set(p.place_name, v);
   }
-  const top = [...names].sort((a, b) => b[1].n - a[1].n).slice(0, 2);
-  if (!top.length) return null;
-  return { text: top.map(([n]) => n).join(" · "), sure: top.some(([, v]) => v.sure) };
+  return [...names].sort((a, b) => b[1].n - a[1].n).slice(0, 2).map(([name, v]) => ({ name, sure: v.sure }));
 }
 
 export const LOOK_SPECS: Record<Look, LookSpec> = {
