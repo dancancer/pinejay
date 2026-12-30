@@ -275,8 +275,8 @@
   .albums b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
   .palettes { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
-  /* 设置页主题选择器：两张并排的小示意图卡片，手机上也能并排放下 */
-  .looks { display: grid; grid-template-columns: repeat(2, minmax(0, 204px)); gap: 12px; margin-top: 8px; }
+  /* 设置页主题选择器：并排的小示意图卡片，手机上也能并排放下 */
+  .looks { display: grid; grid-template-columns: repeat(3, minmax(0, 204px)); gap: 12px; margin-top: 8px; }
   .look-card { display: flex; flex-direction: column; padding: 6px; border-radius: 12px; border: 2px solid var(--border); background: var(--background); color: var(--foreground); text-align: left; transition: border-color .14s ease-out, background-color .14s ease-out; }
   .look-card:hover { background: var(--secondary); }
   .look-card[aria-pressed="true"] { border-color: var(--primary); background: color-mix(in srgb, var(--accent) 45%, var(--background)); }
@@ -286,6 +286,19 @@
   .look-check { width: 18px; height: 18px; border-radius: 50%; display: grid; place-items: center; background: var(--primary); color: var(--primary-foreground); opacity: 0; transition: opacity .14s ease-out; flex: none; }
   .look-card[aria-pressed="true"] .look-check { opacity: 1; }
   .look-shot { position: relative; display: grid; width: 100%; aspect-ratio: 16 / 10; overflow: hidden; border-radius: 7px; border: 1px solid var(--border); background: var(--background); }
+  .look-shot-wing { grid-template-columns: 22% 1fr 17%; background: var(--sidebar); }
+  .look-shot-wing .lp-main { background: var(--sidebar); }
+  .look-shot-wing .lp-top { justify-content: flex-start; padding: 0 8px 0 0; }
+  .look-shot-wing .lp-search { background: var(--frame-field); border: 0; border-radius: 2px; }
+  .look-shot-wing .lp-sheet { background: var(--background); gap: 3px; }
+  .look-shot-wing .lp-nav.on { background: var(--sidebar-accent); border-radius: 5px 5px 5px 1px; }
+  .look-shot-wing .lp-dot { width: 4px; height: 4px; border-radius: 50%; background: var(--f-yellow); flex: none; }
+  .lp-year-bar { width: 24px; height: 9px; border-radius: 1px; background: var(--foreground); }
+  .lp-wing { display: flex; flex-direction: column; justify-content: center; gap: 2px; }
+  .lp-feather { --f: var(--f-cobalt); --len: 62%; width: var(--len); height: 11px; background: var(--f); -webkit-mask: var(--feather) center / 100% 100% no-repeat; mask: var(--feather) center / 100% 100% no-repeat; transform: rotate(calc(var(--turn) * 4deg)); transform-origin: 0 50%; }
+  .lp-feather[data-dist="2"] { --f: var(--f-cyan); --len: 74%; }
+  .lp-feather[data-dist="1"] { --f: var(--f-white); --len: 84%; }
+  .lp-feather[data-dist="0"] { --f: var(--f-yellow); --len: 96%; }
   .look-shot-tabs { grid-template-columns: 22% 1fr 14%; }
   .look-shot-cal { grid-template-columns: 24% 1fr; }
   .lp-side { display: flex; flex-direction: column; gap: 4px; padding: 7px 5px; background: var(--sidebar); }
@@ -479,7 +492,7 @@
   .shared-wall .tile { border-radius: 6px; }
 }
 
-/* 手机宽度共用规则放在 phone 层，自动盖过两套主题的桌面规则（looks 层） */
+/* 手机宽度共用规则放在 phone 层，自动盖过各主题的桌面规则（looks 层） */
 @layer phone {
   @media (max-width: 1180px) {
     .ss-caption { max-width: calc(100vw - max(48px, env(safe-area-inset-left) + env(safe-area-inset-right))); }
@@ -496,7 +509,7 @@
 
   @media (max-width: 760px) {
     .compare-grid { grid-template-columns: minmax(0, 1fr); }
-    .looks { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+    .looks { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
     .app { grid-template: minmax(0, 1fr) auto / minmax(0, 1fr); }
     .side { grid-row: 2; flex-direction: row; justify-content: space-around; gap: 0; padding: 5px max(4px, env(safe-area-inset-right)) calc(5px + env(safe-area-inset-bottom)) max(4px, env(safe-area-inset-left)); }
     .side .brand, .side .grow, .side .status { display: none; }

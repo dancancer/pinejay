@@ -19,6 +19,7 @@ import { isInsideOrSame, moveVerdict, subpathOf, type FolderCheck } from "../lib
 import { go, useAsync } from "../lib/hooks";
 import { size } from "../lib/size";
 import { LOOKS, PALETTES, type Look, type Palette, type Theme } from "../lib/theme";
+import { LOOK_SPECS } from "../looks";
 import type { Folder, Library, Scan } from "../types";
 import { Care, Clock, Connections, Vision, VisionAdvanced } from "./More";
 import { ScanChanges } from "./ScanChanges";
@@ -416,7 +417,7 @@ export function Settings({ look, setLook, theme, setTheme, palette, setPalette, 
           <ToggleGroup type="single" variant="segmented" value={theme} onValueChange={v => { if (v) setTheme(v as Theme); }} aria-label={t.lookAndFeel} className="mt-4">
             {(["auto", "light", "dark"] as const).map(v => <ToggleGroupItem key={v} value={v}>{t[`theme_${v}`]}</ToggleGroupItem>)}
           </ToggleGroup>
-          <div className="palettes" role="group" aria-label={t.palette}>
+          {LOOK_SPECS[look].hasPalettes && <div className="palettes" role="group" aria-label={t.palette}>
             {PALETTES.map(id => (
               <Button
                 key={id}
@@ -432,7 +433,7 @@ export function Settings({ look, setLook, theme, setTheme, palette, setPalette, 
                 <span>{t[`palette_${id}`]}</span>
               </Button>
             ))}
-          </div>
+          </div>}
         </div></section>
         <Care {...{ scan, changed }} />
         <Separator />
@@ -466,6 +467,33 @@ export function Settings({ look, setLook, theme, setTheme, palette, setPalette, 
 
 /** 用各主题自己的变量画小示意图，跟着当前深浅和配色自动变化，不触发另一套数字字体下载。 */
 function LookPreview({ id, palette }: { id: Look; palette: Palette }) {
+  if (id === "wing") {
+    return (
+      <span className="look-shot look-shot-wing" data-look="wing" aria-hidden="true">
+        <span className="lp-side">
+          <span className="lp-brand" />
+          <span className="lp-nav on"><span className="lp-dot" /><span className="lp-bar" /></span>
+          <span className="lp-nav"><span className="lp-bar" /></span>
+          <span className="lp-nav"><span className="lp-bar short" /></span>
+        </span>
+        <span className="lp-main">
+          <span className="lp-top"><span className="lp-search" /></span>
+          <span className="lp-sheet">
+            <span className="lp-year-bar" />
+            <span className="lp-row">
+              <span className="lp-ph w3" /><span className="lp-ph w2" /><span className="lp-ph w2" />
+            </span>
+            <span className="lp-row">
+              <span className="lp-ph w2" /><span className="lp-ph w2" /><span className="lp-ph w3" />
+            </span>
+          </span>
+        </span>
+        <span className="lp-wing">
+          {[-2, -1, 0, 1, 2, 3].map(n => <span key={n} className="lp-feather" data-dist={Math.abs(n)} style={{ ["--turn" as string]: n }} />)}
+        </span>
+      </span>
+    );
+  }
   if (id === "tabs") {
     return (
       <span className="look-shot look-shot-tabs" data-look="tabs" data-palette={palette} aria-hidden="true">

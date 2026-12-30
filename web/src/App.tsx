@@ -160,7 +160,7 @@ function Main({ mode, role, look, setLook, theme, now, palette, setTheme, setPal
     <nav className="side" aria-label={t.mainNav}>
       <a className="brand" href="/" onClick={e => { e.preventDefault(); go("/"); }}>
         <img src="/icon-64.png" width={32} height={32} alt="" />
-        <span className="brand-text"><b>RawLab Photos</b></span>
+        <span className="brand-text"><b>RawLab <span>Photos</span></b></span>
       </a>
       {NAV.map(([href, name, Icon]) => <a key={href} href={href} aria-current={open === name ? "page" : undefined} onClick={e => { if (e.metaKey || e.ctrlKey) return; e.preventDefault(); go(href); }}><Icon size={19} strokeWidth={1.8} /><span>{t[name]}</span></a>)}
       <span className="grow" />

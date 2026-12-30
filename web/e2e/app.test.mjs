@@ -48,6 +48,13 @@ after(async () => {
   await gone;
   rmSync(dir, { recursive: true, force: true });
 });
+// 默认主题是展翼，各项按主题循环的检查都覆盖三套
+const LOOKS = ["wing", "tabs", "calendar"], LOOK_NAMES = { wing: "展翼", tabs: "年份标签", calendar: "挂历" };
+const useLook = async look => {
+  await page.goto(`${address.url}/settings`);
+  await page.getByRole("button", { name: LOOK_NAMES[look] }).click();
+  await page.waitForFunction(v => document.documentElement.dataset.look === v, look);
+};
 const home = async () => { await page.goto(address.url); await page.locator(".tile img").first().waitFor(); };
 
 test("只画屏幕附近的照片，跳到最早的年份也对得上", async () => {
@@ -76,6 +83,11 @@ test("看大图：翻页、加星标、Esc 返回；刷新后星标还在", asyn
 
 test("选几张放进新相册", async () => {
   await home();
+  // 重新打开会回到上次看的位置；先回到顶部等照片墙停稳，再按次序点
+  await page.waitForTimeout(400);
+  await page.evaluate(() => { document.querySelector(".scroll").scrollTop = 0; });
+  await page.waitForFunction(() => document.querySelector(".years [aria-current]")?.textContent === "2023");
+  await page.waitForTimeout(200);
   for (const i of [0, 2, 3]) { await page.locator(".tile").nth(i).hover(); await page.locator(".tile .pick").nth(i).click(); }
   await page.getByRole("button", { name: "放进相册" }).click();
   await page.getByRole("button", { name: "新建相册" }).click();
@@ -329,8 +341,11 @@ test("问不到整理进度时，地图的底图照样画", async () => {
   }
 });
 
-test("设置里切换主题配色马上生效，刷新后仍然保持", async () => {
+test("设置里切换主题配色马上生效，刷新后仍然保持；展翼颜色固定，不显示配色", async () => {
   await page.goto(`${address.url}/settings`);
+  await page.getByRole("button", { name: "展翼" }).waitFor();
+  assert.equal(await page.getByRole("group", { name: "配色" }).count(), 0);
+  await useLook("tabs");
   const group = page.getByRole("group", { name: "配色" });
   const pine = group.getByRole("button", { name: "松林绿" });
   await pine.click();
@@ -341,6 +356,7 @@ test("设置里切换主题配色马上生效，刷新后仍然保持", async ()
   assert.equal(await page.evaluate(() => document.documentElement.dataset.palette), "pine");
   await page.getByRole("group", { name: "配色" }).getByRole("button", { name: "松鸦蓝" }).click();
   assert.equal(await page.evaluate(() => document.documentElement.dataset.palette), "jay");
+  await useLook("wing");
   assert.deepEqual(errors, []);
 });
 
@@ -1111,13 +1127,13 @@ test("改地点输入后立刻回车会等新候选回来再保存，不误存�
 
 test("设置里切换主题立即生效且刷新后保留，挂历下点年份跳到正确日期", async () => {
   await home();
-  assert.equal(await page.evaluate(() => document.documentElement.dataset.look), "tabs");
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.look), "wing");
   try {
     await page.goto(`${address.url}/settings`);
     const calBtn = page.getByRole("button", { name: "挂历" });
-    const tabsBtn = page.getByRole("button", { name: "年份标签" });
+    const wingBtn = page.getByRole("button", { name: "展翼" });
     await calBtn.waitFor();
-    assert.equal(await tabsBtn.getAttribute("aria-pressed"), "true");
+    assert.equal(await wingBtn.getAttribute("aria-pressed"), "true");
     await calBtn.click();
     assert.equal(await page.evaluate(() => document.documentElement.dataset.look), "calendar");
     assert.equal(await calBtn.getAttribute("aria-pressed"), "true");
@@ -1137,60 +1153,65 @@ test("设置里切换主题立即生效且刷新后保留，挂历下点年份�
     assert.ok(box && box.y >= 0 && box.y < 800, `2008年日期不在视口内：${JSON.stringify(box)}`);
   } finally {
     await page.goto(`${address.url}/settings`);
-    await page.getByRole("button", { name: "年份标签" }).click();
-    assert.equal(await page.evaluate(() => document.documentElement.dataset.look), "tabs");
+    await page.getByRole("button", { name: "展翼" }).click();
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.look), "wing");
   }
   assert.deepEqual(errors, []);
 });
 
-test("年份标签跳到年份后第一天离顶栏留白 16 到 20 像素，不露前一天照片且改宽仍准", async () => {
-  await home();
+test("点年份后第一天（展翼是年份大字）离顶栏留白合适，不露前一天照片且改宽仍准", async () => {
   try {
-    await page.locator('.years button[data-year="2016"]').click();
-    await page.locator(".day", { hasText: "2016年" }).first().waitFor();
-    await page.waitForTimeout(250);
+    for (const look of ["wing", "tabs"]) {
+      await useLook(look);
+      await home();
+      await page.locator('.years button[data-year="2016"]').click();
+      await page.locator(".day", { hasText: "2016年" }).first().waitFor();
+      await page.waitForTimeout(250);
 
-    const checkLanding = () => page.evaluate(() => {
-      const topBottom = document.querySelector(".top").getBoundingClientRect().bottom;
-      const days = [...document.querySelectorAll(".day")];
-      const first2016 = days.find(d => d.textContent?.includes("2016年"));
-      if (!first2016) return null;
-      const dayRect = first2016.getBoundingClientRect();
-      const tiles = [...document.querySelectorAll(".tile")].map(t => t.getBoundingClientRect());
-      const peeking = tiles.filter(r => r.top < dayRect.top && r.bottom > topBottom + 0.5);
-      return { gap: dayRect.top - topBottom, peeking: peeking.length };
-    });
+      const [low, high] = look === "wing" ? [11.5, 16.5] : [15.5, 20.5];
+      const checkLanding = () => page.evaluate(sel => {
+        const topBottom = document.querySelector(".top").getBoundingClientRect().bottom;
+        const first2016 = [...document.querySelectorAll(sel)].find(d => d.textContent?.includes("2016"));
+        if (!first2016) return null;
+        const head = first2016.getBoundingClientRect();
+        const tiles = [...document.querySelectorAll(".tile")].map(t => t.getBoundingClientRect());
+        const peeking = tiles.filter(r => r.top < head.top && r.bottom > topBottom + 0.5);
+        return { gap: head.top - topBottom, peeking: peeking.length };
+      }, look === "wing" ? ".year-sep" : ".day");
 
-    const beforeResize = await checkLanding();
-    assert.ok(beforeResize, "未找到 2016 年首个日期标题");
-    assert.ok(beforeResize.gap >= 15.5 && beforeResize.gap <= 20.5, `跳转留白不在 16~20px：${beforeResize.gap}`);
-    assert.equal(beforeResize.peeking, 0, "上方露出了前一天照片的边");
+      const beforeResize = await checkLanding();
+      assert.ok(beforeResize, `${look} 未找到 2016 年开头`);
+      assert.ok(beforeResize.gap >= low && beforeResize.gap <= high, `${look} 跳转留白不在 ${low}~${high}px：${beforeResize.gap}`);
+      assert.equal(beforeResize.peeking, 0, `${look} 上方露出了前一天照片的边`);
 
-    await page.setViewportSize({ width: 1040, height: 800 });
-    await page.waitForTimeout(200);
-    const afterResize = await checkLanding();
-    assert.ok(afterResize && afterResize.gap >= 15.5 && afterResize.gap <= 20.5, `改宽后跳转留白偏移：${JSON.stringify(afterResize)}`);
-    assert.equal(afterResize.peeking, 0, "改宽后上方露出了前一天照片的边");
+      await page.setViewportSize({ width: 1040, height: 800 });
+      await page.waitForTimeout(200);
+      const afterResize = await checkLanding();
+      assert.ok(afterResize && afterResize.gap >= low && afterResize.gap <= high, `${look} 改宽后跳转留白偏移：${JSON.stringify(afterResize)}`);
+      assert.equal(afterResize.peeking, 0, `${look} 改宽后上方露出了前一天照片的边`);
+      await page.setViewportSize({ width: 1280, height: 800 });
+    }
   } finally {
     await page.setViewportSize({ width: 1280, height: 800 });
+    await useLook("wing");
   }
   assert.deepEqual(errors, []);
 });
 
-test("两套主题下手机宽度都没有横向滚动条，主题示意图并排放得下", async () => {
+test("三套主题下手机宽度都没有横向滚动条，主题示意图并排放得下", async () => {
   const mobile = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: "zh-CN", storageState: await page.context().storageState() });
   const mp = await mobile.newPage();
   const mobileErrors = [];
   mp.on("pageerror", e => mobileErrors.push(e.message));
   try {
-    for (const look of ["tabs", "calendar"]) {
+    for (const look of LOOKS) {
       await mp.goto(`${address.url}/settings`);
-      await mp.getByRole("button", { name: look === "tabs" ? "年份标签" : "挂历" }).click();
+      await mp.getByRole("button", { name: LOOK_NAMES[look] }).click();
       await mp.waitForFunction(v => document.documentElement.dataset.look === v, look);
       const cards = await mp.locator(".look-card").evaluateAll(els => els.map(e => e.getBoundingClientRect()));
-      assert.equal(cards.length, 2);
-      assert.ok(Math.abs(cards[0].y - cards[1].y) < 4, `${look} 手机上两张主题卡片未并排`);
-      assert.ok(cards[1].right <= 390.5, `${look} 主题卡片超出手机右缘`);
+      assert.equal(cards.length, LOOKS.length);
+      assert.ok(cards.every(c => Math.abs(cards[0].y - c.y) < 4), `${look} 手机上主题卡片未并排`);
+      assert.ok(cards.at(-1).right <= 390.5, `${look} 主题卡片超出手机右缘`);
 
       for (const route of ["/", "/albums", "/archive", "/people", "/starred", "/settings", "/map"]) {
         await mp.goto(`${address.url}${route}`);
@@ -1246,7 +1267,15 @@ test("年份标签点当前年份回到年初，拖动同一年不反复跳，�
   await page.mouse.move(b22.x + b22.width / 2, b22.y + b22.height / 2 + 6, { steps: 3 });
   await page.mouse.up();
   const yAfterStay22 = await page.evaluate(() => document.querySelector(".scroll").scrollTop);
+  assert.equal(await page.locator(".years [aria-current]").textContent(), "2022", "拖到哪一年就该停在哪一年");
   assert.ok(Math.abs(yAfterStay22 - yAfterEnter22) <= 2, `同一年内拖动导致位置跳动：${yAfterEnter22} -> ${yAfterStay22}`);
+
+  // 年份排不满整列时，点下面的空白不跳
+  const strip = await page.locator(".years").boundingBox(), lastTab = await page.locator(".years button").last().boundingBox();
+  assert.ok(strip.y + strip.height > lastTab.y + lastTab.height + 40, "展翼的年份应排不满整列");
+  await page.mouse.click(strip.x + 20, strip.y + strip.height - 10);
+  await page.waitForTimeout(120);
+  assert.equal(await page.evaluate(() => document.querySelector(".scroll").scrollTop), yAfterStay22, "点年份下面的空白不应跳转");
 
   // 选两张照片后打开月份框，按 Esc 只关月份框、不清空选择且焦点回对应年份标签
   await home();
@@ -1282,9 +1311,9 @@ test("某个人页面标题头像是 52 像素，设置页切换主题外观一�
     body: JSON.stringify({ id: 999, name: "测试人物", photos: 0, face_url: null, hidden: false }),
   }));
   try {
-    for (const look of ["tabs", "calendar"]) {
+    for (const look of LOOKS) {
       await page.goto(`${address.url}/settings`);
-      await page.getByRole("button", { name: look === "tabs" ? "年份标签" : "挂历" }).click();
+      await page.getByRole("button", { name: LOOK_NAMES[look] }).click();
       await page.waitForFunction(v => document.documentElement.dataset.look === v, look);
 
       await page.goto(`${address.url}/people/999`);
@@ -1298,7 +1327,7 @@ test("某个人页面标题头像是 52 像素，设置页切换主题外观一�
       await page.locator(".day").first().waitFor();
       const gap = await page.evaluate(() => {
         const chips = document.querySelector(".search-chips").getBoundingClientRect();
-        const firstDay = document.querySelector(".day-side .day-num, .day").getBoundingClientRect();
+        const firstDay = document.querySelector(document.documentElement.dataset.look === "wing" ? ".year-sep" : ".day-side .day-num, .day").getBoundingClientRect();
         return firstDay.top - chips.bottom;
       });
       assert.ok(gap >= 12 && gap <= 20, `${look} 搜索条件标签与首日间距异常：${gap}`);
@@ -1311,10 +1340,10 @@ test("某个人页面标题头像是 52 像素，设置页切换主题外观一�
     await sec.scrollIntoViewIfNeeded();
     await page.waitForTimeout(120);
     const yBefore = (await sec.boundingBox()).y;
-    await page.getByRole("button", { name: "年份标签" }).click();
-    await page.waitForFunction(() => document.documentElement.dataset.look === "tabs");
+    await page.getByRole("button", { name: "展翼" }).click();
+    await page.waitForFunction(() => document.documentElement.dataset.look === "wing");
     const yAfter = (await sec.boundingBox()).y;
-    assert.ok(Math.abs(yAfter - yBefore) <= 2, `切回年份标签后外观节跳动：${yBefore} -> ${yAfter}`);
+    assert.ok(Math.abs(yAfter - yBefore) <= 2, `切回展翼后外观节跳动：${yBefore} -> ${yAfter}`);
   } finally {
     await page.unroute("**/api/v1/people/999");
   }
@@ -1322,7 +1351,7 @@ test("某个人页面标题头像是 52 像素，设置页切换主题外观一�
 });
 
 test("localStorage 抛错时首屏仍有默认主题和系统深浅，手机地图抽屉照片贴边且标题对齐", async () => {
-  // 1. localStorage 抛错时 theme-init.js 仍设好 data-look="tabs" 与系统深色
+  // 1. localStorage 抛错时 theme-init.js 仍设好默认的 data-look 与系统深色
   const restricted = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: "zh-CN", colorScheme: "dark" });
   await restricted.addInitScript(() => {
     Object.defineProperty(window, "localStorage", {
@@ -1342,21 +1371,21 @@ test("localStorage 抛错时首屏仍有默认主题和系统深浅，手机地�
       theme: document.documentElement.dataset.theme,
       bg: getComputedStyle(document.body).backgroundColor,
     }));
-    assert.equal(firstPaint.look, "tabs");
+    assert.equal(firstPaint.look, "wing");
     assert.equal(firstPaint.theme, "dark");
-    assert.equal(firstPaint.bg, "rgb(19, 20, 22)");
+    assert.equal(firstPaint.bg, "rgb(20, 20, 20)");
   } finally {
     await restricted.close();
   }
   assert.deepEqual(rpErrors, []);
 
-  // 2. 手机地图抽屉：两套主题下照片贴边、标题左缘与日期对齐且不压关闭按钮
+  // 2. 手机地图抽屉：三套主题下照片贴边、标题左缘与日期对齐且不压关闭按钮
   const mobile = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: "zh-CN", storageState: await page.context().storageState() });
   const mp = await mobile.newPage();
   try {
-    for (const look of ["tabs", "calendar"]) {
+    for (const look of LOOKS) {
       await mp.goto(`${address.url}/settings`);
-      await mp.getByRole("button", { name: look === "tabs" ? "年份标签" : "挂历" }).click();
+      await mp.getByRole("button", { name: LOOK_NAMES[look] }).click();
       await mp.waitForFunction(v => document.documentElement.dataset.look === v, look);
 
       await mp.goto(`${address.url}/map`);
@@ -1542,13 +1571,13 @@ make_photo(root / "skip/c.jpg", seed=503, taken="2024-06-03T10:00:00", size=(120
   assert.deepEqual(errors, []);
 });
 
-test("两套主题下地图地形按钮与放大缩小对齐，手机抽屉打开时不被挡住", async () => {
+test("三套主题下地图地形按钮与放大缩小对齐，手机抽屉打开时不被挡住", async () => {
   const mobile = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: "zh-CN", storageState: await page.context().storageState() });
   const mp = await mobile.newPage();
   try {
-    for (const look of ["tabs", "calendar"]) {
+    for (const look of LOOKS) {
       await page.goto(`${address.url}/settings`);
-      await page.getByRole("button", { name: look === "tabs" ? "年份标签" : "挂历" }).click();
+      await page.getByRole("button", { name: LOOK_NAMES[look] }).click();
       await page.waitForFunction(v => document.documentElement.dataset.look === v, look);
       await page.goto(`${address.url}/map`);
       await page.locator(".map-btn").waitFor();
@@ -1560,7 +1589,7 @@ test("两套主题下地图地形按钮与放大缩小对齐，手机抽屉打�
       assert.ok(desk.dx <= 1 && desk.dw <= 1 && desk.gap >= 6 && desk.br === desk.zr, `${look} 桌面地形按钮未对齐或圆角不一致：${JSON.stringify(desk)}`);
 
       await mp.goto(`${address.url}/settings`);
-      await mp.getByRole("button", { name: look === "tabs" ? "年份标签" : "挂历" }).click();
+      await mp.getByRole("button", { name: LOOK_NAMES[look] }).click();
       await mp.waitForFunction(v => document.documentElement.dataset.look === v, look);
       await mp.goto(`${address.url}/map`);
       await mp.locator(".pin").first().waitFor();
@@ -1578,8 +1607,8 @@ test("两套主题下地图地形按钮与放大缩小对齐，手机抽屉打�
   } finally {
     await mobile.close();
     await page.goto(`${address.url}/settings`);
-    await page.getByRole("button", { name: "年份标签" }).click();
-    await page.waitForFunction(() => document.documentElement.dataset.look === "tabs");
+    await page.getByRole("button", { name: "展翼" }).click();
+    await page.waitForFunction(() => document.documentElement.dataset.look === "wing");
   }
   assert.deepEqual(errors, []);
 });
@@ -1799,7 +1828,7 @@ test("相册换顺序、刷新不闪错序、正序年份条跳转与普通相�
     await page.locator(".bar", { hasText: "已选 3 张" }).waitFor();
     await page.keyboard.press("Escape");
 
-    // 切到挂历主题，同样验证正序年份条顺序与跳转，再切回年份标签
+    // 切到挂历主题，同样验证正序年份条顺序与跳转，再切回展翼
     await page.goto(`${address.url}/settings`);
     await page.getByRole("button", { name: "挂历" }).click();
     await page.waitForFunction(() => document.documentElement.dataset.look === "calendar");
@@ -1809,8 +1838,8 @@ test("相册换顺序、刷新不闪错序、正序年份条跳转与普通相�
     await page.locator(".years button").last().click();
     await page.waitForFunction(y => document.querySelector(".years [aria-current]")?.textContent === y, setup.years.at(-1));
     await page.goto(`${address.url}/settings`);
-    await page.getByRole("button", { name: "年份标签" }).click();
-    await page.waitForFunction(() => document.documentElement.dataset.look === "tabs");
+    await page.getByRole("button", { name: "展翼" }).click();
+    await page.waitForFunction(() => document.documentElement.dataset.look === "wing");
 
     // 3. 刷新直达自动相册与普通相册，相册信息没回来前不先按错顺序发请求
     const reqs = [];
@@ -1849,9 +1878,9 @@ test("相册换顺序、刷新不闪错序、正序年份条跳转与普通相�
     const mobile = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: "zh-CN", storageState: await page.context().storageState() });
     const mp = await mobile.newPage();
     try {
-      for (const look of ["tabs", "calendar"]) {
+      for (const look of LOOKS) {
         await mp.goto(`${address.url}/settings`);
-        await mp.getByRole("button", { name: look === "tabs" ? "年份标签" : "挂历" }).click();
+        await mp.getByRole("button", { name: LOOK_NAMES[look] }).click();
         await mp.waitForFunction(v => document.documentElement.dataset.look === v, look);
         for (const route of ["/trip?from=2022-07-10&to=2022-07-12", `/albums/${setup.manual.id}?order=oldest`]) {
           await mp.goto(`${address.url}${route}`);
@@ -1901,7 +1930,7 @@ test("窄桌面和平板宽度下多选工具条不盖住侧栏且关闭按钮�
       const ctxErrors = [];
       p.on("pageerror", e => ctxErrors.push(e.message));
       try {
-        for (const look of ["tabs", "calendar"]) {
+        for (const look of LOOKS) {
           await p.addInitScript(l => localStorage.setItem("look", l), look);
           for (const order of ["album", "oldest"]) {
             await p.goto(`${address.url}/albums/${album.id}?order=${order}`);
@@ -2584,9 +2613,9 @@ s.close()
       const mobile = await browser.newContext({ viewport: { width, height: 800 }, locale: "zh-CN", storageState: await page.context().storageState() });
       const mp = await mobile.newPage();
       try {
-        for (const look of ["tabs", "calendar"]) {
+        for (const look of LOOKS) {
           await mp.goto(`${address.url}/settings`);
-          await mp.getByRole("button", { name: look === "tabs" ? "年份标签" : "挂历" }).click();
+          await mp.getByRole("button", { name: LOOK_NAMES[look] }).click();
           await mp.waitForFunction(v => document.documentElement.dataset.look === v, look);
           await mp.goto(`${address.url}/?view=folders&folder=${bulkId}&dir=many-dirs`);
           await mp.locator(".folder-grid li").nth(15).waitFor();
@@ -2690,7 +2719,7 @@ s.close()
 
     let maxHeightDrift = 0;
     const storageState = await page.context().storageState();
-    for (const [look, width] of [["tabs", 1280], ["calendar", 1280], ["tabs", 390], ["calendar", 390]]) {
+    for (const [look, width] of [["wing", 1280], ["tabs", 1280], ["calendar", 1280], ["wing", 390], ["tabs", 390], ["calendar", 390]]) {
       const ctx = await browser.newContext({ viewport: { width, height: 800 }, locale: "zh-CN", storageState });
       await ctx.addInitScript(l => localStorage.setItem("look", l), look);
       const p = await ctx.newPage();
@@ -2797,7 +2826,7 @@ test("待修清单：大图与多选自动建待修相册、相册页置顶标�
 
     // 5）手机宽度（390px）× 两套主题：相册页、待修相册多选工具条、大图顶栏均无横向溢出
     const storageState = await page.context().storageState();
-    for (const look of ["tabs", "calendar"]) {
+    for (const look of LOOKS) {
       const mctx = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: "zh-CN", storageState });
       await mctx.addInitScript(l => localStorage.setItem("look", l), look);
       const mp = await mctx.newPage();
@@ -2900,7 +2929,7 @@ async function checkRawlab(context, url) {
   assert.equal((await context.request.delete(endpoint + "?expected_version=1", { headers })).status(), 200);
 
   const dir = process.env.RAWLAB_SHOT;
-  for (const look of ["tabs", "calendar"]) for (const theme of ["light", "dark"]) {
+  for (const look of LOOKS) for (const theme of ["light", "dark"]) {
     if (!dir && (look !== "tabs" || theme !== "light")) continue;
     for (const phone of [false, true]) {
       const tab = await rawlabPage(context, phone);
@@ -3241,7 +3270,7 @@ synth("20250501_140000.avi", "purple", avi=True)
       const shotDir = process.env.VIDEO_SHOT;
       mkdirSync(shotDir, { recursive: true });
       const state = await page.context().storageState();
-      for (const look of ["tabs", "calendar"]) {
+      for (const look of LOOKS) {
         for (const theme of ["light", "dark"]) {
           for (const [kind, vp] of [["desktop", { width: 1280, height: 800 }], ["mobile", { width: 390, height: 844 }]]) {
             const ctx = await browser.newContext({ viewport: vp, locale: "zh-CN", storageState: state });
@@ -3383,7 +3412,7 @@ synth("3ok.mp4", 240, "320x180", "h264")
       await req("/api/v1/small-videos/folders", { method: "POST", body: JSON.stringify({ folder_id: folderId, dir: "trip" }) });
       await req("/api/v1/settings", { method: "PATCH", body: JSON.stringify({ small_video_paused: true }) });
       const state = await page.context().storageState();
-      for (const look of ["tabs", "calendar"]) for (const theme of ["light", "dark"]) for (const [kind, vp] of [["desktop", { width: 1280, height: 800 }], ["mobile", { width: 390, height: 844 }]]) {
+      for (const look of LOOKS) for (const theme of ["light", "dark"]) for (const [kind, vp] of [["desktop", { width: 1280, height: 800 }], ["mobile", { width: 390, height: 844 }]]) {
         const ctx = await browser.newContext({ viewport: vp, locale: "zh-CN", storageState: state });
         const p = await ctx.newPage();
         try {
@@ -3541,7 +3570,7 @@ test("修图成片：角标、筛选“修过的”、大图原片切换、RawLa
 
     // 3）两套主题 × 手机宽度：照片墙角标与大图信息面板均无横向溢出
     const storageState = await page.context().storageState();
-    for (const look of ["tabs", "calendar"]) {
+    for (const look of LOOKS) {
       const mctx = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: "zh-CN", storageState });
       await mctx.addInitScript(l => localStorage.setItem("look", l), look);
       const mp = await mctx.newPage();
@@ -3653,7 +3682,7 @@ for i in range(3):
       const shots = process.env.ROLES_SHOT;
       if (shots) {
         mkdirSync(shots, { recursive: true });
-        for (const look of ["tabs", "calendar"]) for (const theme of ["light", "dark"]) {
+        for (const look of LOOKS) for (const theme of ["light", "dark"]) {
           await ownerPage.evaluate(([l, th]) => { localStorage.setItem("look", l); localStorage.setItem("theme", th); }, [look, theme]);
           for (const [kind, width, height] of [["desktop", 1280, 860], ["mobile", 390, 844]]) {
             await ownerPage.setViewportSize({ width, height });
@@ -3841,7 +3870,7 @@ for i in range(3):
         // 双主题 × 深浅 × 电脑/手机宽度检查无横向溢出（按需截图）
         if (shotDir) {
           const famState = await famCtx.storageState();
-          for (const look of ["tabs", "calendar"]) {
+          for (const look of LOOKS) {
             for (const theme of ["light", "dark"]) {
               for (const [kind, vp] of [["desktop", { width: 1280, height: 800 }], ["mobile", { width: 390, height: 844 }]]) {
                 const c1 = await browser.newContext({ viewport: vp, locale: "zh-CN", storageState: famState });
@@ -4056,6 +4085,8 @@ test("全屏轮播：多入口、顺序/随机、暂停、键盘、刷新直播�
   // 状态栏 theme-color 跟随主题与深浅
   const storageState = await page.context().storageState();
   for (const [look, theme, expected] of [
+    ["wing", "light", "#242424"],
+    ["wing", "dark", "#242424"],
     ["tabs", "light", "#ffffff"],
     ["tabs", "dark", "#131416"],
     ["calendar", "light", "#ffffff"],
@@ -4509,7 +4540,7 @@ test("全屏轮播：多入口、顺序/随机、暂停、键盘、刷新直播�
     if (process.env.SLIDESHOW_SHOT) {
       const shotDir = process.env.SLIDESHOW_SHOT;
       mkdirSync(shotDir, { recursive: true });
-      for (const look of ["tabs", "calendar"]) {
+      for (const look of LOOKS) {
         for (const theme of ["light", "dark"]) {
           for (const [kind, vp] of [["tablet", { width: 1024, height: 768 }], ["phone", { width: 390, height: 844 }]]) {
             const vctx = await browser.newContext({ viewport: vp, locale: "zh-CN", storageState });
@@ -4847,7 +4878,7 @@ store.close()
       await p.waitForFunction(() => document.querySelector("#sw-tuck")?.getAttribute("aria-checked") === "true");
       if (shotDir) {
         const state = await ctx.storageState();
-        for (const look of ["tabs", "calendar"]) {
+        for (const look of LOOKS) {
           for (const theme of ["light", "dark"]) {
             for (const [kind, vp] of [["desktop", { width: 1280, height: 800 }], ["mobile", { width: 390, height: 844 }]]) {
               const c1 = await browser.newContext({ viewport: vp, locale: "zh-CN", storageState: state });
@@ -5037,7 +5068,7 @@ print(json.dumps({"p1": p1, "p2": p2, "p3": p3, "p4": p4}))
       const shotDir = process.env.MEMORIES_SHOT;
       mkdirSync(shotDir, { recursive: true });
       const state = await page.context().storageState();
-      for (const look of ["tabs", "calendar"]) {
+      for (const look of LOOKS) {
         for (const theme of ["light", "dark"]) {
           for (const [kind, vp] of [["desktop", { width: 1280, height: 800 }], ["mobile", { width: 390, height: 844 }]]) {
             const ctx = await browser.newContext({ viewport: vp, locale: "zh-CN", storageState: state });
@@ -5243,7 +5274,7 @@ make_photo(root / "new.jpg", seed=20, taken="2005-01-01T00:01:00", size=(180, 12
     const early = picks[0], date = Number(early.taken_at.slice(8, 10));
 
     const state = await page.context().storageState();
-    for (const [look, options] of [["tabs", { viewport: { width: 1280, height: 800 } }], ["calendar", { viewport: { width: 1280, height: 800 } }], ["tabs", { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }], ["calendar", { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }]]) {
+    for (const [look, options] of [["wing", { viewport: { width: 1280, height: 800 } }], ["wing", { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }], ["tabs", { viewport: { width: 1280, height: 800 } }], ["calendar", { viewport: { width: 1280, height: 800 } }], ["tabs", { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }], ["calendar", { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }]]) {
       const ctx = await browser.newContext({ ...options, locale: "zh-CN", storageState: state });
       await ctx.addInitScript(l => localStorage.setItem("look", l), look);
       const p = await ctx.newPage(), where = `${look} ${options.viewport.width}`, problems = [];
@@ -5378,7 +5409,7 @@ make_photo(root / "new.jpg", seed=20, taken="2005-01-01T00:01:00", size=(180, 12
 
 test("按年看：五位数张数在两套主题、手机到宽屏各种宽度下都不出格，几列按格子实际能用的宽度定", async () => {
   const state = await page.context().storageState();
-  for (const look of ["tabs", "calendar"]) for (const width of [360, 390, 1280, 1512, 1600, 1920]) {
+  for (const look of LOOKS) for (const width of [360, 390, 1280, 1512, 1600, 1920]) {
     const phone = width < 760, where = `${look} ${width}`;
     const ctx = await browser.newContext({ viewport: { width, height: 900 }, locale: "zh-CN", storageState: state, ...(phone && { isMobile: true, hasTouch: true }) });
     await ctx.addInitScript(l => localStorage.setItem("look", l), look);
@@ -5809,7 +5840,8 @@ Image.new("RGB", (320, 240), (180, 180, 180)).save(root / "05_no_exif_scan.png")
       cwd: SERVER, stdio: ["pipe", "pipe", "ignore"], env: { ...process.env, PINEJAY_RELIEF_URL: "http://127.0.0.1:1/" },
     });
     const addr = await new Promise(resolve => srv.stdout.once("data", d => resolve(JSON.parse(String(d).split("\n")[0]))));
-    const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: "zh-CN" });
+    // 五张分在四个年份，窗口高一点才会一次都画出来
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 1100 }, locale: "zh-CN" });
     const p = await ctx.newPage();
     const errs = [];
     p.on("pageerror", e => errs.push(e.message));

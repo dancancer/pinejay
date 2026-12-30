@@ -49,7 +49,7 @@ The rest of the documentation is in Chinese.
 | Vision model descriptions | Yes | Yes |
 | RawLab auto-adjust | Yes | No |
 | Full-screen slideshow | Yes | Yes |
-| Two themes and six color palettes, light and dark | Yes | Yes |
+| Three themes, light and dark | Yes | Yes |
 | Browser access from other devices | No | Yes |
 | Upload photos and videos from a phone browser | No | Yes |
 | Separate passwords and permissions for family | No | Yes |

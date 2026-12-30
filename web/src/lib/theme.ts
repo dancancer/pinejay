@@ -1,6 +1,8 @@
 export type Theme = "auto" | "light" | "dark";
-export const LOOKS = ["tabs", "calendar"] as const;
+export const LOOKS = ["wing", "tabs", "calendar"] as const;
 export type Look = (typeof LOOKS)[number];
+/** 没选过主题时用的；public/theme-init.js 里也写了一份，要一起改。 */
+export const DEFAULT_LOOK: Look = "wing";
 export const PALETTES = ["jay", "pine", "acorn", "feather", "dusk", "graphite"] as const;
 export type Palette = (typeof PALETTES)[number];
 
@@ -22,7 +24,7 @@ export function writeStorage(key: string, value: string): void {
 
 export function readLook(): Look {
   const v = readStorage("look");
-  return (LOOKS as readonly string[]).includes(v ?? "") ? (v as Look) : "tabs";
+  return (LOOKS as readonly string[]).includes(v ?? "") ? (v as Look) : DEFAULT_LOOK;
 }
 
 export function saveLook(v: Look): void {
@@ -51,8 +53,9 @@ export function resolveTheme(theme: Theme, systemDark: boolean): "light" | "dark
   return theme === "auto" ? (systemDark ? "dark" : "light") : theme;
 }
 
-/** 与顶栏背景一致的状态栏颜色，随主题与深浅切换。 */
+/** 与顶栏背景一致的状态栏颜色，随主题与深浅切换。展翼的外框深浅都是图标的炭灰。 */
 export function themeColor(look: Look, mode: "light" | "dark"): string {
+  if (look === "wing") return "#242424";
   return mode === "dark" ? (look === "calendar" ? "#121417" : "#131416") : "#ffffff";
 }
 

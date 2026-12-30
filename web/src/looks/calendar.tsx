@@ -187,6 +187,7 @@ function CalendarTripsList({ trips, order, onOrder, all, onToggleAll }: TripsLis
 export const calendarLook: LookSpec = {
   hasBoard: false,
   syncYearHue: false,
+  hasPalettes: true,
   mapByMonth: false,
   metrics(width: number, flat: boolean, compact: boolean): { m: Metrics; useSide: boolean } {
     const useSide = !flat && !compact && width >= 680;

@@ -4,9 +4,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { LOOKS, PALETTES, readLook, readPalette, readTheme, saveLook, savePalette, saveTheme, themeColor, yearHue, type Look } from "./theme";
 
 const cssByLook: Record<Look, string> = {
+  wing: readFileSync(resolve(import.meta.dirname, "../looks/wing.css"), "utf8"),
   tabs: readFileSync(resolve(import.meta.dirname, "../looks/tabs.css"), "utf8"),
   calendar: readFileSync(resolve(import.meta.dirname, "../looks/calendar.css"), "utf8"),
 };
+
+/** 展翼的颜色固定，不跟六套配色变，单独测。 */
+const PALETTE_LOOKS = ["tabs", "calendar"] as const;
 
 function parseVars(css: string, selectorPattern: RegExp): Record<string, string> {
   const match = css.match(selectorPattern);
@@ -71,8 +75,8 @@ function hueVars(hue: number, mode: "light" | "dark"): Record<string, string> {
 describe("theme palettes", () => {
   it("keeps contrast >= 4.5 across all 6 palettes x 2 looks in both light and dark modes", () => {
     expect(PALETTES).toHaveLength(6);
-    expect(LOOKS).toEqual(["tabs", "calendar"]);
-    for (const look of LOOKS) {
+    expect(LOOKS).toEqual(["wing", "tabs", "calendar"]);
+    for (const look of PALETTE_LOOKS) {
       for (const id of PALETTES) {
         for (const mode of ["light", "dark"] as const) {
           const base = baseVars(look, mode);
@@ -113,7 +117,7 @@ describe("theme palettes", () => {
   });
 
   it("keeps map pin and guessed-place badge contrast >= 4.5 in both looks and modes", () => {
-    for (const look of LOOKS) {
+    for (const look of PALETTE_LOOKS) {
       for (const mode of ["light", "dark"] as const) {
         const base = baseVars(look, mode);
         // 推测地点角标 .pin.guess span（--background 字配 --guess 底）
@@ -128,7 +132,7 @@ describe("theme palettes", () => {
 
   it("never overrides photo neutrals, star yellow, destructive red, or map colors in palettes", () => {
     const fixed = ["--background", "--well", "--star", "--guess", "--destructive", "--sea"];
-    for (const look of LOOKS) {
+    for (const look of PALETTE_LOOKS) {
       for (const id of PALETTES) {
         for (const mode of ["light", "dark"] as const) {
           const p = paletteVars(look, id, mode);
@@ -141,7 +145,7 @@ describe("theme palettes", () => {
   });
 
   it("keeps acorn brown clearly distinct from star yellow and guessed brown", () => {
-    for (const look of LOOKS) {
+    for (const look of PALETTE_LOOKS) {
       for (const mode of ["light", "dark"] as const) {
         const base = baseVars(look, mode);
         const acorn = paletteVars(look, "acorn", mode)["--primary"]!;
@@ -150,8 +154,35 @@ describe("theme palettes", () => {
       }
     }
   });
+  it("keeps wing colours readable in both modes, on the charcoal frame and on every year feather", () => {
+    const css = cssByLook.wing;
+    const light = baseVars("wing", "light");
+    for (const mode of ["light", "dark"] as const) {
+      const v = { ...light, ...baseVars("wing", mode) };
+      const pairs: [string, string][] = [
+        ["--foreground", "--background"], ["--muted-foreground", "--background"], ["--muted-foreground", "--secondary"],
+        ["--link", "--background"], ["--primary", "--background"], ["--primary-foreground", "--primary"],
+        ["--accent-foreground", "--accent"], ["--destructive", "--background"], ["--guess", "--background"], ["--background", "--guess"],
+        ["--sidebar-foreground", "--sidebar"], ["--frame-muted", "--sidebar"], ["--frame-muted", "--frame-field"], ["--sidebar-accent-foreground", "--sidebar-accent"],
+      ];
+      for (const [fg, bg] of pairs) expect(contrast(v[fg]!, v[bg]!), `${mode} ${fg} on ${bg}`).toBeGreaterThanOrEqual(4.5);
+    }
+    // 顶栏和看大图信息栏不分深浅，固定用深色这组
+    const frame = parseVars(css, /:is\(\.top, \.details\)\s*\{([^}]+)\}/);
+    for (const [fg, bg] of [["--foreground", "--background"], ["--muted-foreground", "--background"], ["--muted-foreground", "--secondary"], ["--link", "--background"], ["--guess", "--background"], ["--destructive", "--background"]] as const) {
+      expect(contrast(frame[fg]!, frame[bg]!), `frame ${fg} on ${bg}`).toBeGreaterThanOrEqual(4.5);
+    }
+    const feathers = [...css.matchAll(/\.year-tab(?:\[[^\]]+\])? \{ --f: ([^;]+); --on: (#[0-9a-f]{6});/g)];
+    expect(feathers).toHaveLength(6);
+    for (const [, f, on] of feathers) {
+      const bg = f!.startsWith("var(") ? light[f!.slice(4, -1)]! : f!;
+      expect(contrast(on!, bg), `feather ${f}`).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
   it("keeps themeColor matched with top bar background across looks and modes", () => {
-    for (const look of LOOKS) {
+    for (const mode of ["light", "dark"] as const) expect(themeColor("wing", mode)).toBe(baseVars("wing", "light")["--sidebar"]);
+    for (const look of PALETTE_LOOKS) {
       for (const mode of ["light", "dark"] as const) {
         const base = baseVars(look, mode);
         expect(themeColor(look, mode), `${look} ${mode} theme-color`).toBe(base["--background"]);
@@ -170,7 +201,7 @@ describe("theme storage safety", () => {
       getItem: () => { throw new Error("blocked"); },
       setItem: () => { throw new Error("quota"); },
     });
-    expect(readLook()).toBe("tabs");
+    expect(readLook()).toBe("wing");
     expect(readTheme()).toBe("auto");
     expect(readPalette()).toBe("jay");
     expect(() => saveLook("calendar")).not.toThrow();
@@ -182,7 +213,7 @@ describe("theme storage safety", () => {
       getItem: (k: string) => store.get(k) ?? null,
       setItem: (k: string, v: string) => { store.set(k, v); },
     });
-    expect(readLook()).toBe("tabs");
+    expect(readLook()).toBe("wing");
     expect(readTheme()).toBe("auto");
     expect(readPalette()).toBe("jay");
     saveLook("calendar");

@@ -83,8 +83,11 @@ function distributeHeights(weights: number[], totalSpace: number, minH: number, 
 
 const mobileQuery = matchMedia("(max-width: 760px)");
 
-/** 右侧年份标签：从白纸右缘竖线向右伸到深绿底板上，悬停或聚焦 0.15 秒在左侧弹出月份网格。 */
-function TabsYears({ sections, current, jump }: YearsProps) {
+/**
+ * 右侧年份标签：从照片区右缘向右伸到底板上，悬停或聚焦 0.15 秒在左侧弹出月份网格。
+ * 展翼主题也用它，只换样式：data-dist 是离当前年份隔了几年（5 为更远），--turn 是朝上还是朝下张开。
+ */
+export function TabsYears({ sections, current, jump, tallest }: YearsProps & { tallest?: number }) {
   const nav = useRef<HTMLElement>(null), popRef = useRef<HTMLDivElement>(null);
   const [navH, setNavH] = useState(650);
   const [mobile, setMobile] = useState(mobileQuery.matches);
@@ -163,7 +166,7 @@ function TabsYears({ sections, current, jump }: YearsProps) {
   const avail = Math.max(years.length * 14, navH - totalGaps);
   const avg = avail / years.length;
   const minH = mobile ? Math.max(12, avg * 0.7) : Math.max(18, avg * 0.75);
-  const maxH = mobile ? 56 : Math.max(avg * 1.35, 96);
+  const maxH = tallest ?? (mobile ? 56 : Math.max(avg * 1.35, 96));
   const proportional = distributeHeights(years.map(y => y.weight), avail, minH, maxH);
   // 桌面整条统一方向：最矮放不下竖写(<34)时先改成等高；等高仍放不下就整条横写
   const VERT_MIN = 34;
@@ -187,17 +190,17 @@ function TabsYears({ sections, current, jump }: YearsProps) {
   };
   const keepOpen = () => { clearTimeout(closeTimer.current); };
 
+  // 年份少或限了高度时排不满整列，按标签实际位置算，不按整列高度折算
+  const totalUsed = heights.reduce((a, b) => a + b, 0) + totalGaps;
   const pickByY = (clientY: number) => {
     const el = nav.current;
     if (!el) return null;
     const r = el.getBoundingClientRect();
     const rel = Math.max(0, Math.min(r.height - 1, clientY - r.top));
     let acc = 0;
-    const totalUsed = heights.reduce((a, b) => a + b, 0) + totalGaps;
-    const ratioY = totalUsed > 0 ? Math.min(totalUsed - 1, (rel / Math.max(1, r.height)) * totalUsed) : 0;
     for (let i = 0; i < years.length; i++) {
       const h = heights[i]! + GAP;
-      if (ratioY < acc + h || i === years.length - 1) return { entry: years[i]!, rel };
+      if (rel < acc + h || i === years.length - 1) return { entry: years[i]!, rel };
       acc += h;
     }
     return null;
@@ -236,10 +239,11 @@ function TabsYears({ sections, current, jump }: YearsProps) {
       setDragging(null);
     } else if (e.target === nav.current) {
       const hit = pickByY(e.clientY);
-      if (hit) jump(hit.entry.firstKey);
+      if (hit && hit.rel < totalUsed) jump(hit.entry.firstKey);
     }
   };
 
+  const nowIdx = years.findIndex(y => y.year === now);
   const dragEntry = dragging ? years.find(y => y.year === dragging.year) : null;
   const popEntry = !mobile && !dragging && popover ? years.find(y => y.year === popover.year) ?? null : null;
   const popRows = popEntry ? Math.ceil(popEntry.months.length / 6) : 1;
@@ -255,7 +259,8 @@ function TabsYears({ sections, current, jump }: YearsProps) {
         return (
           <button key={y.year} type="button" className={`year-tab digits${railMode}`} data-year={y.year} data-hue={y.hue}
             aria-current={active ? "true" : undefined}
-            style={{ height: `${h.toFixed(1)}px`, zIndex: active ? years.length + 2 : years.length - idx }}
+            data-dist={nowIdx < 0 ? 5 : Math.min(5, Math.abs(idx - nowIdx))}
+            style={{ ["--turn" as string]: nowIdx < 0 ? 0 : Math.max(-4, Math.min(4, idx - nowIdx)), height: `${h.toFixed(1)}px`, zIndex: active ? years.length + 2 : years.length - idx }}
             onMouseEnter={e => scheduleOpen(y.year, e.currentTarget)}
             onMouseLeave={scheduleClose}
             onFocus={e => scheduleOpen(y.year, e.currentTarget, true)}
@@ -391,6 +396,7 @@ function TabsTripsList({ trips, order, onOrder, all, onToggleAll }: TripsListPro
 export const tabsLook: LookSpec = {
   hasBoard: true,
   syncYearHue: true,
+  hasPalettes: true,
   mapByMonth: true,
   metrics(width: number, flat: boolean): { m: Metrics; useSide: boolean } {
     return {
