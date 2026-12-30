@@ -1,7 +1,8 @@
 """把图标矢量图导出成网页和安装包用的各种尺寸。
 
-用法：在 server/ 里运行 `uv run python ../design/icon/export.py [original|overlap] [--out 目录]`
-original 是五片羽毛的原版，overlap 是黄青重叠变白的版本；不写就用 original。
+用法：在 server/ 里运行 `uv run python ../design/icon/export.py [original|overlap|overlap-single] [--out 目录]`
+original 是五片羽毛的原版；overlap-single 只有黄、青重叠处变白；overlap 在此之外蓝色之间也变浅。
+不写就用 original。
 --out 只导出到指定目录，不改项目里正在用的图标。
 """
 import argparse
@@ -52,7 +53,7 @@ def draw(name, size, body=1.0, radius=0.0, scale=1.0):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("name", nargs="?", default="original", choices=["original", "overlap"])
+    ap.add_argument("name", nargs="?", default="original", choices=["original", "overlap", "overlap-single"])
     ap.add_argument("--out", type=Path)
     args = ap.parse_args()
     web = args.out or ROOT / "web/public"

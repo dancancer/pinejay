@@ -1,6 +1,6 @@
 # 外观约定
 
-图标是 `design/icon/` 里的两份矢量图：`original.svg`（五片羽毛，正在用）和 `overlap.svg`（黄青重叠变白，与 RawLab 图标同一个规矩）；用同目录的 `export.py` 导出各种尺寸。控件来自 [shadcn/ui](https://ui.shadcn.com/)（基于 Tailwind CSS 和 Radix UI，代码放在 `web/src/components/ui/`）。两套主题共用的基础样式放在 `web/src/styles.css`，各自独有的变量、排版与组件放在 `web/src/looks/`。
+图标是 `design/icon/` 里的三份矢量图：`original.svg`（五片羽毛，正在用）、`overlap-single.svg`（黄青重叠处变白，与 RawLab 图标同一个规矩）和 `overlap.svg`（同上，蓝色之间也变浅）；用同目录的 `export.py` 导出各种尺寸。控件来自 [shadcn/ui](https://ui.shadcn.com/)（基于 Tailwind CSS 和 Radix UI，代码放在 `web/src/components/ui/`）。两套主题共用的基础样式放在 `web/src/styles.css`，各自独有的变量、排版与组件放在 `web/src/looks/`。
 
 ## 两套主题、各有深浅
 
