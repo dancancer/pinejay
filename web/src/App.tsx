@@ -142,11 +142,6 @@ function Main({ mode, role, look, setLook, theme, now, palette, setTheme, setPal
   const singleFolder = folders?.length === 1;
   const photo = Number(q.get("photo") ?? 0);
   const play = q.get("play") === "1";
-  if (folders && !folders.length && path !== "/settings") {
-    if (readonly) return <div className="welcome outline-none" tabIndex={-1}><img src="/icon-256.png" width={96} height={96} alt="" /><h1>{t.emptyLibrary}</h1><Button variant="secondary" className="mt-2" onClick={() => void api.signOut().finally(() => location.assign("/"))}>{t.signOut}</Button></div>;
-    return <Suspense><Welcome onDone={() => { changed(); go("/"); }} /></Suspense>;
-  }
-
   const open = path === "/" ? "photos" : path.startsWith("/albums") || path === "/trip" || path === "/archive" ? "albums" : path.startsWith("/people") ? "people" : (path === "/copies" || path === "/compare") ? "settings" : path.slice(1);
   const area = q.get("area");
   const isFolderView = path === "/" && q.get("view") === "folders";
@@ -154,6 +149,11 @@ function Main({ mode, role, look, setLook, theme, now, palette, setTheme, setPal
   const [activeYear, setActiveYear] = useState<string | null>(null);
   const [hasRail, setHasRail] = useState(false);
   useEffect(() => { if (!wall || isFolderView) { setActiveYear(null); setHasRail(false); } }, [wall, isFolderView, path]);
+  // 要放在所有钩子之后：文件夹列表读到之前会先完整画一次，提前返回会让整页报错变空白
+  if (folders && !folders.length && path !== "/settings") {
+    if (readonly) return <div className="welcome outline-none" tabIndex={-1}><img src="/icon-256.png" width={96} height={96} alt="" /><h1>{t.emptyLibrary}</h1><Button variant="secondary" className="mt-2" onClick={() => void api.signOut().finally(() => location.assign("/"))}>{t.signOut}</Button></div>;
+    return <Suspense><Welcome onDone={() => { changed(); go("/"); }} /></Suspense>;
+  }
   const showBoard = spec.hasBoard && hasRail;
   const activeHue = wall && !isFolderView && spec.syncYearHue ? yearHue(activeYear) : null;
   const isZh = t.photos === "照片";

@@ -6015,3 +6015,21 @@ Image.new("RGB", (320, 240), (180, 180, 180)).save(root / "05_no_exif_scan.png")
     rmSync(work, { recursive: true, force: true });
   }
 });
+
+test("还没有添加文件夹时显示欢迎页，不是空白", async () => {
+  const data = mkdtempSync(join(tmpdir(), "pinejay-e2e-empty-"));
+  const srv = spawn("uv", ["run", "pinejay", "--data-dir", data, "serve", "--desktop"], { cwd: SERVER, stdio: ["pipe", "pipe", "ignore"] });
+  const ctx = await browser.newContext({ locale: "zh-CN" });
+  try {
+    const line = await new Promise(resolve => srv.stdout.once("data", d => resolve(JSON.parse(String(d).split("\n")[0]))));
+    const p = await ctx.newPage();
+    await p.goto(`${line.url}/open?token=${line.token}`);
+    await p.getByRole("heading", { name: "先告诉松鸦照片放在哪里" }).waitFor({ timeout: 10000 });
+  } finally {
+    await ctx.close();
+    const gone = new Promise(resolve => srv.once("exit", resolve));
+    srv.stdin.end();
+    await gone;
+    rmSync(data, { recursive: true, force: true });
+  }
+});
