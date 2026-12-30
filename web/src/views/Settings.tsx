@@ -488,8 +488,8 @@ function LookPreview({ id, palette }: { id: Look; palette: Palette }) {
             </span>
           </span>
         </span>
-        <span className="lp-wing">
-          {[-2, -1, 0, 1, 2, 3].map(n => <span key={n} className="lp-feather" data-dist={Math.abs(n)} style={{ ["--turn" as string]: n }} />)}
+        <span className="lp-years">
+          {[0, 1, 2, 3, 4, 5, 6].map(n => <span key={n} className={n === 1 ? "lp-y on" : "lp-y"} />)}
         </span>
       </span>
     );

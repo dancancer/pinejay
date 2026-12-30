@@ -154,7 +154,7 @@ describe("theme palettes", () => {
       }
     }
   });
-  it("keeps wing colours readable in both modes, on the charcoal frame and on every year feather", () => {
+  it("keeps wing colours readable in both modes, on the charcoal frame and in the year list", () => {
     const css = cssByLook.wing;
     const light = baseVars("wing", "light");
     for (const mode of ["light", "dark"] as const) {
@@ -172,12 +172,9 @@ describe("theme palettes", () => {
     for (const [fg, bg] of [["--foreground", "--background"], ["--muted-foreground", "--background"], ["--muted-foreground", "--secondary"], ["--link", "--background"], ["--guess", "--background"], ["--destructive", "--background"]] as const) {
       expect(contrast(frame[fg]!, frame[bg]!), `frame ${fg} on ${bg}`).toBeGreaterThanOrEqual(4.5);
     }
-    const feathers = [...css.matchAll(/\.year-tab(?:\[[^\]]+\])? \{ --f: ([^;]+); --on: (#[0-9a-f]{6});/g)];
-    expect(feathers).toHaveLength(6);
-    for (const [, f, on] of feathers) {
-      const bg = f!.startsWith("var(") ? light[f!.slice(4, -1)]! : f!;
-      expect(contrast(on!, bg), `feather ${f}`).toBeGreaterThanOrEqual(4.5);
-    }
+    // 年份列表：当前年份是黄色滑块上的深字，其余是外框上的浅灰字
+    expect(css).toMatch(/\.year-tab\[data-lit\] \{ color: #242424;/);
+    expect(contrast("#242424", light["--f-yellow"]!), "current year").toBeGreaterThanOrEqual(4.5);
   });
 
   it("keeps themeColor matched with top bar background across looks and modes", () => {

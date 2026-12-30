@@ -9,7 +9,6 @@
 /*
  * 展翼主题：颜色全部来自图标。外框（侧栏、顶栏、右侧底板）深浅都是图标的炭灰，中间是照片。
  * 黄色只表示“当前、选中、主要操作”和星标，和 RawLab 一致；链接和焦点用青或钴蓝。
- * 尖角在左下、其余三角圆的形状只给“你在这里”的东西：当前页、当前年份、地图上的地点。
  */
 [data-look="wing"] {
   --font-digits: "PJ Barlow Wing", var(--font-sans);
@@ -23,10 +22,10 @@
   --sidebar: #242424; --sidebar-foreground: #f2f2f2; --sidebar-border: #363636;
   --sidebar-primary: #ffd23f; --sidebar-primary-foreground: #242424; --sidebar-accent: #3d3828; --sidebar-accent-foreground: #ffffff; --sidebar-ring: #4dd9e8;
   --frame-muted: #b0b0b0; --frame-field: #353535;
+  --sheet-near: #c4c4c4; --sheet-far: #dedede;
   --star: #ffb61f; --guess: #95503a; --well: #ececec; --sea: #bfe3f2;
   --shade: 0 12px 32px -10px #00000033, 0 2px 6px #00000014;
   --radius: 8px;
-  --feather: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 150' preserveAspectRatio='none'%3E%3Cpath d='M16 150C9 118 0 78 0 38C0 19 12 7 27 0C36 9 40 22 40 37C40 78 26 120 16 150Z'/%3E%3C/svg%3E");
 }
 :root[data-theme="dark"][data-look="wing"],
 :root[data-theme="dark"] [data-look="wing"] {
@@ -36,6 +35,7 @@
   --border: #333333; --input: #4d4d4d;
   --primary: #ffd23f; --primary-foreground: #242424; --accent: #3d3828; --accent-foreground: #ffdf7a;
   --link: #6fe0ec; --ring: #4dd9e8; --swatch: #ffd23f;
+  --sheet-near: #4f4f4f; --sheet-far: #333333;
   --star: #ffd23f; --guess: #eaa98f; --well: #222222; --sea: #14263a;
   --shade: 0 14px 36px -8px #000a, 0 2px 6px #0006;
 }
@@ -54,15 +54,15 @@
       color: var(--foreground);
     }
 
-    /* 外框：图标的炭灰底直接连着侧栏，羽毛像画在框上 */
+    /* 外框：图标的炭灰底直接连着侧栏 */
     .app { grid-template-columns: 204px minmax(0, 1fr); background: var(--sidebar); }
-    .app.with-rail { grid-template-columns: 204px minmax(0, 1fr) 76px; }
+    .app.with-rail { grid-template-columns: 204px minmax(0, 1fr) 68px; }
     .rail-board { background: var(--sidebar); height: 100%; }
     main { background: var(--sidebar); }
     main > :is(.scroll, .mapview) { background: var(--background); }
 
     .side { gap: 3px; padding: calc(10px + env(safe-area-inset-top)) 10px calc(12px + env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left)); }
-    .side > :is(a, button):not(.brand) { gap: 12px; height: 40px; font-size: 15px; color: #d6d6d6; border-radius: 20px 20px 20px 3px; }
+    .side > :is(a, button):not(.brand) { gap: 12px; height: 40px; font-size: 15px; color: #d6d6d6; border-radius: 8px; }
     .side > :is(a, button):not(.brand) svg { flex: none; color: var(--frame-muted); transition: color .16s ease-out; }
     .side > :is(a, button):not(.brand):not([aria-current]):hover { background: var(--frame-field); color: #ffffff; }
     .side > a[aria-current] { background: var(--sidebar-accent); color: #ffffff; font-weight: 600; }
@@ -127,39 +127,18 @@
     .gap:not(.failed) { background: repeating-linear-gradient(var(--well) 0 calc(var(--row) - 4px), transparent 0 var(--row)); }
     .gap span { position: absolute; left: 0; top: -30px; font-size: 15px; font-weight: 600; color: var(--muted-foreground); }
 
-    /*
-     * 年份羽翼：羽毛竖着向上展开，下一年压着上一年，只露出羽尖和年份。
-     * 按钮只占露出的那一截，整片羽毛画在 ::before 里，绕羽尖转；上面的更直、下面的更斜，和图标张开的方向一样。
-     * 当前年份伸得最远、最黄，两侧按图标的顺序变成白、青、蓝、钴蓝；换年份时从新的这片往两边依次转开。
-     */
-    .years { --glide: .32s cubic-bezier(.2, .8, .2, 1); position: fixed; z-index: 12; right: 0; top: calc(74px + env(safe-area-inset-top)); bottom: calc(18px + env(safe-area-inset-bottom)); width: 76px; display: flex; flex-direction: column; clip-path: inset(-20px 0 -200px 0); touch-action: none; user-select: none; }
-    .year-tab { --f: #37404f; --on: #d8dfec; --out: 0px; --wait: 75ms; --part: 0deg; --slip: 0px; --tip: 25px; position: relative; flex: none; width: 100%; color: var(--on); font-size: 13px; font-weight: 650; line-height: 1; letter-spacing: .01em; filter: drop-shadow(0 -1px 2px #0009); transform: translate(var(--out), var(--slip)); transition: transform var(--glide) var(--wait), color .24s ease-out var(--wait); }
-    .year-tab::before { content: ""; position: absolute; left: 10px; top: calc(50% - var(--tip)); width: 40px; height: 150px; background: var(--f); -webkit-mask: var(--feather) center / 100% 100% no-repeat; mask: var(--feather) center / 100% 100% no-repeat; transform: rotate(calc(13deg + var(--turn) * 3deg + var(--part))); transform-origin: 50% var(--tip); pointer-events: none; transition: transform var(--glide) var(--wait), background-color .24s ease-out var(--wait); }
-    /* 最后一片下面没有别的羽毛压着，露出来的整片都能点 */
-    .year-tab:last-of-type::before { pointer-events: auto; }
-    .year-tab span { position: absolute; left: 30px; top: 50%; padding: 1px 2px; border-radius: 3px; transform: translate(-50%, -50%); transition: transform var(--glide) var(--wait); }
-    .year-tab[data-dist="4"] { --f: var(--f-cobalt); --on: #ffffff; --out: 3px; --wait: 60ms; }
-    .year-tab[data-dist="3"] { --f: var(--f-blue); --on: #0c0f14; --out: 6px; --wait: 45ms; }
-    .year-tab[data-dist="2"] { --f: var(--f-cyan); --on: #0c0f14; --out: 10px; --wait: 30ms; }
-    .year-tab[data-dist="1"] { --f: var(--f-white); --on: #242424; --out: 14px; --wait: 15ms; }
-    .year-tab[aria-current] { --f: var(--f-yellow); --on: #242424; --out: 20px; --wait: 0ms; font-weight: 700; }
-    .year-tab[aria-current] span { transform: translate(-50%, -50%) scale(1.16); }
-    .year-tab.horiz { --tip: 20px; font-size: 12px; }
-    /* 悬停：这片往外抽出来，上面一片收直、下面一片让开 */
-    @media (hover: hover) {
-      .years:hover .year-tab { --wait: 0ms; }
-      .year-tab:hover { --slip: -3px; --part: 3deg; }
-      .year-tab:hover:not([aria-current]) { transform: translate(calc(var(--out) + 7px), var(--slip)); }
-      .year-tab:hover:not([aria-current]) span { transform: translate(-50%, -50%) scale(1.12); }
-      .year-tab[data-dist="5"]:hover { --f: #4b5870; }
-      .year-tab:has(+ .year-tab:hover) { --slip: -3px; --part: -4deg; }
-      .year-tab:hover + .year-tab { --slip: 3px; --part: 7deg; }
-    }
-    .year-tab:focus-visible { outline: 0; }
-    .year-tab:focus-visible span { outline: 2px solid var(--on); }
+    /* 年份列表：黄色滑块标出当前年份 */
+    .years { position: fixed; z-index: 12; right: 0; top: calc(68px + env(safe-area-inset-top)); bottom: calc(18px + env(safe-area-inset-bottom)); width: 68px; display: flex; flex-direction: column; touch-action: none; user-select: none; }
+    .year-mark { position: absolute; left: 0; top: 0; width: 100%; padding: 3px 8px; box-sizing: border-box; pointer-events: none; transition: transform linear; }
+    .year-mark::before { content: ""; display: block; height: 100%; border-radius: 6px; background: var(--f-yellow); }
+    .year-tab { position: relative; flex: none; width: 100%; display: flex; align-items: center; justify-content: center; color: var(--frame-muted); font-size: 14px; font-weight: 550; line-height: 1; transition: color .12s ease-out; }
+    .year-tab.horiz { font-size: 13px; }
+    @media (hover: hover) { .year-tab:hover { color: #ffffff; } }
+    .year-tab[data-lit] { color: #242424; font-weight: 700; }
+    .year-tab:focus-visible { outline: 2px solid var(--f-cyan); outline-offset: -4px; border-radius: 9px; }
     .year-drag-bubble { display: none; }
 
-    .year-pop { position: fixed; right: 86px; z-index: 25; padding: 11px 12px 12px; border-radius: 10px 10px 3px 10px; background: var(--popover); color: var(--popover-foreground); border: 1px solid var(--border); box-shadow: var(--shade); }
+    .year-pop { position: fixed; right: 76px; z-index: 25; padding: 11px 12px 12px; border-radius: 10px; background: var(--popover); color: var(--popover-foreground); border: 1px solid var(--border); box-shadow: var(--shade); }
     .year-pop-head { margin-bottom: 8px; font-size: 13px; line-height: 1.3; white-space: nowrap; }
     .year-pop-head b { font-weight: 600; }
     .year-pop-dot { display: none; }
@@ -169,7 +148,7 @@
     .year-pop-m[data-active="true"] { background: var(--f-yellow); color: #242424; font-weight: 700; }
 
     .bar { left: calc(50% + 102px); max-width: calc(100vw - 228px); padding: 8px 8px 8px 18px; }
-    .app.with-rail .bar { left: calc(50% + 64px); max-width: calc(100vw - 304px); }
+    .app.with-rail .bar { left: calc(50% + 68px); max-width: calc(100vw - 296px); }
     .bar b { margin-right: 6px; }
     .empty { padding: 16vh 24px 0; }
     .empty h2 { font-size: 20px; }
@@ -195,16 +174,16 @@
     .people .soft { font-size: 13px; }
     .people .face { width: 124px; }
 
-    .albums { grid-template-columns: repeat(auto-fill, minmax(224px, 1fr)); gap: 24px 28px; padding-right: 8px; }
-    .albums button { padding-top: 24px; }
-    .cover-wrap { position: relative; margin-bottom: 12px; }
-    .cover { position: relative; aspect-ratio: 3 / 2; border-radius: 3px; }
-    .sheet { position: absolute; inset: 0; border-radius: 3px; transform-origin: 0 100%; transition: transform .24s cubic-bezier(.2, .8, .2, 1); }
-    .sheet.near { background: var(--f-cyan); transform: skewY(-2.2deg) scaleX(1.02); }
-    .sheet.far { background: var(--f-blue); transform: skewY(-4.4deg) scaleX(1.04); }
+    .albums { grid-template-columns: repeat(auto-fill, minmax(224px, 1fr)); gap: 30px 24px; }
+    .albums button { padding-top: 10px; }
+    .cover-wrap { position: relative; margin-bottom: 11px; }
+    .cover { position: relative; aspect-ratio: 3 / 2; border-radius: 8px; }
+    .sheet { position: absolute; top: 0; height: 24px; border-radius: 7px 7px 0 0; transition: transform .18s ease-out; }
+    .sheet.near { left: 8px; right: 8px; background: var(--sheet-near); transform: translateY(-5px); }
+    .sheet.far { left: 18px; right: 18px; background: var(--sheet-far); transform: translateY(-10px); }
     @media (hover: hover) {
-      .albums button:hover .sheet.near { transform: skewY(-3.2deg) scaleX(1.03); }
-      .albums button:hover .sheet.far { transform: skewY(-6.4deg) scaleX(1.06); }
+      .albums button:hover .sheet.near { transform: translateY(-7px); }
+      .albums button:hover .sheet.far { transform: translateY(-14px); }
     }
     .albums b { font-size: 16px; line-height: 1.35; margin-bottom: 2px; }
     .albums .soft { font-size: 13px; line-height: 1.5; }
@@ -214,7 +193,7 @@
     .settings-page { max-width: 960px; }
     .settings-layout { display: grid; grid-template-columns: 164px minmax(0, 680px); gap: 40px; align-items: start; }
     .settings-toc { position: sticky; top: 12px; display: flex; flex-direction: column; gap: 2px; }
-    .settings-toc button { height: 34px; padding: 0 13px; border-radius: 17px 17px 17px 3px; text-align: left; font-size: 14px; color: var(--muted-foreground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: background-color .14s ease-out, color .14s ease-out; }
+    .settings-toc button { height: 34px; padding: 0 13px; border-radius: 7px; text-align: left; font-size: 14px; color: var(--muted-foreground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: background-color .14s ease-out, color .14s ease-out; }
     .settings-toc button:hover { background: var(--secondary); color: var(--foreground); }
     .settings-toc button[aria-current="true"] { background: var(--accent); color: var(--accent-foreground); font-weight: 600; }
     .settings-body { min-width: 0; }
@@ -225,7 +204,7 @@
     .set-body { min-width: 0; }
     .fresh { border-radius: 8px; }
 
-    /* 地图：标记是一片羽毛尖，尖角正好落在地点上 */
+    /* 地图：标记是水滴形，尖角正好落在地点上 */
     .mapview.split { grid-template-columns: minmax(0, 1fr) minmax(320px, 38%); }
     .here .library { padding: 12px 18px 60px; }
     .here .title h1 { font-size: 20px; }
@@ -283,23 +262,19 @@
       .day-meta { gap: 8px; font-size: 13px; }
       .page { padding: 8px 14px 44px; }
 
-      /* 手机：平时是贴着右缘的一排小羽尖，当前年份伸出来，拖动时换成气泡 */
-      .years { top: calc(62px + env(safe-area-inset-top)); bottom: calc(66px + var(--upload-h, 0px) + env(safe-area-inset-bottom)); width: 28px; align-items: flex-end; clip-path: none; }
-      .year-tab { --len: 4px; width: var(--len); min-height: 12px; transform: none; filter: none; transition: width var(--glide); }
-      .year-tab::before { inset: 1px 0; width: auto; height: auto; border-radius: 4px 0 0 1px; -webkit-mask: none; mask: none; transform: none; filter: drop-shadow(0 0 1px #0006); }
-      .year-tab:is([data-dist="3"], [data-dist="4"]) { --len: 5px; }
-      .year-tab:is([data-dist="1"], [data-dist="2"]) { --len: 7px; }
+      /* 手机：平时是贴着右缘的灰色细条，当前年份伸出来，拖动时换成气泡 */
+      .years { top: calc(62px + env(safe-area-inset-top)); bottom: calc(66px + var(--upload-h, 0px) + env(safe-area-inset-bottom)); width: 28px; align-items: flex-end; }
+      .year-tab { width: 4px; min-height: 12px; transition: width .2s ease-out; }
+      .year-tab::before { content: ""; position: absolute; z-index: -1; inset: 1px 0; border-radius: 3px 0 0 3px; background: #8a8a8a; filter: drop-shadow(0 0 1px #0006); }
       .year-tab:not([aria-current]) span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-      .year-tab[aria-current] { --len: 48px; min-height: 24px; }
-      .year-tab[aria-current] span { left: 25px; }
-      .year-tab[aria-current]::before { border-radius: 12px 0 0 3px; }
+      .year-tab[aria-current] { width: 48px; min-height: 26px; color: #242424; font-weight: 700; }
+      .year-tab[aria-current]::before { border-radius: 8px 0 0 8px; background: var(--f-yellow); }
       .years.dragging .year-tab[aria-current] { width: 12px; }
       .years.dragging .year-tab[aria-current] span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-      .year-drag-bubble { display: inline-flex; align-items: center; justify-content: center; position: absolute; right: 22px; transform: translateY(-50%); height: 40px; padding: 0 16px; border-radius: 20px 20px 3px 20px; background: var(--f-yellow); color: #242424; font-size: 20px; font-weight: 700; box-shadow: var(--shade); pointer-events: none; z-index: 20; }
+      .year-drag-bubble { display: inline-flex; align-items: center; justify-content: center; position: absolute; right: 22px; transform: translateY(-50%); height: 40px; padding: 0 16px; border-radius: 10px; background: var(--f-yellow); color: #242424; font-size: 20px; font-weight: 700; box-shadow: var(--shade); pointer-events: none; z-index: 20; }
 
       .bar, .app.with-rail .bar { left: 8px; right: 8px; max-width: none; }
-      .albums { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px 20px; }
-      .albums button { padding-top: 16px; }
+      .albums { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px 14px; }
       .albums b { font-size: 15px; }
       .people { grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 20px 14px; }
       .people .face { width: 96px; }

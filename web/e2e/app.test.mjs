@@ -1270,24 +1270,27 @@ test("年份标签点当前年份回到年初，拖动同一年不反复跳，�
   assert.equal(await page.locator(".years [aria-current]").textContent(), "2022", "拖到哪一年就该停在哪一年");
   assert.ok(Math.abs(yAfterStay22 - yAfterEnter22) <= 2, `同一年内拖动导致位置跳动：${yAfterEnter22} -> ${yAfterStay22}`);
 
-  // 换年份和悬停都有过渡；悬停时上下两片一起让开；系统要求减少动效时不动
-  const moving = () => page.evaluate(() => [...new Set(document.getAnimations().map(a => a.effect.target.closest?.(".year-tab")?.dataset.year).filter(Boolean))].sort());
-  await page.mouse.move(400, 400);
-  await page.waitForTimeout(600);
-  assert.deepEqual(await moving(), []);
-  await page.locator('.years button[data-year="2021"]').hover();
-  assert.deepEqual(await moving(), ["2020", "2021", "2022"], "悬停时应带动上下两片");
-  await page.waitForTimeout(600);
-  await page.evaluate(() => { document.querySelector(".scroll").scrollTop = 0; });
-  await page.waitForFunction(() => document.querySelector(".years [aria-current]").dataset.year === "2023");
-  assert.ok((await moving()).includes("2023"), "换年份时应有过渡");
+  // 换年份时黄色滑块一年一年经过中间的年份；系统要求减少动效时直接到位
+  const setTop = y => page.evaluate(y => { document.querySelector(".scroll").scrollTop = y; }, y);
+  const settled = y => page.waitForFunction(y => document.querySelector(".years [data-lit]")?.dataset.year === y, y);
+  await page.evaluate(() => {
+    window.__lit = [];
+    new MutationObserver(list => { for (const m of list) if (m.target.dataset?.lit) window.__lit.push(m.target.dataset.year); }).observe(document.querySelector(".years"), { subtree: true, attributes: true, attributeFilter: ["data-lit"] });
+  });
+  await settled("2022");
+  const trail = () => page.evaluate(() => window.__lit.splice(0));
+  await trail();
+  await page.locator('.years button[data-year="2016"]').click();
+  await settled("2016");
+  const order = await page.locator(".years button").evaluateAll(els => els.map(e => e.dataset.year));
+  assert.deepEqual(await trail(), order.slice(order.indexOf("2022") + 1, order.indexOf("2016") + 1), "滑块应依次经过中间每一年");
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await page.locator('.years button[data-year="2020"]').hover();
-  assert.deepEqual(await moving(), [], "减少动效时不应有过渡");
+  await page.locator('.years button[data-year="2022"]').click();
+  await settled("2022");
+  assert.deepEqual(await trail(), ["2022"], "减少动效时应直接到位");
   await page.emulateMedia({ reducedMotion: null });
-  await page.mouse.move(400, 400);
-  await page.evaluate(y => { document.querySelector(".scroll").scrollTop = y; }, yAfterStay22);
-  await page.waitForFunction(() => document.querySelector(".years [aria-current]").dataset.year === "2022");
+  await setTop(yAfterStay22);
+  await page.waitForTimeout(120);
 
   // 年份排不满整列时，点下面的空白不跳
   const strip = await page.locator(".years").boundingBox(), lastTab = await page.locator(".years button").last().boundingBox();

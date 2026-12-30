@@ -85,10 +85,9 @@ const mobileQuery = matchMedia("(max-width: 760px)");
 
 /**
  * 右侧年份标签：从照片区右缘向右伸到底板上，悬停或聚焦 0.15 秒在左侧弹出月份网格。
- * 展翼主题也用它，只换样式：data-dist 是离当前年份隔了几年（5 为更远），--turn 是在当前年份上面还是下面、隔几片。
- * fan 是每片羽毛最多露出多高，给了就按羽毛叠放：下一年压着上一年，当前年份也不提到最上面，否则会盖住下面的年份。
+ * 展翼主题也用它，只换样式：给了 glide 就多画一个标出当前年份的滑块，换年份时一年一年滑过去，glide 是每一行最多多高。
  */
-export function TabsYears({ sections, current, jump, fan }: YearsProps & { fan?: number }) {
+export function TabsYears({ sections, current, jump, glide }: YearsProps & { glide?: number }) {
   const nav = useRef<HTMLElement>(null), popRef = useRef<HTMLDivElement>(null);
   const [navH, setNavH] = useState(650);
   const [mobile, setMobile] = useState(mobileQuery.matches);
@@ -159,15 +158,28 @@ export function TabsYears({ sections, current, jump, fan }: YearsProps & { fan?:
     return () => removeEventListener("keydown", onKey, { capture: true });
   }, [popover]);
 
+  const now = dragging?.year ?? current.slice(0, 4);
+  const nowIdx = years.findIndex(y => y.year === now);
+  // 滑块现在停在哪一年：换年份时一年一年走到新的那年，隔得越远每步越快，总共约半秒
+  const [lit, setLit] = useState(-1);
+  const walk = useRef({ to: -1, step: 160 });
+  useEffect(() => {
+    if (!glide || lit === nowIdx) return;
+    if (lit < 0 || nowIdx < 0 || dragging || matchMedia("(prefers-reduced-motion: reduce)").matches) { setLit(nowIdx); return; }
+    const fresh = walk.current.to !== nowIdx;
+    if (fresh) walk.current = { to: nowIdx, step: Math.max(26, Math.min(160, 480 / Math.abs(nowIdx - lit))) };
+    const timer = setTimeout(() => setLit(lit + Math.sign(nowIdx - lit)), fresh ? 0 : walk.current.step);
+    return () => clearTimeout(timer);
+  }, [glide, lit, nowIdx, dragging]);
+
   if (years.length < 2) return null;
 
-  const now = dragging?.year ?? current.slice(0, 4);
   const GAP = mobile ? 1 : 0;
   const totalGaps = Math.max(0, years.length - 1) * GAP;
   const avail = Math.max(years.length * 14, navH - totalGaps);
   const avg = avail / years.length;
   const minH = mobile ? Math.max(12, avg * 0.7) : Math.max(18, avg * 0.75);
-  const maxH = fan ?? (mobile ? 56 : Math.max(avg * 1.35, 96));
+  const maxH = glide ?? (mobile ? 56 : Math.max(avg * 1.35, 96));
   const proportional = distributeHeights(years.map(y => y.weight), avail, minH, maxH);
   // 桌面整条统一方向：最矮放不下竖写(<34)时先改成等高；等高仍放不下就整条横写
   const VERT_MIN = 34;
@@ -244,7 +256,6 @@ export function TabsYears({ sections, current, jump, fan }: YearsProps & { fan?:
     }
   };
 
-  const nowIdx = years.findIndex(y => y.year === now);
   const dragEntry = dragging ? years.find(y => y.year === dragging.year) : null;
   const popEntry = !mobile && !dragging && popover ? years.find(y => y.year === popover.year) ?? null : null;
   const popRows = popEntry ? Math.ceil(popEntry.months.length / 6) : 1;
@@ -254,14 +265,20 @@ export function TabsYears({ sections, current, jump, fan }: YearsProps & { fan?:
   return <>
     <nav ref={nav} className={dragging ? "years dragging" : "years"} aria-label={t.years}
       onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp}>
+      {glide && !mobile && lit >= 0 && lit < years.length && (
+        <span className="year-mark" aria-hidden="true" style={{
+          height: `${heights[lit]!.toFixed(1)}px`, transitionDuration: `${Math.round(walk.current.step * 1.2)}ms`,
+          transform: `translateY(${heights.slice(0, lit).reduce((a, b) => a + b, 0).toFixed(1)}px)`,
+        }} />
+      )}
       {years.map((y, idx) => {
         const active = y.year === now;
         const h = heights[idx]!;
         return (
           <button key={y.year} type="button" className={`year-tab digits${railMode}`} data-year={y.year} data-hue={y.hue}
             aria-current={active ? "true" : undefined}
-            data-dist={nowIdx < 0 ? 5 : Math.min(5, Math.abs(idx - nowIdx))}
-            style={{ ["--turn" as string]: nowIdx < 0 ? 0 : Math.max(-4, Math.min(4, idx - nowIdx)), height: `${h.toFixed(1)}px`, zIndex: fan ? idx : active ? years.length + 2 : years.length - idx }}
+            data-lit={glide && idx === lit ? "true" : undefined}
+            style={{ height: `${h.toFixed(1)}px`, zIndex: active ? years.length + 2 : years.length - idx }}
             onMouseEnter={e => scheduleOpen(y.year, e.currentTarget)}
             onMouseLeave={scheduleClose}
             onFocus={e => scheduleOpen(y.year, e.currentTarget, true)}

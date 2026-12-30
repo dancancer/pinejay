@@ -54,9 +54,9 @@ function WingTileMeta({ photo: p, flat }: TileMetaProps) {
   );
 }
 
-/** 羽毛竖着一片压一片，每片最多露出 34；年份不多时聚在上方。 */
+/** 普通的年份列表，每行最高 34；黄色滑块标出当前年份，换年份时一年一年滑过去。 */
 function WingYears(props: YearsProps) {
-  return <TabsYears {...props} fan={34} />;
+  return <TabsYears {...props} glide={34} />;
 }
 
 function WingViewerDate({ photo: p, editing, readonly, onBeginEdit, onUndoFix, editForm }: ViewerDateProps) {
@@ -83,8 +83,8 @@ function WingViewerDate({ photo: p, editing, readonly, onBeginEdit, onUndoFix, e
   );
 }
 
-/** 封面下面压着两张彩色底页，从左下角张开，悬停时开大一点。 */
-function FanCover({ src, children }: { src: string | null; children: ReactNode }) {
+/** 封面后面露出两条底边，表示里面有一叠照片。 */
+function StackCover({ src, children }: { src: string | null; children: ReactNode }) {
   return (
     <span className="cover-wrap">
       <span className="sheet far" aria-hidden="true" />
@@ -97,11 +97,11 @@ function FanCover({ src, children }: { src: string | null; children: ReactNode }
 }
 
 function WingAlbumCover({ id, url }: Pick<AlbumCoverProps, "id" | "url">) {
-  return <FanCover src={url ?? (id ? `/api/v1/photos/${id}/small` : null)}><Images size={30} strokeWidth={1.4} /></FanCover>;
+  return <StackCover src={url ?? (id ? `/api/v1/photos/${id}/small` : null)}><Images size={30} strokeWidth={1.4} /></StackCover>;
 }
 
 function WingFolderCover({ url }: FolderCoverProps) {
-  return <FanCover src={url}><FolderIcon size={30} strokeWidth={1.4} /></FanCover>;
+  return <StackCover src={url}><FolderIcon size={30} strokeWidth={1.4} /></StackCover>;
 }
 
 function WingTripsList({ trips, order, onOrder, all, onToggleAll }: TripsListProps) {
