@@ -128,7 +128,7 @@ export interface Scan {
   last_finished: { at: string; ok: boolean; stopped: boolean; added: number; changed: number; removed: number } | null;
   video?: { running: boolean; stage: string | null; started_at?: string | null };
   progress: { photos: number; small?: { failed: number } } & Record<"identify" | "meta" | "preview" | "embed" | "vision" | "adjust" | "people", Progress>;
-  insight: { running: boolean; stage: string | null; paused: boolean; waiting_for_model: string | null; people_problem: string | null; semantic_problem: string | null; preview_problem?: string | null;
+  insight: { running: boolean; stage: string | null; paused: boolean; waiting_for_model: string | null; people_problem: string | null; semantic_problem: string | null; preview_problem?: string | null; adjust_problem?: string | null;
     semantic_download: { done: number; total: number } | null; semantic_device: { on: "gpu" | "cpu"; reason: string | null } | null };
   relief: { top: number; download: { done: number; total: number } | null; problem: string | null };
 }
@@ -170,7 +170,7 @@ export interface CompareItemsPage { id: string; group: CompareGroup; total: numb
 export type Stage = "identify" | "meta" | "preview" | "embed" | "vision" | "people" | "adjust";
 export interface SettingsData {
   scan_interval_minutes: number; home_timezone: string; camera_clock: "local" | "home"; analysis_paused: boolean;
-  auto_adjust: boolean; people_enabled: boolean; semantic_enabled: boolean; semantic_model: "standard" | "accurate"; guess_places: boolean; group_similar: boolean; tuck_screenshots: boolean; map_relief: "auto" | "on" | "off"; todo_album_id: number | null; inbox_folder_id: number | null;
+  auto_adjust: boolean; adjust_url: string; adjust_key_set: boolean; people_enabled: boolean; semantic_enabled: boolean; semantic_model: "standard" | "accurate"; guess_places: boolean; group_similar: boolean; tuck_screenshots: boolean; map_relief: "auto" | "on" | "off"; todo_album_id: number | null; inbox_folder_id: number | null;
   vision_enabled: boolean; vision_base_url: string; vision_model: string; vision_api_key_set: boolean; vision_extra_body: Record<string, unknown>; vision_concurrency: number;
 }
 export interface ClockRule { model: string; offset_s: number; dir?: string; from?: string; to?: string; numbers?: [number, number][]; note?: string }

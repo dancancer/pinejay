@@ -195,7 +195,7 @@ class Views:
             "features": {
                 "semantic_search": self._semantic_state(s, embed.usable(self.store.cfg, conn)), "vision": "ready" if s.vision_ready else "off",
                 "people": "not_installed" if not people.installed() else "ready" if s.people_enabled else "off",
-                "auto_adjust": "not_installed" if adjust.engine(self.store.cfg.rawlab) is None else "ready" if s.auto_adjust else "off",
+                "auto_adjust": "not_installed" if adjust.engine(self.store.cfg, s) is None else "ready" if s.auto_adjust else "off",
                 "place_names": True, "metadata_reader": "exiftool" if self.store.cfg.exiftool else "basic"},
         }
 
@@ -279,7 +279,7 @@ class Views:
 
     def _detail(self, pid: int, **kw) -> dict:
         out = search.detail(self.store.conn, pid, **kw)
-        if out["adjustment"] and adjust.can_export(self.store.cfg.rawlab):
+        if out["adjustment"] and adjust.can_export(self.store.cfg, settings.load(self.store.conn)):
             out["adjustment"]["download_edge"] = None
         return out
 
@@ -628,7 +628,7 @@ class Views:
         pid, acc = request.path_params["id"], self._access(request)
 
         def make():
-            raw, fingerprint, recipe = search.adjusted_source(self.store.conn, pid, acc)
+            raw, rel_path, fingerprint, recipe = search.adjusted_source(self.store.conn, pid, acc)
             name = f"{Path(raw.name).stem}-自动修图.jpg"
             if request.method == "HEAD":  # 只问能不能下，不值得真做一张
                 return name, b""
@@ -636,7 +636,7 @@ class Views:
             if stored is None:
                 raise ApiError("not_ready", "这张照片没有自动修图的结果", 404, {"photo_id": pid})
             try:
-                return name, adjust.download(self.store.cfg, str(raw.path), recipe, stored[1])
+                return name, adjust.download(self.store.cfg, settings.load(self.store.conn), str(raw.path), rel_path, fingerprint, recipe, stored[1])
             except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
                 log.warning("照片 %s 的自动修图没做出来：%s", pid, exc)
                 raise ApiError("render_failed", "没能做出自动修图的全尺寸图，请稍后再试", 500) from exc
@@ -1044,6 +1044,15 @@ class Views:
         except vision.ModelError as exc:
             raise ApiError("model_unreachable", f"模型服务不能用：{exc}", 502, {"reason": exc.reason}) from exc
 
+    def test_adjust(self, request, data):
+        s = settings.with_adjust(settings.load(self.store.conn), only(data, "adjust_url", "adjust_key"))
+        if not s.adjust_url:
+            raise ApiError("invalid_setting", "还没有填写修图服务地址", details={"setting": "adjust_url"})
+        try:
+            return adjust.service_status(s)
+        except adjust.Unavailable as exc:
+            raise ApiError("adjust_unreachable", f"修图服务不能用：{exc}", 502, {"reason": exc.reason}) from exc
+
     def get_rules(self, request):
         return {"rules": clock.load_rules(self.store.conn)}
 
@@ -1289,6 +1298,7 @@ def routes(store, indexer, checker: auth.Auth) -> list[Route]:
         *table("/small-videos/clear", POST=write(v.small_clear)),
         *table("/settings", GET=read(v.get_settings), PATCH=write(v.update_settings)),
         *table("/settings/vision/test", POST=write(v.test_vision)),
+        *table("/settings/adjust/test", POST=write(v.test_adjust)),
         *table("/clock-rules", GET=read(v.get_rules), PUT=write(v.put_rules)),
         *table("/backups", GET=read(v.backups), POST=write(v.make_backup)),
         *table("/backups/export", GET=v.export_archive),

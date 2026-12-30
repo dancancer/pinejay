@@ -469,10 +469,8 @@ class Store:
             c.execute("DELETE FROM main.state WHERE key='migrate_done'")
 
     def _can_redo_adjust(self) -> bool:
-        if not self.cfg.rawlab:
-            return False
-        from . import adjust
-        return adjust.engine(self.cfg.rawlab) is not None
+        from . import adjust, settings
+        return adjust.engine(self.cfg, settings.load(self.conn)) is not None
 
     def has_full_preview(self, fingerprint: str, *, adjusted: bool = False) -> bool:
         """一条照片算“有预览图”的唯一条件：1600 那档在 previews.db 里，或旧 1600 文件还在磁盘上。"""

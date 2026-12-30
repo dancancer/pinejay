@@ -18,6 +18,7 @@ from .store import IncompatibleDatabase, Store
 log = logging.getLogger("pinejay")
 
 DEFAULT_PORT = 8686
+ADJUST_PORT = 8690
 # 浏览器出于安全拒绝打开的端口（1024 以上的部分）。有的 Windows 会从这一段里随机分配
 BLOCKED_PORTS = {1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080}
 
@@ -157,6 +158,19 @@ def serve(cfg, args) -> int:
     return 0
 
 
+def serve_adjust(cfg, args) -> int:
+    import uvicorn
+
+    from . import adjust_service
+
+    application = adjust_service.build(cfg.rawlab, args.photos, os.environ.get("PINEJAY_ADJUST_KEY", ""), args.parallel)
+    sock = _listen(args.host, args.port)
+    print(f"修图服务已启动：{args.host}:{sock.getsockname()[1]}，最多同时修 {args.parallel} 张", flush=True)
+    uvicorn.Server(uvicorn.Config(application, log_config=None, access_log=False, server_header=False,
+                                  timeout_graceful_shutdown=3, proxy_headers=False)).run(sockets=[sock])
+    return 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="pinejay", description="Pinejay（松鸦）照片管理服务端")
     ap.add_argument("--version", action="version", version=__version__)
@@ -167,6 +181,11 @@ def main(argv=None) -> int:
     s.add_argument("--port", type=int, help=f"端口，默认 {DEFAULT_PORT}；桌面模式默认随机")
     s.add_argument("--web-dir", help="界面文件所在目录，默认用仓库里的 web/dist")
     s.add_argument("--desktop", action="store_true", help="由桌面外壳启动：只监听本机，用随机令牌登录")
+    j = sub.add_parser("adjust-service", help="启动修图服务，替别的机器上的 Pinejay 跑 RawLab；密钥用环境变量 PINEJAY_ADJUST_KEY 设置")
+    j.add_argument("--photos", type=Path, action="append", required=True, help="照片目录，和 Pinejay 里添加的照片文件夹对应；有几个就写几次")
+    j.add_argument("--host", default=os.environ.get("PINEJAY_HOST", "127.0.0.1"), help="监听地址")
+    j.add_argument("--port", type=int, default=ADJUST_PORT, help=f"端口，默认 {ADJUST_PORT}")
+    j.add_argument("--parallel", type=int, choices=range(1, 33), default=2, metavar="1~32", help="最多同时修几张，默认 2")
     sub.add_parser("set-password", help="设置登录密码（从终端或标准输入读取）")
     a = sub.add_parser("add-folder", help="添加照片文件夹")
     a.add_argument("path")
@@ -184,6 +203,8 @@ def main(argv=None) -> int:
             if args.port is None:
                 args.port = 0 if args.desktop else int(os.environ.get("PINEJAY_PORT", DEFAULT_PORT))
             return serve(cfg, args)
+        if args.cmd == "adjust-service":
+            return serve_adjust(cfg, args)
         if args.cmd == "restore":
             lock = _lock(cfg)
             userdata.restore(cfg, args.file)

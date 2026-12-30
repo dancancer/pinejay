@@ -1,7 +1,9 @@
 """自动修图：把 RAW 交给 RawLab 的命令行程序，得到一份调整参数和调好的预览图。
 
 原片只读。结果单独存放，原来的预览不覆盖，所以随时能换回原片；参数（recipe）留着，以后交给 RawLab 接着修。
+设置里填了修图服务的地址时，RawLab 在另一台机器上跑，见 adjust_service.py；这边只发照片的位置，收参数和图。
 """
+import base64
 import io
 import json
 import logging
@@ -9,18 +11,22 @@ import os
 import subprocess
 import tempfile
 import threading
+import urllib.error
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from pathlib import Path
 
 from PIL import Image
 
-from . import preview
+from . import preview, settings
 from .store import ONLINE, clear_error, now, record_error, retryable
 
 log = logging.getLogger(__name__)
 
+ENGINE = "rawlab-auto-1"  # RawLab 的自动调整改了规则就加一，已有的结果会重做
 TIMEOUT = 180
+SERVICE_TIMEOUT = 600  # 服务那边可能在排队
 PARALLEL = 2      # 引擎自己会用满多核，再多开反而拖慢这台电脑
 _DOWNLOAD = threading.Lock()  # 同样的原因，下载用的全尺寸图一次只做一张
 # 抄进下载图的拍摄信息。和 RawLab 导出的默认做法一样，不带定位和机身序列号
@@ -41,14 +47,56 @@ def _commands(rawlab: str | None) -> frozenset[str]:
         return frozenset()
 
 
-def engine(rawlab: str | None) -> str | None:
+class Unavailable(RuntimeError):
+    """修图服务连不上、密钥不对或它读不到照片目录：不算照片的错，过一会儿再试。"""
+
+    def __init__(self, message: str, reason: str):
+        super().__init__(message)
+        self.reason = reason
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None  # 密钥只发给用户填写的地址
+
+
+def _ask(s, path: str, body: dict | None = None, timeout: float = SERVICE_TIMEOUT) -> bytes:
+    request = urllib.request.Request(f"{s.adjust_url}{path}", data=None if body is None else json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json", "Authorization": f"Bearer {s.adjust_key}"})
+    try:
+        with urllib.request.build_opener(_NoRedirect).open(request, timeout=timeout) as r:
+            return r.read()
+    except urllib.error.HTTPError as exc:
+        try:
+            said = json.loads(exc.read(4000))["error"]
+            code, message = str(said["code"]), str(said["message"])
+        except (ValueError, KeyError, TypeError):  # 填成了别的网站
+            raise Unavailable(f"回答的不是修图服务的格式（HTTP {exc.code}）", "not_found") from exc
+        if exc.code == 401 or exc.code >= 500:
+            raise Unavailable(message, "refused" if exc.code == 401 else code) from exc
+        raise RuntimeError(message) from exc
+    except (urllib.error.URLError, OSError) as exc:
+        cause = getattr(exc, "reason", exc)
+        raise Unavailable(f"连不上修图服务：{cause}", "timeout" if isinstance(cause, TimeoutError) else "no_answer") from exc
+
+
+def service_status(s) -> dict:
+    """问一下填写的修图服务能不能用，返回 {parallel}。"""
+    try:
+        said = json.loads(_ask(s, "/v1/status", timeout=15))
+        return {"parallel": max(1, min(32, int(said["parallel"])))}
+    except (ValueError, KeyError, TypeError) as exc:
+        raise Unavailable("回答的不是修图服务的格式", "not_found") from exc
+
+
+def engine(cfg, s) -> str | None:
     """返回引擎标识；没装，或装的版本还不会自动调整时返回 None。"""
-    return "rawlab-auto-1" if "auto_adjust" in _commands(rawlab) else None
+    return ENGINE if s.adjust_url or "auto_adjust" in _commands(cfg.rawlab) else None
 
 
-def can_export(rawlab: str | None) -> bool:
+def can_export(cfg, s) -> bool:
     """能不能按存着的参数做出全尺寸图。"""
-    return "export" in _commands(rawlab)
+    return bool(s.adjust_url) or "export" in _commands(cfg.rawlab)
 
 
 def _call(rawlab: str, *args: str) -> dict:
@@ -62,35 +110,51 @@ def _call(rawlab: str, *args: str) -> dict:
     return reply["result"]
 
 
-def adjust(rawlab: str, path: str, edge: int) -> dict:
-    """返回 {recipe, notes, changed, image}。引擎认不出或不支持这个文件时抛 RuntimeError。"""
+def adjust(rawlab: str, path: str, edges: tuple[int, int, int]) -> dict:
+    """返回 {recipe, notes, changed, size, color, blobs}；edges 是三档预览的边长，从小到大。引擎认不出或不支持这个文件时抛 RuntimeError。"""
     with tempfile.TemporaryDirectory(prefix="pinejay-") as tmp:
         out = Path(tmp) / "adjusted.png"
-        result = _call(rawlab, "--auto-adjust", path, "--preview", str(out), "--long-edge", str(edge))
-        with Image.open(out) as im:
-            return {"recipe": result["recipe"], "notes": result["notes"], "changed": bool(result["changed"]), "image": im.convert("RGB")}
+        result = _call(rawlab, "--auto-adjust", path, "--preview", str(out), "--long-edge", str(edges[2]))
+        done = {"recipe": result["recipe"], "notes": result["notes"], "changed": bool(result["changed"]), "size": (None, None), "color": None, "blobs": []}
+        if done["changed"]:
+            with Image.open(out) as im:
+                done["size"], done["color"], _, done["blobs"] = preview.encode_tiers(im.convert("RGB"), *edges, adjusted=True)
+        return done
 
 
-def download(cfg, path: str, recipe: dict, stored: bytes) -> bytes:
+def _remote_adjust(s, root: str, rel_path: str, fingerprint: str, edges: tuple[int, int, int]) -> dict:
+    said = json.loads(_ask(s, "/v1/adjust", {"path": rel_path, "fingerprint": fingerprint, "edges": edges}))
+    recipe = said["recipe"]
+    if isinstance(recipe.get("input"), dict):
+        recipe["input"]["path"] = os.path.join(root, rel_path)  # 那边的路径在这台机器上没有意义
+    return {**said, "blobs": [(b["kind"], b["mime"], base64.b64decode(b["data"]), None) for b in said["blobs"]]}
+
+
+def export(rawlab: str, path: str, recipe: dict) -> bytes:
+    """按参数做出全尺寸 JPEG。"""
+    with tempfile.TemporaryDirectory(prefix="pinejay-") as tmp:
+        out, job = Path(tmp) / "adjusted.jpg", Path(tmp) / "recipe.json"
+        # AI 降噪要显卡，命令行也不认参数里的这一项；去掉后用参数里的普通降噪
+        job.write_text(json.dumps({**{k: v for k, v in recipe.items() if k != "ai_denoise_mode"}, "input": {**(recipe.get("input") or {}), "path": path},
+                                   "output": {"path": str(out), "format": "jpeg", "jpeg_quality": 95, "size": {"mode": "native"}}}), encoding="utf-8")
+        _call(rawlab, "--recipe", str(job))
+        return out.read_bytes()
+
+
+def download(cfg, s, path: str, rel_path: str, fingerprint: str, recipe: dict, stored: bytes) -> bytes:
     """下载用的 JPEG：有 RawLab 就按存着的参数现做全尺寸，没有就用存着的那张。做完就删，不占数据目录。"""
     with _DOWNLOAD, tempfile.TemporaryDirectory(prefix="pinejay-") as tmp:
-        out, job = Path(tmp) / "adjusted.jpg", Path(tmp) / "recipe.json"
-        if can_export(cfg.rawlab):
-            # AI 降噪要显卡，命令行也不认参数里的这一项；去掉后用参数里的普通降噪
-            job.write_text(json.dumps({**{k: v for k, v in recipe.items() if k != "ai_denoise_mode"}, "input": {**(recipe.get("input") or {}), "path": path},
-                                       "output": {"path": str(out), "format": "jpeg", "jpeg_quality": 95, "size": {"mode": "native"}}}), encoding="utf-8")
-            _call(cfg.rawlab, "--recipe", str(job))
+        out = Path(tmp) / "adjusted.jpg"
+        if s.adjust_url:
+            out.write_bytes(_ask(s, "/v1/export", {"path": rel_path, "fingerprint": fingerprint, "recipe": recipe}))
+        elif can_export(cfg, s):
+            out.write_bytes(export(cfg.rawlab, path, recipe))
         else:
             out.write_bytes(preview.to_jpeg(stored, 92))
         if cfg.exiftool:  # 抄不成也照样给图
             subprocess.run([cfg.exiftool, "-q", "-overwrite_original", "-charset", "filename=utf8", "-tagsfromfile", path, *(f"-{k}" for k in EXIF), "-ColorSpace=sRGB", str(out)],
                            capture_output=True, timeout=60)
         return out.read_bytes()
-
-
-def _encode(cfg, im: Image.Image):
-    size, color, _, blobs = preview.encode_tiers(im, cfg.small_edge, cfg.thumb_edge, cfg.preview_edge, adjusted=True)
-    return size, color, blobs
 
 
 # 参数文件优先选 RAW，所以 meta_file 就是要修的那一个；预览做好的才轮到，界面上先有图可看。
@@ -105,28 +169,31 @@ PENDING = f"""SELECT p.id, d.path AS root, f.rel_path, c.id AS content_id, c.fin
 
 
 def run(ctx, limit: int) -> int:
-    cfg = ctx.cfg
-    name = engine(cfg.rawlab)
+    cfg, s = ctx.cfg, settings.load(ctx.store.conn)
+    name, edges = engine(cfg, s), (cfg.small_edge, cfg.thumb_edge, cfg.preview_edge)
     if name is None:
         return 0
     todo = ctx.store.conn.execute(PENDING, {"engine": name, "since": ctx.since, "limit": limit}).fetchall()
+    if not todo:
+        return 0
+    parallel = service_status(s)["parallel"] if s.adjust_url else PARALLEL
+    down: list[Unavailable] = []
 
     def work(r):
-        if ctx.stopped():
+        if ctx.stopped() or down:
             return None
         try:
-            out = adjust(cfg.rawlab, os.path.join(r["root"], r["rel_path"]), cfg.preview_edge)
-            if out["changed"]:
-                out["size"], out["color"], out["blobs"] = _encode(cfg, out.pop("image"))
-            else:
-                out.pop("image", None)
-                out["size"], out["color"], out["blobs"] = (None, None), None, []
-            return out
+            if s.adjust_url:
+                return _remote_adjust(s, r["root"], r["rel_path"], r["fingerprint"], edges)
+            return adjust(cfg.rawlab, os.path.join(r["root"], r["rel_path"]), edges)
+        except Unavailable as exc:
+            down.append(exc)
+            return None
         except Exception as exc:
             return {"error": f"{type(exc).__name__}: {exc}"}
 
     done = 0
-    with ThreadPoolExecutor(PARALLEL) as pool:
+    with ThreadPoolExecutor(parallel) as pool:
         for r, out in zip(todo, pool.map(work, todo)):
             if out is None:
                 continue
@@ -143,4 +210,6 @@ def run(ctx, limit: int) -> int:
                           (r["content_id"], name, now(), int(out["changed"]), *out["size"],
                            json.dumps(out["recipe"], ensure_ascii=False), json.dumps(out["notes"], ensure_ascii=False), out["color"]))
                 clear_error(c, r["id"], "adjust")
+    if down and not done:  # 做成过几张就先算有进展，下一批再连不上时会停下来等
+        raise down[0]
     return done

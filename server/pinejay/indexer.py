@@ -276,7 +276,7 @@ class Indexer:
             "progress": self._progress(conn, s),
             "insight": {"running": insight["stage"] is not None, "stage": insight["stage"], "paused": s.analysis_paused, "waiting_for_model": waiting,
                         "people_problem": self._problems.get("people"), "semantic_problem": None if looking else self._problems.get("embed"),  # 正在重试或已经好了，就不再说上次的问题
-                        "preview_problem": self._problems.get("preview_migrate"),
+                        "preview_problem": self._problems.get("preview_migrate"), "adjust_problem": self._problems.get("adjust") if s.auto_adjust and s.adjust_url else None,
                         "semantic_download": embed.downloading(self.store.cfg, model) if looking else None,
                         "semantic_device": device if device.pop("model", None) == model.name else None},
             "relief": {"top": top, "download": relief.progress(self.store.cfg) if wanted and not top and self._relief_busy else None,
@@ -468,7 +468,7 @@ class Indexer:
                 self._problems.pop(name, None)
                 if name == "vision":
                     self._waiting = None
-            except models.ModelMissing as exc:
+            except (models.ModelMissing, adjust.Unavailable) as exc:
                 self._problems[name] = str(exc)
             except ModelUnavailable as exc:
                 self._waiting = str(exc)[:300]

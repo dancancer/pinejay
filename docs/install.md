@@ -127,6 +127,25 @@ docker compose up -d --build
 
 不给显卡也能用，只是慢一些：在一台 M 系列 Mac 上，一段 4K 60 帧 30 秒的视频用显卡约 7 秒，只用处理器（3 个线程）约 36 秒；NAS 的处理器通常更慢。
 
+### 把修图交给另一台机器
+
+NAS 的处理器一般较慢，自动修图可以交给家里性能更好的 Linux 机器。NAS 只把照片的位置和指纹发过去，那台机器自己读照片，修好后把参数和预览图发回来，自己不留东西。
+
+那台机器要满足两点：能读到同样的照片目录；有支持 `--auto-adjust` 和 `--recipe` 的 Linux 版 RawLab 命令行程序 `sony2fuji`。
+
+1. 在那台机器上取得同一版本的代码，进入 `deploy/docker`，新建 `adjust.env` 并填写：
+
+   ```
+   PINEJAY_ADJUST_KEY=自己定的密钥，至少 16 个字符
+   PHOTOS_DIR=照片目录
+   RAWLAB_DIR=放 sony2fuji 的目录
+   ```
+
+2. 启动服务：`docker compose --env-file adjust.env -f adjust-service.yaml up -d --build`。
+3. 在 Pinejay 的“设置 -> 自动修图 -> 交给另一台机器修”填写 `http://那台机器的地址:8690` 和密钥。
+
+`PHOTOS_DIR` 要对应 Pinejay 里添加的那个照片文件夹，里面的相对位置要一样。添加了几个照片文件夹时，在 `adjust-service.yaml` 里多挂几个目录，每个写一次 `--photos`。服务没有加密，只在家里的网络里用，不要开放到公网。
+
 ## 升级说明
 
 - 本版本会将 `library.db` 升级到版本 10、`user.db` 升级到版本 9，并在后台自动把旧版 `previews/` 目录里的 JPEG 预览迁入单个 `previews.db` 文件（每张核对无误后才删除旧文件）。升级期间照片照常可看，已有的星标、相册、人脸与模型结果都会保留；原来的家人密码升级后会变成“家人”角色，需要重新登录一次。

@@ -1282,14 +1282,14 @@ def original_file(conn, file_id: int, access: Access = OWNER) -> OriginalFile:
     return OriginalFile(resolved, r["name"], st, etag)
 
 
-def adjusted_source(conn, photo_id: int, access: Access = OWNER) -> tuple[OriginalFile, str, dict]:
-    """下载自动修图要用的东西：RAW 文件、它的指纹和存着的参数。"""
-    r = conn.execute(f"SELECT p.folder_id, rf.id AS file_id, rc.fingerprint, a.recipe, {AUTO_ADJUST} AS auto_adjust FROM photos p{ADJUSTED} WHERE p.id=?", (photo_id,)).fetchone()
+def adjusted_source(conn, photo_id: int, access: Access = OWNER) -> tuple[OriginalFile, str, str, dict]:
+    """下载自动修图要用的东西：RAW 文件、它在照片文件夹里的位置、指纹和存着的参数。"""
+    r = conn.execute(f"SELECT p.folder_id, rf.id AS file_id, rf.rel_path, rc.fingerprint, a.recipe, {AUTO_ADJUST} AS auto_adjust FROM photos p{ADJUSTED} WHERE p.id=?", (photo_id,)).fetchone()
     if r is None or not access.can_see_folder(r["folder_id"]):
         raise ApiError("not_found", f"没有编号 {photo_id} 的照片", 404, {"photo_id": photo_id})
     if r["recipe"] is None or not r["auto_adjust"]:
         raise ApiError("not_ready", "这张照片没有自动修图的结果", 404, {"photo_id": photo_id})
-    return original_file(conn, r["file_id"], access), r["fingerprint"], json.loads(r["recipe"])
+    return original_file(conn, r["file_id"], access), r["rel_path"], r["fingerprint"], json.loads(r["recipe"])
 
 
 def video_file(conn, photo_id: int, part: int = 0, source: str | None = None, access: Access = OWNER) -> tuple[OriginalFile, str]:

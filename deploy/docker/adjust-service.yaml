@@ -1,0 +1,30 @@
+# 修图服务：装在性能更好的机器上，替 NAS 上的 Pinejay 跑 RawLab。用法见 docs/install.md。
+name: pinejay-adjust
+services:
+  adjust:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    image: pinejay:dev
+    restart: unless-stopped
+    command: ["adjust-service", "--host", "0.0.0.0", "--photos", "/photos", "--parallel", "${PARALLEL:-2}"]
+    ports:
+      - "${PINEJAY_ADJUST_PORT:-8690}:8690"
+    user: "${PUID:-1000}:${PGID:-1000}"
+    environment:
+      PINEJAY_ADJUST_KEY: ${PINEJAY_ADJUST_KEY:?请在 adjust.env 里设置密钥}
+      PINEJAY_RAWLAB: /rawlab/sony2fuji
+      # 每张照片用几个线程；同时修的张数乘上它，不要超过处理器的线程数
+      OMP_NUM_THREADS: ${THREADS:-8}
+    volumes:
+      - ${PHOTOS_DIR:?请在 adjust.env 里设置照片目录}:/photos:ro
+      - ${RAWLAB_DIR:?请在 adjust.env 里设置 RawLab 程序所在的目录}:/rawlab:ro
+    # 只在空闲时用处理器，不跟这台机器上别的服务抢
+    cpu_shares: 128
+    healthcheck:
+      disable: true
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]

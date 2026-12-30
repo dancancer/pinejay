@@ -153,6 +153,7 @@ export const api = {
   createToken: (name: string) => call<{ name: string; token: string }>("POST", "/tokens", { name }),
   deleteToken: (id: number) => call<void>("DELETE", `/tokens/${id}`),
   testVision: (model?: string) => call<{ models: string[] }>("POST", "/settings/vision/test", model ? { model } : {}),
+  testAdjust: (service: { adjust_url: string; adjust_key?: string }) => call<{ parallel: number }>("POST", "/settings/adjust/test", service),
   smallVideos: () => get<SmallVideos>("/small-videos"),
   smallEstimate: (folder_id: number, dir: string, measure = false, signal?: AbortSignal) => get<SmallEstimate>(`/small-videos/estimate${query({ folder_id, dir, ...(measure && { measure: true }) })}`, signal),
   smallSelect: (folder_id: number, dir: string) => call<SmallVideos>("POST", "/small-videos/folders", { folder_id, dir }),
