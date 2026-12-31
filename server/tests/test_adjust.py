@@ -26,13 +26,22 @@ if "--capabilities" in args:
     sys.exit()
 if "--recipe" in args:
     job = json.loads(Path(args[args.index("--recipe") + 1]).read_text(encoding="utf-8"))
-    if set(job) - {{"schema_version", "input", "edits", "output"}}:
+    if set(job) - {{"schema_version", "processing", "input", "edits", "output"}}:
         print(json.dumps({{"ok": False, "error": {{"code": "invalid_recipe", "message": "参数不认识"}}}}))
         sys.exit(1)
+    if "--preview" in args:
+        tone = job["edits"]["tone"]
+        im = Image.new("RGB", (300, 200), (50, 90, 150))
+        if "crush" in Path(job["input"]["path"]).name and tone["black_point"] < -0.1:
+            im.paste((0, 0, 0), (0, 150, 300, 200))
+        im.save(args[args.index("--preview") + 1])
+        print(json.dumps({{"ok": True, "result": {{}}}}))
+        sys.exit()
     Image.new("RGB", (3000, 2000), (250, 10, 10)).save(job["output"]["path"], quality=job["output"]["jpeg_quality"])
     print(json.dumps({{"ok": True, "result": {{"format": "jpeg", "input": job["input"]["path"]}}}}))
     sys.exit()
 path = args[args.index("--auto-adjust") + 1]
+name = Path(path).name
 # 每次各记一个文件：几个程序同时往一个文件追加，在 Windows 上会丢行
 log = Path(__file__).with_suffix(".log")
 log.mkdir(exist_ok=True)
@@ -40,10 +49,10 @@ log.mkdir(exist_ok=True)
 if "bad" in path:
     print(json.dumps({{"ok": False, "error": {{"code": "decode_failed", "message": "读不出来"}}}}))
     sys.exit(1)
-Image.new("RGB", (300, 200), (250, 10, 10)).save(args[args.index("--preview") + 1])
+Image.new("RGB", (300, 200), (20, 30, 50) if "night" in name else (70, 110, 170) if "dusk" in name else (250, 10, 10)).save(args[args.index("--preview") + 1])
 changed = "plain" not in path
 edits = {{"exposure": {{"mode": "preview", "ev": 0.45}}, "tone": {{"highlights": 0.2, "shadows": 0.33}}}} if changed else {{"exposure": {{"mode": "preview"}}}}
-print(json.dumps({{"ok": True, "result": {{"changed": changed, "notes": [], "recipe": {{"schema_version": 24, "edits": edits}}}}}}))
+print(json.dumps({{"ok": True, "result": {{"changed": changed, "notes": [], "recipe": {{"schema_version": 24, "edits": edits, **({{"processing": {{"family": "rawlab", "version": 4 if "old" in name else 5}}}} if "dusk" in name else {{}})}}}}}}))
 """
 
 
@@ -267,3 +276,56 @@ def test_databases_from_the_first_version_are_upgraded(library, cfg):
     assert [tuple(r) for r in library.store.conn.execute("SELECT content_id, model, vec FROM embeddings")] == [(1, "chinese-clip-vit-b16-q8", b"\0\0\x80?")]
     assert library.store.conn.execute("SELECT value FROM state WHERE key='embed_model'").fetchone()[0] == "chinese-clip-vit-b16-q8"
     assert "keep_original" in [r[1] for r in library.store.conn.execute("PRAGMA u.table_info(marks)")]
+
+
+def label(library, name, time_of_day="蓝调时刻", traits="天空渐变|灯光点光源"):
+    with library.store.tx() as c:
+        c.execute("""INSERT OR REPLACE INTO vision(content_id, model, prompt_ver, created_at, description, time_of_day, traits)
+                     SELECT p.content_id, 'm', 'p1', '2024-07-01', '湖边', ?, ? FROM photos p JOIN files f ON f.photo_id=p.id WHERE f.rel_path=?""", (time_of_day, traits, name))
+
+
+def stored(library, name) -> tuple[str, dict, list]:
+    r = library.store.conn.execute("""SELECT a.engine, a.recipe, a.notes FROM adjustments a JOIN files f ON f.content_id=a.content_id WHERE f.rel_path=?""", (name,)).fetchone()
+    return r["engine"], json.loads(r["recipe"])["edits"], [n["reason_code"] for n in json.loads(r["notes"])]
+
+
+@pytest.fixture
+def evening(library, rawlab):
+    for i, name in enumerate(("dusk", "dusk-crush", "dusk-night", "dusk-old", "dusk-plain", "noon")):
+        make_photo(library.root / f"{name}.jpg", seed=i)
+        (library.root / f"{name}.arw").write_bytes(f"raw {name}".encode())
+    with_config(library.store, rawlab=rawlab())
+    library.index()
+    settings.update(library.store, {"auto_adjust": True})
+    return library
+
+
+def test_blue_dusk_gets_a_deeper_sky_once_it_is_labelled(evening):
+    assert run(evening) == 6
+    plain = stored(evening, "dusk.arw")
+    assert plain[0] == adjust.ENGINE and plain[2] == []
+    for name in ("dusk", "dusk-crush", "dusk-night", "dusk-old", "dusk-plain"):
+        label(evening, f"{name}.arw")
+    label(evening, "noon.arw", "白天")
+    assert run(evening) == 5 and run(evening) == 0  # 标上以后各重做一次，白天的那张不动
+
+    engine, edits, notes = stored(evening, "dusk.arw")
+    assert engine == adjust.ENGINE + adjust.DUSK and notes == ["blue_dusk"]
+    assert edits["exposure"] == {"mode": "preview", "ev": 0.15}
+    assert edits["tone"] == {"highlights": 0.35, "shadows": 0.33, "contrast": 1.17, "black_point": -0.18} and edits["color"] == {"vibrance": 0.2}
+    assert stored(evening, "dusk-plain.arw")[2] == ["blue_dusk"]  # 规则觉得不用调的也压
+    assert stored(evening, "dusk-crush.arw")[1]["tone"]["black_point"] == -0.06  # 地面变成死黑就收回来
+    for name in ("dusk-night.arw", "dusk-old.arw"):  # 天已经黑了，或者 RawLab 是滑杆力度不同的旧版本
+        assert stored(evening, name)[1:] == plain[1:]
+    assert stored(evening, "noon.arw")[0] == adjust.ENGINE
+
+
+def test_photos_sharing_a_raw_do_not_undo_each_other(evening):
+    (evening.root / "again").mkdir()
+    shutil.copy(evening.root / "dusk.arw", evening.root / "again" / "dusk.arw")
+    make_photo(evening.root / "again" / "dusk.jpg", seed=40)
+    evening.index()
+    label(evening, "dusk.arw")
+    label(evening, "again/dusk.arw", "夜晚")
+    assert run(evening) == 6 and run(evening) == 0
+    assert stored(evening, "again/dusk.arw")[2] == ["blue_dusk"]

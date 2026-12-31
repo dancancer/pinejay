@@ -11,7 +11,7 @@ from pinejay import adjust, adjust_service, settings
 from pinejay.indexer import Indexer
 
 from .conftest import with_config
-from .test_adjust import color, rawlab, run, shots  # noqa: F401
+from .test_adjust import color, evening, label, rawlab, run, shots, stored  # noqa: F401
 
 KEY = "k" * 32
 
@@ -65,6 +65,18 @@ def test_results_match_the_local_ones(remote, client):
     assert not client.get(f"/api/v1/photos/{remote.id('plain.arw')}").json()["adjusted"]
     problems = client.get(f"/api/v1/photos/{remote.id('bad.arw')}").json()["problems"]
     assert [p["message"].split(": ")[-1] for p in problems if p["stage"] == "adjust"] == ["读不出来"]
+
+
+def test_blue_dusk_is_deepened_by_the_service_too(evening, service):  # noqa: F811
+    label(evening, "dusk.arw")
+    assert run(evening) == 6
+    here = stored(evening, "dusk.arw")
+    with evening.store.tx() as c:
+        c.execute("DELETE FROM adjustments")
+    with_config(evening.store, rawlab=None)
+    settings.update(evening.store, {"adjust_url": service(evening.root), "adjust_key": KEY})
+    assert run(evening) == 6 and stored(evening, "dusk.arw") == here and here[2] == ["blue_dusk"]
+    assert stored(evening, "noon.arw")[2] == []
 
 
 def test_a_different_file_at_the_same_place_is_refused(remote):

@@ -17,6 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from pathlib import Path
 
+import numpy as np
 from PIL import Image
 
 from . import preview, settings
@@ -25,6 +26,13 @@ from .store import ONLINE, clear_error, now, record_error, retryable
 log = logging.getLogger(__name__)
 
 ENGINE = "rawlab-auto-1"  # RawLab 的自动调整改了规则就加一，已有的结果会重做
+# 天空开阔的蓝调黄昏，RawLab 的规则会把天提得太淡，在它的结果上再压深一点。力度是盲选定的，只适用于 RawLab 第 5 版的滑杆
+DUSK = "+dusk"    # 接在引擎名后面，表示这张按蓝调黄昏看过了
+DUSK_VERSION = 5
+# 同一份 RAW 挂在几张照片上时，有一张标了就算，不然几张各说各的会来回重做
+# 写成 IN 让数据库先一次找齐，逐张去查的话几万张要跑几分钟
+DUSK_LABEL = """c.id IN (SELECT raw.content_id FROM vision v JOIN photos q ON q.content_id=v.content_id JOIN files raw ON raw.id=q.meta_file_id
+                         WHERE v.time_of_day='蓝调时刻' AND v.traits LIKE '%天空渐变%')"""
 TIMEOUT = 180
 SERVICE_TIMEOUT = 600  # 服务那边可能在排队
 PARALLEL = 2      # 引擎自己会用满多核，再多开反而拖慢这台电脑
@@ -110,20 +118,65 @@ def _call(rawlab: str, *args: str) -> dict:
     return reply["result"]
 
 
-def adjust(rawlab: str, path: str, edges: tuple[int, int, int]) -> dict:
-    """返回 {recipe, notes, changed, size, color, blobs}；edges 是三档预览的边长，从小到大。引擎认不出或不支持这个文件时抛 RuntimeError。"""
+def _job(recipe: dict, path: str, output: dict) -> str:
+    # AI 降噪要显卡，命令行也不认参数里的这一项；去掉后用参数里的普通降噪
+    return json.dumps({**{k: v for k, v in recipe.items() if k != "ai_denoise_mode"}, "input": {**(recipe.get("input") or {}), "path": path}, "output": output})
+
+
+def _light(picture: Path) -> tuple[np.ndarray, np.ndarray]:
+    """每一处的亮度（0～100）和冷暖（负数偏蓝），按人眼的感受算（CIELAB 的 L 和 b）。"""
+    with Image.open(picture) as im:
+        a = np.asarray(im.convert("RGB").resize((160, 160)), float) / 255
+    a = np.where(a <= .04045, a / 12.92, ((a + .055) / 1.055) ** 2.4)
+    y, z = (np.where(v > .008856, np.cbrt(v), 7.787 * v + 16 / 116) for v in (a @ [.2126, .7152, .0722], a @ [.0177, .1095, .8729]))
+    return 116 * y - 16, 200 * (y - z)
+
+
+def _open_blue_sky(picture: Path) -> bool:
+    """标签说是蓝调黄昏还不够：天已经很暗、或只露出一小块时，再压就成了黑夜。"""
+    light, warmth = _light(picture)
+    return bool(((warmth < -6) & (light > 25)).mean() >= .2 and light[:len(light) // 3].mean() >= 30)
+
+
+def _deepened(recipe: dict, black: float, shadows: float) -> dict:
+    edits = recipe["edits"]
+    exposure, tone, color = edits.get("exposure") or {}, dict(edits.get("tone") or {}), edits.get("color") or {}
+    tone.pop("white_point", None)
+    tone |= {"contrast": max(tone.get("contrast", 1), 1.17), "highlights": max(tone.get("highlights", 0), .35), "shadows": max(tone.get("shadows", 0), shadows), "black_point": black}
+    return {**recipe, "edits": {**edits, "exposure": {**exposure, "ev": round(min(exposure.get("ev", 0), .3) - .15, 2)}, "tone": tone,
+                                "color": {**color, "vibrance": max(color.get("vibrance", 0), .2)}}}
+
+
+def _deepen(rawlab: str, path: str, recipe: dict, out: Path, edge: int) -> dict:
+    """压深天空并重新出图，返回新参数。地面会变成一片死黑时，就少压黑场、多提阴影。"""
+    crushed = lambda: float((_light(out)[0] < 3).mean())
+    before, job = crushed(), out.with_name("recipe.json")
+    for black, shadows in ((-.18, .15), (-.06, .25), (0, .35), (0, .5)):
+        deeper = _deepened(recipe, black, shadows)
+        job.write_text(_job(deeper, path, {"path": str(out), "format": "png"}), encoding="utf-8")
+        _call(rawlab, "--recipe", str(job), "--preview", str(out), "--long-edge", str(edge))
+        if crushed() - before <= .03:
+            break
+    return deeper
+
+
+def adjust(rawlab: str, path: str, edges: tuple[int, int, int], dusk: bool = False) -> dict:
+    """返回 {recipe, notes, changed, size, color, blobs}；edges 是三档预览的边长，从小到大；dusk 表示标签说这张是蓝调黄昏。引擎认不出或不支持这个文件时抛 RuntimeError。"""
     with tempfile.TemporaryDirectory(prefix="pinejay-") as tmp:
         out = Path(tmp) / "adjusted.png"
         result = _call(rawlab, "--auto-adjust", path, "--preview", str(out), "--long-edge", str(edges[2]))
         done = {"recipe": result["recipe"], "notes": result["notes"], "changed": bool(result["changed"]), "size": (None, None), "color": None, "blobs": []}
+        if dusk and (done["recipe"].get("processing") or {}).get("version") == DUSK_VERSION and _open_blue_sky(out):
+            done["recipe"], done["changed"] = _deepen(rawlab, path, done["recipe"], out, edges[2]), True
+            done["notes"] = [*done["notes"], {"field": "tone", "reason_code": "blue_dusk", "reason": "蓝调黄昏，天空压深一点"}]
         if done["changed"]:
             with Image.open(out) as im:
                 done["size"], done["color"], _, done["blobs"] = preview.encode_tiers(im.convert("RGB"), *edges, adjusted=True)
         return done
 
 
-def _remote_adjust(s, root: str, rel_path: str, fingerprint: str, edges: tuple[int, int, int]) -> dict:
-    said = json.loads(_ask(s, "/v1/adjust", {"path": rel_path, "fingerprint": fingerprint, "edges": edges}))
+def _remote_adjust(s, root: str, rel_path: str, fingerprint: str, edges: tuple[int, int, int], dusk: bool) -> dict:
+    said = json.loads(_ask(s, "/v1/adjust", {"path": rel_path, "fingerprint": fingerprint, "edges": edges, "dusk": dusk}))
     recipe = said["recipe"]
     if isinstance(recipe.get("input"), dict):
         recipe["input"]["path"] = os.path.join(root, rel_path)  # 那边的路径在这台机器上没有意义
@@ -134,9 +187,7 @@ def export(rawlab: str, path: str, recipe: dict) -> bytes:
     """按参数做出全尺寸 JPEG。"""
     with tempfile.TemporaryDirectory(prefix="pinejay-") as tmp:
         out, job = Path(tmp) / "adjusted.jpg", Path(tmp) / "recipe.json"
-        # AI 降噪要显卡，命令行也不认参数里的这一项；去掉后用参数里的普通降噪
-        job.write_text(json.dumps({**{k: v for k, v in recipe.items() if k != "ai_denoise_mode"}, "input": {**(recipe.get("input") or {}), "path": path},
-                                   "output": {"path": str(out), "format": "jpeg", "jpeg_quality": 95, "size": {"mode": "native"}}}), encoding="utf-8")
+        job.write_text(_job(recipe, path, {"path": str(out), "format": "jpeg", "jpeg_quality": 95, "size": {"mode": "native"}}), encoding="utf-8")
         _call(rawlab, "--recipe", str(job))
         return out.read_bytes()
 
@@ -158,13 +209,14 @@ def download(cfg, s, path: str, rel_path: str, fingerprint: str, recipe: dict, s
 
 
 # 参数文件优先选 RAW，所以 meta_file 就是要修的那一个；预览做好的才轮到，界面上先有图可看。
-# 别处调好放进来的结果（引擎名不是 rawlab-auto-…）不重做，免得被这里的自动调整盖掉
-PENDING = f"""SELECT p.id, d.path AS root, f.rel_path, c.id AS content_id, c.fingerprint
+# 别处调好放进来的结果（引擎名不是 rawlab-auto-…）不重做，免得被这里的自动调整盖掉。
+# 描述常常比修图晚做完，后来才标成蓝调黄昏的，引擎名对不上，会自动重做一次
+PENDING = f"""SELECT p.id, d.path AS root, f.rel_path, c.id AS content_id, c.fingerprint, {DUSK_LABEL} AS dusk
               FROM photos p JOIN files f ON f.id=p.meta_file_id JOIN contents c ON c.id=f.content_id
               JOIN contents shown ON shown.id=p.content_id {ONLINE}
               WHERE f.kind='raw' AND shown.preview_edge IS NOT NULL AND {retryable('adjust')}
                 AND NOT EXISTS (SELECT 1 FROM adjustments a WHERE a.content_id=c.id AND
-                                (a.engine NOT LIKE 'rawlab-auto-%' OR a.engine=:engine AND (a.changed=0 OR a.width IS NOT NULL)))
+                                (a.engine NOT LIKE 'rawlab-auto-%' OR a.engine=:engine || CASE WHEN {DUSK_LABEL} THEN '{DUSK}' ELSE '' END AND (a.changed=0 OR a.width IS NOT NULL)))
               GROUP BY c.id ORDER BY p.taken_at DESC, p.id DESC LIMIT :limit"""
 
 
@@ -184,8 +236,8 @@ def run(ctx, limit: int) -> int:
             return None
         try:
             if s.adjust_url:
-                return _remote_adjust(s, r["root"], r["rel_path"], r["fingerprint"], edges)
-            return adjust(cfg.rawlab, os.path.join(r["root"], r["rel_path"]), edges)
+                return _remote_adjust(s, r["root"], r["rel_path"], r["fingerprint"], edges, bool(r["dusk"]))
+            return adjust(cfg.rawlab, os.path.join(r["root"], r["rel_path"]), edges, bool(r["dusk"]))
         except Unavailable as exc:
             down.append(exc)
             return None
@@ -207,7 +259,7 @@ def run(ctx, limit: int) -> int:
                 preview.cleanup_legacy_for(ctx.store, r["fingerprint"], adjusted=True)
             with ctx.store.tx() as c:
                 c.execute("INSERT OR REPLACE INTO adjustments VALUES(?,?,?,?,?,?,?,?,?)",
-                          (r["content_id"], name, now(), int(out["changed"]), *out["size"],
+                          (r["content_id"], name + DUSK * r["dusk"], now(), int(out["changed"]), *out["size"],
                            json.dumps(out["recipe"], ensure_ascii=False), json.dumps(out["notes"], ensure_ascii=False), out["color"]))
                 clear_error(c, r["id"], "adjust")
     if down and not done:  # 做成过几张就先算有进展，下一批再连不上时会停下来等

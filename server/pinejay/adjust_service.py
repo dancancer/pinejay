@@ -70,7 +70,7 @@ def build(rawlab: str | None, roots: list[Path], key: str, parallel: int) -> Sta
             raise ApiError("invalid_request", "edges 应为三个边长")
         path = find(roots, data.get("path"), data.get("fingerprint"))
         with slots:
-            done = adjust.adjust(rawlab, str(path), tuple(edges))
+            done = adjust.adjust(rawlab, str(path), tuple(edges), data.get("dusk") is True)
         return JSONResponse({**done, "blobs": [{"kind": k, "mime": m, "data": base64.b64encode(b).decode()} for k, m, b, _ in done["blobs"]]})
 
     def export(data: dict) -> Response:
