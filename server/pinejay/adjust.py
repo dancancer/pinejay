@@ -321,7 +321,7 @@ def run(ctx, limit: int) -> int:
     if name is None:
         return 0
     if s.adjust_url:
-        limit *= 4  # 那边同时修好几张，每批收尾都要等最慢的一张，批太小有四分之一的时间在空等
+        limit *= 8  # 那边同时修好几张，每批收尾都要等最慢的一张，批太小有四分之一的时间在空等
     todo = ctx.store.conn.execute(PENDING, {"engine": name, "since": ctx.since, "limit": limit}).fetchall()
     if not todo:
         return 0

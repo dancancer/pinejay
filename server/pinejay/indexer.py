@@ -8,6 +8,7 @@
 import logging
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 
 from . import adjust, clock, content, copies, edits, embed, folders, geo, meta, models, people, places, preview, relief, scan, scan_report, search, similar, settings, small, trips, tuck, userdata, vision
@@ -446,7 +447,7 @@ class Indexer:
         if not s.semantic_enabled:
             ctx.looker = None
         n = local = told = 0
-        for name, step, size in (("preview_migrate", lambda c, lim: preview.migrate(c, lim, budget=preview.MIGRATE_ROUND), MIGRATE_BATCH), ("adjust", adjust.run, ADJUST_BATCH), ("large", preview.run_large, LARGE_BATCH), ("people", people.run, PEOPLE_BATCH), ("embed", embed.run, EMBED_BATCH), ("vision", vision.run, max(INSIGHT_BATCH, s.vision_concurrency * 8)), ("geo", geo.run, 1)):
+        for name, step, size in (("preview_migrate", lambda c, lim: preview.migrate(c, lim, budget=preview.MIGRATE_ROUND), MIGRATE_BATCH), ("adjust", self._adjust, ADJUST_BATCH), ("large", preview.run_large, LARGE_BATCH), ("people", people.run, PEOPLE_BATCH), ("embed", embed.run, EMBED_BATCH), ("vision", vision.run, max(INSIGHT_BATCH, s.vision_concurrency * 8)), ("geo", geo.run, 1)):
             if ctx.stopped():
                 return 0
             if name == "preview_migrate" and not preview.migration_pending(self.store):
@@ -483,6 +484,29 @@ class Indexer:
             search.refresh_texts(self.store)
             trips.refresh(self.store)
         return n
+
+    def _adjust(self, ctx, limit: int) -> int:
+        """修图交给别的机器时，这边的处理器闲着，同时给原片补 4K 预览；这一批修完就停手。"""
+        if not settings.load(self.store.conn).adjust_url:
+            return adjust.run(ctx, limit)
+        finished = threading.Event()
+
+        def meanwhile() -> int:
+            made = 0
+            try:
+                while not finished.is_set() and (did := preview.run_large(ctx, LARGE_BATCH, finished.is_set)):
+                    made += did
+            except models.ModelMissing:  # 硬盘不够：轮到补 4K 那一步时再说
+                pass
+            return made
+
+        with ThreadPoolExecutor(1) as side:
+            other = side.submit(meanwhile)
+            try:
+                done = adjust.run(ctx, limit)
+            finally:
+                finished.set()
+        return done + other.result()
 
     def _relief_loop(self) -> None:
         while not self.closing.is_set():

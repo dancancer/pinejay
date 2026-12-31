@@ -472,8 +472,8 @@ PENDING_LARGE = f"""SELECT p.id, d.path AS root, f.rel_path, f.kind, m.orientati
                     GROUP BY c.id ORDER BY p.taken_at DESC, p.id DESC LIMIT :limit"""
 
 
-def run_large(ctx, limit: int) -> int:
-    """后台给原片补 4K 那档，新照片先做。"""
+def run_large(ctx, limit: int, stop=lambda: False) -> int:
+    """后台给原片补 4K 那档，新照片先做。stop() 为真时做完手上几张就停。"""
     cfg, store = ctx.cfg, ctx.store
     todo = store.conn.execute(PENDING_LARGE, {"since": ctx.since, "limit": limit}).fetchall()
     if not todo:
@@ -483,7 +483,7 @@ def run_large(ctx, limit: int) -> int:
     tasks = [{"photo_id": r["id"], "content_id": r["content_id"], "fp": r["fingerprint"], "path": os.path.join(r["root"], r["rel_path"]),
               "kind": r["kind"], "orientation": r["orientation"], "edge": cfg.preview_edge, "exiftool": cfg.exiftool} for r in todo]
     done = 0
-    for task, r in ctx.pool.map(make_large, tasks, stop=ctx.stopped):
+    for task, r in ctx.pool.map(make_large, tasks, stop=lambda: ctx.stopped() or stop()):
         done += 1
         if r["ok"]:
             store.put_previews([(task["fp"], *blob) for blob in r["blobs"]])

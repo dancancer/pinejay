@@ -75,7 +75,7 @@ def test_blue_dusk_is_deepened_by_the_service_too(evening, service):  # noqa: F8
         c.execute("DELETE FROM adjustments")
     with_config(evening.store, rawlab=None)
     settings.update(evening.store, {"adjust_url": service(evening.root), "adjust_key": KEY})
-    assert run(evening, 1) == 4 and run(evening, 1) == 2  # 交给服务时一批多拿几张
+    assert run(evening, 1) == 6  # 交给服务时一批多拿几张
     assert stored(evening, "dusk.arw") == here and here[2] == ["blue_dusk"]
     assert stored(evening, "noon.arw")[2] == []
 
@@ -96,7 +96,8 @@ def test_service_down_waits_without_blaming_photos(remote, service, client):
     indexer = Indexer(remote.store)
     from pinejay.indexer import Context
     ctx = Context(remote.store, threading.Event())
-    assert indexer._insight_round(ctx) == 4, "修图服务断了，不耽误给原片做 4K 那档"
+    indexer._insight_round(ctx)
+    assert remote.store.conn.execute("SELECT COUNT(*) FROM contents WHERE large_edge IS NULL AND preview_edge IS NOT NULL").fetchone()[0] == 0, "修图服务断了，不耽误给原片做 4K 那档"
     assert indexer._insight_round(ctx) == 0
     assert "连不上修图服务" in indexer.status()["insight"]["adjust_problem"]
     r = client.post("/api/v1/settings/adjust/test", json={})
@@ -107,6 +108,34 @@ def test_service_down_waits_without_blaming_photos(remote, service, client):
         run(remote)
     settings.update(remote.store, {"adjust_key": KEY})
     assert indexer._insight_round(ctx) == 3 and indexer.status()["insight"]["adjust_problem"] is None
+    ctx.close()
+
+
+def test_originals_get_their_4k_tier_while_the_other_machine_works(remote, monkeypatch):
+    from pinejay import preview
+    from pinejay.indexer import Context
+    left = lambda: remote.store.conn.execute("SELECT COUNT(*) FROM contents WHERE large_edge IS NULL AND preview_edge IS NOT NULL").fetchone()[0]
+    total, seen, stops, real = left(), [], [], preview.run_large
+
+    def slow(ctx, limit):
+        until = time.monotonic() + 20
+        while left() and time.monotonic() < until:
+            time.sleep(0.02)
+        seen.append(left())
+        return 0
+
+    monkeypatch.setattr(adjust, "run", slow)
+    monkeypatch.setattr(preview, "run_large", lambda ctx, limit, stop=lambda: False: (stops.append(stop), real(ctx, 1, stop))[1])
+    ctx = Context(remote.store, threading.Event())
+    indexer = Indexer(remote.store)
+    assert total and indexer._adjust(ctx, 1) == total and seen == [0], "不等修图这一批结束"
+    assert stops[0](), "修完这一批就停手，别的步骤不用干等"
+
+    def full(*_):
+        raise preview.models.ModelMissing("硬盘空间不够")
+    monkeypatch.setattr(preview, "run_large", full)
+    monkeypatch.setattr(adjust, "run", lambda *_: 5)
+    assert indexer._adjust(ctx, 1) == 5, "硬盘不够是 4K 那一步的事，不算修图出错"
     ctx.close()
 
 
