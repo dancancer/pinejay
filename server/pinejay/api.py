@@ -1082,7 +1082,7 @@ class Views:
         try:
             return adjust.service_status(s)
         except adjust.Unavailable as exc:
-            raise ApiError("adjust_unreachable", f"修图服务不能用：{exc}", 502, {"reason": exc.reason}) from exc
+            raise ApiError("adjust_unreachable", f"修图服务不能用：{exc}", 502, {"reason": exc.reason, "host": exc.host}) from exc
 
     def get_rules(self, request):
         return {"rules": clock.load_rules(self.store.conn)}

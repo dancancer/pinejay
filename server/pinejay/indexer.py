@@ -44,6 +44,7 @@ class Context:
         self.pool = preview.Pool(store.cfg.workers)
         self._finder = None
         self.need_files = False
+        self.adjust_down = None  # 几台修图服务里有断了的，其余照常在修
 
     def stopped(self) -> bool:
         return self._stop.is_set()
@@ -468,6 +469,8 @@ class Indexer:
                 if name in ("people", "vision", "geo"):
                     told += did
                 self._problems.pop(name, None)
+                if name == "adjust" and ctx.adjust_down:
+                    self._problems[name] = ctx.adjust_down
                 if name == "vision":
                     self._waiting = None
             except (models.ModelMissing, adjust.Unavailable) as exc:

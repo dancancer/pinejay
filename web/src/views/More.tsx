@@ -109,16 +109,16 @@ export function AdjustElsewhere({ settings, reread, changed, scan }: Common & { 
       fail(""); setKey(""); show(false);
     } catch (e) {
       const a = e as ApiError;
-      fail(a.code === "adjust_unreachable" ? t.adjustWhy[String(a.details.reason)] ?? a.message : a.message);
+      fail(a.code === "adjust_unreachable" && t.adjustWhy[String(a.details.reason)] ? [a.details.host, t.adjustWhy[String(a.details.reason)]].filter(Boolean).join(" ") : a.message);
     } finally { work(false); done(); }
   };
   const problem = scan?.insight.adjust_problem;
   return <div className="sub"><h3>{t.adjustOther}</h3>
-    {saved && !open ? <><p className="soft">{t.adjustOn(new URL(saved).host)}</p>{problem && <p className="note">{t.adjustDown(problem)}</p>}
+    {saved && !open ? <><p className="soft">{t.adjustOn(saved.split(" ").map(u => new URL(u).host).join(t.roleJoin))}</p>{problem && <p className="note">{t.adjustDown(problem)}</p>}
       <div className="acts"><Button variant="secondary" onClick={() => show(true)}>{t.visionChange}</Button><Button variant="secondary" onClick={() => run(api.saveSettings({ adjust_url: "" }), done)}>{t.adjustBack}</Button></div></>
       : <><p className="soft">{t.adjustOtherHint}</p>{!open ? <div className="acts"><Button variant="secondary" onClick={() => show(true)}>{t.adjustSetUp}</Button></div>
         : <form className="form" onSubmit={e => { e.preventDefault(); void connect(); }}>
-          <div className="grid gap-1.5"><Label htmlFor="adjust-url">{t.visionUrl}</Label><Input id="adjust-url" type="url" required placeholder={t.adjustUrlHint} value={url} onChange={e => setUrl(e.target.value)} /></div>
+          <div className="grid gap-1.5"><Label htmlFor="adjust-url">{t.visionUrl}</Label><Input id="adjust-url" type="text" inputMode="url" spellCheck={false} required placeholder={t.adjustUrlHint} value={url} onChange={e => setUrl(e.target.value)} /></div>
           <div className="grid gap-1.5"><Label htmlFor="adjust-key">{t.visionKey}</Label><Input id="adjust-key" type="password" autoComplete="off" required={!settings.adjust_key_set} placeholder={settings.adjust_key_set ? t.visionKeySet : t.adjustKeyNeed} value={key} onChange={e => setKey(e.target.value)} /></div>
           <div className="acts"><Button type="submit" disabled={busy}>{busy ? t.connecting : t.adjustUse}</Button><Button type="button" variant="secondary" onClick={() => { show(false); fail(""); }}>{t.cancel}</Button></div></form>}</>}
     <ErrorMsg>{error}</ErrorMsg></div>;

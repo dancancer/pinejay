@@ -606,7 +606,7 @@
 | `camera_clock` | `"local"` | `"local"` 表示相机时钟为当地时间，`"home"` 表示相机保持家里时间，外出时按手机照片换算 |
 | `analysis_paused` | `false` | 暂停后台看画面、人物识别、视觉描述和自动修图，浏览和扫描照常 |
 | `auto_adjust` | `false` | 自动用 RawLab 为 RAW 生成调整后的预览 |
-| `adjust_url` | `""` | 修图服务的地址，以 `http://` 或 `https://` 开头。填了就由那台机器跑 RawLab，空字符串表示用这台机器上的。安装方法见 [install.md](install.md) |
+| `adjust_url` | `""` | 修图服务的地址，以 `http://` 或 `https://` 开头，有几台就用空格隔开，共用一个密钥。填了就由那些机器跑 RawLab，空字符串表示用这台机器上的。安装方法见 [install.md](install.md) |
 | `adjust_key` | `""` | 修图服务的密钥，只写不读，读取接口返回布尔字段 `adjust_key_set`。更换服务地址时自动清空 |
 | `people_enabled` | `false` | 在本地识别并分组人物 |
 | `group_similar` | `true` | 收拢连拍照片和聊天压缩图 |
@@ -633,7 +633,7 @@
 | 方法与路径 | 说明 |
 | --- | --- |
 | `POST /settings/vision/test` | 使用已保存的 `vision_base_url` 和密钥请求模型列表，返回 `{"models": […]}`。传入 `{"model": "名称"}` 时改为发一张纯色小图试用这个模型。失败时返回 502 `model_unreachable`，`details.reason` 为 `certificate`、`refused`、`not_found`、`busy`、`timeout`、`no_answer` 或 `rejected` |
-| `POST /settings/adjust/test` | 问修图服务能不能用，返回 `{"parallel"}`，即它最多同时修几张。可传还没保存的 `adjust_url`、`adjust_key` 先试，不传就用已保存的。失败时返回 502 `adjust_unreachable`，`details.reason` 为 `refused`、`not_found`、`timeout`、`no_answer`、`outdated`（服务和这边的版本不一样）或服务自己给的错误代码 |
+| `POST /settings/adjust/test` | 问修图服务能不能用，返回 `{"parallel"}`，即最多同时修几张，填了几台时是合计。可传还没保存的 `adjust_url`、`adjust_key` 先试，不传就用已保存的。失败时返回 502 `adjust_unreachable`，`details.reason` 为 `refused`、`not_found`、`timeout`、`no_answer`、`outdated`（服务和这边的版本不一样）或服务自己给的错误代码；填了几台时，`details.host` 是不能用的那一台 |
 | `GET /backups` | 返回备份目录路径和已有备份文件列表 `{"folder", "backups": [{"name", "size"}]}` |
 | `POST /backups` | 立即备份 `user.db`，返回 `201 {"name"}` |
 | `GET /backups/export` | 流式打包导出全部整理结果（`application/zip`，不落盘大临时文件）：含带 BOM 的 `照片.csv`、`相册.csv`、整理过照片的 `xmp/` 附属文件（仅写入用户改过的时间与地点）以及 `说明.txt` |

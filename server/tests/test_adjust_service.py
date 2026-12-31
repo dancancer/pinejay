@@ -170,6 +170,40 @@ def test_pictures_can_be_redone_without_adjusting_again(remote, client):
     assert (d["width"], d["height"]) == (1600, 1067) and d["large_url"]
 
 
+def test_several_services_share_the_work(shots, service, client, monkeypatch):  # noqa: F811
+    first, second = service(shots.root, 1), service(shots.root, 1)
+    with_config(shots.store, rawlab=None)
+    settings.update(shots.store, {"adjust_url": f" {first}/  {second} ", "adjust_key": KEY})
+    assert settings.load(shots.store.conn).adjust_url == f"{first} {second}"
+    assert client.post("/api/v1/settings/adjust/test", json={}).json() == {"parallel": 2}
+    asked, real = [], adjust._ask
+    monkeypatch.setattr(adjust, "_ask", lambda s, url, path, *a, **k: (asked.append((url, path)), real(s, url, path, *a, **k))[1])
+    assert run(shots) == 3
+    assert {u for u, path in asked if path == "/v1/adjust"} == {first, second}
+
+
+def test_one_lost_service_leaves_the_rest_working(shots, service, client, tmp_path):  # noqa: F811
+    """一台关机、一台读不到照片，照片都转给剩下的那台，界面上说得出是谁断了。"""
+    empty = tmp_path / "mount"
+    empty.mkdir()
+    good, blind, gone = service(shots.root), service(empty), "http://127.0.0.1:1"
+    with_config(shots.store, rawlab=None)
+    settings.update(shots.store, {"adjust_url": f"{gone} {blind} {good}", "adjust_key": KEY})
+    said = client.post("/api/v1/settings/adjust/test", json={}).json()["error"]
+    assert said["details"] == {"reason": "no_answer", "host": "127.0.0.1:1"}
+    indexer = Indexer(shots.store)
+    from pinejay.indexer import Context
+    ctx = Context(shots.store, threading.Event())
+    indexer._insight_round(ctx)
+    assert "127.0.0.1:1 连不上修图服务" in indexer.status()["insight"]["adjust_problem"]
+    assert stored(shots, "dark.arw")[0] and shots.store.conn.execute("SELECT COUNT(*) FROM errors WHERE stage='adjust'").fetchone()[0] == 1, "只有本来就坏的那张出错"
+    settings.update(shots.store, {"adjust_url": good})
+    assert settings.load(shots.store.conn).adjust_key == KEY, "只是去掉几台，密钥还是给它的"
+    indexer._insight_round(ctx)
+    assert indexer.status()["insight"]["adjust_problem"] is None
+    ctx.close()
+
+
 def test_service_of_another_version_is_not_used(remote, monkeypatch):
     monkeypatch.setattr(adjust, "_ask", lambda *a, **k: b'{"parallel": 2}')
     with pytest.raises(adjust.Unavailable) as e:

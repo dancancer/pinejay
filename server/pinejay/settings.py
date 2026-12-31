@@ -138,19 +138,21 @@ def _validate(key: str, value):
         except (ZoneInfoNotFoundError, ValueError, OSError):
             raise _bad(key, "不认识这个时区") from None
     if key in ("vision_base_url", "adjust_url"):
-        value = value.rstrip("/")
-        if value and (urlsplit(value).scheme not in ("http", "https") or not urlsplit(value).hostname):
+        urls = [u.rstrip("/") for u in (value.split() if key == "adjust_url" else [value]) if u]  # 修图服务可以填几台，用空格隔开
+        if any(urlsplit(u).scheme not in ("http", "https") or not urlsplit(u).hostname for u in urls):
             raise _bad(key, "应以 http:// 或 https:// 开头")
+        value = " ".join(dict.fromkeys(urls))
     return value
 
 
 def with_adjust(s: Settings, changes: dict) -> Settings:
-    """填上修图服务的地址和密钥。换了地址又没给密钥时清空：原来的密钥是给另一台机器的。"""
-    old = urlsplit(s.adjust_url).netloc
+    """填上修图服务的地址和密钥。换了或加了地址又没给密钥时清空：原来的密钥是给别的机器的。"""
+    hosts = lambda: {urlsplit(u).netloc for u in s.adjust_url.split()}
+    old = hosts()
     for key in ("adjust_url", "adjust_key"):
         if key in changes:
             setattr(s, key, _validate(key, changes[key]))
-    if urlsplit(s.adjust_url).netloc != old and "adjust_key" not in changes:
+    if hosts() != old and (not hosts() or hosts() - old) and "adjust_key" not in changes:
         s.adjust_key = ""
     return s
 

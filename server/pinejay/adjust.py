@@ -16,6 +16,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import numpy as np
 from PIL import Image
@@ -64,6 +65,7 @@ class Unavailable(RuntimeError):
     def __init__(self, message: str, reason: str):
         super().__init__(message)
         self.reason = reason
+        self.host = None  # 填了几台时，是哪一台
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -71,8 +73,8 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None  # 密钥只发给用户填写的地址
 
 
-def _ask(s, path: str, body: dict | None = None, timeout: float = SERVICE_TIMEOUT) -> bytes:
-    request = urllib.request.Request(f"{s.adjust_url}{path}", data=None if body is None else json.dumps(body).encode(),
+def _ask(s, url: str, path: str, body: dict | None = None, timeout: float = SERVICE_TIMEOUT) -> bytes:
+    request = urllib.request.Request(f"{url}{path}", data=None if body is None else json.dumps(body).encode(),
                                      headers={"Content-Type": "application/json", "Authorization": f"Bearer {s.adjust_key}"})
     try:
         with urllib.request.build_opener(_NoRedirect).open(request, timeout=timeout) as r:
@@ -91,15 +93,73 @@ def _ask(s, path: str, body: dict | None = None, timeout: float = SERVICE_TIMEOU
         raise Unavailable(f"连不上修图服务：{cause}", "timeout" if isinstance(cause, TimeoutError) else "no_answer") from exc
 
 
-def service_status(s) -> dict:
-    """问一下填写的修图服务能不能用，返回 {parallel}。"""
+def _status(s, url: str, timeout: float) -> int:
+    """这台能同时修几张。"""
     try:
-        said = json.loads(_ask(s, "/v1/status", timeout=15))
+        said = json.loads(_ask(s, url, "/v1/status", timeout=timeout))
         if said.get("pictures") != PICTURES:
             raise Unavailable("修图服务和这边的版本不一样，要更新到同一版", "outdated")
-        return {"parallel": max(1, min(32, int(said["parallel"])))}
+        return max(1, min(32, int(said["parallel"])))
     except (ValueError, KeyError, TypeError, AttributeError) as exc:
         raise Unavailable("回答的不是修图服务的格式", "not_found") from exc
+
+
+class _Services:
+    """设置里填的几台修图服务。谁空就派给谁；断了的这一批不再派，手上那张转给别的。"""
+
+    def __init__(self, s):
+        self.s, self.lock, self.down = s, threading.Lock(), []
+        urls = s.adjust_url.split()
+        self.several = len(urls) > 1
+
+        def ask(url):
+            try:
+                return _status(s, url, 5 if self.several else 15)  # 有一台关机时，别让其余的每批都干等
+            except Unavailable as exc:
+                self._lost(url, exc)
+        with ThreadPoolExecutor(len(urls)) as pool:
+            self.alive = {url: n for url, n in zip(urls, pool.map(ask, urls)) if n}
+        self.busy = dict.fromkeys(self.alive, 0)
+
+    def _lost(self, url: str, exc: Unavailable) -> None:
+        if self.several:
+            exc.host = urlsplit(url).netloc
+            exc.args = (f"{exc.host} {exc}",)
+        with self.lock:
+            self.down.append(exc)
+
+    def parallel(self) -> int:
+        """一台都用不了时抛 Unavailable。"""
+        if not self.alive:
+            raise self.down[0]
+        return sum(self.alive.values())
+
+    def send(self, work):
+        """work(地址) 做一张。"""
+        while True:
+            with self.lock:
+                if not self.alive:
+                    raise self.down[-1]
+                url = min(self.alive, key=lambda u: (self.busy[u] + 1) / self.alive[u])
+                self.busy[url] += 1
+            try:
+                return work(url)
+            except Unavailable as exc:
+                with self.lock:
+                    first = self.alive.pop(url, None)
+                if first:
+                    self._lost(url, exc)
+            finally:
+                with self.lock:
+                    self.busy[url] -= 1
+
+
+def service_status(s) -> dict:
+    """问一下填写的修图服务能不能用，返回 {parallel}；有一台不能用就抛 Unavailable。"""
+    services = _Services(s)
+    if services.down:
+        raise services.down[0]
+    return {"parallel": services.parallel()}
 
 
 def engine(cfg, s) -> str | None:
@@ -205,12 +265,12 @@ def render(rawlab: str, path: str, edges: tuple[int, int, int], recipe: dict, is
         return _pictures(out, recipe, edges, iso)
 
 
-def _remote(s, r, edges: tuple[int, int, int]) -> dict:
+def _remote(s, url: str, r, edges: tuple[int, int, int]) -> dict:
     ask = {"path": r["rel_path"], "fingerprint": r["fingerprint"], "edges": edges, "iso": r["iso"]}
     if r["recipe"]:
-        said = json.loads(_ask(s, "/v1/render", {**ask, "recipe": json.loads(r["recipe"])}))
+        said = json.loads(_ask(s, url, "/v1/render", {**ask, "recipe": json.loads(r["recipe"])}))
     else:
-        said = json.loads(_ask(s, "/v1/adjust", {**ask, "dusk": bool(r["dusk"])}))
+        said = json.loads(_ask(s, url, "/v1/adjust", {**ask, "dusk": bool(r["dusk"])}))
         if isinstance(said["recipe"].get("input"), dict):
             said["recipe"]["input"]["path"] = os.path.join(r["root"], r["rel_path"])  # 那边的路径在这台机器上没有意义
     return {**said, "blobs": [(b["kind"], b["mime"], base64.b64decode(b["data"]), None) for b in said["blobs"]]}
@@ -229,7 +289,7 @@ def download(cfg, s, path: str, rel_path: str, fingerprint: str, recipe: dict, s
     with _DOWNLOAD, tempfile.TemporaryDirectory(prefix="pinejay-") as tmp:
         out = Path(tmp) / "adjusted.jpg"
         if s.adjust_url:
-            out.write_bytes(_ask(s, "/v1/export", {"path": rel_path, "fingerprint": fingerprint, "recipe": recipe}))
+            out.write_bytes(_Services(s).send(lambda url: _ask(s, url, "/v1/export", {"path": rel_path, "fingerprint": fingerprint, "recipe": recipe})))
         elif can_export(cfg, s):
             out.write_bytes(export(cfg.rawlab, path, recipe))
         else:
@@ -256,6 +316,7 @@ PENDING = f"""SELECT p.id, d.path AS root, f.rel_path, c.id AS content_id, c.fin
 def run(ctx, limit: int) -> int:
     cfg, s = ctx.cfg, settings.load(ctx.store.conn)
     name, edges = engine(cfg, s), (cfg.small_edge, cfg.thumb_edge, cfg.preview_edge)
+    ctx.adjust_down = None
     if name is None:
         return 0
     if s.adjust_url:
@@ -263,19 +324,18 @@ def run(ctx, limit: int) -> int:
     todo = ctx.store.conn.execute(PENDING, {"engine": name, "since": ctx.since, "limit": limit}).fetchall()
     if not todo:
         return 0
-    parallel = service_status(s)["parallel"] if s.adjust_url else PARALLEL
-    down: list[Unavailable] = []
+    services = _Services(s) if s.adjust_url else None
+    parallel = services.parallel() if services else PARALLEL
 
     def work(r):
-        if ctx.stopped() or down:
+        if ctx.stopped() or services and not services.alive:
             return None
         try:
-            if s.adjust_url:
-                return _remote(s, r, edges)
+            if services:
+                return services.send(lambda url: _remote(s, url, r, edges))
             path = os.path.join(r["root"], r["rel_path"])
             return render(cfg.rawlab, path, edges, json.loads(r["recipe"]), r["iso"]) if r["recipe"] else adjust(cfg.rawlab, path, edges, bool(r["dusk"]), r["iso"])
-        except Unavailable as exc:
-            down.append(exc)
+        except Unavailable:
             return None
         except Exception as exc:
             return {"error": f"{type(exc).__name__}: {exc}"}
@@ -302,6 +362,8 @@ def run(ctx, limit: int) -> int:
                               (r["content_id"], name + DUSK * r["dusk"], now(), int(out["changed"]), *out["size"],
                                json.dumps(out["recipe"], ensure_ascii=False), json.dumps(out["notes"], ensure_ascii=False), out["color"], out["large_edge"]))
                 clear_error(c, r["id"], "adjust")
-    if down and not done:  # 做成过几张就先算有进展，下一批再连不上时会停下来等
-        raise down[0]
+    if services and services.down:
+        if not done:  # 做成过几张就先算有进展，下一批再连不上时会停下来等
+            raise services.down[0]
+        ctx.adjust_down = str(services.down[0])
     return done

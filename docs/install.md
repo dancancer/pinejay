@@ -144,7 +144,7 @@ NAS 的处理器一般较慢，自动修图可以交给家里性能更好的 Lin
 2. 启动服务：`docker compose --env-file adjust.env -f adjust-service.yaml up -d --build`。
 3. 在 RawLab Photos 的“设置 -> AI 功能 -> 交给另一台机器修”填写 `http://那台机器的地址:8690` 和密钥。
 
-`PHOTOS_DIR` 要对应 RawLab Photos 里添加的那个照片文件夹，里面的相对位置要一样。添加了几个照片文件夹时，在 `adjust-service.yaml` 里多挂几个目录，每个写一次 `--photos`。服务没有加密，只在家里的网络里用，不要开放到公网。
+`PHOTOS_DIR` 要对应 RawLab Photos 里添加的那个照片文件夹，里面的相对位置要一样。有几台机器时，每台都这样装，密钥设成一样的，地址都填进去，用空格隔开；谁空就派给谁，其中一台关机时由其余的接着修。添加了几个照片文件夹时，在 `adjust-service.yaml` 里多挂几个目录，每个写一次 `--photos`。服务没有加密，只在家里的网络里用，不要开放到公网。
 
 ## 升级说明
 
