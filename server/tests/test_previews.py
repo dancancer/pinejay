@@ -1062,6 +1062,19 @@ def _make_large(library, limit=100) -> int:
         ctx.close()
 
 
+def test_memory_is_given_back_after_each_big_picture(tmp_path, monkeypatch):
+    """子进程一直开着，不还的话几个加起来能占掉一台 NAS 的三分之一内存；读坏的文件也一样要还。"""
+    given = []
+    monkeypatch.setattr(preview, "_malloc_trim", given.append)
+    make_photo(tmp_path / "wide.jpg", seed=1, size=(4200, 2800))
+    (tmp_path / "bad.jpg").write_bytes(b"x")
+    task = {"kind": "jpeg", "orientation": None, "edge": 1600, "exiftool": None}
+    assert preview.make_large({**task, "path": str(tmp_path / "wide.jpg")})["ok"] and given == [0]
+    assert not preview.make_large({**task, "path": str(tmp_path / "bad.jpg")})["ok"] and given == [0, 0]
+    monkeypatch.setattr(preview, "_malloc_trim", None)  # 没有这个功能的系统
+    assert preview.make_large({**task, "path": str(tmp_path / "wide.jpg")})["ok"]
+
+
 def test_big_originals_get_a_tier_for_4k_screens(library, client):
     make_photo(library.root / "wide.jpg", seed=1, size=(4200, 2800))
     make_photo(library.root / "tall.jpg", seed=2, size=(3000, 4000))

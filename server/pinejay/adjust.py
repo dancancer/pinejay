@@ -237,6 +237,7 @@ def _pictures(full: Path, recipe: dict, edges: tuple[int, int, int], iso: int | 
     with Image.open(full) as im:
         small, large_edge, blobs = preview.large_tier(im, edges[2], "adjusted-large", sharpen=(iso or 0) * 2 ** max(0, lift) < GRAINY_ISO)
     size, color, _, rest = preview.encode_tiers(small, *edges, adjusted=True)
+    preview.release_memory()
     return {"size": size, "color": color, "large_edge": large_edge, "blobs": blobs + rest}
 
 

@@ -1,4 +1,5 @@
 """为每份内容生成预览图（320 WebP、480 WebP、1600 AVIF，大图另有 4K AVIF），装进 previews.db。只读原片，子进程编码、主进程写库。"""
+import ctypes
 import hashlib
 import io
 import logging
@@ -20,6 +21,11 @@ from . import models, scan, video
 from .store import ONLINE, clear_error, record_error, retryable
 
 log = logging.getLogger(__name__)
+
+try:
+    _malloc_trim = ctypes.CDLL(None).malloc_trim
+except (AttributeError, OSError, TypeError):  # 只有 Linux 常见的 glibc 才有，别的系统会自己收回
+    _malloc_trim = None
 
 Image.MAX_IMAGE_PIXELS = 400_000_000
 MIN_EMBEDDED_EDGE = 900
@@ -184,8 +190,21 @@ def large_tier(im: Image.Image, preview_edge: int, kind: str, *, sharpen: bool =
     return im, max(im.size), [(kind, "image/avif", _encode(im, "AVIF", quality=AVIF_QUALITY, speed=AVIF_SPEED), None)]
 
 
+def release_memory() -> None:
+    """整张大图用完后，Linux 不会马上收回内存，几个子进程闲着也各占 1 GB；做完一张就还回去，约 0.02 秒。"""
+    if _malloc_trim:
+        _malloc_trim(0)
+
+
 def make_large(task: dict) -> dict:
     """子进程里执行，给原片补 4K 那档。单独做，不动 1600 那档：模型看过的结果靠它的校验值对应。"""
+    try:
+        return _make_large(task)
+    finally:
+        release_memory()
+
+
+def _make_large(task: dict) -> dict:
     try:
         im, _ = render(Path(task["path"]), task["kind"], task["orientation"], LARGE_WIDE[0], task["exiftool"])
         _, edge, blobs = large_tier(im, task["edge"], "large")
