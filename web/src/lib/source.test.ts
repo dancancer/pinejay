@@ -21,13 +21,26 @@ function fake(months: Record<string, number>) {
     },
     async photos(f) {
       calls.push(f);
-      const list = f.month ? all.filter(p => p.taken.at.startsWith(String(f.month))) : all;
+      const list = f.month || f.year ? all.filter(p => p.taken.at.startsWith(String(f.month ?? f.year))) : all;
       const from = Number(f.cursor ?? 0), to = from + Number(f.limit);
       return { photos: list.slice(from, to), next_cursor: to < list.length ? String(to) : null, total: from ? undefined : list.length };
     },
   };
   return { all, calls, backend };
 }
+
+test("零散的年份整年合成一段，照片多的年份仍按月；翻页、直接打开和刷新都接得上", async () => {
+  const { all, calls, backend } = fake({ "2024-06": 2, "2024-01": 1, "2023-08": 40, "2023-07": 1, "2022-03": 1 });
+  const s = new PhotoSource(backend, { starred: true }, true, 300, true);
+  await s.start();
+  expect(s.sections.map(x => [x.key, x.count, x.months])).toEqual([["2024-06", 3, ["2024-06", "2024-01"]], ["2023-08", 40, undefined], ["2023-07", 1, undefined], ["2022-03", 1, undefined]]);
+  await s.reveal(3, "2024-01");
+  expect(calls).toEqual([expect.objectContaining({ starred: true, year: 2024 })]);
+  expect(calls[0]!.month).toBeUndefined();
+  expect((await s.neighbour(3, 1))?.id).toBe(4);
+  await s.refresh(new Set(["2024-06"]));
+  expect(s.sections[0]!.photos.map(p => p.id)).toEqual(all.slice(0, 3).map(p => p.id));
+});
 
 test("从头翻到尾，跨页跨月都不漏不重，再翻回来", async () => {
   const { all, backend } = fake({ "2024-06": 650, "2024-05": 3, "2024-01": 301 });

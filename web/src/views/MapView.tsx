@@ -16,8 +16,15 @@ import { size } from "../lib/size";
 import type { MapPoint, Scan, SettingsData } from "../types";
 
 maplibregl.setWorkerUrl(workerUrl);
-/** 照片圆圈的直径，照片越多越大。 */
+/** 照片圆圈的直径，照片越多越大。服务端按同样的算法合并会互相盖住的点（search.py 的 pin_size），两边要一起改。 */
 const pinSize = (count: number) => Math.round(40 + Math.min(26, Math.log10(count) * 9));
+
+/** 选中的范围是“南,西,北,东”。地图变窄后重取的点范围会变，所以按点在不在范围里判断，不比对范围本身。 */
+const inArea = (area: string | null, p: { lat: number; lon: number }) => {
+  if (!area) return false;
+  const [s, w, n, e] = area.split(",").map(Number) as [number, number, number, number];
+  return p.lat >= s && p.lat <= n && (w <= e ? p.lon >= w && p.lon <= e : p.lon >= w || p.lon <= e);
+};
 
 /** relief 是地形画到了第几级，0 是没有，还没问到时不给。 */
 export function MapView({ area, setArea, children, theme, relief, reliefState, readonly, onReliefChange }: {
@@ -46,7 +53,7 @@ export function MapView({ area, setArea, children, theme, relief, reliefState, r
       const b = m.getBounds(), clamp = (v: number, a: number) => Math.max(-a, Math.min(a, v));
       const wide = b.getEast() - b.getWest() >= 360, wrap = (x: number) => ((x + 180) % 360 + 360) % 360 - 180;
       const view = [clamp(b.getSouth(), 90), wide ? -180 : wrap(b.getWest()), clamp(b.getNorth(), 90), wide ? 180 : wrap(b.getEast())].map(v => v.toFixed(5)).join(",");
-      try { const r = await api.map({ zoom: Math.round(m.getZoom()), view }, stop.signal); setPoints(r); } catch { /* 移动地图会再取 */ }
+      try { const r = await api.map({ zoom: Number(m.getZoom().toFixed(2)), view }, stop.signal); setPoints(r); } catch { /* 移动地图会再取 */ }
     };
     const world = api.map({ zoom: 3 });
     m.on("moveend", () => void load());
@@ -55,7 +62,7 @@ export function MapView({ area, setArea, children, theme, relief, reliefState, r
       if (first && r.points.length) {
         first = false;
         const bounds = new maplibregl.LngLatBounds();
-        for (const p of r.points) bounds.extend([p.lon, p.lat]);
+        for (const p of r.points) { const [s, w, n, e] = p.bbox.split(",").map(Number) as [number, number, number, number]; bounds.extend([w, s]).extend([e, n]); }
         m.fitBounds(bounds, { padding: 90, maxZoom: 9, animate: false });
       } else setPoints(r);
     }).catch(() => setPoints({ points: [], total: 0, without_place: 0 }));
@@ -101,11 +108,15 @@ export function MapView({ area, setArea, children, theme, relief, reliefState, r
         img.alt = ""; img.src = p.thumb_url ?? `/api/v1/photos/${p.photo_id}/small`; img.onerror = () => img.remove();
         b.append(img);
         if (p.count > 1) { const n = document.createElement("span"); n.textContent = p.count > 9999 ? `${Math.round(p.count / 1000)}k` : String(p.count); b.append(n); }
-        b.onclick = e => { e.stopPropagation(); choose.current(p.bbox); };
+        b.onclick = e => {
+          e.stopPropagation(); choose.current(p.bbox);
+          // 照片栏打开后地图变窄，把点的地方移到剩下部分的中间
+          requestAnimationFrame(() => { m.resize(); m.easeTo({ center: [p.lon, p.lat], duration: matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 240 }); });
+        };
         mark = new maplibregl.Marker({ element: b }).setLngLat([p.lon, p.lat]).addTo(m);
         marks.current.set(key, mark);
       }
-      mark.getElement().classList.toggle("on", area === p.bbox);
+      mark.getElement().classList.toggle("on", area === p.bbox || inArea(area, p));
     }
     for (const [key, mark] of marks.current) if (!keep.has(key)) { mark.remove(); marks.current.delete(key); }
   }, [points, area]);
@@ -127,7 +138,7 @@ export function MapView({ area, setArea, children, theme, relief, reliefState, r
   const dl = reliefState?.download, problem = reliefState?.problem;
   const dlPct = dl?.total ? Math.min(100, Math.round((dl.done / dl.total) * 100)) : 0;
   return <div className={area ? "mapview split" : "mapview"}>
-    <div className="mapbox"><div ref={box} className="canvas" />
+    <h1 className="sr">{t.map}</h1><div className="mapbox"><div ref={box} className="canvas" />
       {(dl || problem || error) && <div className="map-status" role="status">
         {dl && <><span className="num">{`${t.working_relief} ${size(dl.done)} / ${size(dl.total)}`}</span><Progress value={dlPct} aria-label={t.working_relief} className="h-1" /></>}
         {problem && <><ErrorMsg>{problem}</ErrorMsg><span className="soft small">{t.reliefRetry}</span></>}

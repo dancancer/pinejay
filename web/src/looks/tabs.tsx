@@ -3,10 +3,12 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEven
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { t } from "../i18n";
+import { useAwake } from "../lib/awake";
 import { go } from "../lib/hooks";
 import type { Metrics } from "../lib/layout";
 import { yearHue } from "../lib/theme";
 import type { Album, Trip } from "../types";
+import { DayPick } from "../components/DayPick";
 import { DayPlace } from "../components/DayPlace";
 import { OrderSwitch } from "../components/OrderSwitch";
 import { TRIP_ORDERS } from "../lib/source";
@@ -17,20 +19,20 @@ const day = (s: string) => new Date(`${s.slice(0, 10)}T12:00`);
 const tripDay = (text: string) => new Date(`${text}T00:00:00`);
 const span = (trip: Pick<Trip, "from" | "to">) => t.span(tripDay(trip.from), tripDay(trip.to));
 
-function TabsYearSep() {
-  return null;
+function TabsYearSep({ year, height }: { year: string; height: number }) {
+  return <div className="year-sep" data-hue={yearHue(year) ?? undefined} style={{ height }}><span className="ov-year digits">{year}</span></div>;
 }
 
-function TabsDayHeader({ block: b, photos, offsetY }: DayHeaderProps) {
+function TabsDayHeader({ block: b, photos, sectionKey, offsetY, pick }: DayHeaderProps) {
   const d = day(b.date), yr = b.date.slice(0, 4), dhue = yearHue(yr);
   const hasVideo = photos.some(p => !!p.video);
   const showCount = b.width >= 220;
-  const showPlace = b.width >= 300 && pickDayPlace(photos).length > 0;
+  const showPlace = b.width >= 240 && pickDayPlace(photos).length > 0;
   return (
     <h2 className="day" data-hue={dhue ?? undefined} style={{ top: b.top + offsetY, left: b.left, width: b.width, height: b.height }}>
       <span className="sr">{t.day(d)}</span>
       <span className="day-main num">{t.monthDay(d)} {t.weekday(d)}</span>
-      <span className="day-year digits">{yr}</span>
+      {!sectionKey && <span className="day-year digits">{yr}</span>}
       {(showPlace || showCount) && (
         <span className="day-meta">
           {showPlace && <DayPlace photos={photos} />}
@@ -38,6 +40,7 @@ function TabsDayHeader({ block: b, photos, offsetY }: DayHeaderProps) {
           {showCount && <span className="day-cnt num">{hasVideo ? t.items(b.count) : t.count(b.count)}</span>}
         </span>
       )}
+      <DayPick pick={pick} date={d} />
     </h2>
   );
 }
@@ -83,8 +86,11 @@ function distributeHeights(weights: number[], totalSpace: number, minH: number, 
 
 const mobileQuery = matchMedia("(max-width: 760px)");
 
-/** 右侧年份标签：从白纸右缘竖线向右伸到深绿底板上，悬停或聚焦 0.15 秒在左侧弹出月份网格。 */
-function TabsYears({ sections, current, jump }: YearsProps) {
+/**
+ * 右侧年份标签：从照片区右缘向右伸到底板上，悬停或聚焦 0.15 秒在左侧弹出月份网格。
+ * 默认主题也用它，只换样式：给了 glide 就多画一个标出当前年份的滑块，换年份时一年一年滑过去，glide 是每一行最多多高。
+ */
+export function TabsYears({ sections, current, jump, glide }: YearsProps & { glide?: number }) {
   const nav = useRef<HTMLElement>(null), popRef = useRef<HTMLDivElement>(null);
   const [navH, setNavH] = useState(650);
   const [mobile, setMobile] = useState(mobileQuery.matches);
@@ -97,14 +103,14 @@ function TabsYears({ sections, current, jump }: YearsProps) {
   const years = useMemo<YearEntry[]>(() => {
     const map = new Map<string, YearEntry>();
     for (const s of sections) {
-      const y = s.key.slice(0, 4), raw = s.key.slice(5, 7);
+      const y = s.key.slice(0, 4);
       let entry = map.get(y);
       if (!entry) {
         entry = { year: y, hue: yearHue(y) ?? 0, firstKey: s.key, total: 0, weight: 1, months: [] };
         map.set(y, entry);
       }
       entry.total += s.count;
-      entry.months.push({ key: s.key, num: Number(raw), raw });
+      for (const key of s.months ?? [s.key]) entry.months.push({ key, num: Number(key.slice(5, 7)), raw: key.slice(5, 7) });
     }
     for (const e of map.values()) {
       e.weight = Math.sqrt(Math.max(1, e.total));
@@ -155,21 +161,36 @@ function TabsYears({ sections, current, jump }: YearsProps) {
     return () => removeEventListener("keydown", onKey, { capture: true });
   }, [popover]);
 
+  const now = dragging?.year ?? current.slice(0, 4);
+  const nowIdx = years.findIndex(y => y.year === now);
+  // 滑块现在停在哪一年：换年份时一年一年走到新的那年，隔得越远每步越快，总共约半秒
+  const [lit, setLit] = useState(-1);
+  const walk = useRef({ to: -1, step: 160 });
+  useEffect(() => {
+    if (!glide || lit === nowIdx) return;
+    if (lit < 0 || nowIdx < 0 || dragging || matchMedia("(prefers-reduced-motion: reduce)").matches) { setLit(nowIdx); return; }
+    const fresh = walk.current.to !== nowIdx;
+    if (fresh) walk.current = { to: nowIdx, step: Math.max(26, Math.min(160, 480 / Math.abs(nowIdx - lit))) };
+    const timer = setTimeout(() => setLit(lit + Math.sign(nowIdx - lit)), fresh ? 0 : walk.current.step);
+    return () => clearTimeout(timer);
+  }, [glide, lit, nowIdx, dragging]);
+
+  const awake = useAwake(nav, years.length);
+
   if (years.length < 2) return null;
 
-  const now = dragging?.year ?? current.slice(0, 4);
   const GAP = mobile ? 1 : 0;
   const totalGaps = Math.max(0, years.length - 1) * GAP;
   const avail = Math.max(years.length * 14, navH - totalGaps);
   const avg = avail / years.length;
   const minH = mobile ? Math.max(12, avg * 0.7) : Math.max(18, avg * 0.75);
   const maxH = mobile ? 56 : Math.max(avg * 1.35, 96);
-  const proportional = distributeHeights(years.map(y => y.weight), avail, minH, maxH);
+  const proportional = glide ? years.map(() => mobile ? avg : Math.min(glide, avg)) : distributeHeights(years.map(y => y.weight), avail, minH, maxH);
   // 桌面整条统一方向：最矮放不下竖写(<34)时先改成等高；等高仍放不下就整条横写
   const VERT_MIN = 34;
-  const equalDesktop = !mobile && Math.min(...proportional) < VERT_MIN;
+  const equalDesktop = !glide && !mobile && Math.min(...proportional) < VERT_MIN;
   const heights = equalDesktop ? years.map(() => Math.min(maxH, avg)) : proportional;
-  const railMode = mobile ? "" : (equalDesktop && avg < VERT_MIN) ? " horiz" : avg < 54 ? " compact" : "";
+  const railMode = mobile || glide ? "" : (equalDesktop && avg < VERT_MIN) ? " horiz" : avg < 54 ? " compact" : "";
 
   const scheduleOpen = (year: string, el: HTMLElement, fromFocus = false) => {
     if (mobile || dragging || (fromFocus && suppressFocusOpen.current)) return;
@@ -187,17 +208,17 @@ function TabsYears({ sections, current, jump }: YearsProps) {
   };
   const keepOpen = () => { clearTimeout(closeTimer.current); };
 
+  // 年份少或限了高度时排不满整列，按标签实际位置算，不按整列高度折算
+  const totalUsed = heights.reduce((a, b) => a + b, 0) + totalGaps;
   const pickByY = (clientY: number) => {
     const el = nav.current;
     if (!el) return null;
     const r = el.getBoundingClientRect();
     const rel = Math.max(0, Math.min(r.height - 1, clientY - r.top));
     let acc = 0;
-    const totalUsed = heights.reduce((a, b) => a + b, 0) + totalGaps;
-    const ratioY = totalUsed > 0 ? Math.min(totalUsed - 1, (rel / Math.max(1, r.height)) * totalUsed) : 0;
     for (let i = 0; i < years.length; i++) {
       const h = heights[i]! + GAP;
-      if (ratioY < acc + h || i === years.length - 1) return { entry: years[i]!, rel };
+      if (rel < acc + h || i === years.length - 1) return { entry: years[i]!, rel };
       acc += h;
     }
     return null;
@@ -234,9 +255,9 @@ function TabsYears({ sections, current, jump }: YearsProps) {
     dragRef.current = null;
     if (d.captured) {
       setDragging(null);
-    } else if (e.target === nav.current) {
+    } else if (!mobile && e.target === nav.current) {
       const hit = pickByY(e.clientY);
-      if (hit) jump(hit.entry.firstKey);
+      if (hit && hit.rel < totalUsed) jump(hit.entry.firstKey);
     }
   };
 
@@ -247,14 +268,21 @@ function TabsYears({ sections, current, jump }: YearsProps) {
   const popTop = popover ? Math.max(12, Math.min(innerHeight - popEstH - 12, Math.round(popover.centerY - popEstH / 2))) : 0;
 
   return <>
-    <nav ref={nav} className={dragging ? "years dragging" : "years"} aria-label={t.years}
+    <nav ref={nav} className={["years", dragging && "dragging", awake && "awake"].filter(Boolean).join(" ")} aria-label={t.years}
       onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp}>
+      {glide && !mobile && lit >= 0 && lit < years.length && (
+        <span className="year-mark" aria-hidden="true" style={{
+          height: `${heights[lit]!.toFixed(1)}px`, transitionDuration: `${Math.round(walk.current.step * 1.2)}ms`,
+          transform: `translateY(${heights.slice(0, lit).reduce((a, b) => a + b, 0).toFixed(1)}px)`,
+        }} />
+      )}
       {years.map((y, idx) => {
         const active = y.year === now;
         const h = heights[idx]!;
         return (
           <button key={y.year} type="button" className={`year-tab digits${railMode}`} data-year={y.year} data-hue={y.hue}
             aria-current={active ? "true" : undefined}
+            data-lit={glide && idx === lit ? "true" : undefined}
             style={{ height: `${h.toFixed(1)}px`, zIndex: active ? years.length + 2 : years.length - idx }}
             onMouseEnter={e => scheduleOpen(y.year, e.currentTarget)}
             onMouseLeave={scheduleClose}
@@ -278,6 +306,7 @@ function TabsYears({ sections, current, jump }: YearsProps) {
         <div className="year-pop-head num">
           <span className="year-pop-dot" aria-hidden="true" />
           <b>{t.yearCount(popEntry.year, popEntry.total)}</b>
+          {glide && <span className="soft">{t.jumpMonth}</span>}
         </div>
         <div className="year-pop-grid">
           {popEntry.months.map(mo => (
@@ -285,7 +314,7 @@ function TabsYears({ sections, current, jump }: YearsProps) {
               data-active={mo.key === current ? "true" : undefined}
               aria-label={t.month(popEntry.year, mo.raw)}
               onClick={() => { closePopover(true); jump(mo.key); }}>
-              {mo.num}
+              {glide ? t.monthShort(new Date(2000, mo.num - 1, 1)) : mo.num}
             </button>
           ))}
         </div>
@@ -389,9 +418,9 @@ function TabsTripsList({ trips, order, onOrder, all, onToggleAll }: TripsListPro
 }
 
 export const tabsLook: LookSpec = {
-  brandSub: true,
   hasBoard: true,
   syncYearHue: true,
+  hasPalettes: true,
   mapByMonth: true,
   metrics(width: number, flat: boolean): { m: Metrics; useSide: boolean } {
     return {
@@ -399,17 +428,17 @@ export const tabsLook: LookSpec = {
       m: {
         width,
         row: width < 560 ? 116 : width < 1300 ? 176 : 196,
-        gap: width < 560 ? 3 : 5,
-        head: flat ? 0 : width < 560 ? 32 : 36,
-        space: flat ? 0 : width < 560 ? 18 : width < 1000 ? 34 : 43,
+        gap: width < 560 ? 2 : 4,
+        head: flat ? 0 : width < 560 ? 30 : 34,
+        space: flat ? 0 : width < 560 ? 14 : 26,
       },
     };
   },
   sectionSpacing(prevYear: string, year: string, idx: number, flat: boolean, m: Metrics) {
-    if (flat || idx === 0) return { gapBefore: 0, yearHead: 0 };
-    // 跨年时多留 20 像素，保证新一年首个日期标题前有更清晰的呼吸感
-    const extra = year && prevYear && year !== prevYear ? 20 : 0;
-    return { gapBefore: m.space + extra, yearHead: 0 };
+    if (flat) return { gapBefore: 0, yearHead: 0 };
+    // 每年开头写一次年份，不在每一天旁边重复；第一段也写
+    const yearHead = year && year !== prevYear ? (m.width < 560 ? 36 : 42) : 0;
+    return { gapBefore: idx === 0 ? 0 : m.space, yearHead };
   },
   jumpOffset: 18,
   YearSep: TabsYearSep,

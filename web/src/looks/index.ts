@@ -2,10 +2,11 @@ import { createContext, useContext, type ComponentType, type ReactNode } from "r
 import type { DayBlock, Metrics } from "../lib/layout";
 import type { Section } from "../lib/source";
 import type { TripOrder } from "../lib/source";
-import type { Look } from "../lib/theme";
+import { DEFAULT_LOOK, type Look } from "../lib/theme";
 import type { Album, Photo, PhotoDetail, Trip } from "../types";
 import { calendarLook } from "./calendar";
 import { tabsLook } from "./tabs";
+import { wingLook } from "./wing";
 
 export interface DayHeaderProps {
   block: DayBlock;
@@ -13,6 +14,8 @@ export interface DayHeaderProps {
   sectionKey: string;
   offsetY: number;
   useSide: boolean;
+  /** 选中这一天的全部照片；还没取全或不能选时不给。 */
+  pick?: { all: boolean; toggle(): void };
 }
 
 export interface YearsProps {
@@ -55,12 +58,12 @@ export interface FolderCoverProps {
 }
 
 export interface LookSpec {
-  /** 中文界面下，侧栏品牌名下方是否显示英文副标题 */
-  brandSub: boolean;
   /** 桌面端是否有右侧底板（需要为 .app 加 with-rail 和 .rail-board） */
   hasBoard: boolean;
   /** 是否把当前年份色挂到 .app 的 data-hue 上 */
   syncYearHue: boolean;
+  /** 是否跟着六套配色变；颜色固定的主题在设置里不显示配色 */
+  hasPalettes: boolean;
   /** 地图地点侧栏是否按月分段加载 */
   mapByMonth: boolean;
   /** 照片墙尺寸：行高、间距、日期栏 */
@@ -104,9 +107,10 @@ export function pickDayPlace(list: Photo[]): { name: string; sure: boolean }[] {
 }
 
 export const LOOK_SPECS: Record<Look, LookSpec> = {
+  wing: wingLook,
   tabs: tabsLook,
   calendar: calendarLook,
 };
 
-export const LookContext = createContext<Look>("tabs");
+export const LookContext = createContext<Look>(DEFAULT_LOOK);
 export const useLookSpec = () => LOOK_SPECS[useContext(LookContext)];

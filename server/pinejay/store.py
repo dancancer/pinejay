@@ -393,7 +393,7 @@ def _prepare(path, schema: str, version: int, upgrades: dict[int, str]) -> None:
                     conn.execute(statement)
             conn.execute(f"PRAGMA user_version={version}")
         elif found > version:
-            raise IncompatibleDatabase(f"{path.name} 是另一个版本的 Pinejay 建立的（版本 {found}，当前支持 {version}）")
+            raise IncompatibleDatabase(f"{path.name} 是另一个版本的 RawLab Photos 建立的（版本 {found}，当前支持 {version}）")
         conn.execute("COMMIT")
     finally:
         conn.close()

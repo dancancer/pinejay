@@ -12,6 +12,8 @@ export interface Metrics {
   head: number;
   /** 两天之间的留白 */
   space: number;
+  /** 并排放的几天，每天至少占多宽（日期要放得下）。 */
+  minDay?: number;
   /** 桌面挂历模式：左侧日期栏宽度（0 表示日期在上方）。 */
   side?: number;
   /** 桌面挂历模式：日期栏与照片之间的空隙。 */
@@ -122,7 +124,7 @@ export function layoutDays(photos: (Sized & { taken: { at: string } })[], m: Met
   }
 
   for (let d = 0; d < days.length;) {
-    const group = [days[d]!], space = (x: typeof group[0]) => Math.max(MIN_DAY, x.natural);
+    const group = [days[d]!], space = (x: typeof group[0]) => Math.max(m.minDay ?? MIN_DAY, x.natural);
     let used = space(days[d]!);
     while (used <= m.width && d + group.length < days.length) {
       const next = days[d + group.length]!, more = used + BESIDE + space(next);

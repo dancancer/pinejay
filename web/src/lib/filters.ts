@@ -108,8 +108,8 @@ export function queryFromFilters(f: Filters): URLSearchParams {
   return q;
 }
 
-/** 统计网址里当前生效的筛选条件个数。 */
-export function countActiveFilters(q: URLSearchParams): number {
+/** 统计网址里当前生效的筛选条件个数。旅行页的日期就是这次旅行本身，keepDates 时不算筛选。 */
+export function countActiveFilters(q: URLSearchParams, keepDates = false): number {
   let n = 0;
   if (q.get("media")) n++;
   if (q.get("camera")) n++;
@@ -120,8 +120,8 @@ export function countActiveFilters(q: URLSearchParams): number {
   if (q.get("raw") === "1") n++;
   if (q.get("edited") === "1") n++;
   if (q.get("tucked")) n++;
-  if (q.get("from")) n++;
-  if (q.get("to")) n++;
+  if (!keepDates && q.get("from")) n++;
+  if (!keepDates && q.get("to")) n++;
   return n;
 }
 
@@ -130,3 +130,10 @@ export const CLEAR_FILTERS: Record<FilterKey, null> = {
   media: null, camera: null, lens: null, iso: null, focal: null, shutter: null,
   raw: null, edited: null, tucked: null, from: null, to: null,
 };
+
+/** 旅行页清空筛选时留住日期，否则就变成全部照片了。 */
+export function clearFilters(keepDates: boolean): Partial<Record<FilterKey, null>> {
+  if (!keepDates) return CLEAR_FILTERS;
+  const { from: _from, to: _to, ...rest } = CLEAR_FILTERS;
+  return rest;
+}

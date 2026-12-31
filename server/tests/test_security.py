@@ -181,8 +181,8 @@ def test_webmanifest_mime_type_and_csp(library, monkeypatch):
 
     web_dir = library.store.cfg.data_dir / "web"
     web_dir.mkdir(exist_ok=True)
-    (web_dir / "index.html").write_text("<!doctype html><title>Pinejay</title>", encoding="utf-8")
-    (web_dir / "manifest.webmanifest").write_text('{"name":"松鸦 · Pinejay","display":"standalone"}', encoding="utf-8")
+    (web_dir / "index.html").write_text("<!doctype html><title>RawLab Photos</title>", encoding="utf-8")
+    (web_dir / "manifest.webmanifest").write_text('{"name":"RawLab Photos","display":"standalone"}', encoding="utf-8")
     monkeypatch.setattr(library.store, "cfg", replace(library.store.cfg, web_dir=web_dir))
     with client_for(library.store) as c:
         r = c.get("/manifest.webmanifest")

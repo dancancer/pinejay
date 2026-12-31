@@ -271,6 +271,21 @@ def test_map_points(lib, client):
     assert client.get("/api/v1/photos/map", params={"view": "-5,170,5,-170"}).json()["in_view"] == 0
 
 
+def test_map_points_do_not_cover_each_other():
+    from pinejay import search
+    # 一条横线上每隔 12 像素一堆，格子聚合后边界两侧的仍会互相盖住
+    zoom, deg = 4.5, 360 / (256 * 2 ** 4.5)
+    cells = {(False, i, 0): [1 + i * 7 % 50, (1 + i * 7 % 50) * 10.0, (1 + i * 7 % 50) * i * 12 * deg, 10, i * 12 * deg, 10, i * 12 * deg, i] for i in range(40)}
+    cells[(True, 0, 0)] = [1, 10.0, 0.0, 10, 0, 10, 0, 99]
+    total = sum(c[0] for c in cells.values())
+    pins = search._apart({k: list(v) for k, v in cells.items()}, zoom)
+    assert sum(c[0] for _, c in pins) == total and 5 < len(pins) < 25
+    assert [c[7] for approx, c in pins if approx] == [99]  # 推测的地点不和准确的合在一起
+    exact = sorted((c[2] / c[0] / deg, search.pin_size(c[0])) for approx, c in pins if not approx)
+    for (x, a), (y, b) in zip(exact, exact[1:]):
+        assert y - x >= (a + b) / 2 * search.TOUCH - 1e-6
+
+
 def test_relief_tiles(lib, client):
     top = lambda: client.get("/api/v1/photos/map").json()["relief"]
     tile = "/relief/{}/3/6/3.webp"

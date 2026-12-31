@@ -14,7 +14,7 @@
   --muted: #f2f4f7; --muted-foreground: #5a6675; --destructive: #d92b25; --destructive-foreground: #ffffff;
   --border: #e2e7ed; --input: #cbd3dd; --sidebar-foreground: #ffffff; --sidebar-muted: #a9b6c5; --sidebar-border: #243344;
   --cal-red: #d92b25; --cal-red-fill: #d92b25; --cal-red-foreground: #ffffff; --cal-sat: #0b7f50; --cal-ink: #14202e;
-  --pin-bg: var(--cal-ink); --pin-fg: #ffffff;
+  --pin-bg: var(--cal-ink); --pin-fg: #ffffff; --pick: #d92b25; --pick-on: #ffffff; --segment-on: #ffffff;
   --star: #ffb61f; --guess: #95503a; --well: #ebeef2; --sea: #bfe3f2;
   --shade: 0 12px 32px -10px #14202e33, 0 2px 6px #14202e14;
   --radius: 9px;
@@ -25,7 +25,7 @@
   --popover: #1c2128; --popover-foreground: #eef2f6; --secondary: #1e242c; --secondary-foreground: #eef2f6;
   --muted: #1e242c; --muted-foreground: #9aa6b4; --destructive: #ff6a60; --destructive-foreground: #121417;
   --border: #262c34; --input: #3c444f; --sidebar-foreground: #ffffff; --sidebar-muted: #a9b6c5; --sidebar-border: #253342;
-  --cal-red: #ff6a60; --cal-red-fill: #d92b25; --cal-red-foreground: #ffffff; --cal-sat: #45c48d; --cal-ink: #14202e;
+  --cal-red: #ff6a60; --cal-red-fill: #d92b25; --cal-red-foreground: #ffffff; --cal-sat: #45c48d; --cal-ink: #14202e; --segment-on: #434d5a;
   --star: #ffc648; --guess: #eaa98f; --well: #1d2127; --sea: #14263a;
   --shade: 0 14px 38px -8px #000a, 0 2px 6px #0006;
   --switch-checked: var(--swatch); --switch-thumb: #ffffff;
@@ -88,15 +88,16 @@
 
     /* 骨架与深色左侧栏 */
     .app { grid-template-columns: 208px minmax(0, 1fr); }
-    .side { gap: 4px; padding: calc(18px + env(safe-area-inset-top)) 12px calc(14px + env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left)); }
-    .side > :is(a, button):not(.brand) { gap: 12px; height: 43px; font-size: 16px; }
+    .side { gap: 2px; padding: calc(8px + env(safe-area-inset-top)) 12px calc(14px + env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left)); }
+    .side > :is(a, button):not(.brand) { gap: 11px; height: 36px; font-size: 14px; }
     .side > :is(a, button):not(.brand):not([aria-current]):hover { background: rgb(255 255 255 / 0.1); }
-    .side > a[aria-current] { background: var(--cal-red-fill); color: var(--cal-red-foreground); font-weight: 600; }
+    /* 红色留给周日、节日和当前年份，侧栏的当前项只提亮 */
+    .side > a[aria-current] { background: rgb(255 255 255 / 0.16); color: var(--sidebar-foreground); font-weight: 600; }
     .side > :is(a, button):focus-visible { outline-color: #ffffff; }
-    .brand { gap: 11px; padding: 2px 10px 22px; font-size: 19px; color: var(--sidebar-foreground); }
-    .brand b { font-weight: 700; letter-spacing: -0.01em; }
-    .top { grid-template-columns: 1fr minmax(0, 520px) 1fr; padding: calc(15px + env(safe-area-inset-top)) max(24px, env(safe-area-inset-right)) 16px 24px; }
-    .search { gap: 11px; height: 45px; padding: 0 8px 0 18px; border-radius: 999px; background: var(--secondary); transition: background-color .16s ease-out; }
+    .brand { gap: 10px; height: 40px; margin-bottom: 14px; padding: 0 6px 0 8px; font-size: 15px; color: var(--sidebar-foreground); }
+    .brand img { width: 28px; height: 28px; }
+    .brand b { font-weight: 700; letter-spacing: -0.01em; white-space: nowrap; }
+    .search { height: 38px; padding: 0 4px 0 12px; border-radius: 8px; background: var(--secondary); transition: background-color .16s ease-out; }
     .search:focus-within { background: var(--background); outline: 2px solid var(--ring); }
     .filter-trigger.active { color: var(--cal-red); }
     .filter-badge { background-color: var(--cal-red-fill); color: var(--cal-red-foreground); }
@@ -107,34 +108,33 @@
     .status [data-slot="progress"] { background: rgb(255 255 255 / 0.22); }
     .status [data-slot="progress-indicator"] { background: var(--sidebar-foreground); }
 
-    /* 照片墙：挂历排版（第一天照片上缘在 y=100） */
-    .library { padding: 24px 80px 64px 24px; }
+    /* 照片墙：挂历排版 */
+    .library { padding: 20px 76px 64px 20px; }
     .library:has(> .title) { padding-top: 4px; }
-    .library:has(> .title) > .title { margin-bottom: 20px; }
-    .library:has(> .search-chips) > .title { margin-bottom: 8px; }
-    .search-chips { margin-bottom: 18px; }
-    .title { min-height: 54px; }
-    .title h1 { font-size: 30px; line-height: 1.2; letter-spacing: -0.02em; font-weight: 600; }
+    .library:has(> .title) > .title { margin-bottom: 8px; }
+    .title { min-height: 40px; }
+    .title h1 { font-size: 22px; line-height: 1.2; letter-spacing: -0.02em; font-weight: 600; }
 
-    /* 换年份分隔小字 */
-    .year-sep { position: absolute; left: 0; right: 0; top: 0; display: flex; align-items: flex-start; font-size: 15px; line-height: 24px; font-weight: 600; color: var(--muted-foreground); }
+    /* 每年开头的年份 */
+    .year-sep { position: absolute; left: 0; right: 0; top: 0; display: flex; align-items: flex-start; font-size: 22px; line-height: 28px; font-weight: 700; letter-spacing: -.01em; color: var(--foreground); }
 
     /* 桌面左侧日期栏（随滚动粘在顶部） */
     .day-side { position: absolute; }
-    .day-stick { position: sticky; top: 24px; display: flex; flex-direction: column; align-items: flex-start; }
-    .day-side .day-num { font-size: 86px; font-weight: 700; line-height: 0.8; letter-spacing: -0.03em; margin-top: -4px; margin-bottom: 10px; color: var(--foreground); }
-    .day-side .day-sub { display: flex; flex-wrap: nowrap; gap: 6px; font-size: 16px; line-height: 24px; font-weight: 600; color: var(--foreground); white-space: nowrap; }
+    .day-stick { position: sticky; top: 16px; display: flex; flex-direction: column; align-items: flex-start; }
+    .day-side .day-num { font-size: 64px; font-weight: 700; line-height: 0.8; letter-spacing: -0.03em; margin-top: -3px; margin-bottom: 9px; color: var(--foreground); }
+    .day-side .day-sub { display: flex; flex-wrap: nowrap; gap: 6px; font-size: 14px; line-height: 21px; font-weight: 600; color: var(--foreground); white-space: nowrap; }
     .day-side.tone-sat .day-num, .day-side.tone-sat .day-sub { color: var(--cal-sat); }
     .day-side.tone-sun .day-num, .day-side.tone-sun .day-sub { color: var(--cal-red); }
-    .day-side .day-lunar { font-size: 16px; line-height: 24px; color: var(--foreground); }
-    .day-side .day-fest { font-size: 16px; line-height: 24px; font-weight: 600; color: var(--cal-red); }
-    .day-side .pl { font-size: 16px; line-height: 24px; color: var(--muted-foreground); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; max-width: 100%; }
-    .day-side .day-count { font-size: 16px; line-height: 24px; color: var(--muted-foreground); }
+    .day-side .day-lunar { font-size: 14px; line-height: 21px; color: var(--foreground); }
+    .day-side .day-fest { font-size: 14px; line-height: 21px; font-weight: 600; color: var(--cal-red); }
+    .day-side .pl { font-size: 14px; line-height: 21px; color: var(--muted-foreground); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; max-width: 100%; }
+    .day-side .day-count { display: flex; align-items: center; gap: 8px; font-size: 14px; line-height: 21px; color: var(--muted-foreground); }
 
     /* 手机与地图侧栏：照片上方水平日期条（高 56） */
     .day-bar { position: absolute; display: flex; align-items: center; gap: 12px; padding: 6px 0; overflow: hidden; }
-    .day-bar .day-num { flex: none; font-size: 40px; font-weight: 700; line-height: 0.9; letter-spacing: -0.02em; min-width: 48px; color: var(--foreground); }
-    .day-bar .day-meta { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 2px; }
+    .day-bar .day-meta { flex: 0 1 auto; }
+    .day-bar .day-num { flex: none; font-size: 36px; font-weight: 700; line-height: 0.9; letter-spacing: -0.02em; min-width: 48px; color: var(--foreground); }
+    .day-bar .day-meta { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
     .day-bar .day-line1 { display: flex; align-items: baseline; gap: 5px; font-size: 13px; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .day-bar .day-mw { font-weight: 600; color: var(--foreground); }
     .day-bar.tone-sat .day-num, .day-bar.tone-sat .day-mw { color: var(--cal-sat); }
@@ -149,32 +149,28 @@
 
     /* 按年、按月看：宽的时候和日期栏一样，左边一列大字；月份格像一页页小挂历 */
     .overview section { scroll-margin-top: 14px; }
-    .overview .memory-thumb { border-radius: 9px; }
-    .ov-year, .ov-name { font-size: 40px; font-weight: 700; line-height: .92; letter-spacing: -.02em; }
+    .ov-year, .ov-name { font-size: 28px; font-weight: 700; line-height: .92; letter-spacing: -.02em; }
     .ov-title { gap: 0; }
     :lang(en) .ov-title { gap: 8px; }
-    .ov-month b { font-size: 22px; font-weight: 700; line-height: 1.15; letter-spacing: -.02em; }
+    .ov-month b { font-size: 15px; font-weight: 600; }
     @container (min-width: 680px) {
-      .overview section { display: grid; grid-template-columns: 112px minmax(0, 1fr); column-gap: 16px; align-items: start; }
-      .overview h2 { position: sticky; top: 24px; flex-direction: column; align-items: flex-start; gap: 6px; margin: 0; }
-      .overview h2 .soft { font-size: 16px; line-height: 24px; }
+      .overview section { display: grid; grid-template-columns: 100px minmax(0, 1fr); column-gap: 16px; align-items: start; }
+      .overview h2 { position: sticky; top: 16px; flex-direction: column; align-items: flex-start; gap: 6px; margin: 0; }
+      .overview h2 .soft { font-size: 14px; line-height: 21px; }
       .by-month h2 { gap: 0; }
       .ov-title { flex-direction: column; gap: 8px; }
       .ov-title .ov-name { order: -1; }
-      .ov-title .ov-year { font-size: 16px; line-height: 24px; letter-spacing: 0; font-weight: 600; }
+      .ov-title .ov-year { font-size: 14px; line-height: 21px; letter-spacing: 0; font-weight: 600; }
     }
 
     /* 照片块 */
-    .tile { border-radius: 9px; }
-    .tile .many { font-size: 12px; font-weight: 600; }
-    .picked .open { padding: 9px; }
-    .picked img { border-radius: 5px; }
-    .gap:not(.failed) { background: repeating-linear-gradient(var(--well) 0 calc(var(--row) - 8px), transparent 0 var(--row)); border-radius: 9px; }
+    .tile { border-radius: 4px; }
+    .gap:not(.failed) { background: repeating-linear-gradient(var(--well) 0 calc(var(--row) - 6px), transparent 0 var(--row)); border-radius: 4px; }
     .gap span { display: none; }
 
-    /* 右侧年份条：从第一行照片上缘（y=100）铺到底部留 24 */
-    .years { position: fixed; z-index: 5; right: 14px; top: calc(100px + env(safe-area-inset-top)); bottom: calc(24px + var(--upload-h, 0px) + env(safe-area-inset-bottom)); display: flex; flex-direction: column; justify-content: space-between; align-items: center; overflow-y: auto; scrollbar-width: none; touch-action: none; }
-    .years button { flex: 0 1 28px; min-height: 24px; min-width: 50px; padding: 0 9px; border-radius: 999px; font-family: var(--font-digits); font-size: 15px; font-weight: 500; line-height: 1; color: var(--muted-foreground); font-variant-numeric: tabular-nums; transition: background-color .15s ease-out, color .15s ease-out; }
+    /* 右侧年份条 */
+    .years { position: fixed; z-index: 5; right: 12px; top: calc(66px + env(safe-area-inset-top)); bottom: calc(24px + var(--upload-h, 0px) + env(safe-area-inset-bottom)); display: flex; flex-direction: column; justify-content: flex-start; gap: 4px; align-items: center; overflow-y: auto; scrollbar-width: none; touch-action: none; }
+    .years button { flex: 0 1 28px; min-height: 24px; min-width: 50px; padding: 0 9px; border-radius: 999px; font-family: var(--font-digits); font-size: 13px; font-weight: 500; line-height: 1; color: var(--muted-foreground); font-variant-numeric: tabular-nums; transition: background-color .15s ease-out, color .15s ease-out; }
     .years button:not([aria-current]):hover { color: var(--foreground); }
     .years [aria-current] { background: var(--cal-red-fill); color: var(--cal-red-foreground); font-weight: 600; }
 
@@ -185,10 +181,16 @@
     .bar b { margin-right: 8px; }
 
     /* 看大图挂历式信息栏 */
-    .details { padding: 24px 22px; }
+    /* 看大图是黑底，旁边的信息栏不分深浅，都用深色这组 */
+    .details {
+      --background: #1c2128; --foreground: #eef2f6; --secondary: #2b323b; --secondary-foreground: #eef2f6;
+      --muted: #2b323b; --muted-foreground: #a6b1be; --border: #343c46; --input: #6b7683; --well: #2b323b; --segment-on: #4a5563;
+      --cal-red: #ff6a60; --cal-sat: #45c48d; --star: #ffc648; --guess: #eaa98f; --destructive: #ff6a60; --destructive-foreground: #121417;
+      padding: 22px 20px; background: var(--background); color: var(--foreground); border-color: var(--border);
+    }
     .details-cal { padding-bottom: 16px; border-bottom: 1px solid var(--border); }
     .details-cal-top { display: flex; align-items: flex-start; gap: 14px; }
-    .details-day { font-size: 64px; font-weight: 700; line-height: 0.86; letter-spacing: -0.02em; margin-top: -4px; color: var(--foreground); }
+    .details-day { font-size: 56px; font-weight: 700; line-height: 0.86; letter-spacing: -0.02em; margin-top: -4px; color: var(--foreground); }
     .details-cal-meta { display: flex; flex-direction: column; gap: 4px; padding-top: 2px; min-width: 0; }
     .details-cal-meta h2 { font-size: 16px; line-height: 1.3; font-weight: 600; color: var(--foreground); }
     .details-cal.tone-sat .details-day, .details-cal.tone-sat .details-cal-meta h2 { color: var(--cal-sat); }
@@ -199,31 +201,31 @@
     .details form { margin: 12px 0 4px; }
 
     /* 相册、旅行、人物、重复照片 */
-    .page { padding: 0 28px 64px 24px; }
+    .page { padding: 4px 20px 64px; }
     .page.narrow { max-width: 900px; }
-    .page .title { margin-bottom: 18px; }
+    .page .title { margin-bottom: 12px; }
     .copies { margin: 22px 0; }
     .copies li { padding-bottom: 18px; border-bottom: 1px solid var(--border); }
     .copies li:last-child { border-bottom: 0; }
     .copies img { border-radius: 4px; }
 
     .people { grid-template-columns: repeat(auto-fill, minmax(144px, 1fr)); gap: 28px 20px; }
-    .people b { margin-top: 10px; font-size: 16px; }
+    .people b { margin-top: 10px; font-size: 15px; }
     .people .soft:not(b) { font-size: 13px; font-variant-numeric: tabular-nums; }
     .people .face { width: 128px; }
 
     /* 旅行按年份分组（“年份大数字 + 当年卡片”成组，能并排放就并排放，放不下再换行）与相册（3:2 卡片） */
     .trips-groups { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 32px 36px; margin-bottom: 44px; }
     .trip-year-group { display: flex; align-items: flex-start; gap: 16px; max-width: 100%; }
-    .trip-year { flex: none; width: 96px; font-size: 40px; font-weight: 700; line-height: 0.92; letter-spacing: -0.02em; margin-top: -2px; color: var(--foreground); position: sticky; top: 14px; }
+    .trip-year { flex: none; width: 72px; font-size: 28px; font-weight: 700; line-height: 0.92; letter-spacing: -0.02em; margin-top: -2px; color: var(--foreground); position: sticky; top: 14px; }
     .albums { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 26px 20px; }
     .albums.trip-cards { display: flex; flex-wrap: wrap; gap: 24px 18px; flex: 1 1 auto; min-width: 0; }
     .albums.trip-cards > li { width: 236px; flex: none; }
-    .albums button { border-radius: 4px; }
-    .cover { aspect-ratio: 3 / 2; margin-bottom: 10px; border-radius: 4px; }
+    .albums button { border-radius: 6px; }
+    .cover { aspect-ratio: 3 / 2; margin-bottom: 9px; border-radius: 6px; }
     .cover img { transition: transform .18s ease-out; }
     @media (hover: hover) { .albums button:hover .cover img { transform: scale(1.02); } }
-    .albums b { font-size: 17px; line-height: 1.3; }
+    .albums b { font-size: 15px; line-height: 1.35; }
     .albums .meta { margin-top: 3px; font-size: 13px; color: var(--muted-foreground); display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; }
     .albums .soft { font-size: 13px; }
     .albums-section-title { padding-top: 28px; border-top: 1px solid var(--border); }
@@ -250,12 +252,14 @@
     /* 地图 */
     .mapview.split { grid-template-columns: minmax(0, 1fr) minmax(320px, 36%); }
     .here .library { padding: 0 16px 60px; }
-    .here .title h1 { font-size: 22px; }
+    .here .title h1 { font-size: 20px; }
     .here .shut { top: 8px; right: 12px; }
     .pin span { font: 600 12px/19px var(--font-digits); }
     .pin.on { outline: 3px solid var(--cal-red-fill); }
-    .zoom, .map-btn { border-radius: 12px; }
+    .zoom, .map-btn { border-radius: 10px; }
   }
+  /* 浅色时主色是很深的墨色，放到深底上要提亮 */
+  :where([data-theme="light"][data-look="calendar"]) .details { --primary: color-mix(in oklab, var(--swatch) 25%, #ffffff); --primary-foreground: #14202e; --ring: var(--primary); --accent: color-mix(in oklab, var(--swatch) 60%, #4a5563); --accent-foreground: #ffffff; }
 }
 
 @layer phone {
@@ -264,39 +268,39 @@
       .side { background: var(--sidebar); border-top: 1px solid rgb(255 255 255 / 0.08); }
       .side > :is(a, button):not(.brand) { color: var(--sidebar-muted); }
       .side > :is(a, button):not(.brand):not([aria-current]):hover { background: none; color: var(--sidebar-foreground); }
-      .side > a[aria-current] { background: none; color: #ff6a60; font-weight: 600; }
-      .top { padding: calc(9px + env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) 9px max(12px, env(safe-area-inset-left)); }
-      .library { padding: 0 0 40px; }
-      .library:has(> .title) { padding-top: 0; }
-      .library > .title { padding: 6px 14px; gap: 8px 12px; }
-      .library:has(> .memories, > .together) > .title { margin-bottom: 10px; }
-      .library.has-years > .title { padding-right: 58px; }
+      .side > a[aria-current] { background: none; color: var(--sidebar-foreground); font-weight: 600; }
+      .side > :is(a, button) svg { box-sizing: content-box; padding: 3px 14px; border-radius: 13px; }
+      .side > a[aria-current] svg { background: rgb(255 255 255 / .2); }
+      .top .search { height: 40px; }
+      .library, .library:has(> .title) { padding: 4px 0 40px; }
+      .library > .title { padding: 0 14px; }
       .here .title { padding-left: 14px; padding-right: 48px; }
       .search-chips { padding: 0 14px; margin-bottom: 14px; }
       .memories-head { padding: 0 14px; }
       .memories-bar { margin-left: 12px; }
       .memories-row { padding: 2px 14px 6px; scroll-padding-inline: 14px; }
       .overview { padding: 0 14px; }
-      .library.has-years .overview { padding-right: 24px; }
-      .ov-year { font-size: 32px; }
-      .ov-title .ov-year, .ov-name { font-size: 26px; }
-      .ov-month b { font-size: 18px; }
+      .ov-year, .ov-name { font-size: 24px; }
+      .now-day p { padding: 0 14px; }
       .together-selected, .together-label { padding: 0 14px; }
       .together-row { padding: 1px 14px 4px; scroll-padding-inline: 14px; }
       .folder-path, .folder-note { padding-left: 14px; padding-right: 14px; }
       .folder-grid { padding: 0 14px; }
-      .title h1 { font-size: 26px; }
-      .year-sep { padding: 4px 14px 0; font-size: 14px; }
+      .title h1 { font-size: 20px; }
+      .year-sep { padding: 2px 14px 0; font-size: 20px; }
       .day-bar { padding-left: 14px; padding-right: 14px; }
-      .page { padding: 0 16px 40px; }
+      .page { padding: 4px 14px 40px; }
       .bar, .library.has-years .bar { left: 8px; right: 8px; max-width: none; }
-      .years { right: 2px; top: calc(74px + env(safe-area-inset-top)); bottom: calc(74px + var(--upload-h, 0px) + env(safe-area-inset-bottom)); }
-      .years button { flex: 1; min-height: 0; min-width: 0; max-height: 26px; padding: 0 6px; font-size: 12px; }
-      .years button:not([aria-current]) { color: transparent; text-shadow: none; }
-      .years [aria-current] { font-size: 12px; color: var(--cal-red-foreground); }
+      /* 平时不出现，滚动时右缘才淡入当前年份，按住它上下拖就换年；其余地方不接收点按 */
+      .years { right: 0; top: calc(74px + env(safe-area-inset-top)); bottom: calc(74px + var(--upload-h, 0px) + env(safe-area-inset-bottom)); gap: 0; align-items: flex-end; overflow: visible; pointer-events: none; opacity: 0; transition: opacity .2s ease-out; }
+      .years:is(.awake, :focus-within) { opacity: 1; }
+      .years button { flex: 1; min-height: 0; padding: 0 10px; border-radius: 10px 0 0 10px; font-size: 13px; }
+      .years button:not([aria-current]) { color: transparent; }
+      .years [aria-current] { flex: none; height: 36px; margin: -8px 0; z-index: 1; box-shadow: 0 2px 8px #0006; }
+      .years.awake [aria-current] { pointer-events: auto; }
       .trips-groups { display: grid; gap: 24px; }
       .trip-year-group { display: grid; gap: 10px; }
-      .trip-year { position: static; width: auto; font-size: 32px; margin-top: 0; }
+      .trip-year { position: static; width: auto; font-size: 22px; margin-top: 0; }
       .albums, .albums.trip-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px 12px; }
       .albums.trip-cards > li { width: auto; }
       .people { grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 20px 12px; }
@@ -307,3 +311,6 @@
     }
   }
 }
+
+/* 主色和正文一样深，链接要有下划线才看得出能点 */
+[data-look="calendar"] [data-slot="button"][data-variant="link"]:not(.path) { text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 40%, transparent); text-underline-offset: 3px; }

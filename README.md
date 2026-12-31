@@ -1,7 +1,7 @@
 <p align="center">
-  <img src="web/public/icon-256.png" alt="松鸦图标" width="96" />
+  <img src="web/public/icon-256.png" alt="RawLab Photos 图标" width="96" />
 </p>
-<h1 align="center">松鸦 Pinejay</h1>
+<h1 align="center">RawLab Photos</h1>
 <p align="center">电脑和 NAS 上的照片和视频管理软件</p>
 <p align="center">
   <a href="README.en.md">English</a>
@@ -47,7 +47,7 @@
 | 看图模型写描述 | 是 | 是 |
 | RawLab 自动修图 | 是 | 要另一台机器来修 |
 | 全屏轮播 | 是 | 是 |
-| 两套主题、六种配色，深色和浅色 | 是 | 是 |
+| 三套主题，深色和浅色 | 是 | 是 |
 | 电脑和手机浏览器访问 | 否 | 是 |
 | 从手机浏览器传照片和视频 | 否 | 是 |
 | 家人各用各的密码和权限 | 否 | 是 |

@@ -1,4 +1,4 @@
-# 修图服务：装在性能更好的机器上，替 NAS 上的 Pinejay 跑 RawLab。用法见 docs/install.md。
+# 修图服务：装在性能更好的机器上，替 NAS 上的 RawLab Photos 跑 RawLab。用法见 docs/install.md。
 name: pinejay-adjust
 services:
   adjust:
