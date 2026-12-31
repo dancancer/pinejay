@@ -64,21 +64,34 @@ def build(rawlab: str | None, roots: list[Path], key: str, parallel: int) -> Sta
     roots = [Path(r).resolve() for r in roots]
     slots = threading.BoundedSemaphore(parallel)
 
-    def make(data: dict) -> Response:
-        edges = data.get("edges")
-        if not (isinstance(edges, list) and len(edges) == 3 and all(type(e) is int and 64 <= e <= 4096 for e in edges)):
-            raise ApiError("invalid_request", "edges 应为三个边长")
-        path = find(roots, data.get("path"), data.get("fingerprint"))
-        with slots:
-            done = adjust.adjust(rawlab, str(path), tuple(edges), data.get("dusk") is True)
-        return JSONResponse({**done, "blobs": [{"kind": k, "mime": m, "data": base64.b64encode(b).decode()} for k, m, b, _ in done["blobs"]]})
-
-    def export(data: dict) -> Response:
+    def recipe_of(data: dict) -> dict:
         if not isinstance(data.get("recipe"), dict):
             raise ApiError("invalid_request", "recipe 应为修图参数")
+        return data["recipe"]
+
+    def pictures(data: dict, work) -> Response:
+        edges, iso = data.get("edges"), data.get("iso")
+        if not (isinstance(edges, list) and len(edges) == 3 and all(type(e) is int and 64 <= e <= 4096 for e in edges)):
+            raise ApiError("invalid_request", "edges 应为三个边长")
+        if not (iso is None or type(iso) is int and 0 <= iso <= 10 ** 8):
+            raise ApiError("invalid_request", "iso 应为感光度")
         path = find(roots, data.get("path"), data.get("fingerprint"))
         with slots:
-            return Response(adjust.export(rawlab, str(path), data["recipe"]), media_type="image/jpeg")
+            done = work(str(path), tuple(edges), iso)
+        return JSONResponse({**done, "blobs": [{"kind": k, "mime": m, "data": base64.b64encode(b).decode()} for k, m, b, _ in done["blobs"]]})
+
+    def make(data: dict) -> Response:
+        return pictures(data, lambda path, edges, iso: adjust.adjust(rawlab, path, edges, data.get("dusk") is True, iso))
+
+    def render(data: dict) -> Response:
+        recipe = recipe_of(data)
+        return pictures(data, lambda path, edges, iso: adjust.render(rawlab, path, edges, recipe, iso))
+
+    def export(data: dict) -> Response:
+        recipe = recipe_of(data)
+        path = find(roots, data.get("path"), data.get("fingerprint"))
+        with slots:
+            return Response(adjust.export(rawlab, str(path), recipe), media_type="image/jpeg")
 
     def guarded(work):
         async def handle(request: Request) -> Response:
@@ -108,7 +121,8 @@ def build(rawlab: str | None, roots: list[Path], key: str, parallel: int) -> Sta
         return handle
 
     return Starlette(routes=[
-        Route("/v1/status", guarded(lambda: {"parallel": parallel}), methods=["GET"]),
+        Route("/v1/status", guarded(lambda: {"parallel": parallel, "pictures": adjust.PICTURES}), methods=["GET"]),
         Route("/v1/adjust", guarded(make), methods=["POST"]),
+        Route("/v1/render", guarded(render), methods=["POST"]),
         Route("/v1/export", guarded(export), methods=["POST"]),
     ])

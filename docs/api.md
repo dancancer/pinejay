@@ -170,6 +170,7 @@
     "small_url": "/api/v1/photos/42/small?view=original&v=…",
     "thumb_url": "/api/v1/photos/42/thumb?view=original&v=…",
     "preview_url": "/api/v1/photos/42/preview?view=original&v=…",
+    "large_url": "/api/v1/photos/42/large?view=original&v=…",
     "color": "#5d6e7b",
     "video": null,
     "place_name": "丽江",
@@ -184,7 +185,7 @@
 返回字段说明如下：
 
 - `width` 和 `height` 已按照片方向转正，用于在加载图片前计算排版比例。生成预览后给出预览图宽高，之前给出原片宽高，未知时为 `null`。请不要把它们当作原片分辨率，原片分辨率在详情接口的 `camera` 对象里。
-- `small_url`、`thumb_url` 和 `preview_url` 包含内容指纹 `v` 和视图标记 `view`，应当原样请求而不要自行拼接。预览尚未生成时三者为 `null`；离线硬盘仅保留小图档位时 `small_url`/`thumb_url` 仍有效而 `preview_url` 为 `null`。`color` 是照片的平均色（`#rrggbb`），图片未加载完前可用作格子底色，未算好时为 `null`。
+- `small_url`、`thumb_url` 和 `preview_url` 包含内容指纹 `v` 和视图标记 `view`，应当原样请求而不要自行拼接。预览尚未生成时三者为 `null`；离线硬盘仅保留小图档位时 `small_url`/`thumb_url` 仍有效而 `preview_url` 为 `null`。`large_url` 是给 4K 屏幕看大图用的一档，还没做好、原图不够大或是视频时为 `null`，这时用 `preview_url`。`color` 是照片的平均色（`#rrggbb`），图片未加载完前可用作格子底色，未算好时为 `null`。
 - `video` 对照片为 `null`；对视频为 `{"status", "duration", "width", "height", "fps", "codec", "hdr", "playable", "parts", "original"}`，其中 `status` 为 `"ready"` / `"pending"`（尚未读出信息） / `"failed"`（读信息失败）；`parts` 按播放顺序给出可直接自动播放的 `[{"url", "duration"}]`，不可自动播放时 `playable` 为 `false` 且 `parts` 为空数组；已读出信息且原片全部为 `.mp4`/`.mov` 时 `original` 为 `{"size", "parts": [{"url", "duration"}]}`（`url` 带 `source=original`），否则为 `null`。
 - `burst` 在一叠连拍的封面照片上等于整叠张数，其余照片为 `0`。
 - `place_name` 是最具体的一级地名，可能是市、省或国家，未知时为 `null`。`place_inferred` 为 `true` 表示地点或地名是推测的。
@@ -387,6 +388,7 @@
 | `GET /photos/{id}/thumb` | 返回长边 480 像素的 WebP，参数和缓存行为同上 |
 | `GET /photos/{id}/preview` | 返回长边 1600 像素的 AVIF；当请求头 `Accept` 不含 `image/avif` 时临时转为 JPEG，响应始终带 `Vary: Accept`，参数和缓存行为同上 |
 | `GET /photos/{id}/video` | 播放视频流（可选查询参数 `part`，从 0 开始，默认 0，对应分段视频的各段；可选 `source=original` 按原片分段读取 `.mp4`/`.mov` 原文件）。不传 `source` 时优先返回小副本（`Content-Type: video/mp4`），其次返回浏览器可直接播放的原片，再其次返回后台生成好的 720p 小视频（见[小视频](#小视频)），都没有返回 404 `not_playable`；`source=original` 在原片不是 `.mp4`/`.mov` 时返回 404 `not_playable`，非法 `source` 返回 400。复用原文件校验与分段读取（`Range`、`ETag`、304、离线 503、越权 403） |
+| `GET /photos/{id}/large` | 给 4K 屏幕全屏用的 AVIF：横片放进 3840×2160，竖片长边 2560，不放大。没有这一档时返回 1600 那档，并且不设长期缓存。格式转换、参数和其余缓存行为同 `preview` |
 | `GET /photos/{id}/adjusted` | 下载自动修图的结果，`Content-Type: image/jpeg`，文件名固定为 `原名-自动修图.jpg`，带相机、镜头、时间和曝光信息，不带定位和机身序列号。装了 RawLab 命令行程序时按存着的参数现做全尺寸图，要等几秒到几十秒，同时只做一张，做完不保存；没装时返回存着的那张预览（长边 1600 像素）。要用到 RAW 原文件，文件夹断开、文件不在或被改动时的错误与下载原文件相同；没有自动修图的结果返回 404 `not_ready`，RawLab 没做成返回 500 `render_failed` |
 | `GET /photos/download` | 把几张照片的原文件打成一个 zip 边读边下（支持 `HEAD`）。`ids` 是逗号隔开的照片编号，最多 500 张；RAW 和 JPEG 都在内，相机自带的小视频和缩略图不在内；重名的加序号。有文件拿不到时其余照给，包里的 `没有下载到的文件.txt` 写明是哪些和原因；一个都拿不到时返回第一个的错误 |
 | `GET /files/{id}/original` | 流式下载已登记的原文件（支持 `GET` 和 `HEAD`），以 `Content-Disposition: attachment` 返回正确的中英文文件名。支持 `Range`、`If-Range`、`ETag` 与 `If-None-Match`（304）。文件夹断开返回 503 `folder_offline`，文件不存在返回 404 `file_missing`，文件在磁盘上被改动返回 409 `file_changed`，符号链接或越界路径返回 403 `path_not_allowed` |
@@ -554,7 +556,7 @@
 
 文件整理线 `stage` 依次为 `scan`、`identify`、`meta`、`preview`、`similar` 和 `finish`。分析线 `insight.stage` 依次为 `preview_migrate`（仅存在旧版 `previews/` 目录时）、`adjust`、`people`、`embed`、`vision` 和 `geo`。照片刚扫描到时就会出现在列表里，缩略图随后补上。
 
-- `insight.preview_problem` 是后台转换旧预览图时遇到的环境问题（如硬盘空间不足），正常时为 `null`。
+- `insight.preview_problem` 是后台转换旧预览图或做 4K 预览图时遇到的环境问题（如硬盘空间不足），正常时为 `null`。
 
 - `relief` 是地图的地形：`top` 同 `GET /photos/map` 的 `relief`；`download` 在下载时为 `{"done", "total"}`，单位是字节，其余时候为 `null`；`problem` 是下载不了的原因，每隔 10 分钟自动重试。
 - `progress.embed` 只数当前选用的模型看过的照片，刚换模型时从 0 开始。
@@ -631,7 +633,7 @@
 | 方法与路径 | 说明 |
 | --- | --- |
 | `POST /settings/vision/test` | 使用已保存的 `vision_base_url` 和密钥请求模型列表，返回 `{"models": […]}`。传入 `{"model": "名称"}` 时改为发一张纯色小图试用这个模型。失败时返回 502 `model_unreachable`，`details.reason` 为 `certificate`、`refused`、`not_found`、`busy`、`timeout`、`no_answer` 或 `rejected` |
-| `POST /settings/adjust/test` | 问修图服务能不能用，返回 `{"parallel"}`，即它最多同时修几张。可传还没保存的 `adjust_url`、`adjust_key` 先试，不传就用已保存的。失败时返回 502 `adjust_unreachable`，`details.reason` 为 `refused`、`not_found`、`timeout`、`no_answer` 或服务自己给的错误代码 |
+| `POST /settings/adjust/test` | 问修图服务能不能用，返回 `{"parallel"}`，即它最多同时修几张。可传还没保存的 `adjust_url`、`adjust_key` 先试，不传就用已保存的。失败时返回 502 `adjust_unreachable`，`details.reason` 为 `refused`、`not_found`、`timeout`、`no_answer`、`outdated`（服务和这边的版本不一样）或服务自己给的错误代码 |
 | `GET /backups` | 返回备份目录路径和已有备份文件列表 `{"folder", "backups": [{"name", "size"}]}` |
 | `POST /backups` | 立即备份 `user.db`，返回 `201 {"name"}` |
 | `GET /backups/export` | 流式打包导出全部整理结果（`application/zip`，不落盘大临时文件）：含带 BOM 的 `照片.csv`、`相册.csv`、整理过照片的 `xmp/` 附属文件（仅写入用户改过的时间与地点）以及 `说明.txt` |

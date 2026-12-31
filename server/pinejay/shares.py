@@ -284,7 +284,7 @@ def page(store, token: str, cursor: str | None, limit: int) -> dict:
         detail_rows = {
             r["id"]: r for r in conn.execute(
                 f"""SELECT p.id, p.is_video, p.taken_at, c.fingerprint, c.preview_edge, c.color,
-                           rc.fingerprint AS raw_fp, a.engine, a.width AS aw, a.height AS ah, a.color AS acolor,
+                           rc.fingerprint AS raw_fp, {search.ENGINE}, a.width AS aw, a.height AS ah, a.color AS acolor,
                            {search.SHOW_ADJUSTED} AS adjusted, {search.AVAILABLE} AS available,
                            COALESCE(c.width, CASE WHEN m.orientation>=5 THEN m.height ELSE m.width END) AS w,
                            COALESCE(c.height, CASE WHEN m.orientation>=5 THEN m.width ELSE m.height END) AS h

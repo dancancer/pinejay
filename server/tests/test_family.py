@@ -35,6 +35,7 @@ COVERED_FAMILY_ROUTES = {
     ("GET", "/photos/{id:int}/small"),
     ("GET", "/photos/{id:int}/thumb"),
     ("GET", "/photos/{id:int}/preview"),
+    ("GET", "/photos/{id:int}/large"),
     ("GET", "/photos/{id:int}/video"),
 
     ("GET", "/trips"),

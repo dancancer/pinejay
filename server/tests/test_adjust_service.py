@@ -96,6 +96,7 @@ def test_service_down_waits_without_blaming_photos(remote, service, client):
     indexer = Indexer(remote.store)
     from pinejay.indexer import Context
     ctx = Context(remote.store, threading.Event())
+    assert indexer._insight_round(ctx) == 4, "修图服务断了，不耽误给原片做 4K 那档"
     assert indexer._insight_round(ctx) == 0
     assert "连不上修图服务" in indexer.status()["insight"]["adjust_problem"]
     r = client.post("/api/v1/settings/adjust/test", json={})
@@ -152,3 +153,26 @@ def test_address_can_be_tried_before_saving(remote, client, service):
     assert ask(adjust_url="http://127.0.0.1:1", adjust_key=KEY).status_code == 502
     s = settings.load(remote.store.conn)
     assert s.adjust_url != other and s.adjust_key == KEY, "试的时候不保存"
+
+
+def test_pictures_can_be_redone_without_adjusting_again(remote, client):
+    run(remote)
+    log = Path(remote.store.cfg.data_dir).parent
+    count = lambda: len(list(next(log.glob("rawlab1*.log")).iterdir()))
+    done, before = count(), stored(remote, "dark.arw")
+    with remote.store.tx() as c:
+        c.execute("DELETE FROM errors")
+        c.execute("UPDATE adjustments SET large_edge=NULL")
+        c.execute("INSERT INTO errors(photo_id, stage, attempts, message, updated_at) SELECT photo_id, 'adjust', 99, '', '' FROM files WHERE rel_path='bad.arw'")
+    assert run(remote) == 1 and count() == done
+    assert stored(remote, "dark.arw") == before
+    d = client.get(f"/api/v1/photos/{remote.id('dark.arw')}").json()
+    assert (d["width"], d["height"]) == (1600, 1067) and d["large_url"]
+
+
+def test_service_of_another_version_is_not_used(remote, monkeypatch):
+    monkeypatch.setattr(adjust, "_ask", lambda *a, **k: b'{"parallel": 2}')
+    with pytest.raises(adjust.Unavailable) as e:
+        run(remote)
+    assert e.value.reason == "outdated"
+    assert remote.store.conn.execute("SELECT COUNT(*) FROM adjustments").fetchone()[0] == 0

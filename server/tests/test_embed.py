@@ -10,7 +10,7 @@ import types
 import numpy as np
 import pytest
 
-from pinejay import embed, geo, models, onnxcut, search, settings, trips
+from pinejay import embed, geo, models, onnxcut, preview, search, settings, trips
 from pinejay.indexer import Context, Indexer
 from pinejay.store import MAX_ATTEMPTS
 
@@ -76,7 +76,8 @@ def ort(monkeypatch):
 
 
 @pytest.fixture
-def lib(library, ort):
+def lib(library, ort, monkeypatch):
+    monkeypatch.setattr(preview, "run_large", lambda *_: 0)  # 这里只数看画面这一步做了几张
     for i in range(SHOTS):
         make_photo(library.root / f"{i}.jpg", seed=i, taken=f"2024-03-0{i + 1}T10:00:00")
     library.index()

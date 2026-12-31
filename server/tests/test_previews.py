@@ -13,7 +13,7 @@ from PIL import Image
 
 from pinejay import auth, embed, models, people, preview, settings, userdata, vision, vocab
 from pinejay.indexer import Context, Indexer
-from pinejay.store import Store
+from pinejay.store import LIBRARY_VERSION, Store
 
 from .conftest import make_photo
 
@@ -234,12 +234,12 @@ def test_v6_upgrade_preserves_ai_results_faces_stars_and_preview_sha(library, cf
         if p.exists():
             p.unlink()
     with sqlite3.connect(cfg.library_db) as conn:
-        conn.executescript("ALTER TABLE contents DROP COLUMN color; ALTER TABLE adjustments DROP COLUMN color; DROP INDEX photos_video; DROP TABLE videos; ALTER TABLE photos DROP COLUMN is_video; ALTER TABLE photos DROP COLUMN tucked; ALTER TABLE meta DROP COLUMN apple_id; PRAGMA user_version=6;")
+        conn.executescript("ALTER TABLE contents DROP COLUMN large_edge; ALTER TABLE adjustments DROP COLUMN large_edge; ALTER TABLE contents DROP COLUMN color; ALTER TABLE adjustments DROP COLUMN color; DROP INDEX photos_video; DROP TABLE videos; ALTER TABLE photos DROP COLUMN is_video; ALTER TABLE photos DROP COLUMN tucked; ALTER TABLE meta DROP COLUMN apple_id; PRAGMA user_version=6;")
     conn.close()
 
     # 重新打开：自动升到最新版并建 previews.db，再跑完整转换
     library.store = Store(cfg)
-    assert library.store.conn.execute("PRAGMA user_version").fetchone()[0] == 10
+    assert library.store.conn.execute("PRAGMA user_version").fetchone()[0] == LIBRARY_VERSION
     ctx = Context(library.store, threading.Event())
     try:
         while preview.migrate(ctx, limit=16):
@@ -403,7 +403,7 @@ def test_preview_sha_reuses_analysis_after_upgrade_exif_edit_and_rebuild(library
         if p.exists():
             p.unlink()
     with sqlite3.connect(cfg.library_db) as conn:
-        conn.executescript("ALTER TABLE contents DROP COLUMN color; ALTER TABLE adjustments DROP COLUMN color; DROP INDEX photos_video; DROP TABLE videos; ALTER TABLE photos DROP COLUMN is_video; ALTER TABLE photos DROP COLUMN tucked; ALTER TABLE meta DROP COLUMN apple_id; PRAGMA user_version=6;")
+        conn.executescript("ALTER TABLE contents DROP COLUMN large_edge; ALTER TABLE adjustments DROP COLUMN large_edge; ALTER TABLE contents DROP COLUMN color; ALTER TABLE adjustments DROP COLUMN color; DROP INDEX photos_video; DROP TABLE videos; ALTER TABLE photos DROP COLUMN is_video; ALTER TABLE photos DROP COLUMN tucked; ALTER TABLE meta DROP COLUMN apple_id; PRAGMA user_version=6;")
     conn.close()
 
     library.store = Store(cfg)
@@ -532,7 +532,7 @@ def test_missing_adjusted_preview_keeps_recipe_and_falls_back_to_original(librar
         (pid,)).fetchone()
     recipe = '{"schema_version": 24, "edits": {"exposure": {"ev": 0.5}}}'
     with library.store.tx() as c:
-        c.execute("INSERT INTO adjustments VALUES(?, 'fake-rawlab', '2025-01-01', 1, 300, 200, ?, '[]', '#8899aa')", (raw_cid, recipe))
+        c.execute("INSERT INTO adjustments VALUES(?, 'fake-rawlab', '2025-01-01', 1, 300, 200, ?, '[]', '#8899aa', 0)", (raw_cid, recipe))
     # 故意不往 previews.db 放 adjusted*，模拟自动修图预览丢失
     url = client.get(f"/api/v1/photos/{pid}").json()["preview_url"]
     assert "view=adjusted" in url
@@ -875,7 +875,7 @@ def test_corrupt_large_fallback_rawlab_rule_and_small_phase_continues(library, t
             (name,)).fetchone()
         fps[name] = (cid, fp)
         with library.store.tx() as c:
-            c.execute("INSERT INTO adjustments VALUES(?, 'fake-rl', '2025-01-01', 1, 300, 200, '{}', '[]', '#223344')", (cid,))
+            c.execute("INSERT INTO adjustments VALUES(?, 'fake-rl', '2025-01-01', 1, 300, 200, '{}', '[]', '#223344', 0)", (cid,))
 
     # 1）未配置 RawLab：用 480 转出 adjusted-small/thumb，删坏 1600，保留 adjustments 宽高
     t1, l1 = _write_legacy_jpegs(library.store, fps["no_rl"][1], (200, 50, 50), adjusted=True)
@@ -1052,3 +1052,57 @@ def test_mixed_200_legacy_migration_end_to_end(library, cfg, client, tmp_path):
     for i in range(30):
         fp = by_stem[f"off_{i:02d}"]["fp"]
         assert library.store.has_previews(fp, "small", "thumb", "preview"), f"off_{i:02d} 重连后未补齐"
+
+
+def _make_large(library, limit=100) -> int:
+    ctx = Context(library.store, threading.Event())
+    try:
+        return preview.run_large(ctx, limit)
+    finally:
+        ctx.close()
+
+
+def test_big_originals_get_a_tier_for_4k_screens(library, client):
+    make_photo(library.root / "wide.jpg", seed=1, size=(4200, 2800))
+    make_photo(library.root / "tall.jpg", seed=2, size=(3000, 4000))
+    make_photo(library.root / "small.jpg", seed=3)
+    library.index()
+    before = {r["fingerprint"]: (r["preview_sha"], r["width"]) for r in library.store.conn.execute("SELECT fingerprint, preview_sha, width FROM contents")}
+    assert client.get(f"/api/v1/photos/{library.id('wide.jpg')}").json()["large_url"] is None
+    assert _make_large(library) == 3 and _make_large(library) == 0
+    # 横片在 3840×2160 的屏幕上正好一点对一点，竖片长边 2560；1600 那档一点没动
+    avif = {"Accept": "image/avif,*/*"}
+    for name, size in (("wide.jpg", (3240, 2160)), ("tall.jpg", (1920, 2560))):
+        d = client.get(f"/api/v1/photos/{library.id(name)}").json()
+        r = client.get(d["large_url"], headers=avif)
+        assert r.headers["content-type"] == "image/avif" and "immutable" in r.headers["cache-control"]
+        assert Image.open(io.BytesIO(r.content)).size == size
+        assert max(Image.open(io.BytesIO(client.get(d["preview_url"], headers=avif).content)).size) == 1600
+    assert client.get(d["large_url"], headers={"Accept": "image/jpeg"}).headers["content-type"] == "image/jpeg"
+    small = library.id("small.jpg")
+    assert client.get(f"/api/v1/photos/{small}").json()["large_url"] is None
+    assert Image.open(io.BytesIO(client.get(f"/api/v1/photos/{small}/large").content)).size == (320, 240)
+    assert _make_large(library) == 0, "看过一次不够大的，不会反复重看"
+    assert before == {r["fingerprint"]: (r["preview_sha"], r["width"]) for r in library.store.conn.execute("SELECT fingerprint, preview_sha, width FROM contents")}
+
+
+def test_missing_large_picture_falls_back_and_is_made_again(library, client):
+    make_photo(library.root / "wide.jpg", size=(4200, 2800))
+    library.index()
+    _make_large(library)
+    url = client.get(f"/api/v1/photos/{library.id('wide.jpg')}").json()["large_url"]
+    fp = library.store.conn.execute("SELECT fingerprint FROM contents").fetchone()[0]
+    _delete_previews(library.store, fp, "large")
+    r = client.get(url)
+    assert max(Image.open(io.BytesIO(r.content)).size) == 1600 and "immutable" not in r.headers["cache-control"]
+    assert _make_large(library) == 1
+    assert max(Image.open(io.BytesIO(client.get(url).content)).size) == 3240
+
+
+def test_large_pictures_wait_when_the_disk_is_nearly_full(library, monkeypatch):
+    make_photo(library.root / "wide.jpg", size=(4200, 2800))
+    library.index()
+    monkeypatch.setattr(preview.shutil, "disk_usage", lambda _: namedtuple("U", "total used free")(10 ** 12, 10 ** 12, 10 ** 9))
+    with pytest.raises(models.ModelMissing, match="硬盘空间不够"):
+        _make_large(library)
+    assert library.store.conn.execute("SELECT COUNT(*) FROM errors").fetchone()[0] == 0

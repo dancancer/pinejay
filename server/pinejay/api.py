@@ -24,6 +24,7 @@ from .indexer import FILE_STEPS
 log = logging.getLogger(__name__)
 
 MAX_IDS = 10_000
+BIG = ("preview", "large")  # 这两档存的是 AVIF，不认的浏览器临时转成 JPEG
 MAX_DOWNLOAD = 500  # 编号都写在地址里，再多有的反向代理会嫌地址太长
 # 改单张照片的每一项要有哪项权限；没列的只有主人能改
 PHOTO_NEEDS = {"starred": "star", "taken_at": "info", "place": "info", "description": "info"}
@@ -532,7 +533,7 @@ class Views:
             if inm:
                 mime = self.store.preview_mime(info.fingerprint, info.kind)
                 if mime is not None:
-                    out_mime = "image/jpeg" if (size == "preview" and mime == "image/avif" and not wants_avif) else mime
+                    out_mime = "image/jpeg" if (size in BIG and mime == "image/avif" and not wants_avif) else mime
                     etag = f'"{info.version}-{size}-{out_mime.rsplit("/", 1)[-1]}"'
                     if etag in inm or "*" in inm:
                         return info, out_mime, None, True, False
@@ -540,9 +541,16 @@ class Views:
             found = self.store.read_preview(info.fingerprint, info.kind)
             if found is not None:
                 mime, data = found
-                if size == "preview" and mime == "image/avif" and not wants_avif:
+                if size in BIG and mime == "image/avif" and not wants_avif:
                     return info, "image/jpeg", preview.to_jpeg(data), False, False
                 return info, mime, data, False, False
+            if size == "large":  # 还没做，或原图不够大：先给 1600 那档
+                if info.kind != "edited-large":
+                    self.store.forget_large(info.fingerprint, adjusted=info.adjusted)
+                if (smaller := self.store.read_preview(info.fingerprint, info.kind.removesuffix("-large") if info.kind != "large" else "preview")) is None:
+                    return info, None, None, False, False
+                mime, data = smaller
+                return (info, "image/jpeg", preview.to_jpeg(data), False, True) if mime == "image/avif" and not wants_avif else (info, mime, data, False, True)
             # 手动修图成片丢失时绝不清 user.db 或 renders/，先回退到自动修图或原图
             if info.edited:
                 for fb_fp, fb_kind in (
@@ -552,7 +560,7 @@ class Views:
                     fb = self.store.read_preview(fb_fp, fb_kind)
                     if fb is not None:
                         mime, data = fb
-                        if size == "preview" and mime == "image/avif" and not wants_avif:
+                        if size in BIG and mime == "image/avif" and not wants_avif:
                             return info, "image/jpeg", preview.to_jpeg(data), False, True
                         return info, mime, data, False, True
                 self._forget_preview(info, adjusted_only=False)
@@ -564,7 +572,7 @@ class Views:
                     orig = self.store.read_preview(info.orig_fingerprint, size)
                     if orig is not None:
                         mime, data = orig
-                        if size == "preview" and mime == "image/avif" and not wants_avif:
+                        if size in BIG and mime == "image/avif" and not wants_avif:
                             return info, "image/jpeg", preview.to_jpeg(data), False, True
                         return info, mime, data, False, True
                 self._forget_preview(info, adjusted_only=False)
@@ -585,7 +593,7 @@ class Views:
             headers = {"Cache-Control": "private, max-age=31536000, immutable" if fixed else "private, no-cache"}
             if not fallback:
                 headers["ETag"] = etag
-            if size == "preview":
+            if size in BIG:
                 headers["Vary"] = "Accept"
             if not_modified:
                 return Response(status_code=304, headers=headers)
@@ -1006,7 +1014,7 @@ class Views:
 
     def retry(self, request, data):
         stage = only(data, "stage").get("stage")
-        if stage is not None and stage not in (*(n for n, _ in FILE_STEPS), "adjust", "people", "embed", "vision", small.STAGE):
+        if stage is not None and stage not in (*(n for n, _ in FILE_STEPS), "large", "adjust", "people", "embed", "vision", small.STAGE):
             raise ApiError("invalid_request", "没有这个步骤", details={"field": "stage"})
         with self.store.tx() as c:
             n = c.execute("DELETE FROM errors WHERE ? IS NULL OR stage=?", (stage, stage)).rowcount
@@ -1262,6 +1270,7 @@ def routes(store, indexer, checker: auth.Auth) -> list[Route]:
         *table("/photos/{id:int}/small", GET=family(v.image("small"))),
         *table("/photos/{id:int}/thumb", GET=family(v.image("thumb"))),
         *table("/photos/{id:int}/preview", GET=family(v.image("preview"))),
+        *table("/photos/{id:int}/large", GET=family(v.image("large"))),
         *table("/photos/{id:int}/video", GET=family(v.photo_video)),
         *table("/photos/{id:int}/adjusted", GET=family(v.photo_adjusted, "download")),
         *table("/files/{id:int}/original", GET=family(v.file_original, "download")),

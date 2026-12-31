@@ -19,6 +19,13 @@ export function fitBox(view: Box, natural: Box): Box {
   return { width: natural.width * s, height: natural.height * s };
 }
 
+const PREVIEW_EDGE = 1600;
+/** 1600 那档摊到屏幕上要放大才够时，才去取 4K 那档。 */
+export function needsLarge(view: Box, ratio: number, scale: number, dpr: number): boolean {
+  const b = fitBox(view, { width: ratio, height: 1 });
+  return Math.max(b.width, b.height) * scale * dpr > PREVIEW_EDGE * 1.05;
+}
+
 /** 限制倍率和位置在边界内；缩回 1 倍时自动居中。 */
 export function clamp(z: Zoom, b: Bounds): Zoom {
   const scale = Number.isFinite(z.scale) ? Math.max(MIN_SCALE, Math.min(MAX_SCALE, z.scale)) : MIN_SCALE;

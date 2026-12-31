@@ -20,14 +20,14 @@ from . import places
 
 log = logging.getLogger(__name__)
 
-LIBRARY_VERSION = 10
+LIBRARY_VERSION = 11
 USER_VERSION = 9
 PREVIEWS_VERSION = 1
 
 PREVIEWS_SCHEMA = """
-CREATE TABLE previews(          -- 三档预览图（原图、自动修图与手动修图），可以整个重建，不进每日备份
+CREATE TABLE previews(          -- 各档预览图（原图、自动修图与手动修图），可以整个重建，不进每日备份
   fingerprint TEXT NOT NULL,
-  kind TEXT NOT NULL,           -- small / thumb / preview / adjusted-small / adjusted-thumb / adjusted / edited-small / edited-thumb / edited
+  kind TEXT NOT NULL,           -- small / thumb / preview / adjusted-small / adjusted-thumb / adjusted / edited-small / edited-thumb / edited；4K 那档是 large / adjusted-large / edited-large
   mime TEXT NOT NULL,
   data BLOB NOT NULL,
   sha TEXT,                     -- 仅 preview 大图行记录旧规 1600 JPEG 校验值，供重建 library.db 沿用
@@ -48,7 +48,8 @@ CREATE TABLE adjustments(       -- 自动修图的结果，挂在 RAW 的内容�
   content_id INTEGER PRIMARY KEY,
   engine TEXT NOT NULL, created_at TEXT NOT NULL, changed INTEGER NOT NULL,
   width INTEGER, height INTEGER, recipe TEXT NOT NULL, notes TEXT NOT NULL,
-  color TEXT                    -- 调后画面的平均色，列表加载图片前先垫底
+  color TEXT,                   -- 调后画面的平均色，列表加载图片前先垫底
+  large_edge INTEGER            -- 4K 那档的长边，0 是画面不够大；空的是图还没按现在的做法出，后台会用存着的参数重出
 );
 """
 FACES = """
@@ -180,7 +181,8 @@ LIBRARY_UPGRADES = {2: ADJUSTMENTS_V2, 3: FACES, 4: "ALTER TABLE photos ADD COLU
                     7: "ALTER TABLE contents ADD COLUMN color TEXT;\nALTER TABLE adjustments ADD COLUMN color TEXT;\n",
                     8: "ALTER TABLE photos ADD COLUMN is_video INTEGER NOT NULL DEFAULT 0;\nALTER TABLE meta ADD COLUMN apple_id TEXT;\n" + VIDEOS,
                     9: "ALTER TABLE photos ADD COLUMN tucked INTEGER NOT NULL DEFAULT 0;\n",
-                    10: SCAN_REPORTS}
+                    10: SCAN_REPORTS,
+                    11: "ALTER TABLE contents ADD COLUMN large_edge INTEGER;\nALTER TABLE adjustments ADD COLUMN large_edge INTEGER;\n"}
 ROLES = """
 CREATE TABLE roles(
   id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE,
@@ -214,7 +216,8 @@ CREATE TABLE contents(          -- 一份文件内容；预览、标注和向量
   gone_at TEXT,                 -- 最近一次从某个位置消失，或又出现在别处的时间，见 userdata.relink
   width INTEGER, height INTEGER, preview_edge INTEGER, preview_source TEXT, preview_sha TEXT,
   color TEXT,                   -- 画面平均色（#rrggbb），图片没到前先显示它
-  look BLOB, sharp REAL         -- 画面的样子和清晰度，见 similar；空的是还没算，长度为 0 是算不了
+  look BLOB, sharp REAL,        -- 画面的样子和清晰度，见 similar；空的是还没算，长度为 0 是算不了
+  large_edge INTEGER            -- 4K 那档的长边：空的是还没做，0 是原图不够大、不用做
 );
 CREATE INDEX contents_sha ON contents(preview_sha);
 
@@ -490,17 +493,22 @@ class Store:
             return False
         def apply(c):
             if adjusted:
-                c.execute("UPDATE adjustments SET width=NULL, height=NULL, color=NULL WHERE content_id=(SELECT id FROM contents WHERE fingerprint=?)", (fingerprint,))
+                c.execute("UPDATE adjustments SET width=NULL, height=NULL, color=NULL, large_edge=NULL WHERE content_id=(SELECT id FROM contents WHERE fingerprint=?)", (fingerprint,))
             elif has_small:
-                c.execute("UPDATE contents SET preview_edge=NULL WHERE fingerprint=?", (fingerprint,))
+                c.execute("UPDATE contents SET preview_edge=NULL, large_edge=NULL WHERE fingerprint=?", (fingerprint,))
             else:
-                c.execute("UPDATE contents SET preview_edge=NULL, color=NULL WHERE fingerprint=?", (fingerprint,))
+                c.execute("UPDATE contents SET preview_edge=NULL, large_edge=NULL, color=NULL WHERE fingerprint=?", (fingerprint,))
         if conn is not None:
             apply(conn)
         else:
             with self.tx() as c:
                 apply(c)
         return True
+
+    def forget_large(self, fingerprint: str, *, adjusted: bool = False) -> None:
+        """记着有 4K 那档，图却不在了：改成没做过，后台会补上。"""
+        with self.tx() as c:
+            c.execute(f"UPDATE {'adjustments' if adjusted else 'contents'} SET large_edge=NULL WHERE {'content_id' if adjusted else 'id'}=(SELECT id FROM contents WHERE fingerprint=?) AND large_edge>0", (fingerprint,))
 
     def _reconcile_missing_previews(self, c) -> None:
         """只在 previews.db 换新时跑一次：用同一条 1600 判断核对全库，离线盘留待重连补齐。"""
@@ -626,8 +634,10 @@ class Store:
             if not sep or not digest:
                 return None
             from . import edits
-            if edits.rebuild_render_previews(self, fp, digest):
+            if edits.rebuild_render_previews(self, fp, digest, kind):
                 return self.get_preview(fingerprint, kind)
+            return None
+        if kind in ("large", "adjusted-large"):
             return None
         adj = kind.startswith("adjusted")
         large = "adjusted" if adj else "preview"

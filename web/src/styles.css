@@ -222,7 +222,7 @@
   /* 收起工具条后照片用满高度；全屏时再按比例放到贴满屏幕，工具条和列表盖在照片上，几秒不动就藏起来 */
   .viewer.bare .stage { padding-top: env(safe-area-inset-top); }
   .viewer.full .stage { padding: 0; }
-  .viewer.full .stage > img { width: min(100cqw, calc(100cqh * var(--ar))); height: min(100cqh, calc(100cqw / var(--ar))); }
+  .viewer.full .stage > img, .stage > img.large { width: min(100cqw, calc(100cqh * var(--ar))); height: min(100cqh, calc(100cqw / var(--ar))); }
   .viewer.full .stage > .vplayer { width: 100cqw; height: 100cqh; object-fit: contain; }
   .viewer.full .film { grid-area: stage; z-index: 2; }
   .viewer.full .film.bottom { align-self: end; background: linear-gradient(#0000, #000c 40%); }

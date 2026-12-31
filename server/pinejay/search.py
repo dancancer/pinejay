@@ -28,6 +28,8 @@ STARRED = "EXISTS (SELECT 1 FROM u.links l JOIN u.marks k ON k.id=l.mark_id WHER
 EDITED = f"p.id IN ({edits.EDITED_PHOTO_IDS_SQL})"
 EDITED_ONE = f"EXISTS ({edits.EDITED_PHOTO_IDS_SQL} AND f.photo_id=p.id)"
 # 自动修图的结果挂在 RAW 的内容上；开关关掉或用户选了“用原片”时都显示原来的预览
+# 图按新做法重出过的，网址跟着变，浏览器才不会一直用旧图
+ENGINE = "a.engine || CASE WHEN a.large_edge IS NULL THEN '' ELSE '-2' END AS engine"
 ADJUSTED = " LEFT JOIN files rf ON rf.id=p.meta_file_id LEFT JOIN contents rc ON rc.id=rf.content_id LEFT JOIN adjustments a ON a.content_id=rc.id AND a.changed=1 AND a.width IS NOT NULL"
 KEEP_ORIGINAL = "EXISTS (SELECT 1 FROM u.links l JOIN u.marks k ON k.id=l.mark_id WHERE l.photo_id=p.id AND k.keep_original=1)"
 AUTO_ADJUST = "COALESCE((SELECT json_extract(value, '$.auto_adjust') FROM u.kv WHERE key='settings'), 0)"
@@ -270,13 +272,14 @@ def _decode(cursor: str, sort: str, size: int) -> list:
     raise ApiError("invalid_cursor", "翻页位置无效，请从头加载")
 
 
-ITEM = f"""SELECT p.id, p.is_video, rc.fingerprint AS raw_fp, a.engine, a.width AS aw, a.height AS ah, a.color AS acolor, {SHOW_ADJUSTED} AS adjusted, g.source AS place_source, g.country, g.province, g.city, g.name_inferred, p.taken_at, p.taken_src, p.added_at, p.formats, p.has_raw, c.fingerprint, c.preview_edge, c.color,
+ITEM = f"""SELECT p.id, p.is_video, rc.fingerprint AS raw_fp, {ENGINE}, a.width AS aw, a.height AS ah, a.large_edge AS alarge, a.color AS acolor, {SHOW_ADJUSTED} AS adjusted, g.source AS place_source, g.country, g.province, g.city, g.name_inferred, p.taken_at, p.taken_src, p.added_at, p.formats, p.has_raw, c.fingerprint, c.preview_edge, c.large_edge, c.color,
   COALESCE(c.width, CASE WHEN m.orientation>=5 THEN m.height ELSE m.width END) AS w,
   COALESCE(c.height, CASE WHEN m.orientation>=5 THEN m.width ELSE m.height END) AS h,
   {STARRED} AS starred, {EDITED_ONE} AS edited, {AVAILABLE} AS available, {DESCRIPTION} AS description, p.description IS NOT NULL AS described,
   {tuck.TUCKED} AS eff_tucked,
   (SELECT COUNT(*) FROM photos b WHERE b.like_of=p.id AND b.like_kind='burst') AS burst"""
 
+EDITED_LARGE = 1700  # 手动修好的图超过这么大，才另有 4K 那档
 INFERRED_TIME = ("clock", "zone", "folder", "file")
 
 
@@ -407,6 +410,7 @@ def item(r, video_info: dict | None = None, ren=None, *, tuck_enabled: bool = Tr
         rv = render_version(ren["fingerprint"], ren["version"], ren["full"], ren["digest"])
         url = lambda size: f"/api/v1/photos/{r['id']}/{size}?view=edited&v={rv}"
         adjusted, w, h, color = False, ren["width"], ren["height"], ren["color"] or r["color"]
+        large = max(w or 0, h or 0) > EDITED_LARGE
     else:
         full = r["preview_edge"] is not None
         # 离线照片丢了 1600 大图但小档和平均色还在时，列表照样能显示小图，重连后再补大图
@@ -416,11 +420,13 @@ def item(r, video_info: dict | None = None, ren=None, *, tuck_enabled: bool = Tr
         # RAW 调出来的画面可能比相机 JPEG 宽一点或窄一点，排版按实际显示的那张算
         w, h = (r["aw"], r["ah"]) if adjusted else (r["w"], r["h"])
         color = r["acolor"] if adjusted else r["color"]
+        large = not r["is_video"] and bool(r["alarge"] if adjusted else full and r["large_edge"])
     return {"id": r["id"], "taken": taken(r), "width": w, "height": h, "adjusted": adjusted, "edited": bool(r["edited"]) and not r["is_video"], "starred": bool(r["starred"]),
             "tucked": bool(r["eff_tucked"]) and tuck_enabled,
             "available": bool(r["available"]), "has_raw": bool(r["has_raw"]),
             "burst": r["burst"] + 1 if r["burst"] else 0,  # 这一叠连拍共几张
             "description": r["description"], "small_url": url("small"), "thumb_url": url("thumb"), "preview_url": url("preview"),
+            "large_url": url("large") if large else None,  # 4K 屏幕上看大图用；没有就用 preview
             "color": color,
             "video": video_info if r["is_video"] else None,
             # 日期标题要显示去了哪里：给最具体的一级，界面不必为此逐张查详情
@@ -457,7 +463,7 @@ def cover_urls(conn, photo_ids: list[int], size: str = "small") -> dict[int, str
         return {}
     renders = _photo_renders(conn, ids)
     rows = conn.execute(
-        f"""SELECT p.id, c.fingerprint, c.preview_edge, rc.fingerprint AS raw_fp, a.engine, {SHOW_ADJUSTED} AS adjusted
+        f"""SELECT p.id, c.fingerprint, c.preview_edge, rc.fingerprint AS raw_fp, {ENGINE}, {SHOW_ADJUSTED} AS adjusted
             FROM photos p LEFT JOIN contents c ON c.id=p.content_id{ADJUSTED}
             WHERE p.id IN ({','.join('?' * len(ids))})""", ids)
     out: dict[int, str | None] = {}
@@ -497,7 +503,7 @@ def thumb_urls(conn, photo_ids: list[int], size: str = "small") -> dict[int, str
         chunk = photo_ids[i:i + 900]
         marks = ",".join("?" * len(chunk))
         if use_adjusted:
-            sql = (f"SELECT p.id, c.fingerprint, c.preview_edge, rc.fingerprint, a.engine "
+            sql = (f"SELECT p.id, c.fingerprint, c.preview_edge, rc.fingerprint, {ENGINE} "
                    f"FROM photos p LEFT JOIN contents c ON c.id=p.content_id "
                    f"LEFT JOIN files rf ON rf.id=p.meta_file_id "
                    f"LEFT JOIN adjustments a ON a.content_id=rf.content_id AND a.changed=1 AND a.width IS NOT NULL "
@@ -1232,13 +1238,13 @@ class ImageInfo(NamedTuple):
     raw_engine: str | None = None
 
 
-_ADJUSTED_KIND = {"small": "adjusted-small", "thumb": "adjusted-thumb", "preview": "adjusted"}
-_EDITED_KIND = {"small": "edited-small", "thumb": "edited-thumb", "preview": "edited"}
+_ADJUSTED_KIND = {"small": "adjusted-small", "thumb": "adjusted-thumb", "preview": "adjusted", "large": "adjusted-large"}
+_EDITED_KIND = {"small": "edited-small", "thumb": "edited-thumb", "preview": "edited", "large": "edited-large"}
 
 
 def image_info(conn, photo_id: int, size: str, view: str | None = None, access: Access = OWNER) -> ImageInfo:
     """view 为 original / adjusted / edited 时指定要哪一张；不指定按手动修图 → 自动修图 → 原图。"""
-    r = conn.execute(f"""SELECT p.folder_id, p.is_video, c.id, c.fingerprint, c.preview_edge, c.color, rc.id AS raw_id, rc.fingerprint AS raw_fp, a.engine,
+    r = conn.execute(f"""SELECT p.folder_id, p.is_video, c.id, c.fingerprint, c.preview_edge, c.color, rc.id AS raw_id, rc.fingerprint AS raw_fp, {ENGINE},
                                 {SHOW_ADJUSTED} AS adjusted, {AVAILABLE} AS available
                          FROM photos p LEFT JOIN contents c ON c.id=p.content_id{ADJUSTED} WHERE p.id=?""", (photo_id,)).fetchone()
     if r is None or not access.can_see_folder(r["folder_id"]):
@@ -1248,7 +1254,7 @@ def image_info(conn, photo_id: int, size: str, view: str | None = None, access: 
         rv = render_version(ren["fingerprint"], ren["version"], ren["full"], ren["digest"])
         return ImageInfo(r["id"], edits.render_preview_key(ren["fingerprint"], ren["digest"]), _EDITED_KIND[size], rv, False, online,
                          r["id"], r["fingerprint"], True, r["raw_fp"], r["engine"] if r["adjusted"] else None)
-    ready = r["preview_edge"] is not None or (size != "preview" and r["color"] is not None)
+    ready = r["preview_edge"] is not None or (size not in ("preview", "large") and r["color"] is not None)
     if not ready:
         return ImageInfo(r["id"], None, None, None, False, online, r["id"], r["fingerprint"])
     if r["engine"] and (view == "adjusted" or view is None and r["adjusted"]):

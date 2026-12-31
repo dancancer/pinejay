@@ -54,6 +54,7 @@ export interface Photo {
   small_url: string | null;
   thumb_url: string | null;
   preview_url: string | null;
+  large_url?: string | null;
   color: string | null;
   video?: VideoInfo | null;
   score?: number;
@@ -127,7 +128,7 @@ export interface Scan {
   running: boolean; stage: string | null; next_scan_at: string | null;
   last_finished: { at: string; ok: boolean; stopped: boolean; added: number; changed: number; removed: number } | null;
   video?: { running: boolean; stage: string | null; started_at?: string | null };
-  progress: { photos: number; small?: { failed: number } } & Record<"identify" | "meta" | "preview" | "embed" | "vision" | "adjust" | "people", Progress>;
+  progress: { photos: number; small?: { failed: number } } & Record<"identify" | "meta" | "preview" | "embed" | "vision" | "adjust" | "people" | "large", Progress>;
   insight: { running: boolean; stage: string | null; paused: boolean; waiting_for_model: string | null; people_problem: string | null; semantic_problem: string | null; preview_problem?: string | null; adjust_problem?: string | null;
     semantic_download: { done: number; total: number } | null; semantic_device: { on: "gpu" | "cpu"; reason: string | null } | null };
   relief: { top: number; download: { done: number; total: number } | null; problem: string | null };
@@ -167,7 +168,7 @@ export interface CompareStatus {
 }
 export interface CompareItem { rel_path: string; size?: number; side?: "left" | "right"; reason?: string }
 export interface CompareItemsPage { id: string; group: CompareGroup; total: number; items: CompareItem[] }
-export type Stage = "identify" | "meta" | "preview" | "embed" | "vision" | "people" | "adjust";
+export type Stage = "identify" | "meta" | "preview" | "embed" | "vision" | "people" | "adjust" | "large";
 export interface SettingsData {
   scan_interval_minutes: number; home_timezone: string; camera_clock: "local" | "home"; analysis_paused: boolean;
   auto_adjust: boolean; adjust_url: string; adjust_key_set: boolean; people_enabled: boolean; semantic_enabled: boolean; semantic_model: "standard" | "accurate"; guess_places: boolean; group_similar: boolean; tuck_screenshots: boolean; map_relief: "auto" | "on" | "off"; todo_album_id: number | null; inbox_folder_id: number | null;

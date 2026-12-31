@@ -10,6 +10,7 @@ import {
   saveSlideshowPrefs,
   SlideDeck,
   SlidePreloader,
+  slidePhotoUrl,
   type DeckBackend,
   type PreloadHandle,
 } from "./slideshow";
@@ -358,5 +359,19 @@ describe("SlidePreloader", () => {
     expect(preloader.size).toBe(0);
     expect(disposed).toContain("/p/3");
     expect(disposed).toContain("/p/4");
+  });
+});
+
+describe("4K 屏幕上的放映", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  it("屏幕够细才用 4K 那档，没有时用 1600 那档", () => {
+    const p = makePhoto(1, { large_url: "/l/1" });
+    expect(slidePhotoUrl(p)).toBe("/p/1");
+    vi.stubGlobal("screen", { width: 1920, height: 1080 });
+    vi.stubGlobal("devicePixelRatio", 2);
+    expect(slidePhotoUrl(p)).toBe("/l/1");
+    expect(slidePhotoUrl(makePhoto(2))).toBe("/p/2");
+    vi.stubGlobal("devicePixelRatio", 0.75);
+    expect(slidePhotoUrl(p)).toBe("/p/1");
   });
 });

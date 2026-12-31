@@ -20,6 +20,7 @@ BATCH = 200
 INSIGHT_BATCH = 32
 EMBED_BATCH = 2000     # 一次取这么多张来排队，实际看多少由 embed.ROUND 限时
 PEOPLE_BATCH = 64
+LARGE_BATCH = 64       # 给原片补 4K 预览，每批这么多张
 ADJUST_BATCH = 16      # 一张要一两秒，批小一点，别的步骤不用久等
 MIGRATE_BATCH = 64     # 后台把旧 JPEG 转进 previews.db，每批转这么多张
 VIDEO_BATCH_SECONDS = 20.0  # 两轮扫描之间每次最多做这么多秒的视频，做完立刻检查是否要扫新照片
@@ -276,7 +277,7 @@ class Indexer:
             "progress": self._progress(conn, s),
             "insight": {"running": insight["stage"] is not None, "stage": insight["stage"], "paused": s.analysis_paused, "waiting_for_model": waiting,
                         "people_problem": self._problems.get("people"), "semantic_problem": None if looking else self._problems.get("embed"),  # 正在重试或已经好了，就不再说上次的问题
-                        "preview_problem": self._problems.get("preview_migrate"), "adjust_problem": self._problems.get("adjust") if s.auto_adjust and s.adjust_url else None,
+                        "preview_problem": self._problems.get("preview_migrate") or self._problems.get("large"), "adjust_problem": self._problems.get("adjust") if s.auto_adjust and s.adjust_url else None,
                         "semantic_download": embed.downloading(self.store.cfg, model) if looking else None,
                         "semantic_device": device if device.pop("model", None) == model.name else None},
             "relief": {"top": top, "download": relief.progress(self.store.cfg) if wanted and not top and self._relief_busy else None,
@@ -288,20 +289,21 @@ class Indexer:
         cached = self._counts
         if cached and time.monotonic() - cached[0] < 2:
             return cached[1]
-        total, identified, ready = conn.execute(
-            """SELECT COUNT(*), COALESCE(SUM(p.content_id IS NOT NULL),0), COALESCE(SUM(c.preview_edge IS NOT NULL),0)
+        total, identified, ready, large = conn.execute(
+            """SELECT COUNT(*), COALESCE(SUM(p.content_id IS NOT NULL),0), COALESCE(SUM(c.preview_edge IS NOT NULL),0), COALESCE(SUM(c.large_edge IS NOT NULL OR p.is_video),0)
                FROM photos p LEFT JOIN contents c ON c.id=p.content_id""").fetchone()
         with_meta = conn.execute("SELECT COUNT(*) FROM meta").fetchone()[0]
         failed = dict(conn.execute("SELECT stage, COUNT(*) FROM errors GROUP BY stage").fetchall())
         seen = lambda table, *model: conn.execute(f"SELECT COUNT(*) FROM photos p JOIN {table} t ON t.content_id=p.content_id{' AND t.model=?' * len(model)}", model).fetchone()[0]
         raws, adjusted = conn.execute("""SELECT COUNT(DISTINCT f.content_id), COUNT(DISTINCT a.content_id) FROM photos p JOIN files f ON f.id=p.meta_file_id
-                                         LEFT JOIN adjustments a ON a.content_id=f.content_id AND (a.changed=0 OR a.width IS NOT NULL) WHERE f.kind='raw'""").fetchone() if s.auto_adjust else (0, 0)
+                                         LEFT JOIN adjustments a ON a.content_id=f.content_id AND (a.changed=0 OR a.width IS NOT NULL AND a.large_edge IS NOT NULL) WHERE f.kind='raw'""").fetchone() if s.auto_adjust else (0, 0)
         step = lambda name, done, enabled=True: {"done": done, "total": total, "failed": failed.get(name, 0), "enabled": enabled}
         out = {"photos": total, "identify": step("identify", identified), "meta": step("meta", with_meta), "preview": step("preview", ready),
                "embed": step("embed", seen("embeddings", embed.MODELS[s.semantic_model].name), s.semantic_enabled and embed.installed()),
                "vision": step("vision", seen("vision"), s.vision_ready),
                "people": step("people", seen("face_scans"), s.people_enabled),
                "adjust": {"done": adjusted, "total": raws, "failed": failed.get("adjust", 0), "enabled": s.auto_adjust},
+               "large": step("large", large),
                "small": {"failed": failed.get(small.STAGE, 0)}}  # 没能生成的小视频也进“问题”列表
         self._counts = (time.monotonic(), out)
         return out
@@ -443,7 +445,7 @@ class Indexer:
         if not s.semantic_enabled:
             ctx.looker = None
         n = local = told = 0
-        for name, step, size in (("preview_migrate", lambda c, lim: preview.migrate(c, lim, budget=preview.MIGRATE_ROUND), MIGRATE_BATCH), ("adjust", adjust.run, ADJUST_BATCH), ("people", people.run, PEOPLE_BATCH), ("embed", embed.run, EMBED_BATCH), ("vision", vision.run, max(INSIGHT_BATCH, s.vision_concurrency * 8)), ("geo", geo.run, 1)):
+        for name, step, size in (("preview_migrate", lambda c, lim: preview.migrate(c, lim, budget=preview.MIGRATE_ROUND), MIGRATE_BATCH), ("adjust", adjust.run, ADJUST_BATCH), ("large", preview.run_large, LARGE_BATCH), ("people", people.run, PEOPLE_BATCH), ("embed", embed.run, EMBED_BATCH), ("vision", vision.run, max(INSIGHT_BATCH, s.vision_concurrency * 8)), ("geo", geo.run, 1)):
             if ctx.stopped():
                 return 0
             if name == "preview_migrate" and not preview.migration_pending(self.store):
@@ -461,7 +463,7 @@ class Indexer:
                     ctx.need_files = False
                     self._scan_due.set()
                     self.files.wake.set()
-                if name in ("preview_migrate", "adjust", "people", "embed"):
+                if name in ("preview_migrate", "adjust", "large", "people", "embed"):
                     local += did
                 if name in ("people", "vision", "geo"):
                     told += did

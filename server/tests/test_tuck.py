@@ -296,7 +296,7 @@ def test_tuck_vision_incremental_refresh_and_v8_background_upgrade(library, cfg,
     up_pid = library.id("Screenshot_up.png")
     library.store.close()
     with sqlite3.connect(cfg.library_db) as c:
-        c.executescript("ALTER TABLE photos DROP COLUMN tucked; DELETE FROM state WHERE key='tuck_ready'; PRAGMA user_version=8;")
+        c.executescript("ALTER TABLE contents DROP COLUMN large_edge; ALTER TABLE adjustments DROP COLUMN large_edge; ALTER TABLE photos DROP COLUMN tucked; DELETE FROM state WHERE key='tuck_ready'; PRAGMA user_version=8;")
     c.close()
     with sqlite3.connect(cfg.user_db) as c:
         c.executescript("ALTER TABLE sessions DROP COLUMN role_id; DROP TABLE roles; ALTER TABLE albums DROP COLUMN description; ALTER TABLE marks DROP COLUMN tucked; PRAGMA user_version=7;")
