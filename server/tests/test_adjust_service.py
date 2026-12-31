@@ -75,7 +75,8 @@ def test_blue_dusk_is_deepened_by_the_service_too(evening, service):  # noqa: F8
         c.execute("DELETE FROM adjustments")
     with_config(evening.store, rawlab=None)
     settings.update(evening.store, {"adjust_url": service(evening.root), "adjust_key": KEY})
-    assert run(evening) == 6 and stored(evening, "dusk.arw") == here and here[2] == ["blue_dusk"]
+    assert run(evening, 1) == 4 and run(evening, 1) == 2  # 交给服务时一批多拿几张
+    assert stored(evening, "dusk.arw") == here and here[2] == ["blue_dusk"]
     assert stored(evening, "noon.arw")[2] == []
 
 

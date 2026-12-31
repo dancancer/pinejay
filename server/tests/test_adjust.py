@@ -76,11 +76,11 @@ def shots(library, rawlab):
     return library
 
 
-def run(library) -> int:
+def run(library, limit=100) -> int:
     time.sleep(0.02)  # Windows 的时钟约 16 毫秒才走一格，挨得太近分不出是不是同一轮
     ctx = Context(library.store, threading.Event())
     try:
-        return adjust.run(ctx, 100)
+        return adjust.run(ctx, limit)
     finally:
         ctx.close()
 
