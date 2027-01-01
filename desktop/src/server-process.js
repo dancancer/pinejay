@@ -12,8 +12,20 @@ const STOP_TIMEOUT = 10_000;
 // 安装版用随应用附带的 Python，固定用 UTF-8 输出（Windows 默认按系统编码，报错的中文会变乱码）；开发时用 uv 运行仓库里的服务端
 function defaultCommand(bundled = process.resourcesPath && path.join(process.resourcesPath, "server")) {
   if (bundled && fs.existsSync(bundled)) {
-    const python = path.join(bundled, "python", ...(process.platform === "win32" ? ["python.exe"] : ["bin", "python3.12"]));
-    return { file: python, args: ["-I", "-B", "-X", "utf8", "-m", "pinejay", "serve", "--desktop"], env: { ...process.env, PINEJAY_WEB_DIR: path.join(bundled, "web"), PINEJAY_EXIFTOOL: path.join(bundled, "exiftool", process.platform === "win32" ? "exiftool.exe" : "exiftool") } };
+    const win = process.platform === "win32";
+    const exe = (name) => (win ? `${name}.exe` : name);
+    const python = path.join(bundled, "python", ...(win ? ["python.exe"] : ["bin", "python3.12"]));
+    return {
+      file: python,
+      args: ["-I", "-B", "-X", "utf8", "-m", "pinejay", "serve", "--desktop"],
+      env: {
+        ...process.env,
+        PINEJAY_WEB_DIR: path.join(bundled, "web"),
+        PINEJAY_EXIFTOOL: path.join(bundled, "exiftool", exe("exiftool")),
+        PINEJAY_FFMPEG: path.join(bundled, "ffmpeg", exe("ffmpeg")),
+        PINEJAY_FFPROBE: path.join(bundled, "ffmpeg", exe("ffprobe")),
+      },
+    };
   }
   return { file: process.env.PINEJAY_UV || "uv", args: ["run", "--frozen", "--no-dev", "--project", SERVER_DIR, "pinejay", "serve", "--desktop"] };
 }

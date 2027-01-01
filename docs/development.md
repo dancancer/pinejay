@@ -4,6 +4,23 @@
 
 目录分为：`server/` 服务端（Python）、`web/` 界面（React + TypeScript）、`desktop/` 桌面外壳（Electron）、`deploy/docker/` NAS 部署。
 
+## 分支
+
+按 gitflow 开发：
+
+| 分支 | 用途 | 从哪里开 | 合回哪里 |
+| --- | --- | --- | --- |
+| `main` | 已发布的版本，每次发布打标签 `v版本号` | | |
+| `development` | 下一版的开发 | | |
+| `feature/名称` | 一项功能或修复 | `development` | `development` |
+| `release/版本号` | 发布前的收尾，只修问题，不加新功能 | `development` | `main` 和 `development` |
+| `hotfix/名称` | 已发布版本的紧急修复 | `main` | `main` 和 `development`，有进行中的 `release/` 时也合进去 |
+
+- 不直接往 `main` 和 `development` 上提交。提合并请求时，目标选 `development`。
+- 用 `git merge --no-ff` 合并，合完删掉分支。
+- 合进 `development` 之前，改到的部分测试要全部通过，命令见下面各节。
+- 版本号要一起改：`server/pyproject.toml`、`server/pinejay/__init__.py`、`web/package.json`、`desktop/package.json`，再更新对应的锁文件。
+
 ## 服务端
 
 需要 [uv](https://docs.astral.sh/uv/)，以下在 `server/` 里执行。
@@ -34,6 +51,7 @@ uv run pinejay serve --host 0.0.0.0 --port 8686
 | 功能 | 需要 | 没有时 |
 | --- | --- | --- |
 | 读全相机参数 | 系统里装有 `exiftool` | 用自带的读法；CR3、RAF 等读不出参数，部分镜头名缺失。以后装上会自动重读 |
+| 收录视频与抽封面 | 从源码运行时系统里装有 `ffmpeg` 和 `ffprobe`（桌面安装包与 Docker 镜像已自带） | 只收录照片并在文件夹状态里提示未收录的视频数，装好后重新扫描即自动收录 |
 | 用一句话找图、找相似 | 在设置里开启，首次会下载约 191 MB 的模型，选“更准确”的约 1.6 GB；Intel 芯片的 Mac 上没有 | 接口返回 `semantic_unavailable`，其余照常 |
 | 照片描述和标签、推测地点 | 任一兼容 OpenAI 接口的视觉模型，在设置里填写 | 没有描述和标签，其余照常 |
 | 坐标换成地名 | 附带到省和主要城市。想要更细的，自己放 `数据目录/geo/places.geojson`，格式见 `pinejay/places.py`；只放想细分的地区就行，其余仍用附带的 | 用附带的 |
@@ -53,9 +71,10 @@ uv run pinejay serve --host 0.0.0.0 --port 8686
 | `PINEJAY_ALLOWED_HOSTS` | 允许用来访问的域名，逗号分隔 |
 | `PINEJAY_WEB_DIR` | 界面文件目录，默认仓库的 `web/dist`；没有时显示占位页 |
 | `PINEJAY_EXIFTOOL` | `exiftool` 的路径 |
+| `PINEJAY_FFMPEG` / `PINEJAY_FFPROBE` | `ffmpeg` 与 `ffprobe` 的路径（桌面版由外壳自动传入安装包内附带的那份） |
 | `PINEJAY_MODEL_URL` | 人物和找图模型的下载地址模板，可用 `{repo}` `{revision}` `{path}` `{name}`。不设时先连 `huggingface.co`，不行再连镜像 `hf-mirror.com`，下载后都核对校验值；也可把文件直接放进数据目录的 `models/`，文件名和校验值见 `pinejay/people.py`、`pinejay/embed.py`。找图模型第一次用时会拆成看图、读字两个文件，原文件随后删掉 |
 | `PINEJAY_RELIEF_URL` | 地形图块包的完整下载地址，设了就只用它。不设时先连 GitHub，不行再连镜像站 `gh-proxy.com` 和 `ghproxy.net`，下载后都核对校验值，见 `pinejay/relief.py` |
-| `PINEJAY_RAWLAB` | RawLab 命令行程序 `sony2fuji` 的路径，自动修图用；要支持 `--auto-adjust` |
+| `PINEJAY_RAWLAB` | RawLab 命令行程序 `sony2fuji` 的路径。支持 `--auto-adjust` 的用来自动修图，支持 `--recipe` 导出的用来下载自动修好的全尺寸图 |
 | `PINEJAY_WORKERS` | 生成预览的进程数 |
 
 ### 数据目录
@@ -66,8 +85,11 @@ uv run pinejay serve --host 0.0.0.0 --port 8686
 | `backups/` | `user.db` 每天一份备份，保留最近 14 份 | 不建议 |
 | `library.db` | 文件清单、拍摄参数、模型的描述和标签 | 能，会自动重建；但模型看过的要重新看一遍 |
 | `models/` | 下载的人物和找图模型 | 能，找图模型会自动重新下载，下好之前不能按画面找图；人物模型等有新照片时再下载。换找图模型并全部分析完以后，不再用的那个可以删掉：“标准”是 `chinese-clip-vit-b16-q8.*`，“更准确”是 `chinese-clip-vit-l14.*` |
-| `previews/` | 小图和预览图，按内容指纹存放 | 能，会自动重新生成 |
+| `previews.db` | 三档预览图（320 WebP、480 WebP、1600 AVIF），按内容指纹和种类存放，不进每日备份；升级时旧版 `previews/` 会在后台自动迁入 | 能，删掉后重启会自动重新生成（离线硬盘需重新连接） |
 | `relief/` | 地图的地形图块，开启“画出地形”时下载，也可以自己画好放进来，见下面“界面”一节 | 能，“画出地形”开着时会重新下载 |
+
+> [!IMPORTANT]
+> 升级到本版本后，`library.db` 会自动升级到版本 10、`user.db` 会自动升级到版本 9，后台会逐步把旧版 `previews/` 迁入 `previews.db` 并删除旧 JPEG，原来的家人密码升级后会变成“家人”角色并需要重新登录一次。**不支持原地降级回旧版本**：`library.db` 和 `user.db` 两个都不能退回旧版，即使删掉 `library.db` 也退不回去（旧版本会因 `user.db` 版本过高拒绝启动，且已迁走的离线硬盘预览无法在旧版继续显示）。要退回旧版必须使用升级前备份的整个数据目录（或磁盘快照）。
 
 - 星标和相册按“内容指纹，加上最后见到的位置”认照片，规则见 `pinejay/userdata.py`。
 - 文件既改了内容又换了位置时认不出来。
@@ -78,6 +100,7 @@ uv run pinejay serve --host 0.0.0.0 --port 8686
 ### 反向代理
 
 - 代理要原样传递 `Host`（Nginx 加 `proxy_set_header Host $http_host;`），否则修改类请求会因来源不符被拒绝。
+- 要从手机传照片时，Nginx 还要加 `client_max_body_size 8g;`（默认只让传 1 MB）和 `proxy_request_buffering off;`（不先把整个文件存到代理那里）。
 - 登录失败限速按连接来源计算，经过代理时所有人共用一个计数。
 
 ## 界面
@@ -94,6 +117,7 @@ npm run dev        # 边改边看，接口转给 127.0.0.1:8686（用 PINEJAY_SE
 ```
 
 - 照片墙只画屏幕附近的行，月份滚到才取（`src/lib/layout.ts`、`src/lib/source.ts`）。
+- 界面控件使用 shadcn/ui（放在 `src/components/ui/`），需要新组件时在 `web/` 里运行 `npx shadcn@latest add 组件名`。
 - 文字全部写在 `src/i18n.ts`，中英文各一份，缺一条编译就会报错。
 - 地图底图来自 [painted-atlas](https://github.com/dancancer/painted-atlas)，海岸线、城市名和插画都打包进界面，不访问任何外部网站。改地名和插画要到那个仓库去改，再在 `web/` 里运行 `npm update painted-atlas`（需要 git）。
 - 地形是可选的，默认不下载。开启“画出地形”后，`pinejay/relief.py` 下载一包 0～5 级的图块，解开放进 `数据目录/relief`。
@@ -120,7 +144,7 @@ npm run dist       # 输出安装包到 desktop/dist；只要应用本身用 npm
 
 - 开发模式下外壳用 `uv run` 运行仓库里的服务端，令牌从子进程标准输出读取。
 - 关掉子进程标准输入后服务端会收尾退出，外壳崩溃时同样会退出。
-- `npm run bundle` 把独立的 Python、依赖、界面文件和 `exiftool` 放进 `desktop/build/server`，再由 `electron-builder` 装进应用，用户不用另装组件；只能给当前系统和芯片打包。
+- `npm run bundle` 把独立的 Python、依赖、界面文件、`exiftool` 和 `ffmpeg`/`ffprobe` 放进 `desktop/build/server`，再由 `electron-builder` 装进应用，用户不用另装组件；只能给当前系统和芯片打包。
 - 应用签名后里面的文件不能再变，所以 Python 文件预先编译好，运行时不写缓存。
 - 安装包没有正式代码签名，也没有自动更新；首次打开放行方法见 [安装和迁移](install.md)。
 - Windows 安装包要在 Windows 上打包，步骤相同，依赖 Node.js 和 uv。

@@ -5,6 +5,7 @@ from dataclasses import asdict, dataclass, field, fields
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from . import uploads
 from .errors import ApiError
 
 KEY = "settings"
@@ -26,6 +27,8 @@ class Settings:
     people_enabled: bool = False
     # 连拍收成一叠、压缩过的小图归到原图下面
     group_similar: bool = True
+    # 把截图和证件单据默认从照片墙收起来（文件夹、相册和搜索里照常出现）
+    tuck_screenshots: bool = True
     # 用一句话找图、找相似；全部在本机完成，开启后首次使用会下载约 191 MB 的模型
     semantic_enabled: bool = False
     # standard：上面那个；accurate：找得更全更准，约 1.6 GB，能用 NVIDIA 显卡，见 embed.MODELS
@@ -44,6 +47,15 @@ class Settings:
     vision_upload_host: str = ""
     # 没有 GPS 的照片，让视觉模型按一天的画面推测地点
     guess_places: bool = False
+    # 待修清单对应的普通相册编号；为空表示尚未指定或对应相册已被删除
+    todo_album_id: int | None = None
+    # 收件箱：从手机传来的照片存进哪个照片文件夹，见 uploads.py；为空表示没开，或那个文件夹已被移除
+    inbox_folder_id: int | None = None
+    # 提前生成 720p 小视频的文件夹：[{folder_id, dir}]，dir 为空表示整个照片文件夹；默认一个都不选，见 small.py
+    small_video_dirs: list = field(default_factory=list)
+    # 小视频最多占多少 GB，满了就停下
+    small_video_limit_gb: int = 50
+    small_video_paused: bool = False
 
     @property
     def vision_host(self) -> str:
@@ -72,7 +84,14 @@ FIELDS = {f.name: f for f in fields(Settings)}
 def load(conn) -> Settings:
     row = conn.execute("SELECT value FROM u.kv WHERE key=?", (KEY,)).fetchone()
     stored = json.loads(row[0]) if row else {}
-    return Settings(**{k: v for k, v in stored.items() if k in FIELDS})
+    s = Settings(**{k: v for k, v in stored.items() if k in FIELDS})
+    if s.todo_album_id is not None and not conn.execute(
+            "SELECT 1 FROM u.albums WHERE id=? AND filters IS NULL", (s.todo_album_id,)).fetchone():
+        s.todo_album_id = None
+    if s.inbox_folder_id is not None and not conn.execute(
+            "SELECT 1 FROM u.folders WHERE id=? AND removed_at IS NULL", (s.inbox_folder_id,)).fetchone():
+        s.inbox_folder_id = None
+    return s
 
 
 def _bad(key: str, why: str) -> ApiError:
@@ -80,6 +99,18 @@ def _bad(key: str, why: str) -> ApiError:
 
 
 def _validate(key: str, value):
+    if key in ("todo_album_id", "inbox_folder_id"):
+        if value is None:
+            return None
+        if type(value) is not int or not 0 < value < 2 ** 63:
+            raise _bad(key, "应为相册编号或 null" if key == "todo_album_id" else "应为照片文件夹编号或 null")
+        return value
+    if key == "small_video_dirs":
+        ok = isinstance(value, list) and len(value) <= 1000 and all(
+            isinstance(v, dict) and set(v) == {"folder_id", "dir"} and type(v["folder_id"]) is int and isinstance(v["dir"], str) for v in value)
+        if not ok:
+            raise _bad(key, "应为 [{folder_id, dir}] 列表")
+        return value
     kind = type(getattr(Settings(), key))
     if kind is float and isinstance(value, int) and not isinstance(value, bool):
         value = float(value)
@@ -87,7 +118,7 @@ def _validate(key: str, value):
         raise _bad(key, f"类型应为 {kind.__name__}")
     if kind is str:
         value = value.strip()
-    limits = {"vision_concurrency": (1, 32), "vision_timeout": (5, 3600)}
+    limits = {"vision_concurrency": (1, 32), "vision_timeout": (5, 3600), "small_video_limit_gb": (1, 100000)}
     if key in limits and not limits[key][0] <= value <= limits[key][1]:
         raise _bad(key, f"应在 {limits[key][0]}~{limits[key][1]} 之间")
     if key == "scan_interval_minutes" and value and not 5 <= value <= 10080:
@@ -116,6 +147,8 @@ def update(store, changes: dict) -> Settings:
     consent = changes.pop("vision_upload_consent", None)
     if unknown := set(changes) - (set(FIELDS) - {"vision_upload_host"}):
         raise ApiError("invalid_setting", f"没有这个设置项：{sorted(unknown)[0]}", details={"setting": sorted(unknown)[0]})
+    if (inbox := _validate("inbox_folder_id", changes.get("inbox_folder_id"))) is not None:
+        uploads.check_inbox(store.conn, inbox)  # 要碰磁盘，不能放在事务里
     with store.tx() as c:
         s = load(c)
         old_host = s.vision_host
@@ -130,6 +163,12 @@ def update(store, changes: dict) -> Settings:
         if s.vision_enabled and s.vision_remote and s.vision_upload_host != s.vision_host:
             raise ApiError("upload_consent_required", "这个模型不在你的本地网络里，启用后照片会发送给它，需要先确认", 409,
                            {"host": s.vision_host})
+        if "todo_album_id" in changes and s.todo_album_id is not None:
+            alb = c.execute("SELECT filters FROM u.albums WHERE id=?", (s.todo_album_id,)).fetchone()
+            if alb is None:
+                raise ApiError("not_found", "没有这个相册", 404, {"album_id": s.todo_album_id})
+            if alb["filters"]:
+                raise ApiError("conflict", "待修清单只能指定普通相册，不能选自动相册", 409, {"album_id": s.todo_album_id})
         c.execute("INSERT OR REPLACE INTO u.kv(key, value) VALUES(?,?)", (KEY, json.dumps(asdict(s), ensure_ascii=False)))
     return s
 

@@ -51,11 +51,14 @@ def test_everything_except_the_shell_needs_login(library):
         for path, method in [*paths, ("/mcp", "POST"), ("/mcp", "GET"), ("/api/v1/nothing", "GET"), ("/api/v2/x", "GET")]:
             if (method, path) in {("GET", "/api/v1/health"), ("GET", "/api/v1/session"), ("POST", "/api/v1/session")}:
                 continue
-            r = c.request(method, path.replace("{id:int}", "1"), headers={"Origin": "http://127.0.0.1:8686"})
-            assert r.status_code == 401, (method, path)
+            r = c.request(method, path.replace("{id:int}", "1").replace("{token:str}", "missing"), headers={"Origin": "http://127.0.0.1:8686"})
+            if method in ("GET", "HEAD") and path.startswith("/api/v1/shared/"):
+                assert r.status_code == 404, (method, path)
+            else:
+                assert r.status_code == 401, (method, path)
         assert c.get("/").status_code == 200
         assert c.get("/api/v1/health").json() == {"status": "ok"}
-        assert c.get("/api/v1/session").json() == {"authenticated": False, "mode": "token"}
+        assert c.get("/api/v1/session").json() == {"authenticated": False, "mode": "token", "role": None, "can": []}
 
 
 def test_token_link_sets_cookie_and_leaves_no_token_in_address(library):
@@ -171,6 +174,24 @@ def test_security_headers_and_no_store(client):
     r = client.get("/")
     assert "default-src 'self'" in r.headers["content-security-policy"] and r.headers["x-frame-options"] == "DENY"
     assert client.get("/api/v1/library").headers["cache-control"] == "no-store"
+
+
+def test_webmanifest_mime_type_and_csp(library, monkeypatch):
+    from dataclasses import replace
+
+    web_dir = library.store.cfg.data_dir / "web"
+    web_dir.mkdir(exist_ok=True)
+    (web_dir / "index.html").write_text("<!doctype html><title>RawLab Photos</title>", encoding="utf-8")
+    (web_dir / "manifest.webmanifest").write_text('{"name":"RawLab Photos","display":"standalone"}', encoding="utf-8")
+    monkeypatch.setattr(library.store, "cfg", replace(library.store.cfg, web_dir=web_dir))
+    with client_for(library.store) as c:
+        r = c.get("/manifest.webmanifest")
+        assert r.status_code == 200
+        assert r.headers["content-type"].startswith("application/manifest+json")
+        assert r.headers["cache-control"] == "no-cache"
+        assert "default-src 'self'" in r.headers["content-security-policy"]
+        assert "object-src 'none'" in r.headers["content-security-policy"]
+        assert r.json()["display"] == "standalone"
 
 
 def test_static_files_do_not_leak(library, client):

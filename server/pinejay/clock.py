@@ -121,7 +121,7 @@ def run(store) -> dict:
 
 def _rows(conn) -> list:
     return conn.execute(
-        """SELECT m.photo_id, p.dir, p.stem, p.taken_at, p.taken_src, m.model, COALESCE(m.make,'')||' '||COALESCE(m.model,'') AS device,
+        """SELECT m.photo_id, p.dir, p.stem, p.taken_at, p.taken_src, m.reader, m.model, COALESCE(m.make,'')||' '||COALESCE(m.model,'') AS device,
                   m.camera_at, m.auto_at, m.auto_src, m.utc_at, m.gps_lon, m.utc_offset, m.gps_time
            FROM meta m JOIN photos p ON p.id=m.photo_id""").fetchall()
 
@@ -171,7 +171,7 @@ def _run(store) -> dict:
                 local = utc + (home(camera) if there is None else there)
             else:
                 local = camera
-            at, src = _iso(local), "clock" if rule else "zone" if local != camera else "camera"
+            at, src = _iso(local), "clock" if rule else "zone" if (local != camera or r["reader"] == "video_zone") else "camera"
         utc_at = None if utc is None else _iso(utc)
         if (at, src, utc_at) != (r["auto_at"], r["auto_src"], r["utc_at"]):
             auto_changes.append((at, src, utc_at, r["photo_id"]))

@@ -5,6 +5,7 @@
 """
 import importlib.util
 import io
+import json
 import logging
 import threading
 from collections import Counter, defaultdict
@@ -14,7 +15,8 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from . import copies, settings
+from . import copies, settings, tuck
+from .access import OWNER, Access
 from .errors import ApiError
 from .models import ModelFile
 from .store import clear_error, now, record_error, retryable
@@ -55,10 +57,10 @@ class Finder:
                                 cv2.FaceRecognizerSF.create(str(self.files[1]), ""))
         return self._local.nets
 
-    def faces(self, path: Path) -> list[dict]:
+    def faces(self, source: Path | bytes) -> list[dict]:
         """位置用占画面的比例表示，换了预览尺寸也不用重算。"""
         detector, recognizer = self._nets()
-        with Image.open(path) as im:
+        with Image.open(io.BytesIO(source) if isinstance(source, (bytes, bytearray)) else source) as im:
             pixels = np.asarray(im.convert("RGB"))[:, :, ::-1].copy()
         h, w = pixels.shape[:2]
         detector.setInputSize((w, h))
@@ -91,7 +93,10 @@ def run(ctx, limit: int, finder=None) -> int:
 
     def work(r):
         try:
-            return finder.faces(ctx.cfg.image_path(r["fingerprint"], "preview"))
+            found = store.read_preview(r["fingerprint"], "preview")
+            if found is None:
+                raise OSError("找不到这张照片的预览图")
+            return finder.faces(found[1])
         except Exception as exc:
             return exc
 
@@ -259,7 +264,10 @@ def _require(conn, person_id: int):
     return row
 
 
-def update(store, person_id: int, changes: dict) -> None:
+def update(store, person_id: int, changes: dict, access: Access = OWNER) -> None:
+    visible = lambda pid: access.is_owner or bool(listing(store.conn, only=pid, access=access))
+    if not visible(person_id):
+        raise ApiError("not_found", "没有这个人物", 404)
     with store.tx() as c:
         _require(c, person_id)
         if "name" in changes:
@@ -267,9 +275,10 @@ def update(store, person_id: int, changes: dict) -> None:
             if name is not None and (not isinstance(name, str) or len(name.strip()) > 80):
                 raise ApiError("invalid_parameter", "名字应为 80 字以内的文字", details={"parameter": "name"})
             name = (name or "").strip() or None
-            other = name and c.execute("SELECT id FROM u.people WHERE name=? AND id<>?", (name, person_id)).fetchone()
+            # 和家人看不到的人重名时照样存，说“已经有了”就等于说出了那个人；主人看到两个同名的，自己合并就行
+            other = next((r[0] for r in c.execute("SELECT id FROM u.people WHERE name=? AND id<>?", (name, person_id)).fetchall() if visible(r[0])), None) if name else None
             if other:
-                raise ApiError("name_taken", f"已经有一个“{name}”了，要合并到一起吗？", 409, {"person_id": other[0]})
+                raise ApiError("name_taken", f"已经有一个“{name}”了" + ("，要合并到一起吗？" if access.is_owner else ""), 409, {"person_id": other})
             c.execute("UPDATE u.people SET name=? WHERE id=?", (name, person_id))
         if "hidden" in changes:
             c.execute("UPDATE u.people SET hidden=? WHERE id=?", (int(changes["hidden"]), person_id))
@@ -279,6 +288,7 @@ def update(store, person_id: int, changes: dict) -> None:
 def merge(store, person_id: int, others: list[int]) -> None:
     with store.tx() as c:
         target = _require(c, person_id)
+        merged: set[int] = set()
         for other in dict.fromkeys(others):
             if other == person_id:
                 continue
@@ -289,6 +299,22 @@ def merge(store, person_id: int, others: list[int]) -> None:
             c.execute("UPDATE faces SET person_id=? WHERE person_id=?", (person_id, other))
             c.execute("UPDATE OR REPLACE u.person_faces SET person_id=? WHERE person_id=? AND belongs=1", (person_id, other))
             c.execute("DELETE FROM u.people WHERE id=?", (other,))
+            merged.add(other)
+        if merged:
+            # 如果有自动相册按人物筛选引用了被并掉的人，一并改到保留的人物上
+            for aid, raw_f in c.execute("SELECT id, filters FROM u.albums WHERE filters IS NOT NULL").fetchall():
+                flt = json.loads(raw_f)
+                if "person_id" not in flt:
+                    continue
+                val = flt["person_id"]
+                if isinstance(val, list):
+                    nxt = list(dict.fromkeys(person_id if x in merged else x for x in val))
+                    if nxt != val:
+                        flt["person_id"] = nxt[0] if len(nxt) == 1 else nxt
+                        c.execute("UPDATE u.albums SET filters=? WHERE id=?", (json.dumps(flt, ensure_ascii=False), aid))
+                elif val in merged:
+                    flt["person_id"] = person_id
+                    c.execute("UPDATE u.albums SET filters=? WHERE id=?", (json.dumps(flt, ensure_ascii=False), aid))
         remember(c, [person_id])
 
 
@@ -307,35 +333,155 @@ def remove(store, person_id: int, photo_ids: list[int]) -> None:
 
 # ---------- 查询 ----------
 
-def listing(conn, hidden: bool = False, only: int | None = None) -> list[dict]:
-    rows = conn.execute(f"""SELECT k.id, k.name, k.hidden, COUNT(DISTINCT p.id) AS photos, MAX(a.w*a.h*a.score) AS best, a.id AS face_id
-                            FROM u.people k LEFT JOIN faces a ON a.person_id=k.id LEFT JOIN photos p ON p.content_id=a.content_id AND {copies.SHOWN}
-                            WHERE {'k.id=:only' if only else 'k.hidden=:hidden'} GROUP BY k.id
-                            HAVING photos>0 OR k.name IS NOT NULL OR :only IS NOT NULL
-                            ORDER BY k.name IS NULL, photos DESC, k.id""", {"hidden": int(hidden), "only": only}).fetchall()
+# 选头像用同一段查询：只从有预览图的照片里挑最清楚的一张，保证列表、304 与头像一致
+BEST_FACE = """SELECT a.id FROM faces a JOIN contents ct ON ct.id=a.content_id
+               WHERE a.person_id={pid} AND ct.preview_edge IS NOT NULL
+               ORDER BY a.w*a.h*a.score DESC, a.id LIMIT 1"""
+
+
+def _best_face_sql(conn, pid_expr: str, access: Access) -> tuple[str, list]:
+    """选头像用同一段查询；过滤已收起照片，有隐藏文件夹时也只从可见照片里挑。"""
+    f_sql, f_args = access.folder_clause("fp")
+    tuck_on = tuck.enabled(conn)
+    if not f_sql and not tuck_on:
+        return BEST_FACE.format(pid=pid_expr), []
+    shown_fp = tuck.shown(conn, "fp")
+    extra = f" AND {f_sql}" if f_sql else ""
+    sql = (f"SELECT a.id FROM faces a JOIN contents ct ON ct.id=a.content_id "
+           f"WHERE a.person_id={pid_expr} AND ct.preview_edge IS NOT NULL "
+           f"AND EXISTS (SELECT 1 FROM photos fp WHERE fp.content_id=a.content_id AND {shown_fp}{extra}) "
+           f"ORDER BY a.w*a.h*a.score DESC, a.id LIMIT 1")
+    return sql, f_args
+
+
+def listing(conn, hidden: bool = False, only: int | None = None, access: Access = OWNER) -> list[dict]:
+    if access.is_family and hidden:
+        return []
+    f_sql, f_args = access.folder_clause("p")
+    face_sql, face_args = _best_face_sql(conn, "k.id", access)
+    shown = tuck.shown(conn)
+    join_extra = f" AND {f_sql}" if f_sql else ""
+    if only is not None:
+        where_sql = "k.id=? AND k.hidden=0" if access.is_family else "k.id=?"
+        where_args = [only]
+    else:
+        where_sql = "k.hidden=?"
+        where_args = [int(hidden)]
+    having_sql = "HAVING photos>0" if access.is_family else "HAVING photos>0 OR k.name IS NOT NULL OR ? IS NOT NULL"
+    having_args = [] if access.is_family else [only]
+    rows = conn.execute(
+        f"""SELECT k.id, k.name, k.hidden, COUNT(DISTINCT p.id) AS photos, ({face_sql}) AS face_id
+            FROM u.people k LEFT JOIN faces a ON a.person_id=k.id LEFT JOIN photos p ON p.content_id=a.content_id AND {shown}{join_extra}
+            WHERE {where_sql} GROUP BY k.id
+            {having_sql}
+            ORDER BY k.name IS NULL, photos DESC, k.id""",
+        [*face_args, *f_args, *where_args, *having_args],
+    ).fetchall()
     return [{"id": r["id"], "name": r["name"], "hidden": bool(r["hidden"]), "photos": r["photos"],
              "face_url": r["face_id"] and f"/api/v1/people/{r['id']}/face?v={r['face_id']}"} for r in rows]
 
 
-def in_photo(conn, content_id: int | None) -> list[dict]:
+def together(conn, person_id: int, with_ids: list[int] = (), limit: int = 6, access: Access = OWNER) -> list[dict]:
+    """列出最常和指定人物（可叠加多位）同时出现的已命名人物，最多 limit 个。"""
+    row = _require(conn, person_id)
+    if access.is_family and row["hidden"]:
+        raise ApiError("not_found", "没有这个人物", 404)
+    f_sql, f_args = access.folder_clause("p")
+    extra = f" AND {f_sql}" if f_sql else ""
+    shown = tuck.shown(conn)
+    if access.is_family:
+        seen = conn.execute(
+            f"SELECT 1 FROM faces a JOIN photos p ON p.content_id=a.content_id WHERE a.person_id=? AND {shown}{extra} LIMIT 1",
+            [person_id, *f_args],
+        ).fetchone()
+        if seen is None:
+            raise ApiError("not_found", "没有这个人物", 404)
+
+    selected = list(dict.fromkeys([person_id, *(i for i in with_ids if i != person_id)]))
+    if access.is_family and len(selected) > 1:
+        others = selected[1:]
+        marks = ",".join("?" * len(others))
+        valid = conn.execute(f"SELECT COUNT(*) FROM u.people WHERE id IN ({marks}) AND hidden=0", others).fetchone()[0]
+        if valid != len(others):
+            return []
+
+    if len(selected) == 1:
+        shared_sql = "SELECT DISTINCT content_id FROM faces WHERE person_id=?"
+    else:
+        shared_sql = " INTERSECT ".join("SELECT content_id FROM faces WHERE person_id=?" for _ in selected)
+    excl = ",".join("?" * len(selected))
+    rows = conn.execute(
+        f"""WITH shared_c AS ({shared_sql}),
+                 visible_p AS (
+                     SELECT p.id AS photo_id, p.content_id
+                     FROM shared_c sc
+                     JOIN photos p ON p.content_id=sc.content_id
+                     WHERE {shown}{extra}
+                 )
+            SELECT k.id, k.name, COUNT(DISTINCT vp.photo_id) AS photos
+            FROM visible_p vp
+            JOIN faces f ON f.content_id=vp.content_id
+            JOIN u.people k ON k.id=f.person_id
+            WHERE k.hidden=0 AND k.name IS NOT NULL AND k.id NOT IN ({excl})
+            GROUP BY k.id
+            HAVING photos > 0
+            ORDER BY photos DESC, k.id
+            LIMIT ?""",
+        [*selected, *f_args, *selected, limit],
+    ).fetchall()
+    if not rows:
+        return []
+    face_sql, face_args = _best_face_sql(conn, "?", access)
+    out = []
+    for r in rows:
+        f_row = conn.execute(face_sql, [r["id"], *face_args]).fetchone()
+        fid = f_row[0] if f_row else None
+        out.append({"id": r["id"], "name": r["name"], "photos": r["photos"],
+                    "face_url": fid and f"/api/v1/people/{r['id']}/face?v={fid}"})
+    return out
+
+
+def in_photo(conn, content_id: int | None, access: Access = OWNER) -> list[dict]:
+    if access.is_owner:
+        return [dict(r) for r in conn.execute(
+            """SELECT k.id, k.name, MIN(a.x) AS x FROM faces a JOIN u.people k ON k.id=a.person_id
+               WHERE a.content_id=? AND k.hidden=0 GROUP BY k.id ORDER BY x""", (content_id,))]
+    f_sql, f_args = access.folder_clause("p")
+    extra = f" AND {f_sql}" if f_sql else ""
+    shown = tuck.shown(conn)
     return [dict(r) for r in conn.execute(
-        """SELECT k.id, k.name, MIN(a.x) AS x FROM faces a JOIN u.people k ON k.id=a.person_id
-           WHERE a.content_id=? AND k.hidden=0 GROUP BY k.id ORDER BY x""", (content_id,))]
+        f"""SELECT k.id, k.name, MIN(a.x) AS x FROM faces a JOIN u.people k ON k.id=a.person_id
+            WHERE a.content_id=? AND k.hidden=0
+              AND EXISTS (SELECT 1 FROM faces a2 JOIN photos p ON p.content_id=a2.content_id
+                          WHERE a2.person_id=k.id AND {shown}{extra})
+            GROUP BY k.id ORDER BY x""", [content_id, *f_args])]
 
 
-def face(conn, cfg, person_id: int, edge: int = 240) -> bytes:
-    """最清楚的那张脸，四周留一点头发和下巴。"""
-    _require(conn, person_id)
-    r = conn.execute("""SELECT a.*, ct.fingerprint, MAX(a.w*a.h*a.score) FROM faces a JOIN contents ct ON ct.id=a.content_id
-                        WHERE a.person_id=?""", (person_id,)).fetchone()
-    path = cfg.image_path(r["fingerprint"], "preview") if r["fingerprint"] else None
-    if path is None or not path.is_file():
+def face_id(conn, person_id: int, access: Access = OWNER) -> int | None:
+    """只查最清楚且有预览图那张脸的编号，不读预览图也不裁剪，供 304 快速校验。"""
+    row = _require(conn, person_id)
+    if access.is_family and row["hidden"]:
+        raise ApiError("not_found", "没有这个人物", 404)
+    sql, args = _best_face_sql(conn, "?", access)
+    r = conn.execute(sql, [person_id, *args]).fetchone()
+    if access.is_family and r is None:
+        raise ApiError("not_found", "没有这个人物", 404)
+    return r[0] if r else None
+
+
+def face(store, person_id: int, edge: int = 240, access: Access = OWNER) -> tuple[bytes, int]:
+    """最清楚且有预览图的那张脸，四周留一点头发和下巴。返回 (JPEG 字节, 脸部编号)。"""
+    conn = store.conn
+    fid = face_id(conn, person_id, access=access)
+    r = conn.execute("SELECT a.*, ct.fingerprint FROM faces a JOIN contents ct ON ct.id=a.content_id WHERE a.id=?", (fid,)).fetchone() if fid else None
+    found = store.read_preview(r["fingerprint"], "preview") if r else None
+    if found is None:
         raise ApiError("photo_not_ready", "这个人物还没有可用的照片", 404)
-    with Image.open(path) as im:
+    with Image.open(io.BytesIO(found[1])) as im:
         w, h = im.size
         half = min(max(r["w"] * w, r["h"] * h) * 0.8, w / 2, h / 2)
         cx = min(max((r["x"] + r["w"] / 2) * w, half), w - half)
         cy = min(max((r["y"] + r["h"] / 2) * h, half), h - half)
         buf = io.BytesIO()
         im.convert("RGB").resize((edge, edge), Image.Resampling.LANCZOS, box=(cx - half, cy - half, cx + half, cy + half)).save(buf, "JPEG", quality=88)
-    return buf.getvalue()
+    return buf.getvalue(), fid

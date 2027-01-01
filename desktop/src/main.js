@@ -9,7 +9,7 @@ let quitting = false;
 
 const server = new ServerProcess({
   onExit: (output) => {
-    dialog.showErrorBox("Pinejay 意外停止了", output || "请重新打开 Pinejay。");
+    dialog.showErrorBox("RawLab Photos 意外停止了", output || "请重新打开 RawLab Photos。");
     app.exit(1);
   },
 });
@@ -48,7 +48,7 @@ if (!app.requestSingleInstanceLock()) {
       if (!quitting) await open();
     } catch (error) {
       if (quitting) return;
-      dialog.showErrorBox("Pinejay 启动失败", error.message);
+      dialog.showErrorBox("RawLab Photos 启动失败", error.message);
       app.quit();
     }
   });

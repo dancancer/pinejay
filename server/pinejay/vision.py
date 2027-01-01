@@ -74,11 +74,11 @@ def try_out(s) -> None:
         raise ModelError("回答的不是模型服务的格式", "not_found") from exc
 
 
-def image_part(path) -> dict:
-    with Image.open(path) as im:
+def image_part(source) -> dict:
+    with Image.open(io.BytesIO(source) if isinstance(source, (bytes, bytearray)) else source) as im:
         im.thumbnail((SEND_EDGE, SEND_EDGE), Image.Resampling.LANCZOS)
         buf = io.BytesIO()
-        im.save(buf, "JPEG", quality=85)
+        im.convert("RGB").save(buf, "JPEG", quality=85)
     return {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()}}
 
 
@@ -159,27 +159,39 @@ def run(ctx, limit: int) -> int:
                             m.fnumber, m.iso {PENDING_WHERE} GROUP BY c.id
                             ORDER BY v.content_id IS NOT NULL, p.taken_at DESC, p.id DESC LIMIT :limit""",
                         {"since": ctx.since, "limit": limit}).fetchall()
-    unavailable, done, queue = None, 0, list(reversed(todo))
-    with ThreadPoolExecutor(s.vision_concurrency) as ex:
-        running = {}
-        while running or (queue and not (unavailable or stopped(ctx, s))):
-            while queue and len(running) < s.vision_concurrency and not (unavailable or stopped(ctx, s)):
-                r = queue.pop()
-                running[ex.submit(annotate, s, ctx.cfg.image_path(r["fingerprint"], "preview"), r)] = r
-            finished, _ = wait(running, timeout=5, return_when=FIRST_COMPLETED)
-            for fut in finished:
-                r = running.pop(fut)
-                exc = fut.exception()
-                if isinstance(exc, ModelUnavailable):
-                    unavailable = exc
-                    continue
-                with ctx.store.tx() as c:
-                    if exc:
-                        record_error(c, r["id"], "vision", f"{type(exc).__name__}: {exc}")
-                    else:
-                        save(c, r["content_id"], *fut.result(), s.vision_model)
-                        clear_error(c, r["id"], "vision")
-                done += 1
+    unavailable, done, queue, updated_cids = None, 0, list(reversed(todo)), []
+    try:
+        with ThreadPoolExecutor(s.vision_concurrency) as ex:
+            running = {}
+            while running or (queue and not (unavailable or stopped(ctx, s))):
+                while queue and len(running) < s.vision_concurrency and not (unavailable or stopped(ctx, s)):
+                    r = queue.pop()
+                    found = ctx.store.read_preview(r["fingerprint"], "preview")
+                    if found is None:
+                        with ctx.store.tx() as c:
+                            record_error(c, r["id"], "vision", "找不到这张照片的预览图")
+                        done += 1
+                        continue
+                    running[ex.submit(annotate, s, found[1], r)] = r
+                finished, _ = wait(running, timeout=5, return_when=FIRST_COMPLETED)
+                for fut in finished:
+                    r = running.pop(fut)
+                    exc = fut.exception()
+                    if isinstance(exc, ModelUnavailable):
+                        unavailable = exc
+                        continue
+                    with ctx.store.tx() as c:
+                        if exc:
+                            record_error(c, r["id"], "vision", f"{type(exc).__name__}: {exc}")
+                        else:
+                            save(c, r["content_id"], *fut.result(), s.vision_model)
+                            clear_error(c, r["id"], "vision")
+                            updated_cids.append(r["content_id"])
+                    done += 1
+    finally:
+        if updated_cids:
+            from . import tuck
+            tuck.refresh(ctx.store, content_ids=updated_cids)
     if unavailable:
         raise unavailable
     return done

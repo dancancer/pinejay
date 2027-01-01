@@ -7,7 +7,7 @@
   "main": "src/main.js",
   "scripts": {
     "start": "electron .",
-    "test": "node --test test/server-process.test.js",
+    "test": "node --test test/server-process.test.js test/ffmpeg.test.mjs",
     "smoke": "electron test/smoke.js",
     "bundle": "node scripts/bundle.mjs",
     "pack": "electron-builder --dir",
@@ -17,10 +17,10 @@
     "electron": "^45.8.2",
     "electron-builder": "^26.18.0"
   },
-  "productName": "Pinejay",
-  "author": "Pinejay contributors",
+  "productName": "RawLab Photos",
+  "author": "RawLab Photos contributors",
   "build": {
-    "appId": "app.pinejay.desktop",
+    "appId": "com.rawtools.rawlab.photos",
     "electronDist": "node_modules/electron/dist",
     "directories": {
       "output": "dist",
@@ -37,7 +37,7 @@
         "to": "server"
       }
     ],
-    "artifactName": "${productName}-${version}-${os}-${arch}.${ext}",
+    "artifactName": "RawLab-Photos-${version}-${os}-${arch}.${ext}",
     "electronLanguages": [
       "zh_CN",
       "en"

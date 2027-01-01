@@ -94,13 +94,15 @@ def test_guessed_values_are_marked(lib, client):
 
 def test_images_and_caching(lib, client):
     item = client.get("/api/v1/photos").json()["photos"][0]
+    assert item["small_url"] and item["color"] and item["color"].startswith("#") and len(item["color"]) == 7
     r = client.get(item["thumb_url"])
-    assert r.headers["content-type"] == "image/jpeg" and r.content[:2] == b"\xff\xd8"
+    assert r.headers["content-type"] == "image/webp" and r.content[:4] == b"RIFF" and r.content[8:12] == b"WEBP"
     assert "immutable" in r.headers["cache-control"] and "private" in r.headers["cache-control"]
     assert client.get(item["thumb_url"], headers={"If-None-Match": r.headers["etag"]}).status_code == 304
     assert client.get(f"/api/v1/photos/{item['id']}/preview").headers["cache-control"] == "private, no-cache"
     # 预览被清理掉后，下一轮自动补上
-    shutil.rmtree(lib.store.cfg.data_dir / "previews")
+    lib.store.preview_conn.execute("DELETE FROM previews")
+    lib.store.preview_conn.commit()
     assert client.get(item["thumb_url"]).json()["error"]["code"] == "photo_not_ready"
     lib.index()
     assert client.get(item["thumb_url"]).status_code == 200
@@ -165,7 +167,7 @@ def test_correcting_time_place_and_description(lib, client):
     assert r["taken"]["at"] == "1999-12-31T23:59:00" and r["taken"]["source"] == "manual" and not r["taken"]["inferred"]
     assert r["taken"]["camera_at"] == r["taken"]["automatic_at"] == "2024-05-01T10:00:00"
     assert (r["place"]["source"], r["place"]["city"], r["place"]["lat"]) == ("manual", "甲市", None)
-    assert r["description"] == {"text": "第一次看海", "source": "manual", "inferred": False}
+    assert r["description"] == {"text": "第一次看海", "source": "manual", "inferred": False, "model_text": None}
     assert names(lib, client.get("/api/v1/photos?q=看海 甲市&year=1999")) == ["beach"]
     lib.index()
     assert client.get(url).json()["taken"]["source"] == "manual"
@@ -180,6 +182,58 @@ def test_undoing_a_date_on_a_photo_without_camera_time(lib, client):
     url = f"/api/v1/photos/{lib.id('2023-12-31/scan.png')}"
     client.patch(url, json={"taken_at": "1985-06-01"})
     assert client.patch(url, json={"taken_at": None}).json()["taken"]["source"] == "folder"
+
+
+def test_manual_description_keeps_model_text_searchable_and_in_detail(lib, client):
+    from pinejay import vision, vocab
+    pid = lib.id("2024/beach.jpg")
+    cid = lib.store.conn.execute("SELECT content_id FROM photos WHERE id=?", (pid,)).fetchone()[0]
+    vision.save(lib.store.conn, cid, vocab.normalize({"description": "海边日落下的栈桥", "keywords": "栈桥"}), "{}", "m")
+    lib.index()
+
+    url = f"/api/v1/photos/{pid}"
+    before = client.get(url).json()["description"]
+    assert before == {"text": "海边日落下的栈桥", "source": "model", "inferred": True, "model_text": "海边日落下的栈桥"}
+
+    # 手写后详情同时返回手写和模型原话，两边都能搜到
+    edited = client.patch(url, json={"description": "那年夏天和朋友散步"}).json()["description"]
+    assert edited == {"text": "那年夏天和朋友散步", "source": "manual", "inferred": False, "model_text": "海边日落下的栈桥"}
+    assert names(lib, client.get("/api/v1/photos", params={"q": "散步"})) == ["beach"]
+    assert names(lib, client.get("/api/v1/photos", params={"q": "栈桥"})) == ["beach"]
+    assert names(lib, client.get("/api/v1/photos", params={"q": "日落"})) == ["beach"]
+
+    # 模拟旧库里曾把模型原话从 texts 去掉：下次整理自动补回
+    with lib.store.tx() as c:
+        c.execute("UPDATE texts SET text='那年夏天和朋友散步' WHERE photo_id=?", (pid,))
+    assert names(lib, client.get("/api/v1/photos", params={"q": "日落"})) == []
+    lib.index()
+    assert names(lib, client.get("/api/v1/photos", params={"q": "日落"})) == ["beach"]
+
+    # 清空后回到模型原来的描述，手写词不再搜到
+    restored = client.patch(url, json={"description": ""}).json()["description"]
+    assert restored == {"text": "海边日落下的栈桥", "source": "model", "inferred": True, "model_text": "海边日落下的栈桥"}
+    assert names(lib, client.get("/api/v1/photos", params={"q": "日落"})) == ["beach"]
+    assert names(lib, client.get("/api/v1/photos", params={"q": "散步"})) == []
+
+
+def test_merged_semantic_search_pins_manual_and_keeps_model_fallback(lib, client):
+    from pinejay import search, vision, vocab
+    a, b, c = lib.id("2024/beach.jpg"), lib.id("2024/portrait.jpg"), lib.id("2023-12-31/scan.png")
+    cid_a = lib.store.conn.execute("SELECT content_id FROM photos WHERE id=?", (a,)).fetchone()[0]
+    vision.save(lib.store.conn, cid_a, vocab.normalize({"description": "海边日落下的栈桥", "keywords": "栈桥"}), "{}", "m")
+    client.patch(f"/api/v1/photos/{a}", json={"description": "和朋友散步"})
+    client.patch(f"/api/v1/photos/{c}", json={"description": "栈桥合影"})
+    lib.index()
+
+    # 按画面搜“栈桥”：手写命中(c)排最前 -> 画面高分(b)居中 -> 改写过描述但保留模型原话且画面低分(a)在末尾兜底
+    scores = {b: 0.9, a: 0.01, c: 0.01}
+    rank = lambda found: sorted([(pid, scores.get(pid, 0.0)) for pid, _ in found], key=lambda x: -x[1])
+    enough = lambda ranked: sum(1 for _, s in ranked if s >= 0.5)
+    got = [p["id"] for p in search.ranked_page(lib.store.conn, {}, rank, None, 20, enough=enough, pin="栈桥")["photos"]]
+    assert got == [c, b, a]
+    # 搜手写词“散步”时 a 置顶
+    got2 = [p["id"] for p in search.ranked_page(lib.store.conn, {}, rank, None, 20, enough=enough, pin="散步")["photos"]]
+    assert got2[0] == a
 
 
 def test_albums(lib, client):
@@ -215,6 +269,21 @@ def test_map_points(lib, client):
     assert p["photo_id"] == lib.id("2024/beach.jpg") and p["inferred"] is False
     assert names(lib, client.get("/api/v1/photos", params={"bbox": p["bbox"]})) == ["beach"]
     assert client.get("/api/v1/photos/map", params={"view": "-5,170,5,-170"}).json()["in_view"] == 0
+
+
+def test_map_points_do_not_cover_each_other():
+    from pinejay import search
+    # 一条横线上每隔 12 像素一堆，格子聚合后边界两侧的仍会互相盖住
+    zoom, deg = 4.5, 360 / (256 * 2 ** 4.5)
+    cells = {(False, i, 0): [1 + i * 7 % 50, (1 + i * 7 % 50) * 10.0, (1 + i * 7 % 50) * i * 12 * deg, 10, i * 12 * deg, 10, i * 12 * deg, i] for i in range(40)}
+    cells[(True, 0, 0)] = [1, 10.0, 0.0, 10, 0, 10, 0, 99]
+    total = sum(c[0] for c in cells.values())
+    pins = search._apart({k: list(v) for k, v in cells.items()}, zoom)
+    assert sum(c[0] for _, c in pins) == total and 5 < len(pins) < 25
+    assert [c[7] for approx, c in pins if approx] == [99]  # 推测的地点不和准确的合在一起
+    exact = sorted((c[2] / c[0] / deg, search.pin_size(c[0])) for approx, c in pins if not approx)
+    for (x, a), (y, b) in zip(exact, exact[1:]):
+        assert y - x >= (a + b) / 2 * search.TOUCH - 1e-6
 
 
 def test_relief_tiles(lib, client):
@@ -313,6 +382,56 @@ def test_album_shows_a_photo_once_when_two_marks_meet(lib, client):
     lib.index()
     r = client.get("/api/v1/photos", params={"album_id": album, "sort": "album"}).json()
     assert r["total"] == len(r["photos"]) == 1
+
+
+def test_album_cover_and_oldest_month_paging(lib, client):
+    # beach(2024-05-01), portrait(2024-05-20), scan(2023-12-31), done(2022-01-05)
+    a, b, c, d = (lib.id(n) for n in ("2024/beach.jpg", "2024/portrait.jpg", "2023-12-31/scan.png", "misc/100%_done.jpg"))
+    album = client.post("/api/v1/albums", json={"title": "旅行", "photo_ids": [a, b, c]}).json()
+    url = f"/api/v1/albums/{album['id']}"
+    assert (album["cover_photo_id"], album["cover_chosen"]) == (a, False)
+
+    # 最早和最晚一张的日期，加减照片后跟着变；空相册没有
+    assert (album["taken_from"], album["taken_to"]) == ("2023-12-31", "2024-05-20")
+    less = client.post(url + "/photos/remove", json={"photo_ids": [c]}).json()
+    assert (less["taken_from"], less["taken_to"]) == ("2024-05-01", "2024-05-20")
+    client.post(url + "/photos", json={"photo_ids": [c]})
+    empty = client.post("/api/v1/albums", json={"title": "空的"}).json()
+    assert (empty["taken_from"], empty["taken_to"]) == (None, None)
+
+    # 设为封面后，单个相册和相册列表都立刻生效；相册外的照片被拒绝
+    patched = client.patch(url, json={"cover_photo_id": b}).json()
+    assert (patched["cover_photo_id"], patched["cover_chosen"]) == (b, True)
+    listed = next(x for x in client.get("/api/v1/albums").json()["albums"] if x["id"] == album["id"])
+    assert (listed["cover_photo_id"], listed["cover_chosen"]) == (b, True)
+    assert client.patch(url, json={"cover_photo_id": d}).status_code == 404
+
+    # 封面照片移出相册后回到自动选的第一张，且不再标记为手动指定；重新加回也不变回去
+    removed = client.post(url + "/photos/remove", json={"photo_ids": [b]}).json()
+    assert (removed["cover_photo_id"], removed["cover_chosen"]) == (a, False)
+    listed = next(x for x in client.get("/api/v1/albums").json()["albums"] if x["id"] == album["id"])
+    assert (listed["cover_photo_id"], listed["cover_chosen"]) == (a, False)
+    client.post(url + "/photos", json={"photo_ids": [b]})
+    assert client.get(url).json()["cover_chosen"] is False
+
+    # 显式清空封面或把仅剩的封面照片也移出，都干净回退
+    assert client.patch(url, json={"cover_photo_id": c}).json()["cover_chosen"] is True
+    reset = client.patch(url, json={"cover_photo_id": None}).json()
+    assert (reset["cover_photo_id"], reset["cover_chosen"]) == (a, False)
+    assert client.patch(url, json={"cover_photo_id": c}).json()["cover_chosen"] is True
+    empty = client.post(url + "/photos/remove", json={"photo_ids": [a, b, c]}).json()
+    assert (empty["photos"], empty["cover_photo_id"], empty["cover_chosen"]) == (0, None, False)
+
+    # 相册与日期范围的时间线不认 sort、按新月在前返回；按月配 sort=oldest 翻页正确
+    client.post(url + "/photos", json={"photo_ids": [a, b, c]})
+    assert client.get("/api/v1/photos/timeline", params={"album_id": album["id"], "sort": "oldest"}).status_code == 400
+    tl = client.get("/api/v1/photos/timeline", params={"album_id": album["id"]}).json()
+    assert tl["months"] == [{"month": "2024-05", "count": 2}, {"month": "2023-12", "count": 1}]
+    assert walk(client, album_id=album["id"], sort="oldest", limit=1)[0] == [c, a, b]
+    assert walk(client, album_id=album["id"], sort="newest", limit=1)[0] == [b, a, c]
+    assert walk(client, album_id=album["id"], month="2024-05", sort="oldest", limit=1)[0] == [a, b]
+    assert walk(client, album_id=album["id"], month="2024-05", sort="newest", limit=1)[0] == [b, a]
+    assert walk(client, date_from="2023-12-31", date_to="2024-05-20", sort="oldest", limit=1)[0] == [c, a, b]
 
 
 def test_serves_the_built_interface(library, tmp_path):

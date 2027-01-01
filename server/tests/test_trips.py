@@ -97,7 +97,9 @@ def test_trips_over_http(library, client):
     client.post("/api/v1/photos/star", json={"photo_ids": [star], "starred": True})
     library.index()
     trip, = client.get("/api/v1/trips").json()["trips"]
-    assert trip == {"title": "日本 京都", "from": "2024-07-10", "to": "2024-07-12", "photos": 9, "cover_photo_id": star}
+    assert trip["cover_url"] and trip["cover_url"].startswith(f"/api/v1/photos/{star}/small?view=original&v=")
+    assert {k: v for k, v in trip.items() if k != "cover_url"} == {
+        "title": "日本 京都", "from": "2024-07-10", "to": "2024-07-12", "photos": 9, "cover_photo_id": star}
     listed = client.get("/api/v1/photos", params={"date_from": trip["from"], "date_to": trip["to"]}).json()
     assert listed["total"] == 9 and listed["photos"][0]["place_name"] == "京都"
 
@@ -120,6 +122,7 @@ def test_automatic_album(library, client):
     a, b, c = (library.id(f"{n}.jpg") for n in "abc")
     album = client.post("/api/v1/albums", json={"title": "七月", "filters": {"date_from": "2024-07-01", "date_to": "2024-07-31"}}).json()
     assert (album["photos"], album["cover_photo_id"], album["filters"]) == (2, b, {"date_from": "2024-07-01", "date_to": "2024-07-31"})
+    assert (album["taken_from"], album["taken_to"]) == ("2024-07-10", "2024-07-11")
     ids = lambda **q: [p["id"] for p in client.get("/api/v1/photos", params={"album_id": album["id"], **q}).json()["photos"]]
     assert ids() == ids(sort="album") == [b, a] and ids(camera="ACME One") == [a]
     assert client.get("/api/v1/photos/timeline", params={"album_id": album["id"]}).json()["total"] == 2

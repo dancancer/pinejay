@@ -1,19 +1,34 @@
 """/api/v1 的全部接口。说明文档见 docs/api.md，改接口时一起改。"""
+import hashlib
 import json
+import logging
+import mimetypes
+import os
 import re
+import subprocess
 import sys
+import tempfile
+from pathlib import Path
+from urllib.parse import quote
 
 from starlette.datastructures import QueryParams
 from starlette.concurrency import run_in_threadpool
-from starlette.requests import Request
-from starlette.responses import FileResponse, JSONResponse, Response
+from starlette.requests import ClientDisconnect, Request
+from starlette.responses import FileResponse, JSONResponse, MalformedRangeHeader, RangeNotSatisfiable, Response, StreamingResponse
 from starlette.routing import Route
 
-from . import __version__, adjust, auth, clock, copies, embed, folders, geo, models, people, places, relief, search, settings, trips, userdata, vision
+from . import __version__, access, adjust, auth, clock, compare, copies, edits, embed, export, folders, geo, highlights, memories, models, people, places, preview, relief, scan_report, search, settings, shares, small, trips, tuck, uploads, userdata, vision
 from .errors import ApiError
 from .indexer import FILE_STEPS
 
+log = logging.getLogger(__name__)
+
 MAX_IDS = 10_000
+MAX_DOWNLOAD = 500  # 编号都写在地址里，再多有的反向代理会嫌地址太长
+# 改单张照片的每一项要有哪项权限；没列的只有主人能改
+PHOTO_NEEDS = {"starred": "star", "taken_at": "info", "place": "info", "description": "info"}
+# 找相似只先列最像的这么多张，其余靠“看看不太像的”展开。不同照片、不同模型、图库大小差别都很大，按分数划线不合适。
+SIMILAR_TOP = 100
 
 
 def set_cookie(response: Response, token: str, secure: bool) -> None:
@@ -67,10 +82,25 @@ def query_int(query, name: str, default: int) -> int:
     return int(raw)
 
 
+def query_zoom(query) -> float:
+    """地图缩放可以是小数，合并挨得近的点要按屏幕上真实的大小算。"""
+    raw = query.get("zoom")
+    if raw is None:
+        return 2.0
+    if not re.fullmatch(r"-?\d{1,9}(\.\d{1,4})?", raw):
+        raise search.bad("zoom", "应为数字")
+    return float(raw)
+
+
 class Views:
     def __init__(self, store, indexer, checker: auth.Auth):
         self.store, self.indexer, self.auth = store, indexer, checker
+        self.comparer = compare.Comparer(store)
         self.vectors = embed.VectorIndex()
+        self.inbox = uploads.Inbox(store)
+
+    def _access(self, request) -> access.Access:
+        return access.for_session(self.store.conn, getattr(request.state, "session", None))
 
     # ---------- 会话 ----------
 
@@ -80,8 +110,19 @@ class Views:
     async def session(self, request):
         token = request.cookies.get(auth.COOKIE)
         scheme, _, bearer = request.headers.get("authorization", "").partition(" ")
-        who = await run_in_threadpool(self.auth.check, bearer if scheme.lower() == "bearer" else token)
-        return JSONResponse({"authenticated": who is not None, "mode": self.auth.mode})
+
+        def load():
+            who = self.auth.check(bearer if scheme.lower() == "bearer" else token)
+            if not who:
+                return None, None
+            try:
+                return who, access.for_session(self.store.conn, who)
+            except ApiError:
+                return None, None
+
+        who, acc = await run_in_threadpool(load)
+        return JSONResponse({"authenticated": who is not None, "mode": self.auth.mode, "role": who["role"] if who else None,
+                             "can": [p for p in access.PERMISSIONS if acc and p in acc.can], **({"role_name": acc.role_name} if acc and acc.is_family else {})})
 
     async def login(self, request):
         data = only(await body(request), "password", "device")
@@ -89,11 +130,10 @@ class Views:
         if device is not None:
             device = token_name(device)
         client = request.client.host if request.client else ""
-        await run_in_threadpool(self.auth.verify, data.get("password"), client)
-        token = await run_in_threadpool(self.auth.issue, device)
+        role, token = await run_in_threadpool(self.auth.login, data.get("password"), client, device)
         if device:
-            return JSONResponse({"authenticated": True, "token": token}, status_code=201)
-        response = JSONResponse({"authenticated": True})
+            return JSONResponse({"authenticated": True, "role": role, "token": token}, status_code=201)
+        response = JSONResponse({"authenticated": True, "role": role})
         # 浏览器自己报的来源是 https，说明前面有加密的反向代理
         set_cookie(response, token, secure=request.headers.get("origin", "").startswith("https://"))
         return response
@@ -102,18 +142,32 @@ class Views:
         session_id = request.state.session["id"]
         if session_id is not None:
             await run_in_threadpool(self.auth.revoke, session_id)
-        response = Response(status_code=204)
+        response = Response(status_code=204, headers={"Clear-Site-Data": '"cache"'})
         response.delete_cookie(auth.COOKIE, path="/", httponly=True, samesite="strict")
         return response
 
     async def change_password(self, request):
         data = only(await body(request), "current", "new")
         client = request.client.host if request.client else ""
-        await run_in_threadpool(self.auth.verify, data.get("current"), client)
+        await run_in_threadpool(lambda: self.auth.verify(data.get("current"), client, owner_only=True))
         await run_in_threadpool(auth.set_password, self.store, data.get("new"))
         response = JSONResponse({"authenticated": True})
         set_cookie(response, await run_in_threadpool(self.auth.issue), secure=request.headers.get("origin", "").startswith("https://"))
         return response
+
+    def list_roles(self, request):
+        return {"roles": auth.roles(self.store.conn)}
+
+    def save_role(self, request, data):
+        role_id = request.path_params.get("id")
+        return auth.save_role(self.store, only(data, "name", "password", "can"), role_id), 201 if role_id is None else 200
+
+    def delete_role(self, request):
+        rid = request.path_params["id"]
+        with self.store.tx() as c:
+            c.execute("DELETE FROM u.sessions WHERE role_id=?", (rid,))
+            if not c.execute("DELETE FROM u.roles WHERE id=?", (rid,)).rowcount:
+                raise ApiError("not_found", "没有这个角色", 404)
 
     def list_tokens(self, request):
         return {"tokens": self.auth.tokens()}
@@ -129,12 +183,26 @@ class Views:
     # ---------- 概况 ----------
 
     def library(self, request):
-        conn, s = self.store.conn, settings.load(self.store.conn)
-        photos, first, last = conn.execute(f"SELECT COUNT(*), MIN(taken_at), MAX(taken_at) FROM photos p WHERE {copies.SHOWN}").fetchone()
+        conn, s, acc = self.store.conn, settings.load(self.store.conn), self._access(request)
+        f_sql, f_args = acc.folder_clause("p")
+        extra = f" AND {f_sql}" if f_sql else ""
+        shown = tuck.shown(conn)
+        photos, first, last = conn.execute(f"SELECT COUNT(*), MIN(taken_at), MAX(taken_at) FROM photos p WHERE {shown}{extra}", f_args).fetchone()
+        videos = conn.execute(f"SELECT COUNT(*) FROM photos p WHERE p.is_video=1 AND {shown}{extra}", f_args).fetchone()[0]
+        tucked_count = tuck.count(conn, access=acc)
+        inbox = s.inbox_folder_id if "upload" in acc.can and s.inbox_folder_id and acc.can_see_folder(s.inbox_folder_id) else None  # 有编号就能上传
+        copies_count = conn.execute("SELECT COUNT(*) FROM photos WHERE copy_of IS NOT NULL").fetchone()[0] if acc.is_owner else 0
+        albums_count = conn.execute("SELECT COUNT(*) FROM u.albums").fetchone()[0] if acc.is_owner else len(userdata.albums(conn, access=acc))
         return {
-            "version": __version__, "platform": sys.platform, "photos": photos, "first_taken_at": first, "last_taken_at": last,
-            "copies": conn.execute("SELECT COUNT(*) FROM photos WHERE copy_of IS NOT NULL").fetchone()[0],
-            "starred": search.count(conn, {"starred": True}), "albums": conn.execute("SELECT COUNT(*) FROM u.albums").fetchone()[0],
+            "version": __version__, "platform": sys.platform, "library_id": self.store.library_uuid(),
+            "rawlab_connected": acc.is_owner and bool(conn.execute(
+                "SELECT EXISTS(SELECT 1 FROM u.edits) OR EXISTS(SELECT 1 FROM u.sessions WHERE name LIKE 'RawLab%')"
+            ).fetchone()[0]),
+            "photos": photos, "videos": videos, "tucked": tucked_count, "first_taken_at": first, "last_taken_at": last,
+            "copies": copies_count,
+            "starred": search.count(conn, {"starred": True}, access=acc), "albums": albums_count,
+            "todo_album_id": s.todo_album_id if acc.is_owner else None,
+            "inbox_folder_id": inbox,
             "features": {
                 "semantic_search": self._semantic_state(s, embed.usable(self.store.cfg, conn)), "vision": "ready" if s.vision_ready else "off",
                 "people": "not_installed" if not people.installed() else "ready" if s.people_enabled else "off",
@@ -151,23 +219,27 @@ class Views:
     # ---------- 照片 ----------
 
     def photos(self, request):
-        q = request.query_params
-        special = ("sort", "cursor", "limit", "semantic", "similar_to", "loose")
+        q, acc = request.query_params, self._access(request)
+        special = ("sort", "cursor", "limit", "semantic", "similar_to", "loose", "include")
         f = search.parse_filters(_without(q, special))
+        raw_inc = q.get("include")
+        if raw_inc not in (None, "", "file"):
+            raise search.bad("include", "只支持 file")
+        include_file = raw_inc == "file" and acc.is_owner
         conn, cursor, limit = self.store.conn, q.get("cursor"), query_int(q, "limit", 100)
         if q.get("semantic") or q.get("similar_to"):
             if q.get("semantic") and q.get("similar_to"):
                 raise search.bad("similar_to", "不能与 semantic 同时使用")
             similar = query_int(q, "similar_to", 0) if q.get("similar_to") else None
-            rank, enough = self.ranker(conn, q.get("semantic"), similar)
-            return search.ranked_page(conn, f, rank, cursor, limit, None if q.get("loose") == "true" else enough)
-        return search.page(conn, f, q.get("sort") or "newest", cursor, limit)
+            rank, enough = self.ranker(conn, q.get("semantic"), similar, acc)
+            return search.ranked_page(conn, f, rank, cursor, limit, enough, pin=q.get("semantic"), loose=q.get("loose") == "true", include_file=include_file, access=acc)
+        return search.page(conn, f, q.get("sort") or "newest", cursor, limit, include_file=include_file, access=acc)
 
     def copies(self, request):
         q, conn = request.query_params, self.store.conn
         return copies.groups(conn, query_int(q, "offset", 0), query_int(q, "limit", 50), lambda ids: search._fetch(conn, ids))
 
-    def ranker(self, conn, text: str | None, similar_to: int | None):
+    def ranker(self, conn, text: str | None, similar_to: int | None, acc: access.Access = access.OWNER):
         """返回 search.ranked_page 要的 rank 和 enough。一次请求从头到尾用同一个模型，换模型时才不会混。"""
         s, model = settings.load(conn), embed.usable(self.store.cfg, conn)
         state = self._semantic_state(s, model)
@@ -179,33 +251,64 @@ class Views:
         if state != "ready":
             raise ApiError("semantic_unavailable", "“用一句话找图”还在准备，请稍后再试" if state == "preparing" else "没有开启“用一句话找图”", 409, {"reason": state})
         if similar_to is not None:
-            row = conn.execute("SELECT content_id FROM photos WHERE id=?", (similar_to,)).fetchone()
-            if row is None:
+            row = conn.execute("SELECT content_id, folder_id FROM photos WHERE id=?", (similar_to,)).fetchone()
+            if row is None or not acc.can_see_folder(row["folder_id"]):
                 raise ApiError("not_found", f"没有编号 {similar_to} 的照片", 404)
             query = self.vectors.vector(conn, model.name, row[0])
             if query is None:
                 raise ApiError("photo_not_ready", "这张照片还没有处理完，请稍后再试", 409)
-            return lambda found: self.vectors.rank(conn, model.name, query, [x for x in found if x[0] != similar_to]), None
+            return (lambda found: self.vectors.rank(conn, model.name, query, [x for x in found if x[0] != similar_to]),
+                    lambda ranked: min(len(ranked), SIMILAR_TOP))
         query = reader.query(text)
         return lambda found: self.vectors.rank(conn, model.name, query, found), lambda ranked: embed.close_enough(model, ranked)
 
     def timeline(self, request):
-        return search.timeline(self.store.conn, search.parse_filters(request.query_params))
+        return search.timeline(self.store.conn, search.parse_filters(request.query_params), access=self._access(request))
+
+    def highlights(self, request):
+        q = request.query_params
+        return highlights.highlights(self.store.conn, search.parse_filters(_without(q, ("by",))), q.get("by"), access=self._access(request))
+
+    def memories(self, request):
+        return memories.on_this_day(self.store.conn, request.query_params.get("date"), access=self._access(request))
 
     def facets(self, request):
-        return search.facets(self.store.conn)
+        return search.facets(self.store.conn, access=self._access(request))
+
+    def understand(self, request):
+        q = request.query_params
+        return search.understand(self.store.conn, q.get("q") or "", q.getlist("plain"), access=self._access(request))
 
     def map(self, request):
         q = request.query_params
-        found = search.map_points(self.store.conn, search.parse_filters(_without(q, ("zoom", "view"))), query_int(q, "zoom", 2), q.get("view"))
+        found = search.map_points(self.store.conn, search.parse_filters(_without(q, ("zoom", "view"))), query_zoom(q), q.get("view"), access=self._access(request))
         return found | {"relief": relief.top(self.store.cfg, settings.load(self.store.conn))}
 
+    def places(self, request):
+        q = (request.query_params.get("q") or "").strip()
+        return {"places": places.suggest(self.store.conn, q, places.load(self.store.cfg.places_file), access=self._access(request))}
+
+    def _detail(self, pid: int, **kw) -> dict:
+        out = search.detail(self.store.conn, pid, **kw)
+        if out["adjustment"] and adjust.can_export(self.store.cfg.rawlab):
+            out["adjustment"]["download_edge"] = None
+        return out
+
     def photo(self, request):
-        return search.detail(self.store.conn, request.path_params["id"])
+        out = self._detail(request.path_params["id"], access=self._access(request))
+        vid = out.get("video")
+        if self._access(request).is_owner and vid and vid["status"] == "ready" and not vid["playable"]:
+            # 只给主人：这个视频能不能生成小视频、排队了没有
+            vid["small"] = small.photo_state(self.store, out["id"], out["folder"]["id"], out["folder"]["dir"], self.indexer.small_status())
+        return out
 
     def update_photo(self, request, data):
-        pid = request.path_params["id"]
-        only(data, "starred", "taken_at", "place", "description", "keep_original")
+        pid, acc = request.path_params["id"], self._access(request)
+        for key in only(data, "starred", "taken_at", "place", "description", "keep_original", "tucked"):
+            if key in PHOTO_NEEDS:
+                acc.need(PHOTO_NEEDS[key])
+            else:
+                acc.need()
         # 先把每一项都检查完再动手，不留下只改了一半的状态
         fields = {}
         if "taken_at" in data:
@@ -214,19 +317,21 @@ class Views:
             fields["place"] = _place(data["place"])
         if "description" in data:
             fields["description"] = _description(data["description"])
-        for key in ("starred", "keep_original"):
+        for key in ("starred", "keep_original", "tucked"):
             if key in data:
                 boolean(data, key)
         store = self.store
         with store.derive_lock:
             with store.tx() as c:
-                row = c.execute("SELECT taken_at, taken_src FROM photos WHERE id=?", (pid,)).fetchone()
-                if row is None:
+                row = c.execute("SELECT taken_at, taken_src, folder_id FROM photos WHERE id=?", (pid,)).fetchone()
+                if row is None or not acc.can_see_folder(row["folder_id"]):
                     raise ApiError("not_found", f"没有编号 {pid} 的照片", 404, {"photo_id": pid})
                 if "starred" in data:
                     userdata.set_star(store, [pid], data["starred"])
                 if "keep_original" in data:
                     userdata.keep_original(store, pid, data["keep_original"])
+                if "tucked" in data:
+                    userdata.set_tuck(store, [pid], data["tucked"])
                 for key, value in fields.items():
                     userdata.set_field(store, pid, key, value)
                 if fields.get("taken_at"):
@@ -237,8 +342,9 @@ class Views:
                                  FROM meta WHERE photo_id=photos.id) WHERE id=?""", (pid,))
             if {"taken_at", "place"} & set(fields):
                 geo.refresh(store, only=pid)
+                search.refresh_vocab(store, places_only=True)
             search.refresh_texts(store, pid)
-        return search.detail(store.conn, pid)
+        return self._detail(pid, access=acc)
 
     def clock_scopes(self, request):
         return {"scopes": clock.scopes(self.store.conn, request.path_params["id"])}
@@ -249,116 +355,515 @@ class Views:
             raise ApiError("invalid_request", "要写明这张照片的真实时间", details={"field": "taken_at"})
         clock.fix_from(self.store, pid, at, data.get("scope"))
         self.indexer.trigger()  # 地点和搜索文字随后更新
-        return search.detail(self.store.conn, pid)
+        return self._detail(pid)
 
     def star(self, request, data):
         ids, starred = id_list(only(data, "photo_ids", "starred"), "photo_ids"), boolean(data, "starred")
+        self._access(request).need_photos(self.store.conn, ids)
         userdata.set_star(self.store, ids, starred)
         return {"photo_ids": ids, "starred": starred}
 
+    def tuck(self, request, data):
+        ids, tucked = id_list(only(data, "photo_ids", "tucked"), "photo_ids"), boolean(data, "tucked")
+        userdata.set_tuck(self.store, ids, tucked)
+        return {"photo_ids": ids, "tucked": tucked}
+
+    # ---------- RawLab 编辑与文件指纹 ----------
+
+    def get_edit(self, request):
+        return edits.get(self.store.conn, request.path_params["id"])
+
+    def put_edit(self, request, data):
+        only(data, "expected_version", "expected_epoch", "state", "unknown_slices", "summary", "save_snapshot")
+        fp = request.path_params["fingerprint"]
+        was_active = edits.is_active(self.store.conn, fp)
+        result, touched = edits.put(
+            self.store, fp, data.get("expected_version"), data.get("state"),
+            data.get("unknown_slices"), data.get("summary"), data.get("save_snapshot", False), data.get("expected_epoch"))
+        for pid in touched:
+            search.refresh_texts(self.store, pid)
+        if not was_active and touched:
+            self.indexer.refresh_similar()
+        return result
+
+    def delete_edit(self, request, data):
+        only(data, "expected_version", "expected_epoch", "save_snapshot")
+        q = request.query_params
+        allowed_q = {"expected_version", "expected_epoch", "save_snapshot"}
+        if unknown := set(q.keys()) - allowed_q:
+            raise search.bad(sorted(unknown)[0], "没有这个参数")
+        expected = data["expected_version"] if "expected_version" in data else (
+            query_int(q, "expected_version", 0) if "expected_version" in q else None)
+        expected_epoch = data["expected_epoch"] if "expected_epoch" in data else q.get("expected_epoch")
+        if "save_snapshot" in data:
+            save_snap = data["save_snapshot"]
+        elif "save_snapshot" in q:
+            raw_snap = q.get("save_snapshot", "").strip()
+            if raw_snap not in ("true", "false", "1", "0"):
+                raise search.bad("save_snapshot", "应为 true、false、1 或 0")
+            save_snap = raw_snap in ("true", "1")
+        else:
+            save_snap = False
+        fp = request.path_params["fingerprint"]
+        was_active = edits.is_active(self.store.conn, fp)
+        result, touched = edits.clear(self.store, fp, expected, save_snap, expected_epoch)
+        for pid in touched:
+            search.refresh_texts(self.store, pid)
+        if was_active and touched:
+            self.indexer.refresh_similar()
+        return result
+
+    def list_edit_snapshots(self, request):
+        return {"snapshots": edits.list_snapshots(self.store.conn, request.path_params["fingerprint"])}
+
+    def add_edit_snapshot(self, request, data):
+        only(data, "version", "state", "unknown_slices", "summary")
+        return edits.add_snapshot(
+            self.store, request.path_params["fingerprint"], data.get("version"), data.get("state"),
+            data.get("unknown_slices"), data.get("summary")), 201
+
+    def get_edit_snapshot(self, request):
+        return edits.get_snapshot(self.store.conn, request.path_params["fingerprint"], request.path_params["snapshot_id"])
+
+    def edit_changes(self, request):
+        q = request.query_params
+        return edits.changes(self.store.conn, query_int(q, "after", 0), query_int(q, "limit", 100))
+
+    def import_edits(self, request, data):
+        only(data, "items")
+        result, touched = edits.import_batch(self.store, data.get("items"))
+        for pid in touched:
+            search.refresh_texts(self.store, pid)
+        if touched:
+            self.indexer.refresh_similar()
+        return result
+
+    def lookup_files(self, request, data):
+        only(data, "fingerprints", "on_disk")
+        acc = self._access(request)
+        on_disk = "on_disk" in data and boolean(data, "on_disk")
+        if not acc.is_owner:  # 家人传照片之前查重用：只在看得到的里面找，只答有没有，不给编号和路径
+            return {"matches": {fp: uploads.on_disk(self.store.conn, fp, acc) for fp in edits.lookup_keys(data.get("fingerprints"))}}
+        found = edits.lookup_files(self.store.conn, data.get("fingerprints"))
+        if on_disk:
+            found["matches"] = {fp: m if m and uploads.on_disk(self.store.conn, fp) else [] for fp, m in found["matches"].items()}
+        return found
+
+    async def upload(self, request):
+        q = request.query_params
+        if unknown := set(q.keys()) - {"batch", "name", "modified"}:
+            raise search.bad(sorted(unknown)[0], "没有这个参数")
+        modified = q.get("modified")
+        if modified is not None and not re.fullmatch(r"[0-9]{1,15}", modified):
+            raise search.bad("modified", "应为毫秒时间戳")
+        length = int(request.headers.get("content-length") or 0)
+        up = await run_in_threadpool(lambda: self.inbox.begin(q.get("batch", ""), q.get("name", ""), int(modified or 0), length, self._access(request)))
+        try:
+            async for chunk in request.stream():
+                if chunk:
+                    await run_in_threadpool(up.write, chunk)
+            return JSONResponse(await run_in_threadpool(up.finish, request.state.session))
+        except ClientDisconnect:
+            return Response(status_code=499)
+        finally:
+            await run_in_threadpool(up.discard)
+
+    async def put_render(self, request):
+        if request.headers.get("content-type", "").split(";")[0].strip().lower() != "image/jpeg":
+            raise ApiError("unsupported_media_type", "修好的图应以 image/jpeg 上传", 415)
+        q = request.query_params
+        if unknown := set(q.keys()) - {"version", "full"}:
+            raise search.bad(sorted(unknown)[0], "没有这个参数")
+        if "version" not in q:
+            raise search.bad("version", "缺少 version 参数")
+        ver = query_int(q, "version", 0)
+        if ver < 1:
+            raise search.bad("version", "应为正整数")
+        raw_full = q.get("full")
+        if raw_full is None:
+            full = True
+        elif raw_full.strip().lower() in ("true", "1"):
+            full = True
+        elif raw_full.strip().lower() in ("false", "0"):
+            full = False
+        else:
+            raise search.bad("full", "应为 true 或 false")
+        fp = await run_in_threadpool(lambda: edits.check_render_target(self.store.conn, request.path_params["fingerprint"], ver))
+        renders_root = self.store.cfg.data_dir / "renders"
+        renders_root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        tmp = tempfile.NamedTemporaryFile(dir=renders_root, prefix=f".{fp}.", suffix=".tmp", delete=False)
+        tmp_path = Path(tmp.name)
+        hasher, total = hashlib.sha256(), 0
+        try:
+            async for chunk in request.stream():
+                if not chunk:
+                    continue
+                total += len(chunk)
+                if total > edits.MAX_RENDER_BYTES:
+                    raise ApiError("request_too_large", "修好的图不能超过 80 MB", 413)
+                hasher.update(chunk)
+                await run_in_threadpool(tmp.write, chunk)
+            await run_in_threadpool(_sync_and_close, tmp)
+            digest = hasher.hexdigest()[:16]
+            result = await run_in_threadpool(edits.save_render, self.store, fp, ver, full, tmp_path, total, digest)
+            return JSONResponse(result)
+        except ClientDisconnect:
+            return Response(status_code=499)
+        finally:
+            if not tmp.closed:
+                tmp.close()
+            tmp_path.unlink(missing_ok=True)
+
+    def _serve_preview(self, request, pid: int, size: str, view: str | None, *, share_token: str | None = None):
+        wants_avif = "image/avif" in request.headers.get("accept", "").lower()
+        inm = {t.strip().removeprefix("W/") for t in request.headers.get("if-none-match", "").split(",") if t.strip()}
+
+        def load():
+            if share_token is not None:
+                _, share = access.for_share(self.store.conn, share_token)
+                if not shares.photo_in_album(self.store.conn, share, pid):
+                    raise ApiError("not_found", shares.EXPIRED_MSG, 404)
+                info = search.image_info(self.store.conn, pid, size, None)
+            else:
+                info = search.image_info(self.store.conn, pid, size, view, access=self._access(request))
+            if info.fingerprint is None or info.kind is None:
+                return info, None, None, False, False
+            # 能回 304 的只查类型拼出 ETag，不读图片内容、不解码也不转码
+            if inm:
+                mime = self.store.preview_mime(info.fingerprint, info.kind)
+                if mime is not None:
+                    out_mime = "image/jpeg" if (size == "preview" and mime == "image/avif" and not wants_avif) else mime
+                    etag = f'"{info.version}-{size}-{out_mime.rsplit("/", 1)[-1]}"'
+                    if etag in inm or "*" in inm:
+                        return info, out_mime, None, True, False
+            # 读完一张立刻结束 previews.db 的读取事务，再慢慢发给浏览器
+            found = self.store.read_preview(info.fingerprint, info.kind)
+            if found is not None:
+                mime, data = found
+                if size == "preview" and mime == "image/avif" and not wants_avif:
+                    return info, "image/jpeg", preview.to_jpeg(data), False, False
+                return info, mime, data, False, False
+            # 手动修图成片丢失时绝不清 user.db 或 renders/，先回退到自动修图或原图
+            if info.edited:
+                for fb_fp, fb_kind in (
+                    *(([(info.raw_fingerprint, search._ADJUSTED_KIND[size])] if info.raw_fingerprint and info.raw_engine else [])),
+                    *(([(info.orig_fingerprint, size)] if info.orig_fingerprint else [])),
+                ):
+                    fb = self.store.read_preview(fb_fp, fb_kind)
+                    if fb is not None:
+                        mime, data = fb
+                        if size == "preview" and mime == "image/avif" and not wants_avif:
+                            return info, "image/jpeg", preview.to_jpeg(data), False, True
+                        return info, mime, data, False, True
+                self._forget_preview(info, adjusted_only=False)
+                return info, None, None, False, False
+            # 缺图处理：自动修图缺图时不删配方，标成要重做并先回退原图预览；离线盘什么标记都不动
+            if info.adjusted:
+                self._forget_preview(info, adjusted_only=True)
+                if info.orig_fingerprint:
+                    orig = self.store.read_preview(info.orig_fingerprint, size)
+                    if orig is not None:
+                        mime, data = orig
+                        if size == "preview" and mime == "image/avif" and not wants_avif:
+                            return info, "image/jpeg", preview.to_jpeg(data), False, True
+                        return info, mime, data, False, True
+                self._forget_preview(info, adjusted_only=False)
+                return info, None, None, False, False
+            self._forget_preview(info, adjusted_only=False)
+            return info, None, None, False, False
+
+        async def run():
+            info, mime, data, not_modified, fallback = await run_in_threadpool(load)
+            if info.fingerprint is None:
+                raise ApiError("photo_not_ready", "这张照片还没有处理完", 404)
+            if not not_modified and (data is None or mime is None):
+                raise ApiError("photo_not_ready", "这张照片的预览需要重新生成", 404)
+            fmt = mime.rsplit("/", 1)[-1]
+            etag = f'"{info.version}-{size}-{fmt}"'
+            # 分享链接每次校验是否收回，不设长期 immutable 缓存；回退原图时同样不设
+            fixed = share_token is None and not fallback and request.query_params.get("v") == info.version
+            headers = {"Cache-Control": "private, max-age=31536000, immutable" if fixed else "private, no-cache"}
+            if not fallback:
+                headers["ETag"] = etag
+            if size == "preview":
+                headers["Vary"] = "Accept"
+            if not_modified:
+                return Response(status_code=304, headers=headers)
+            return Response(data, media_type=mime, headers=headers)
+
+        return run()
+
     def image(self, size: str):
         async def view(request):
-            view = request.query_params.get("view")
-            if view not in (None, "original", "adjusted"):
-                raise search.bad("view", "应为 original 或 adjusted")
-            found = await run_in_threadpool(
-                lambda: search.image_file(self.store.conn, self.store.cfg, request.path_params["id"], size, view))
-            if found.path is None:
-                raise ApiError("photo_not_ready", "这张照片还没有处理完", 404)
-            etag = f'"{found.version}-{size}"'
-            # 网址里的 v 就是这张图的版本，对得上才能让浏览器一直用缓存
-            fixed = request.query_params.get("v") == found.version
-            headers = {"ETag": etag, "Cache-Control": "private, max-age=31536000, immutable" if fixed else "private, no-cache"}
-            if etag in [t.strip().removeprefix("W/") for t in request.headers.get("if-none-match", "").split(",")]:
-                return Response(status_code=304, headers=headers)
-            if not await run_in_threadpool(found.path.is_file):
-                # 预览图被清理掉了：登记作废，下一轮整理时重新生成
-                await run_in_threadpool(self._forget_preview, found)
-                raise ApiError("photo_not_ready", "这张照片的预览需要重新生成", 404)
-            return FileResponse(found.path, media_type="image/jpeg", headers=headers)
+            view_arg = request.query_params.get("view")
+            if view_arg not in (None, "original", "adjusted", "edited"):
+                raise search.bad("view", "应为 original、adjusted 或 edited")
+            return await self._serve_preview(request, request.path_params["id"], size, view_arg)
         return view
 
-    def _forget_preview(self, found: search.ImageFile) -> None:
-        with self.store.tx() as c:
-            c.execute("DELETE FROM adjustments WHERE content_id=?" if found.adjusted else
-                      "UPDATE contents SET preview_edge=NULL WHERE id=?", (found.content_id,))
+    def _forget_preview(self, found: search.ImageInfo, *, adjusted_only: bool) -> None:
+        if not found.online:
+            return
+        fp = found.fingerprint if adjusted_only else (found.orig_fingerprint if (found.adjusted or found.edited) else found.fingerprint)
+        if fp and self.store.sync_preview_state(fp, adjusted=adjusted_only):
+            if adjusted_only:
+                self.indexer.insight.wake.set()
+            else:
+                self.indexer.trigger()
+
+    def _serve_file(self, request, found: search.OriginalFile, media_type: str, headers: dict[str, str]):
+        # RFC 9110 §13.2.2：If-None-Match 优先于 Range，命中直接回 304
+        inm = [t.strip().removeprefix("W/") for t in request.headers.get("if-none-match", "").split(",")]
+        if found.etag in inm or "*" in inm:
+            return Response(status_code=304, headers=headers)
+        if raw_range := request.headers.get("range"):
+            try:
+                FileResponse._parse_range_header(raw_range, found.stat.st_size)
+            except MalformedRangeHeader:
+                raise ApiError("invalid_request", "Range 请求头格式不对", 400) from None
+            except RangeNotSatisfiable as exc:
+                raise ApiError("invalid_request", "Range 请求范围超出文件大小", 416,
+                               headers={"Content-Range": f"bytes */{exc.max_size}"}) from None
+        return FileResponse(found.path, media_type=media_type, headers=headers, stat_result=found.stat)
+
+    async def file_edited(self, request):
+        path, name, st, etag = await run_in_threadpool(lambda: edits.render_file(self.store, request.path_params["id"], access=self._access(request)))
+        headers = {
+            "ETag": etag,
+            "Cache-Control": "private, no-cache",
+            "Content-Disposition": _attachment(name),
+        }
+        return self._serve_file(request, search.OriginalFile(path, name, st, etag), "image/jpeg", headers)
+
+    async def photo_adjusted(self, request):
+        pid, acc = request.path_params["id"], self._access(request)
+
+        def make():
+            raw, fingerprint, recipe = search.adjusted_source(self.store.conn, pid, acc)
+            name = f"{Path(raw.name).stem}-自动修图.jpg"
+            if request.method == "HEAD":  # 只问能不能下，不值得真做一张
+                return name, b""
+            stored = self.store.read_preview(fingerprint, "adjusted")
+            if stored is None:
+                raise ApiError("not_ready", "这张照片没有自动修图的结果", 404, {"photo_id": pid})
+            try:
+                return name, adjust.download(self.store.cfg, str(raw.path), recipe, stored[1])
+            except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
+                log.warning("照片 %s 的自动修图没做出来：%s", pid, exc)
+                raise ApiError("render_failed", "没能做出自动修图的全尺寸图，请稍后再试", 500) from exc
+
+        name, data = await run_in_threadpool(make)
+        headers = {"Cache-Control": "private, no-store", "Content-Disposition": _attachment(name)}
+        return Response(data, media_type="image/jpeg", headers=headers)
+
+    async def file_original(self, request):
+        found = await run_in_threadpool(lambda: search.original_file(self.store.conn, request.path_params["id"], access=self._access(request)))
+        headers = {
+            "ETag": found.etag,
+            "Cache-Control": "private, no-cache",
+            "Content-Disposition": _attachment(found.name),
+        }
+        media_type = mimetypes.guess_type(found.name)[0] or "application/octet-stream"
+        return self._serve_file(request, found, media_type, headers)
+
+    async def photos_download(self, request):
+        """几张照片的原文件打成一包。编号放在地址里，浏览器才能边下边存。"""
+        raw = request.query_params.get("ids", "")
+        ids = list(dict.fromkeys(int(x) for x in raw.split(","))) if re.fullmatch(r"\d{1,15}(,\d{1,15})*", raw) else []
+        if not 1 <= len(ids) <= MAX_DOWNLOAD:
+            raise ApiError("invalid_request", f"ids 应为逗号隔开的照片编号，最多 {MAX_DOWNLOAD} 张", details={"field": "ids", "max": MAX_DOWNLOAD})
+        found, missing = await run_in_threadpool(lambda: search.original_files(self.store.conn, ids, self._access(request)))
+        headers = {"Content-Disposition": _attachment(f"RawLab Photos {len(ids)} 张.zip"), "Cache-Control": "no-store"}
+        if request.method == "HEAD":  # 只问能不能下
+            return Response(headers=headers, media_type="application/zip")
+        return StreamingResponse(export.originals_zip(found, missing), media_type="application/zip", headers=headers)
+
+    async def photo_video(self, request):
+        part = query_int(request.query_params, "part", 0)
+        source = request.query_params.get("source") or None
+        found, media_type = await run_in_threadpool(lambda: search.video_file(self.store.conn, request.path_params["id"], part, source, access=self._access(request)))
+        headers = {"ETag": found.etag, "Cache-Control": "private, no-cache"}
+        return self._serve_file(request, found, media_type, headers)
+
+    # ---------- 分享相册 ----------
+
+    def list_shares(self, request):
+        q = request.query_params
+        album_id = query_int(q, "album_id", 0) if "album_id" in q else None
+        out = {"shares": shares.listing(self.store.conn, album_id)}
+        if album_id is not None:
+            out["hidden_photos"] = shares.hidden_count(self.store.conn, album_id)
+            out["has_videos"] = shares.has_videos(self.store.conn, album_id)
+        return out
+
+    def create_share(self, request, data):
+        only(data, "expires_days", "allow_download", "allow_video")
+        expires_days = data["expires_days"] if "expires_days" in data else 7
+        allow_download = data["allow_download"] if "allow_download" in data else False
+        allow_video = data["allow_video"] if "allow_video" in data else False
+        return shares.create(self.store, request.path_params["id"], expires_days, allow_download, allow_video), 201
+
+    def delete_share(self, request):
+        shares.revoke(self.store, request.path_params["id"])
+
+    def shared_info(self, request):
+        return shares.summary(self.store.conn, request.path_params["token"])
+
+    def shared_photos(self, request):
+        q = request.query_params
+        return shares.page(self.store, request.path_params["token"], q.get("cursor"), query_int(q, "limit", 100))
+
+    def shared_image(self, size: str):
+        async def view(request):
+            return await self._serve_preview(request, request.path_params["id"], size, None, share_token=request.path_params["token"])
+        return view
+
+    async def shared_video(self, request):
+        part = query_int(request.query_params, "part", 0)
+        source = request.query_params.get("source") or None
+        token, pid = request.path_params["token"], request.path_params["id"]
+
+        def load():
+            _, share = access.for_share(self.store.conn, token)
+            if not shares.photo_in_album(self.store.conn, share, pid):
+                raise ApiError("not_found", shares.EXPIRED_MSG, 404)
+            allow_dl = bool(share["allow_download"])
+            allow_vid = bool(share["allow_video"]) or allow_dl
+            if not allow_vid:
+                raise ApiError("forbidden", "分享的人没有开放视频", 403)
+            if source == "original" and not allow_dl:
+                raise ApiError("forbidden", "这个分享没有开启下载原图", 403)
+            return search.video_file(self.store.conn, pid, part, source)
+
+        found, media_type = await run_in_threadpool(load)
+        headers = {"ETag": found.etag, "Cache-Control": "private, no-cache"}
+        return self._serve_file(request, found, media_type, headers)
+
+    async def shared_file(self, request):
+        token, fid = request.path_params["token"], request.path_params["id"]
+        found, safe_name, media_type = await run_in_threadpool(lambda: shares.download_file(self.store, token, fid))
+        headers = {
+            "ETag": found.etag,
+            "Cache-Control": "private, no-cache",
+            "Content-Disposition": _attachment(safe_name),
+        }
+        return self._serve_file(request, found, media_type, headers)
 
     # ---------- 相册 ----------
 
     def trips(self, request):
-        return {"trips": trips.listing(self.store.conn)}
+        return {"trips": trips.listing(self.store.conn, access=self._access(request))}
 
     def albums(self, request):
-        return {"albums": userdata.albums(self.store.conn)}
+        return {"albums": userdata.albums(self.store.conn, access=self._access(request))}
 
-    def _album(self, album_id: int) -> dict:
-        found = userdata.albums(self.store.conn, album_id)
+    def _album(self, album_id: int, acc: access.Access = access.OWNER, emptied: bool = False) -> dict:
+        found = userdata.albums(self.store.conn, album_id, access=acc, emptied=emptied)
         if not found:
             raise ApiError("not_found", "没有这个相册", 404)
         return found[0]
 
+    def _changing(self, request, photo_ids=()) -> tuple[int, access.Access]:
+        """改相册之前：相册和照片都要看得到，看不到的和不存在的回同样的话。"""
+        album_id, acc = request.path_params["id"], self._access(request)
+        if not acc.is_owner:
+            self._album(album_id, acc)
+            acc.need_photos(self.store.conn, photo_ids)
+        return album_id, acc
+
     def album(self, request):
-        return self._album(request.path_params["id"])
+        return self._album(request.path_params["id"], self._access(request))
 
     def create_album(self, request, data):
         only(data, "title", "photo_ids", "filters")
-        filters = data.get("filters")
+        filters, ids, acc = data.get("filters"), id_list(data, "photo_ids", required=False), self._access(request)
         if filters is not None:  # 与 GET /photos 的参数同名、同样检查
             if not isinstance(filters, dict):
                 raise ApiError("invalid_request", "filters 应为一组筛选条件", details={"field": "filters"})
             text = lambda v: str(v).lower() if isinstance(v, bool) else str(v)
             filters = search.parse_filters(QueryParams([(k, text(x)) for k, v in filters.items() for x in (v if isinstance(v, list) else [v])]))
-            search.count(self.store.conn, filters)  # 条件有问题现在就报出来
-        return self._album(userdata.create_album(self.store, data.get("title"), id_list(data, "photo_ids", required=False), filters)), 201
+            found = search.count(self.store.conn, {"inside": filters}, access=acc)  # 条件有问题现在就报出来，并按自动相册展开口径计数
+        if not acc.is_owner:
+            # 家人看不到空相册：他们把一本相册里看得到的都移出后，它还在就是真空了，不在了就是里面还有藏着的，这样会说漏
+            acc.need_photos(self.store.conn, ids)
+            if filters is None and not ids:
+                raise ApiError("invalid_request", "先选几张照片，再放进新相册", details={"field": "photo_ids"})
+            if filters and not ids and "album_id" not in filters and not found:
+                raise ApiError("invalid_request", "这些条件下还没有照片", details={"field": "filters"})
+        return self._album(userdata.create_album(self.store, data.get("title"), ids, filters), acc), 201
 
     def update_album(self, request, data):
         if data.get("cover_photo_id") is not None:
             integer(data["cover_photo_id"], "cover_photo_id")
-        userdata.update_album(self.store, request.path_params["id"], data)
-        return self._album(request.path_params["id"])
+        album_id, acc = self._changing(request, [data["cover_photo_id"]] if data.get("cover_photo_id") is not None else [])
+        if "description" in data:
+            data["description"] = _description(data["description"])
+        userdata.update_album(self.store, album_id, data, access=acc)
+        return self._album(album_id, acc)
 
     def delete_album(self, request):
         userdata.delete_album(self.store, request.path_params["id"])
 
     def order_albums(self, request, data):
-        userdata.order_albums(self.store, id_list(only(data, "album_ids"), "album_ids", required=False))
+        userdata.order_albums(self.store, id_list(only(data, "album_ids"), "album_ids", required=False), access=self._access(request))
         return self.albums(request)
 
     def album_add(self, request, data):
-        added = userdata.add_to_album(self.store, request.path_params["id"], id_list(only(data, "photo_ids"), "photo_ids"))
-        return dict(self._album(request.path_params["id"]), added=added)
+        ids = id_list(only(data, "photo_ids"), "photo_ids")
+        album_id, acc = self._changing(request, ids)
+        added = userdata.add_to_album(self.store, album_id, ids)
+        return dict(self._album(album_id, acc), added=added)
 
     def album_remove(self, request, data):
-        userdata.remove_from_album(self.store, request.path_params["id"], id_list(only(data, "photo_ids"), "photo_ids"))
-        return self._album(request.path_params["id"])
+        ids = id_list(only(data, "photo_ids"), "photo_ids")
+        album_id, acc = self._changing(request, ids)
+        userdata.remove_from_album(self.store, album_id, ids)
+        return self._album(album_id, acc, emptied=True)
 
     def album_move(self, request, data):
         only(data, "photo_ids", "before")
-        before = data.get("before")
-        userdata.move_in_album(self.store, request.path_params["id"], id_list(data, "photo_ids"),
-                               None if before is None else integer(before, "before"))
-        return self._album(request.path_params["id"])
+        ids, before = id_list(data, "photo_ids"), data.get("before")
+        if before is not None:
+            integer(before, "before")
+        album_id, acc = self._changing(request, ids if before is None else [*ids, before])
+        userdata.move_in_album(self.store, album_id, ids, before, access=acc)
+        return self._album(album_id, acc)
 
     # ---------- 人物 ----------
 
     def people(self, request):
-        return {"people": people.listing(self.store.conn, request.query_params.get("hidden") == "true")}
+        return {"people": people.listing(self.store.conn, request.query_params.get("hidden") == "true", access=self._access(request))}
 
-    def _person(self, person_id: int) -> dict:
-        found = people.listing(self.store.conn, only=person_id)
+    def _person(self, person_id: int, acc: access.Access = access.OWNER) -> dict:
+        found = people.listing(self.store.conn, only=person_id, access=acc)
         if not found:
             raise ApiError("not_found", "没有这个人物", 404)
         return found[0]
 
     def person(self, request):
-        return self._person(request.path_params["id"])
+        return self._person(request.path_params["id"], self._access(request))
+
+    def person_together(self, request):
+        raw = [v.strip() for v in request.query_params.getlist("with") if v.strip()]
+        with_ids = []
+        for v in raw:
+            try:
+                n = int(v)
+            except ValueError:
+                raise search.bad("with", "应为人物编号") from None
+            if n <= 0 or n >= 2 ** 63:
+                raise search.bad("with", "值超出范围")
+            with_ids.append(n)
+        return {"people": people.together(self.store.conn, request.path_params["id"], with_ids, access=self._access(request))}
 
     def update_person(self, request, data):
+        acc = self._access(request)
         if "hidden" in only(data, "name", "hidden"):
+            acc.need()
             boolean(data, "hidden")
-        people.update(self.store, request.path_params["id"], data)
+        people.update(self.store, request.path_params["id"], data, access=acc)
         search.refresh_texts(self.store)
-        return self._person(request.path_params["id"])
+        return self._person(request.path_params["id"], acc)
 
     def merge_people(self, request, data):
         people.merge(self.store, request.path_params["id"], id_list(only(data, "person_ids"), "person_ids"))
@@ -371,15 +876,32 @@ class Views:
         return self._person(request.path_params["id"])
 
     async def person_face(self, request):
-        # 连接要在工作线程里取，所以包一层
-        data = await run_in_threadpool(lambda: people.face(self.store.conn, self.store.cfg, request.path_params["id"]))
-        fixed = "v" in request.query_params   # v 是所用那张脸的编号，换了封面网址也会变
-        return Response(data, media_type="image/jpeg", headers={"Cache-Control": f"private, {'max-age=604800' if fixed else 'no-cache'}"})
+        pid = request.path_params["id"]
+        inm = {t.strip().removeprefix("W/") for t in request.headers.get("if-none-match", "").split(",") if t.strip()}
+
+        def load():
+            acc = self._access(request)
+            if inm:
+                fid = people.face_id(self.store.conn, pid, access=acc)
+                if fid is not None:
+                    etag = f'"face-{pid}-{fid}"'
+                    if etag in inm or "*" in inm:
+                        return None, fid, True
+            data, fid = people.face(self.store, pid, access=acc)
+            return data, fid, False
+
+        data, face_id, not_modified = await run_in_threadpool(load)
+        etag = f'"face-{pid}-{face_id}"'
+        fixed = request.query_params.get("v") == str(face_id)
+        headers = {"ETag": etag, "Cache-Control": "private, max-age=31536000, immutable" if fixed else "private, no-cache"}
+        if not_modified:
+            return Response(status_code=304, headers=headers)
+        return Response(data, media_type="image/jpeg", headers=headers)
 
     # ---------- 照片文件夹、扫描 ----------
 
     def folders(self, request):
-        return {"folders": folders.listing(self.store.conn)}
+        return {"folders": folders.listing(self.store.conn, access=self._access(request))}
 
     def _folder(self, folder_id: int) -> dict:
         return next(f for f in folders.listing(self.store.conn) if f["id"] == folder_id)
@@ -392,26 +914,87 @@ class Views:
 
     def update_folder(self, request, data):
         folders.update(self.store, request.path_params["id"], data)
+        if set(data) - {"family_hidden"}:
+            self.indexer.trigger()
+        if "family_hidden" in data:
+            copies.refresh(self.store)
+            if changed_ids := geo.refresh(self.store)["ids"]:
+                if len(changed_ids) <= 200:
+                    for pid in changed_ids:
+                        search.refresh_texts(self.store, pid)
+                    search.refresh_vocab(self.store, places_only=True)
+                else:
+                    search.refresh_texts(self.store)
+                trips.refresh(self.store)
+            self.indexer.refresh_similar()
+        return self._folder(request.path_params["id"])
+
+    def check_folder(self, request, data):
+        return folders.check_path(self.store, request.path_params["id"], only(data, "path").get("path"))
+
+    def exclude_folder(self, request, data):
+        folders.add_exclude(self.store, request.path_params["id"], only(data, "path").get("path"))
         self.indexer.trigger()
         return self._folder(request.path_params["id"])
 
     def remove_folder(self, request):
+        if settings.load(self.store.conn).inbox_folder_id == request.path_params["id"]:
+            settings.update(self.store, {"inbox_folder_id": None})  # 不清掉的话，重新添加这个文件夹时又会变回收件箱
         folders.remove(self.store, request.path_params["id"])
+        search.refresh_vocab(self.store)
 
     def browse(self, request):
-        return folders.browse(self.store, request.query_params.get("path"))
+        return folders.browse(self.store, request.query_params.get("path"), request.query_params.get("parent") == "true")
+
+    def folder_children(self, request):
+        q = request.query_params
+        return folders.children(self.store.conn, request.path_params["id"], q.get("dir") or "", q.get("media") or None, access=self._access(request))
+
+    def compare_status(self, request):
+        return self.comparer.status()
+
+    def compare_start(self, request, data):
+        only(data, "left", "right")
+        return self.comparer.start(data.get("left"), data.get("right")), 202
+
+    def compare_cancel(self, request, data):
+        return self.comparer.cancel()
+
+    def compare_items(self, request):
+        q = request.query_params
+        return self.comparer.items(q.get("group") or "", query_int(q, "offset", 0), query_int(q, "limit", 200))
+
+    async def compare_csv(self, request):
+        name, data = await run_in_threadpool(self.comparer.csv_bytes)
+        return Response(data, media_type="text/csv; charset=utf-8",
+                        headers={"Content-Disposition": _attachment(name), "Cache-Control": "no-store"})
 
     def scan_status(self, request):
         return self.indexer.status()
 
     def start_scan(self, request, data):
-        accept = id_list(only(data, "accept_missing"), "accept_missing", required=False)
-        self.indexer.trigger(accept)
-        return self.indexer.status(), 202
+        acc = self._access(request)
+        if only(data, "accept_missing"):
+            acc.need()  # 确认照片真的删了，只有主人能定
+        self.indexer.trigger(id_list(data, "accept_missing", required=False))
+        return self.indexer.status() if acc.is_owner else {}, 202  # 整理状态里有全库的张数和文件夹
 
     def stop_scan(self, request, data):
         self.indexer.halt()
         return self.indexer.status(), 202
+
+    def scan_reports(self, request):
+        return {"reports": scan_report.list_reports(self.store.conn)}
+
+    def scan_report_detail(self, request):
+        q = request.query_params
+        return scan_report.get_report(
+            self.store.conn,
+            request.path_params["id"],
+            change=q.get("change") or None,
+            offset=query_int(q, "offset", 0),
+            limit=query_int(q, "limit", 200),
+        )
 
     def problems(self, request):
         rows = self.store.conn.execute(
@@ -423,12 +1006,38 @@ class Views:
 
     def retry(self, request, data):
         stage = only(data, "stage").get("stage")
-        if stage is not None and stage not in (*(n for n, _ in FILE_STEPS), "adjust", "people", "embed", "vision"):
+        if stage is not None and stage not in (*(n for n, _ in FILE_STEPS), "adjust", "people", "embed", "vision", small.STAGE):
             raise ApiError("invalid_request", "没有这个步骤", details={"field": "stage"})
         with self.store.tx() as c:
             n = c.execute("DELETE FROM errors WHERE ? IS NULL OR stage=?", (stage, stage)).rowcount
         self.indexer.trigger()
         return {"cleared": n}
+
+    # ---------- 小视频 ----------
+
+    def small_videos(self, request):
+        return small.overview(self.store, self.indexer.small_status())
+
+    def small_estimate(self, request):
+        q = request.query_params
+        measure = q.get("measure") == "true"
+        return small.estimate(self.store, query_int(q, "folder_id", 0), q.get("dir") or "", measure, self.indexer.closing.is_set)
+
+    def small_select(self, request, data):
+        only(data, "folder_id", "dir")
+        small.select(self.store, data.get("folder_id"), data.get("dir"))
+        self.indexer.stop_small(set())
+        return self.small_videos(request)
+
+    def small_unselect(self, request, data):
+        only(data, "folder_id", "dir")
+        self.indexer.stop_small(small.unselect(self.store, data.get("folder_id"), data.get("dir")))
+        return self.small_videos(request)
+
+    def small_clear(self, request, data):
+        self.indexer.stop_small()
+        small.clear(self.store)
+        return self.small_videos(request)
 
     # ---------- 设置 ----------
 
@@ -437,6 +1046,8 @@ class Views:
 
     def update_settings(self, request, data):
         s = settings.update(self.store, data)
+        if "tuck_screenshots" in data:
+            trips.refresh(self.store)
         self.indexer.settings_changed(data)
         return settings.public(s)
 
@@ -469,6 +1080,13 @@ class Views:
 
     def make_backup(self, request, data):
         return {"name": userdata.backup(self.store.cfg).name}, 201
+
+    async def export_archive(self, request):
+        return StreamingResponse(
+            export.stream_zip(self.store),
+            media_type="application/zip",
+            headers={"Content-Disposition": _attachment(export.filename()), "Cache-Control": "no-store"},
+        )
 
 
 def token_name(value) -> str:
@@ -520,6 +1138,26 @@ def _description(value) -> str | None:
     return value.strip() or None
 
 
+def _sync_and_close(f) -> None:
+    f.flush()
+    os.fsync(f.fileno())
+    f.close()
+
+
+def _attachment(name: str) -> str:
+    """生成下载响应头：非 ASCII 或特殊字符同时提供 ASCII 兜底和 UTF-8 文件名。"""
+    clean = name.replace("\r", "").replace("\n", "")
+    if re.fullmatch(r"[A-Za-z0-9._-]+", clean):
+        return f'attachment; filename="{clean}"'
+    stem, dot, ext = clean.rpartition(".")
+    if not dot:
+        stem, ext = clean, ""
+    safe_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", stem).strip("_") or "photo"
+    safe_ext = re.sub(r"[^A-Za-z0-9]+", "", ext)
+    fallback = f"{safe_stem}.{safe_ext}" if safe_ext else safe_stem
+    return f'attachment; filename="{fallback}"; filename*=UTF-8\'\'{quote(clean, safe="-_.~")}'
+
+
 def _without(query, names):
     from starlette.datastructures import QueryParams
     return QueryParams([(k, v) for k, v in query.multi_items() if k not in names])
@@ -547,49 +1185,137 @@ def routes(store, indexer, checker: auth.Auth) -> list[Route]:
             return _reply(await run_in_threadpool(fn, request, data))
         return endpoint
 
-    def table(path, **methods):
-        return [Route(path, endpoint, methods=[m]) for m, endpoint in methods.items()]
+    def public(endpoint):
+        return ("public", endpoint)
 
+    def family(endpoint, *needs):
+        """家人也能用；needs 是要有的权限，有其中一项就放行（改什么要哪一项，接口里再细分）。"""
+        return ("family", endpoint, needs)
+
+    def guard(spec):
+        level, endpoint, *rest = spec if isinstance(spec, tuple) else ("owner", spec)
+        if level == "public":
+            async def allow_public(request):
+                return await endpoint(request)
+            allow_public.access_level = "public"
+            return allow_public
+        if level == "family":
+            needs = rest[0]
+
+            async def allow_family(request):
+                if getattr(request.state, "session", {}).get("role") not in ("owner", "family"):
+                    raise ApiError("forbidden", "没有权限进行这项操作", 403)
+                if needs:
+                    (await run_in_threadpool(v._access, request)).need(*needs)
+                try:
+                    return await endpoint(request)
+                except ApiError as exc:
+                    if request.state.session["role"] != "owner":
+                        exc.details.pop("path", None)  # 服务器上的完整路径只给主人看
+                    raise
+            allow_family.access_level, allow_family.needs = "family", needs
+            return allow_family
+
+        async def owner_only(request):
+            if getattr(request.state, "session", {}).get("role") != "owner":
+                raise ApiError("forbidden", "没有权限进行这项操作", 403)
+            return await endpoint(request)
+
+        owner_only.access_level = "owner"
+        return owner_only
+
+    def table(path, **methods):
+        return [Route(path, guard(spec), methods=[m]) for m, spec in methods.items()]
+
+    # 路由表：每个接口默认只允许主人（owner）；家人能用的必须显式标 family(...)，要主人开放才能用的再写上哪项权限，公开接口标 public(...)
     return [
-        *table("/health", GET=v.health),
-        *table("/session", GET=v.session, POST=v.login, DELETE=v.logout),
+        *table("/health", GET=public(v.health)),
+        *table("/session", GET=public(v.session), POST=public(v.login), DELETE=family(v.logout)),
         *table("/password", PUT=v.change_password),
+        *(table("/roles", GET=read(v.list_roles), POST=write(v.save_role)) +
+          table("/roles/{id:int}", PATCH=write(v.save_role), DELETE=read(v.delete_role)) if checker.mode == "password" else []),
         *table("/tokens", GET=read(v.list_tokens), POST=write(v.create_token)),
         *table("/tokens/{id:int}", DELETE=read(v.delete_token)),
-        *table("/library", GET=read(v.library)),
-        *table("/photos", GET=read(v.photos)),
-        *table("/photos/timeline", GET=read(v.timeline)),
-        *table("/photos/facets", GET=read(v.facets)),
-        *table("/photos/map", GET=read(v.map)),
-        *table("/photos/star", POST=write(v.star)),
-        *table("/photos/{id:int}", GET=read(v.photo), PATCH=write(v.update_photo)),
+        *table("/library", GET=family(read(v.library))),
+        *table("/photos", GET=family(read(v.photos))),
+        *table("/photos/timeline", GET=family(read(v.timeline))),
+        *table("/photos/highlights", GET=family(read(v.highlights))),
+        *table("/photos/memories", GET=family(read(v.memories))),
+        *table("/photos/facets", GET=family(read(v.facets))),
+        *table("/photos/understand", GET=family(read(v.understand))),
+        *table("/photos/map", GET=family(read(v.map))),
+        *table("/places", GET=family(read(v.places), "info")),
+        *table("/photos/download", GET=family(v.photos_download, "download")),
+        *table("/photos/star", POST=family(write(v.star), "star")),
+        *table("/photos/tuck", POST=write(v.tuck)),
+        *table("/photos/{id:int}", GET=family(read(v.photo)), PATCH=family(write(v.update_photo), "info", "star")),
         *table("/photos/{id:int}/clock", GET=read(v.clock_scopes), POST=write(v.fix_clock)),
-        *table("/photos/{id:int}/thumb", GET=v.image("thumb")),
-        *table("/photos/{id:int}/preview", GET=v.image("preview")),
-        *table("/trips", GET=read(v.trips)),
-        *table("/albums", GET=read(v.albums), POST=write(v.create_album)),
-        *table("/albums/order", PUT=write(v.order_albums)),
-        *table("/albums/{id:int}", GET=read(v.album), PATCH=write(v.update_album), DELETE=read(v.delete_album)),
-        *table("/albums/{id:int}/photos", POST=write(v.album_add)),
-        *table("/albums/{id:int}/photos/remove", POST=write(v.album_remove)),
-        *table("/albums/{id:int}/photos/move", POST=write(v.album_move)),
-        *table("/folders", GET=read(v.folders), POST=write(v.add_folder)),
+        *table("/photos/{id:int}/small", GET=family(v.image("small"))),
+        *table("/photos/{id:int}/thumb", GET=family(v.image("thumb"))),
+        *table("/photos/{id:int}/preview", GET=family(v.image("preview"))),
+        *table("/photos/{id:int}/video", GET=family(v.photo_video)),
+        *table("/photos/{id:int}/adjusted", GET=family(v.photo_adjusted, "download")),
+        *table("/files/{id:int}/original", GET=family(v.file_original, "download")),
+        *table("/files/{id:int}/edited", GET=family(v.file_edited, "download")),
+        *table("/files/lookup", POST=family(write(v.lookup_files), "upload")),
+        *table("/uploads", PUT=family(v.upload, "upload")),
+        *table("/files/{id:int}/edit", GET=read(v.get_edit)),
+        *table("/edits/changes", GET=read(v.edit_changes)),
+        *table("/edits/import", POST=write(v.import_edits)),
+        *table("/edits/{fingerprint:str}", PUT=write(v.put_edit), DELETE=write(v.delete_edit)),
+        *table("/edits/{fingerprint:str}/render", PUT=v.put_render),
+        *table("/edits/{fingerprint:str}/snapshots", GET=read(v.list_edit_snapshots), POST=write(v.add_edit_snapshot)),
+        *table("/edits/{fingerprint:str}/snapshots/{snapshot_id:int}", GET=read(v.get_edit_snapshot)),
+        *table("/trips", GET=family(read(v.trips))),
+        *table("/albums", GET=family(read(v.albums)), POST=family(write(v.create_album), "albums")),
+        *table("/albums/order", PUT=family(write(v.order_albums), "albums")),
+        *table("/albums/{id:int}", GET=family(read(v.album)), PATCH=family(write(v.update_album), "albums"), DELETE=read(v.delete_album)),
+        *table("/albums/{id:int}/photos", POST=family(write(v.album_add), "albums")),
+        *table("/albums/{id:int}/photos/remove", POST=family(write(v.album_remove), "albums")),
+        *table("/albums/{id:int}/photos/move", POST=family(write(v.album_move), "albums")),
+        *table("/albums/{id:int}/shares", POST=write(v.create_share)),
+        *table("/shares", GET=read(v.list_shares)),
+        *table("/shares/{id:int}", DELETE=read(v.delete_share)),
+        *table("/shared/{token:str}", GET=public(read(v.shared_info))),
+        *table("/shared/{token:str}/photos", GET=public(read(v.shared_photos))),
+        *table("/shared/{token:str}/photos/{id:int}/small", GET=public(v.shared_image("small"))),
+        *table("/shared/{token:str}/photos/{id:int}/thumb", GET=public(v.shared_image("thumb"))),
+        *table("/shared/{token:str}/photos/{id:int}/preview", GET=public(v.shared_image("preview"))),
+        *table("/shared/{token:str}/photos/{id:int}/video", GET=public(v.shared_video)),
+        *table("/shared/{token:str}/files/{id:int}", GET=public(v.shared_file)),
+        *table("/folders", GET=family(read(v.folders)), POST=write(v.add_folder)),
         *table("/folders/browse", GET=read(v.browse)),
+        *table("/folders/compare", GET=read(v.compare_status), POST=write(v.compare_start)),
+        *table("/folders/compare/cancel", POST=write(v.compare_cancel)),
+        *table("/folders/compare/items", GET=read(v.compare_items)),
+        *table("/folders/compare/csv", GET=v.compare_csv),
         *table("/folders/{id:int}", PATCH=write(v.update_folder), DELETE=read(v.remove_folder)),
-        *table("/scan", GET=read(v.scan_status), POST=write(v.start_scan)),
+        *table("/folders/{id:int}/children", GET=family(read(v.folder_children))),
+        *table("/folders/{id:int}/check", POST=write(v.check_folder)),
+        *table("/folders/{id:int}/exclude", POST=write(v.exclude_folder)),
+        *table("/scan", GET=read(v.scan_status), POST=family(write(v.start_scan), "upload")),
         *table("/scan/stop", POST=write(v.stop_scan)),
+        *table("/scan/reports", GET=read(v.scan_reports)),
+        *table("/scan/reports/{id:int}", GET=read(v.scan_report_detail)),
         *table("/copies", GET=read(v.copies)),
-        *table("/people", GET=read(v.people)),
-        *table("/people/{id:int}", GET=read(v.person), PATCH=write(v.update_person)),
+        *table("/people", GET=family(read(v.people))),
+        *table("/people/{id:int}", GET=family(read(v.person)), PATCH=family(write(v.update_person), "info")),
+        *table("/people/{id:int}/together", GET=family(read(v.person_together))),
         *table("/people/{id:int}/merge", POST=write(v.merge_people)),
         *table("/people/{id:int}/remove", POST=write(v.not_person)),
-        *table("/people/{id:int}/face", GET=v.person_face),
+        *table("/people/{id:int}/face", GET=family(v.person_face)),
         *table("/problems", GET=read(v.problems)),
         *table("/problems/retry", POST=write(v.retry)),
+        *table("/small-videos", GET=read(v.small_videos)),
+        *table("/small-videos/estimate", GET=read(v.small_estimate)),
+        *table("/small-videos/folders", POST=write(v.small_select)),
+        *table("/small-videos/folders/remove", POST=write(v.small_unselect)),
+        *table("/small-videos/clear", POST=write(v.small_clear)),
         *table("/settings", GET=read(v.get_settings), PATCH=write(v.update_settings)),
         *table("/settings/vision/test", POST=write(v.test_vision)),
         *table("/clock-rules", GET=read(v.get_rules), PUT=write(v.put_rules)),
         *table("/backups", GET=read(v.backups), POST=write(v.make_backup)),
+        *table("/backups/export", GET=v.export_archive),
     ]
 
 

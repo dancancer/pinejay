@@ -1,31 +1,103 @@
 """把接口、界面和 MCP 组装成一个应用，并在最外层统一把关：校验 Host 和 Origin、检查登录、加安全响应头。"""
+import gzip
 import ipaddress
 import logging
 import mimetypes
+import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from starlette.applications import Starlette
+from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
+from starlette.middleware import Middleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, RedirectResponse, Response
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from . import api, auth, mcp_server
+from . import api, auth, mcp_server, shares, uploads
 from .errors import ApiError
 
 log = logging.getLogger(__name__)
 
 PLACEHOLDER = Path(__file__).with_name("placeholder")
 mimetypes.add_type("image/webp", ".webp")  # 精简的系统里没有登记，不写会当成纯文本发出去
+mimetypes.add_type("application/manifest+json", ".webmanifest")
 
 # 不用登录就能访问的接口；界面本身的静态文件里没有照片数据，也不拦
 PUBLIC = {("GET", "/api/v1/health"), ("GET", "/api/v1/session"), ("POST", "/api/v1/session")}
 PROTECTED_PREFIXES = ("/api", "/mcp")
+NO_COMPRESS = ("/api/v1/session", "/api/v1/password", "/api/v1/roles", "/api/v1/tokens", "/open")
+MIN_GZIP = 500
 UNSAFE = {"POST", "PUT", "PATCH", "DELETE"}
 MAX_BODY = 4 * 2 ** 20
+MAX_RENDER_BODY = 80 * 2 ** 20
+_RENDER_UPLOAD_RE = re.compile(r"^/api/v1/edits/[^/]+/render$")
+_SHARE_TOKEN_RE = re.compile(r"(/(?:api/v1/shared|s)/)[^/]+")
+
+
+def _safe_log_path(path: str) -> str:
+    return _SHARE_TOKEN_RE.sub(r"\1<redacted>", path)
+
+
+def _is_render_upload(method: str, path: str) -> bool:
+    return method == "PUT" and _RENDER_UPLOAD_RE.fullmatch(path) is not None
+
+
+def _is_upload(method: str, path: str) -> bool:
+    return method == "PUT" and path == "/api/v1/uploads"
+
+
+class JsonGzip:
+    """只压缩足够大的 JSON 列表与接口回复；不压缩图片（已压缩）和登录/令牌接口（防压缩侧信道）。"""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope["path"].startswith(NO_COMPRESS):
+            await self.app(scope, receive, send)
+            return
+        accepted = any(k.lower() == b"accept-encoding" and b"gzip" in v.lower() for k, v in scope.get("headers") or ())
+        if not accepted:
+            await self.app(scope, receive, send)
+            return
+        start, chunks, compress = None, [], False
+
+        async def wrap(message):
+            nonlocal start, compress
+            if message["type"] == "http.response.start":
+                headers = message.get("headers", [])
+                ctype = next((v.lower() for k, v in headers if k.lower() == b"content-type"), b"")
+                encoded = any(k.lower() == b"content-encoding" for k, _ in headers)
+                if message["status"] == 200 and ctype.startswith(b"application/json") and not encoded:
+                    start, compress = message, True
+                    return
+                await send(message)
+                return
+            if not compress:
+                await send(message)
+                return
+            chunks.append(message.get("body", b""))
+            if message.get("more_body"):
+                return
+            body = b"".join(chunks)
+            headers = [(k, v) for k, v in start["headers"] if k.lower() != b"content-length"]
+            if len(body) >= MIN_GZIP:
+                body = gzip.compress(body, compresslevel=5)
+                headers.append((b"content-encoding", b"gzip"))
+                vary = [v for k, v in headers if k.lower() == b"vary"]
+                if not any(b"accept-encoding" in v.lower() for v in vary):
+                    headers = [(k, v) for k, v in headers if k.lower() != b"vary"]
+                    joined = b", ".join([*vary, b"Accept-Encoding"]) if vary else b"Accept-Encoding"
+                    headers.append((b"vary", joined))
+            headers.append((b"content-length", str(len(body)).encode()))
+            await send({**start, "headers": headers})
+            await send({"type": "http.response.body", "body": body, "more_body": False})
+
+        await self.app(scope, receive, wrap)
 
 # 界面若要直接加载在线地图底图，在 img-src / connect-src 里加上底图域名。
 # 默认只许连自己：底图请求会把正在看的地点告诉对方，要有意识地放开
@@ -82,11 +154,25 @@ class Gate:
         if site not in (None, "same-origin", "none"):
             raise ApiError("cross_site_request", "拒绝来自其他网站的请求", 403)
         if method in UNSAFE:
-            if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json" and (
-                    int(request.headers.get("content-length") or 0) or "transfer-encoding" in request.headers):
+            ctype = request.headers.get("content-type", "").split(";")[0].strip().lower()
+            has_body = int(request.headers.get("content-length") or 0) or "transfer-encoding" in request.headers
+            if _is_render_upload(method, path):
+                if has_body and ctype not in ("image/jpeg", "application/json"):
+                    raise ApiError("unsupported_media_type", "修好的图应以 image/jpeg 上传", 415)
+                raw_len = request.headers.get("content-length")
+                if raw_len and raw_len.isdigit() and int(raw_len) > MAX_RENDER_BODY:
+                    raise ApiError("request_too_large", "修好的图不能超过 80 MB", 413)
+            elif _is_upload(method, path):
+                if has_body and ctype != "application/octet-stream":
+                    raise ApiError("unsupported_media_type", "照片应以 application/octet-stream 上传", 415)
+                if int(request.headers.get("content-length") or 0) > uploads.MAX_BYTES:
+                    raise uploads.too_large()
+            elif has_body and ctype != "application/json":
                 # 网页表单能不经询问就跨站提交，但发不出这个类型
                 raise ApiError("unsupported_media_type", "请求内容应为 application/json", 415)
         if (method, path) in PUBLIC:
+            return
+        if method in ("GET", "HEAD") and path.startswith("/api/v1/shared/"):
             return
         scheme, _, bearer = request.headers.get("authorization", "").partition(" ")
         if scheme.lower() == "bearer":
@@ -98,6 +184,8 @@ class Gate:
                 raise ApiError("cross_site_request", "请求缺少来源信息", 403)
         if who is None:
             raise ApiError("not_authenticated", "请先登录", 401)
+        if path.startswith("/mcp") and who.get("role") != "owner":
+            raise ApiError("forbidden", "没有权限进行这项操作", 403)
         request.state.session = who
 
     async def __call__(self, scope, receive, send):
@@ -107,6 +195,8 @@ class Gate:
             return  # 没有 WebSocket 接口，一律不接
         started = False
         size = 0
+        uploading = _is_upload(scope["method"], scope["path"])
+        max_body = uploads.MAX_BYTES if uploading else MAX_RENDER_BODY if _is_render_upload(scope["method"], scope["path"]) else MAX_BODY
 
         async def send_with_headers(message):
             nonlocal started
@@ -116,6 +206,8 @@ class Gate:
                 extra = [(k, v) for k, v in SECURITY_HEADERS.items() if k not in present]
                 if scope["path"].startswith(PROTECTED_PREFIXES) and b"cache-control" not in present:
                     extra.append((b"cache-control", b"no-store"))
+                if scope["path"].startswith(("/api/v1/shared/", "/s/")) and b"x-robots-tag" not in present:
+                    extra.append((b"x-robots-tag", b"noindex, nofollow"))
                 message = {**message, "headers": [*message["headers"], *extra]}
             await send(message)
 
@@ -123,8 +215,10 @@ class Gate:
             nonlocal size
             message = await receive()
             size += len(message.get("body", b""))
-            if size > MAX_BODY:
-                raise ApiError("request_too_large", "请求内容太大", 413)
+            if size > max_body and uploading:
+                raise uploads.too_large()
+            if size > max_body:
+                raise ApiError("request_too_large", "修好的图不能超过 80 MB" if max_body == MAX_RENDER_BODY else "请求内容太大", 413)
             return message
 
         request = Request(scope, limited_receive)
@@ -150,16 +244,49 @@ class Relief(StaticFiles):
 
 
 class WebApp(StaticFiles):
-    """界面是单页应用：找不到的页面地址都交给 index.html，由界面自己判断。"""
+    """界面是单页应用：找不到的页面地址都交给 index.html；/s/ 统一交给 share.html 并在链接无效时返回 404。"""
+
+    def __init__(self, *args, store=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.store = store
+
+    def _share_valid(self, req_path: str) -> bool:
+        if self.store is None:
+            return True
+        m = re.fullmatch(r"/s/([A-Za-z0-9_-]+)/?", req_path)
+        if not m:
+            return False
+        try:
+            shares.resolve(self.store.conn, m.group(1))
+            return True
+        except ApiError:
+            return False
 
     async def get_response(self, path, scope):
+        req_path = scope.get("path", "")
+        is_share_route = req_path == "/s" or req_path.startswith("/s/")
+        status_override = None
         try:
             response = await super().get_response(path, scope)
         except Exception as exc:
-            if getattr(exc, "status_code", None) != 404 or "." in path.rsplit("/", 1)[-1]:
+            if getattr(exc, "status_code", None) != 404:
                 raise
-            path = "index.html"
-            response = await super().get_response(path, scope)
+            if is_share_route:
+                try:
+                    path = "share.html"
+                    response = await super().get_response(path, scope)
+                except Exception:
+                    path = "index.html"
+                    response = await super().get_response(path, scope)
+                if not await run_in_threadpool(self._share_valid, req_path):
+                    status_override = 404
+            elif "." in path.rsplit("/", 1)[-1]:
+                raise
+            else:
+                path = "index.html"
+                response = await super().get_response(path, scope)
+        if status_override is not None:
+            response.status_code = status_override
         # 构建出来的 assets 文件名带内容摘要，可以一直缓存；其余每次都要核对
         fixed = path.replace("\\", "/").startswith("assets/")
         response.headers["Cache-Control"] = "public, max-age=31536000, immutable" if fixed else "no-cache"
@@ -174,16 +301,18 @@ def build(store, indexer, token: str | None = None, allowed_hosts=(), strict_hos
         """桌面外壳和“在浏览器里打开”用：换成 Cookie 后立即跳走，令牌不留在地址栏和历史里。"""
         given = request.query_params.get("token", "")
         if checker.mode != "token" or checker.check(given) is None:
-            return Response("链接已失效，请重新打开 Pinejay", status_code=403, media_type="text/plain; charset=utf-8")
+            return Response("链接已失效，请重新打开 RawLab Photos", status_code=403, media_type="text/plain; charset=utf-8")
         response = RedirectResponse("/", status_code=303)
         api.set_cookie(response, given, secure=False)
         return response
 
     async def unexpected(request: Request, exc: Exception):
-        log.exception("处理 %s %s 时出错", request.method, request.url.path, exc_info=exc)
+        log.exception("处理 %s %s 时出错", request.method, _safe_log_path(request.url.path), exc_info=exc)
         return error_response(ApiError("internal_error", "服务端出错了，详情见日志", 500))
 
     async def http_error(request: Request, exc):
+        if exc.status_code == 404 and request.url.path.startswith("/api/v1/shared/"):
+            return error_response(ApiError("not_found", shares.EXPIRED_MSG, 404))
         codes = {404: ("not_found", "没有这个地址"), 405: ("method_not_allowed", "这个地址不支持这种请求")}
         code, message = codes.get(exc.status_code, ("invalid_request", "请求不对"))
         return error_response(ApiError(code, message, exc.status_code))
@@ -203,6 +332,6 @@ def build(store, indexer, token: str | None = None, allowed_hosts=(), strict_hos
         Route("/mcp", endpoint=mcp_app, methods=["GET", "POST", "DELETE"]),
         Route("/open", open_with_token, methods=["GET"]),
         Mount("/relief", app=Relief(directory=store.cfg.relief_dir, check_dir=False)),
-        Mount("/", app=WebApp(directory=web, html=True)),
-    ], exception_handlers={ApiError: api_error, HTTPException: http_error, Exception: unexpected}, lifespan=lifespan)
+        Mount("/", app=WebApp(directory=web, html=True, store=store)),
+    ], middleware=[Middleware(JsonGzip)], exception_handlers={ApiError: api_error, HTTPException: http_error, Exception: unexpected}, lifespan=lifespan)
     return Gate(app, checker, set(allowed_hosts), strict_hosts)

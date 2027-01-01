@@ -7,7 +7,8 @@ import math
 from collections import Counter, defaultdict
 from datetime import date, timedelta
 
-from . import copies, places
+from . import places, tuck
+from .access import OWNER, Access
 
 AWAY_KM = 80         # 离常住地这么远才算出门
 GAP_DAYS = 2         # 中间最多隔几天没有照片
@@ -121,10 +122,15 @@ def find(rows) -> list[dict]:
     return out[::-1]
 
 
-def refresh(store) -> None:
-    conn = store.conn
-    rows = conn.execute(f"""SELECT p.id, p.taken_at, g.lat, g.lon, g.country, g.province, g.city FROM photos p LEFT JOIN places g ON g.photo_id=p.id
-                            WHERE {copies.SHOWN} AND p.taken_src NOT IN ('folder','file')""").fetchall()
+def _compute(conn, access: Access = OWNER) -> list[dict]:
+    f_sql, f_args = access.folder_clause("p")
+    extra = f" AND {f_sql}" if f_sql else ""
+    shown = tuck.shown(conn)
+    rows = conn.execute(
+        f"""SELECT p.id, p.taken_at, g.lat, g.lon, g.country, g.province, g.city FROM photos p LEFT JOIN places g ON g.photo_id=p.id
+            WHERE {shown} AND p.taken_src NOT IN ('folder','file'){extra}""",
+        f_args,
+    ).fetchall()
     found = find([tuple(r) for r in rows]) if any(r["lat"] is not None for r in rows) else []
     for trip in found:
         ids = trip.pop("ids")
@@ -134,6 +140,12 @@ def refresh(store) -> None:
                                 ORDER BY EXISTS(SELECT 1 FROM u.links l JOIN u.marks k ON k.id=l.mark_id WHERE l.photo_id=p.id AND k.starred_at IS NOT NULL) DESC,
                                          COALESCE(v.aesthetic, 0) DESC, abs(p.id - ?) LIMIT 1""", (*ids[:5000], ids[len(ids) // 2])).fetchone()
         trip["cover_photo_id"] = best[0]
+    return found
+
+
+def refresh(store) -> None:
+    conn = store.conn
+    found = _compute(conn)
     text = json.dumps(found, ensure_ascii=False)
     if text != (_stored(conn) or "[]"):
         with store.tx() as c:
@@ -145,10 +157,14 @@ def _stored(conn) -> str | None:
     return row[0] if row else None
 
 
-def listing(conn) -> list[dict]:
-    found = json.loads(_stored(conn) or "[]")
+def listing(conn, access: Access = OWNER) -> list[dict]:
+    from . import search
+    # 有隐藏文件夹时不复用主人的旅行缓存，按可见照片重新识别
+    found = _compute(conn, access) if access.has_hidden else json.loads(_stored(conn) or "[]")
+    covers = search.cover_urls(conn, [trip.get("cover_photo_id") for trip in found])
     for trip in found:
         english = trip.pop("title_en", trip["title"])
         if places.language.get() == "en":
             trip["title"] = english
+        trip["cover_url"] = covers.get(trip.get("cover_photo_id"))
     return found

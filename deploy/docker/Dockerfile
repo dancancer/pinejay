@@ -8,10 +8,18 @@ RUN npm run build
 
 FROM python:3.12-slim-bookworm
 
-# exiftool 认得的相机和格式最全；没有它也能用，但 CR3、RAF 等格式读不出拍摄参数
+# exiftool 认得的相机和格式最全；ffmpeg 用于读取视频信息和抽取封面
 RUN apt-get update \
- && apt-get install -y --no-install-recommends libimage-exiftool-perl \
+ && apt-get install -y --no-install-recommends libimage-exiftool-perl ffmpeg \
  && rm -rf /var/lib/apt/lists/*
+
+# Intel / AMD 核显转码版用 compose.vaapi.yaml 构建，它会把 VAAPI 设为 1；平时留空，不增大默认镜像
+ARG VAAPI=
+RUN if [ -n "$VAAPI" ]; then \
+      apt-get update \
+      && apt-get install -y --no-install-recommends va-driver-all \
+      && rm -rf /var/lib/apt/lists/*; \
+    fi
 
 COPY --from=ghcr.io/astral-sh/uv:0.9 /uv /usr/local/bin/uv
 ENV UV_LINK_MODE=copy UV_NO_CACHE=1 UV_COMPILE_BYTECODE=1 UV_PYTHON_DOWNLOADS=never UV_PROJECT_ENVIRONMENT=/opt/pinejay
