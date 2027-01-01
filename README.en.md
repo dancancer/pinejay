@@ -47,7 +47,7 @@ The rest of the documentation is in Chinese.
 | Screenshots and documents kept out of the timeline | Yes | Yes |
 | Notes, time, and place correction | Yes | Yes |
 | Vision model descriptions | Yes | Yes |
-| RawLab auto-adjust | Yes | No |
+| RawLab auto-adjust | Yes | Needs another computer |
 | Full-screen slideshow | Yes | Yes |
 | Three themes, light and dark | Yes | Yes |
 | Browser access from other devices | No | Yes |

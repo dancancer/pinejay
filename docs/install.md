@@ -131,20 +131,36 @@ docker compose up -d --build
 
 NAS 的处理器一般较慢，自动修图可以交给家里性能更好的 Linux 机器。NAS 只把照片的位置和指纹发过去，那台机器自己读照片，修好后把参数和预览图发回来，自己不留东西。
 
-那台机器要满足两点：能读到同样的照片目录；有支持 `--auto-adjust` 和 `--recipe` 的 Linux 版 RawLab 命令行程序 `sony2fuji`。
+那台机器要能读到同样的照片目录，并且有 RawLab 的命令行程序 `sony2fuji`。已发布的 Linux 版 RawLab 里就带着，建议用 0.20.0 或更新的版本，系统要 Ubuntu 24.04、Debian 13 或更新。
 
-1. 在那台机器上取得同一版本的代码，进入 `deploy/docker`，新建 `adjust.env` 并填写：
+1. 从 [RawLab 的发布页](https://github.com/dancancer/RawLab/releases)下载 `RawLab-Linux-版本号-x86_64.AppImage`，在它所在的文件夹里解开：
 
+   ```bash
+   chmod +x RawLab-Linux-*.AppImage
+   ./RawLab-Linux-*.AppImage --appimage-extract
    ```
-   PINEJAY_ADJUST_KEY=自己定的密钥，至少 16 个字符
-   PHOTOS_DIR=照片目录
-   RAWLAB_DIR=放 sony2fuji 的目录
+
+   程序在 `squashfs-root/usr/bin/sony2fuji`。它要用旁边的文件，`squashfs-root` 要整个留着。
+2. 取得和 RawLab Photos 同一版本的代码，装好 [uv](https://docs.astral.sh/uv/)，在 `server` 目录启动服务：
+
+   ```bash
+   export PINEJAY_ADJUST_KEY=自己定的密钥
+   export PINEJAY_RAWLAB=/完整路径/squashfs-root/usr/bin/sony2fuji
+   uv run --no-dev pinejay adjust-service --host 0.0.0.0 --photos 照片目录 --parallel 2
    ```
 
-2. 启动服务：`docker compose --env-file adjust.env -f adjust-service.yaml up -d --build`。
+   密钥至少 16 个字符。关掉终端，服务就停了；要一直开着，可以做成系统服务。
 3. 在 RawLab Photos 的“设置 -> AI 功能 -> 交给另一台机器修”填写 `http://那台机器的地址:8690` 和密钥。
 
-`PHOTOS_DIR` 要对应 RawLab Photos 里添加的那个照片文件夹，里面的相对位置要一样。有几台机器时，每台都这样装，密钥设成一样的，地址都填进去，用空格隔开；谁空就派给谁，其中一台关机时由其余的接着修。添加了几个照片文件夹时，在 `adjust-service.yaml` 里多挂几个目录，每个写一次 `--photos`。服务没有加密，只在家里的网络里用，不要开放到公网。
+照片目录要对应 RawLab Photos 里添加的那个照片文件夹，里面的相对位置要一样；添加了几个照片文件夹时，每个写一次 `--photos`。有几台机器时，每台都这样装，密钥设成一样的，地址都填进去，用空格隔开；谁空就派给谁，其中一台关机时由其余的接着修。服务没有加密，只在家里的网络里用，不要开放到公网。
+
+也可以用 Docker 启动，但镜像的系统是 Debian 12，已发布的 `sony2fuji` 在里面打不开，只能用自己在 Debian 12 上编译的。在 `deploy/docker` 新建 `adjust.env`，再运行 `docker compose --env-file adjust.env -f adjust-service.yaml up -d --build`：
+
+```
+PINEJAY_ADJUST_KEY=自己定的密钥，至少 16 个字符
+PHOTOS_DIR=照片目录
+RAWLAB_DIR=放 sony2fuji 的目录
+```
 
 ## 升级说明
 
