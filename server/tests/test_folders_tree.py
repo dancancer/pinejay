@@ -1,5 +1,6 @@
 """按层级列文件夹与 GET /photos 子目录筛选测试。"""
 import os
+import sys
 
 from pinejay import folders
 
@@ -129,8 +130,10 @@ def test_photos_filter_by_folder_dir_and_include_subfolders(library, client):
 def test_folder_dir_with_leading_or_trailing_spaces_matches_photos(library, client):
     """子目录名首尾带空格时，children 返回的 dir 传给 GET /photos 能原样命中。"""
     make_photo(library.root / " Day 1/a.jpg", seed=31, taken="2024-06-01T10:00:00")
-    make_photo(library.root / "2024/trip /b.jpg", seed=32, taken="2024-06-02T10:00:00")
-    make_photo(library.root / "2024/trip /sub/c.jpg", seed=33, taken="2024-06-03T10:00:00")
+    # Windows 路径规范不允许文件夹名末尾带空格（系统会自动剥掉），只测开头带空格；非 Windows 首尾都测
+    if sys.platform != "win32":
+        make_photo(library.root / "2024/trip /b.jpg", seed=32, taken="2024-06-02T10:00:00")
+        make_photo(library.root / "2024/trip /sub/c.jpg", seed=33, taken="2024-06-03T10:00:00")
     library.index()
     fid = library.folder_id
 
@@ -138,13 +141,15 @@ def test_folder_dir_with_leading_or_trailing_spaces_matches_photos(library, clie
     day1 = next(c for c in root["children"] if c["name"] == " Day 1")
     assert day1["dir"] == " Day 1" and day1["photos"] == 1
     assert client.get("/api/v1/photos", params={"folder_id": fid, "dir": day1["dir"]}).json()["total"] == 1
+    assert client.get("/api/v1/photos/timeline", params={"folder_id": fid, "dir": day1["dir"]}).json()["total"] == 1
 
-    y2024 = client.get(f"/api/v1/folders/{fid}/children", params={"dir": "2024"}).json()
-    trip = next(c for c in y2024["children"] if c["name"] == "trip ")
-    assert trip["dir"] == "2024/trip " and trip["photos"] == 2 and trip["direct_photos"] == 1
-    assert client.get("/api/v1/photos", params={"folder_id": fid, "dir": trip["dir"]}).json()["total"] == 1
-    assert client.get("/api/v1/photos", params={"folder_id": fid, "dir": trip["dir"], "include_subfolders": "true"}).json()["total"] == 2
-    assert client.get("/api/v1/photos/timeline", params={"folder_id": fid, "dir": trip["dir"]}).json()["total"] == 1
+    if sys.platform != "win32":
+        y2024 = client.get(f"/api/v1/folders/{fid}/children", params={"dir": "2024"}).json()
+        trip = next(c for c in y2024["children"] if c["name"] == "trip ")
+        assert trip["dir"] == "2024/trip " and trip["photos"] == 2 and trip["direct_photos"] == 1
+        assert client.get("/api/v1/photos", params={"folder_id": fid, "dir": trip["dir"]}).json()["total"] == 1
+        assert client.get("/api/v1/photos", params={"folder_id": fid, "dir": trip["dir"], "include_subfolders": "true"}).json()["total"] == 2
+        assert client.get("/api/v1/photos/timeline", params={"folder_id": fid, "dir": trip["dir"]}).json()["total"] == 1
 
 
 def test_folder_children_cover_thumb_respects_auto_adjust_and_keep_original(library, client):

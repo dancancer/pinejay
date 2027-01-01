@@ -153,7 +153,9 @@ def test_resume_after_crash_pause_and_yield(library, monkeypatch):
         calls["n"] += 1
         return "wait" if 3 <= calls["n"] < 15 else "go"
     assert small.work(store, busy_then_free, encoder="cpu") == "done"
-    assert calls["n"] >= 15
+    if hasattr(small.signal, "SIGSTOP"):
+        # Windows 没有 SIGSTOP 不能挂起进程，转码低优先级跑完就结束，轮询次数不会凑满 15；Windows 的让路行为由下一项专门测试
+        assert calls["n"] >= 15
     # 做完的不重做
     assert small.work(store, GO) == "idle" and first.stat().st_mtime_ns == mtime
     # 一开始就有别的活：先不开始
