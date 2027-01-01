@@ -1,6 +1,6 @@
 # RawLab Photos 规划
 
-状态：2026-12-27，六批都已完成；目前都在开发分支，还没发布。点子由作者、Claude、Gemini Carbon、GPT-6.3 Astra 分别提出后合并。和 RawLab 结合的部分见 [rawlab-plan.md](rawlab-plan.md)。
+状态：2027-01-01，六批都已完成，还没发布安装包。点子由作者、Claude、Gemini Carbon、GPT-6.3 Astra 分别提出后合并。和 RawLab 结合的部分见 [rawlab-plan.md](rawlab-plan.md)。
 
 每一批都能单独发布。先接通已经做好的，再加新的。
 
