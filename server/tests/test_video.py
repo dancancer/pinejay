@@ -281,6 +281,10 @@ def test_resolve_taken_time_avi_msnv_ambarella_and_phone_names():
         timezone="Asia/Shanghai",
     )
     assert r_std["at"] == "2014-08-12T17:15:00" and r_std["inferred"] is True
+    # 写了两份时间时，ffprobe 9 用分号连着给出
+    assert video.resolve_taken_time(
+        "FILE0001.MP4", tags={"major_brand": "isom", "creation_time": "2014-08-12T09:15:00.000000Z;2014-08-12T09:15:00Z"}, timezone="Asia/Shanghai",
+    ) == r_std
 
     # 4. 手机文件名：前 3 种当地时间（非推测），PXL_ 是世界时（按时区/定位换算，推测）
     for name in ("VID20211003144828.mp4", "VID_20211003_144828.mp4", "20211003_144828.mp4"):
