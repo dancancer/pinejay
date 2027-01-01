@@ -175,6 +175,31 @@ def test_model_runtime_reports_nothing():
     assert subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout.split() == ["1", "False"]
 
 
+# 问系统：这个进程有没有登记 onnxruntime 的诊断通道（Microsoft.ML.ONNXRuntime）。登记了才写得进去
+REGISTERED = """
+import ctypes, os, struct, sys, uuid
+import pinejay.embed
+if sys.argv[1] == "without":
+    del os.environ["ORT_RUNNING_UNIT_TESTS"]
+import onnxruntime
+channel, out, size = uuid.UUID("3a26b1ff-7484-7484-7484-15261f42614d").bytes_le, ctypes.create_string_buffer(1 << 20), ctypes.c_ulong()
+ctypes.WinDLL("advapi32").EnumerateTraceGuidsEx(1, channel, 16, out, len(out), ctypes.byref(size))
+at, pids = 8, []
+for _ in range(struct.unpack_from("<L", out)[0]):
+    step, _, pid = struct.unpack_from("<3L", out, at)
+    pids.append(pid)
+    at += step
+print(os.getpid() in pids)
+"""
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="只有 Windows 版会写进系统的诊断通道")
+@pytest.mark.parametrize("switch, registered", [("with", "False"), ("without", "True")])
+def test_model_runtime_stays_out_of_windows_diagnostics(switch, registered):
+    # 这个开关是 onnxruntime 内部用的，升级后可能失效。去掉开关的那次用来证明问得准
+    assert subprocess.run([sys.executable, "-c", REGISTERED, switch], capture_output=True, text=True, check=True).stdout.split() == [registered]
+
+
 def test_setup_says_why_a_model_cannot_be_used(lib, model, client):
     """连不上时要说清楚原因；没列出来的模型可以自己填，先拿一张纯色小图试过。"""
     test = lambda **body: client.post("/api/v1/settings/vision/test", json=body)
