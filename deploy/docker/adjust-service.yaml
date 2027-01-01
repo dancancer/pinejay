@@ -13,12 +13,12 @@ services:
     user: "${PUID:-1000}:${PGID:-1000}"
     environment:
       PINEJAY_ADJUST_KEY: ${PINEJAY_ADJUST_KEY:?请在 adjust.env 里设置密钥}
-      PINEJAY_RAWLAB: /rawlab/sony2fuji
+      PINEJAY_RAWLAB: /rawlab/usr/bin/sony2fuji
       # 每张照片用几个线程；同时修的张数乘上它，不要超过处理器的线程数
       OMP_NUM_THREADS: ${THREADS:-8}
     volumes:
       - ${PHOTOS_DIR:?请在 adjust.env 里设置照片目录}:/photos:ro
-      - ${RAWLAB_DIR:?请在 adjust.env 里设置 RawLab 程序所在的目录}:/rawlab:ro
+      - ${RAWLAB_DIR:?请在 adjust.env 里设置解开的 RawLab 目录 squashfs-root}:/rawlab:ro
     # 只在空闲时用处理器，不跟这台机器上别的服务抢
     cpu_shares: 128
     healthcheck:

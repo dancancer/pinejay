@@ -11,4 +11,5 @@ data/
 *.db-wal
 *.db-shm
 .env
+adjust.env
 .cache/
