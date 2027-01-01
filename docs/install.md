@@ -103,7 +103,7 @@ mkdir -p /path/to/inbox
 COMPOSE_FILE=compose.yaml:compose.gpu.yaml
 ```
 
-2. 重新构建并启动。第一次会多下载约 2 GB，建好的镜像约 3.8 GB，普通版约 0.7 GB。
+2. 重新构建并启动。第一次会多下载约 2 GB，建好的镜像约 4.2 GB，普通版约 1.1 GB。
 
 ```sh
 docker compose up -d --build
@@ -120,10 +120,10 @@ docker compose up -d --build
 “生成能流畅播放的小视频”会先用显卡试一小段，能用就用显卡，不能用自动改用处理器（只用少量线程、低优先级，不会让看照片变卡）。Mac 桌面版直接用系统的 VideoToolbox，不用设置。Docker 里要把显卡交给容器，并且镜像里的 ffmpeg 要支持对应的编码器：
 
 - **Intel / AMD 核显（VAAPI）**：先在宿主机运行 `stat -c '%g' /dev/dri/renderD128` 查到渲染组编号，写入 `deploy/docker/.env`（例如 `RENDER_GID=109`），再在 `.env` 里加上 `COMPOSE_FILE=compose.yaml:compose.vaapi.yaml`，执行 `docker compose up -d --build`。构建时会在镜像里安装 VAAPI 驱动，并把 `/dev/dri` 和对应渲染组交给容器（默认镜像不受影响）。
-- **NVIDIA**：按上一节装好 NVIDIA Container Toolkit，在 `deploy/docker/.env` 里使用 `COMPOSE_FILE=compose.yaml:compose.gpu.yaml` 并执行 `docker compose up -d --build`（配置里已开启 `NVIDIA_DRIVER_CAPABILITIES=compute,utility,video` 以开放视频编码能力）。
+- **NVIDIA**：按上一节装好 NVIDIA Container Toolkit，在 `deploy/docker/.env` 里使用 `COMPOSE_FILE=compose.yaml:compose.gpu.yaml` 并执行 `docker compose up -d --build`（配置里已开启 `NVIDIA_DRIVER_CAPABILITIES=compute,utility,video` 以开放视频编码能力）。显卡驱动要 530.41 或更新的版本，可以用 `nvidia-smi` 查看。
 
 > [!NOTE]
-> 这两种显卡还没有在真机上试过；如果显卡试用失败，日志里会写明原因并自动退回处理器。
+> NVIDIA 在一块 Tesla T10 上试过，核显还没有在真机上试过。显卡试用失败时，日志里会写明原因并自动退回处理器。
 
 不给显卡也能用，只是慢一些：在一台 M 系列 Mac 上，一段 4K 60 帧 30 秒的视频用显卡约 7 秒，只用处理器（3 个线程）约 36 秒；NAS 的处理器通常更慢。
 
@@ -131,7 +131,7 @@ docker compose up -d --build
 
 NAS 的处理器一般较慢，自动修图可以交给家里性能更好的 Linux 机器。NAS 只把照片的位置和指纹发过去，那台机器自己读照片，修好后把参数和预览图发回来，自己不留东西。
 
-那台机器要能读到同样的照片目录，并且有 RawLab 的命令行程序 `sony2fuji`。已发布的 Linux 版 RawLab 里就带着，建议用 0.20.0 或更新的版本，系统要 Ubuntu 24.04、Debian 13 或更新。
+那台机器要能读到同样的照片目录，装好 Docker。修图用的是已发布的 Linux 版 RawLab，建议 0.20.0 或更新的版本。
 
 1. 从 [RawLab 的发布页](https://github.com/dancancer/RawLab/releases)下载 `RawLab-Linux-版本号-x86_64.AppImage`，在它所在的文件夹里解开：
 
@@ -140,26 +140,27 @@ NAS 的处理器一般较慢，自动修图可以交给家里性能更好的 Lin
    ./RawLab-Linux-*.AppImage --appimage-extract
    ```
 
-   程序在 `squashfs-root/usr/bin/sony2fuji`。它要用旁边的文件，`squashfs-root` 要整个留着。
-2. 取得和 RawLab Photos 同一版本的代码，装好 [uv](https://docs.astral.sh/uv/)，在 `server` 目录启动服务：
+   会得到一个 `squashfs-root` 文件夹，要整个留着。
+2. 取得和 RawLab Photos 同一版本的代码，进入 `deploy/docker`，新建 `adjust.env` 并填写：
 
-   ```bash
-   export PINEJAY_ADJUST_KEY=自己定的密钥
-   export PINEJAY_RAWLAB=/完整路径/squashfs-root/usr/bin/sony2fuji
-   uv run --no-dev pinejay adjust-service --host 0.0.0.0 --photos 照片目录 --parallel 2
+   ```
+   PINEJAY_ADJUST_KEY=自己定的密钥，至少 16 个字符
+   PHOTOS_DIR=照片目录
+   RAWLAB_DIR=squashfs-root 的完整路径
    ```
 
-   密钥至少 16 个字符。关掉终端，服务就停了；要一直开着，可以做成系统服务。
-3. 在 RawLab Photos 的“设置 -> AI 功能 -> 交给另一台机器修”填写 `http://那台机器的地址:8690` 和密钥。
+   默认用编号 1000 的用户读照片，读不到时加上 `PUID` 和 `PGID`。
+3. 启动服务：`docker compose --env-file adjust.env -f adjust-service.yaml up -d --build`。
+4. 在 RawLab Photos 的“设置 -> AI 功能 -> 交给另一台机器修”填写 `http://那台机器的地址:8690` 和密钥。
 
-照片目录要对应 RawLab Photos 里添加的那个照片文件夹，里面的相对位置要一样；添加了几个照片文件夹时，每个写一次 `--photos`。有几台机器时，每台都这样装，密钥设成一样的，地址都填进去，用空格隔开；谁空就派给谁，其中一台关机时由其余的接着修。服务没有加密，只在家里的网络里用，不要开放到公网。
+`PHOTOS_DIR` 要对应 RawLab Photos 里添加的那个照片文件夹，里面的相对位置要一样。添加了几个照片文件夹时，在 `adjust-service.yaml` 里多挂几个目录，每个写一次 `--photos`。有几台机器时，每台都这样装，密钥设成一样的，地址都填进去，用空格隔开；谁空就派给谁，其中一台关机时由其余的接着修。服务没有加密，只在家里的网络里用，不要开放到公网。
 
-也可以用 Docker 启动，但镜像的系统是 Debian 12，已发布的 `sony2fuji` 在里面打不开，只能用自己在 Debian 12 上编译的。在 `deploy/docker` 新建 `adjust.env`，再运行 `docker compose --env-file adjust.env -f adjust-service.yaml up -d --build`：
+不想用 Docker 时，系统是 Ubuntu 24.04、Debian 13 或更新的，可以装好 [uv](https://docs.astral.sh/uv/)，在代码的 `server` 目录直接启动：
 
-```
-PINEJAY_ADJUST_KEY=自己定的密钥，至少 16 个字符
-PHOTOS_DIR=照片目录
-RAWLAB_DIR=放 sony2fuji 的目录
+```bash
+export PINEJAY_ADJUST_KEY=自己定的密钥
+export PINEJAY_RAWLAB=/完整路径/squashfs-root/usr/bin/sony2fuji
+uv run --no-dev pinejay adjust-service --host 0.0.0.0 --photos 照片目录 --parallel 2
 ```
 
 ## 升级说明

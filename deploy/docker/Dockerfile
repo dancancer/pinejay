@@ -1,16 +1,18 @@
 # 在仓库根目录构建：docker build -f deploy/docker/Dockerfile -t pinejay .
-FROM node:24-bookworm-slim AS web
+FROM node:24-trixie-slim AS web
 WORKDIR /web
 COPY web/package.json web/package-lock.json web/.npmrc ./
 RUN npm ci --no-audit --no-fund
 COPY web/ ./
 RUN npm run build
 
-FROM python:3.12-slim-bookworm
+# 已发布的 RawLab 要 glibc 2.39，Debian 12 里打不开，所以用 Debian 13
+FROM python:3.12-slim-trixie
 
-# exiftool 认得的相机和格式最全；ffmpeg 用于读取视频信息和抽取封面
+# exiftool 认得的相机和格式最全；ffmpeg 用于读取视频信息和抽取封面；
+# RawLab 的命令行程序没有这两个图形库就打不开，它的发布包里也不带
 RUN apt-get update \
- && apt-get install -y --no-install-recommends libimage-exiftool-perl ffmpeg \
+ && apt-get install -y --no-install-recommends libimage-exiftool-perl ffmpeg libegl1 libgles2 \
  && rm -rf /var/lib/apt/lists/*
 
 # Intel / AMD 核显转码版用 compose.vaapi.yaml 构建，它会把 VAAPI 设为 1；平时留空，不增大默认镜像
