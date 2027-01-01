@@ -254,7 +254,7 @@ def _parse_zoned_iso(raw: str | None) -> tuple[str | None, str | None, bool]:
     """解析 ISO 时间字符串，返回 (当地时间 YYYY-MM-DDTHH:MM:SS, 偏移量如 +08:00 或 None, 是否为 UTC)。"""
     if not isinstance(raw, str) or not raw.strip():
         return None, None, False
-    text = raw.strip()
+    text = raw.split(";")[0].strip()  # 文件里写了两份时间时，ffprobe 9 会用分号连着给出，第一份是视频自身记的
     m = re.match(r"^(\d{4})[-:](\d{2})[-:](\d{2})[ T](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|[+-]\d{2}:?\d{2})?$", text, re.IGNORECASE)
     if not m:
         return None, None, False
