@@ -8,7 +8,7 @@ import pytest
 
 from pinejay import auth, content, folders, scan, scan_report, store
 from pinejay.indexer import Indexer, index_once, index_video_batch
-from pinejay.store import Store
+from pinejay.store import LIBRARY_VERSION, Store
 
 from .conftest import make_photo
 
@@ -250,7 +250,7 @@ def test_retention_limit_10_and_item_cap_5000(library, client, monkeypatch):
     assert full["total_listed"] == 5
 
 
-def test_library_db_upgrade_9_to_10(tmp_path, cfg):
+def test_library_db_upgrade_from_9(tmp_path, cfg):
     # 先构造一个版本 9 的 library.db（去掉 version 10 的表）
     s = Store(cfg)
     s.close()
@@ -258,13 +258,15 @@ def test_library_db_upgrade_9_to_10(tmp_path, cfg):
     conn.execute("DROP TABLE scan_report_items")
     conn.execute("DROP TABLE scan_reports")
     conn.execute("DROP TABLE scan_pending")
+    conn.execute("ALTER TABLE contents DROP COLUMN large_edge")
+    conn.execute("ALTER TABLE adjustments DROP COLUMN large_edge")
     conn.execute("PRAGMA user_version=9")
     conn.commit()
     conn.close()
 
     upgraded = Store(cfg)
     try:
-        assert upgraded.conn.execute("PRAGMA user_version").fetchone()[0] == 10
+        assert upgraded.conn.execute("PRAGMA user_version").fetchone()[0] == LIBRARY_VERSION
         assert scan_report.list_reports(upgraded.conn) == []
     finally:
         upgraded.close()

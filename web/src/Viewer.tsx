@@ -22,7 +22,7 @@ import { canFullscreen, exitFullscreen, isFullscreen } from "./lib/slideshow";
 import type { PhotoSource } from "./lib/source";
 import { readStorage, writeStorage } from "./lib/theme";
 import { AUTOPLAY_SECONDS, readAutoplaySeconds, useFullscreen, useIdle, useStored } from "./lib/viewing";
-import { clamp, FIT, MIN_SCALE, pan, pinch, toggleZoom, zoomAt, type Bounds, type Point, type Zoom } from "./lib/zoom";
+import { clamp, FIT, MIN_SCALE, needsLarge, pan, pinch, toggleZoom, zoomAt, type Bounds, type Box, type Point, type Zoom } from "./lib/zoom";
 import { useLookSpec } from "./looks";
 import type { AdjustField, ClockScope, Photo, PhotoDetail, PhotoFile, PhotoRender, PlaceCandidate } from "./types";
 import { folderUrl } from "./views/Folders";
@@ -91,6 +91,20 @@ export const formatEditTime = (iso: string) => {
 
 interface Props { openRawlab?(ids: number[]): void; id: number; source: PhotoSource; canFindSimilar?: boolean; singleFolder?: boolean; todoAlbumId?: number | null; readonly?: boolean; onMove(id: number): void; onClose(): void; onStar(p: { id: number; starred: boolean }): void; onTodo(id: number, on: boolean): Promise<number | null>; onTuck?(id: number, tucked: boolean): Promise<void> }
 
+/** 4K 那档在背后取好、解好码才交出来，换上去时画面不闪；取不到就一直用 1600 那档。 */
+function useLarge(src: string | null, want: boolean): string | null {
+  const [ready, setReady] = useState<string | null>(null);
+  useEffect(() => {
+    if (!src || !want || ready === src) return;
+    let live = true;
+    const im = new Image();
+    im.src = src;
+    im.decode().then(() => { if (live) setReady(src); }, () => {});
+    return () => { live = false; };
+  }, [src, want]);
+  return ready === src ? src : null;
+}
+
 export function Viewer({ id, source, openRawlab, canFindSimilar, singleFolder, todoAlbumId, readonly, onMove, onClose, onStar, onTodo, onTuck }: Props) {
   const can = useCan();
   const box = useRef<HTMLDivElement>(null), stage = useRef<HTMLDivElement>(null), pic = useRef<HTMLImageElement>(null), videoEl = useRef<HTMLVideoElement>(null);
@@ -113,6 +127,8 @@ export function Viewer({ id, source, openRawlab, canFindSimilar, singleFolder, t
   const [loaded, setLoaded] = useState<{ src: string; ratio: number } | null>(null);
   const [ends, setEnds] = useState({ prev: true, next: true });
   const [zoom, setZoom] = useState<Zoom>(FIT);
+  const [view, setView] = useState<Box>({ width: 0, height: 0 });
+  const wantLarge = useRef(false);
   const [playing, setPlaying] = useState(false);
   const [playFailed, setPlayFailed] = useState(false);
   const [partIdx, setPartIdx] = useState(0);
@@ -160,7 +176,7 @@ export function Viewer({ id, source, openRawlab, canFindSimilar, singleFolder, t
         if (stop.signal.aborted) return;
         if (d.preview_url !== p.preview_url) { setZoom(FIT); setViewOriginal(false); }
         setDetail(d);
-        source.patch([id], { edited: d.edited, small_url: d.small_url, thumb_url: d.thumb_url, preview_url: d.preview_url, color: d.color, width: d.width, height: d.height });
+        source.patch([id], { edited: d.edited, small_url: d.small_url, thumb_url: d.thumb_url, preview_url: d.preview_url, large_url: d.large_url, color: d.color, width: d.width, height: d.height });
       }, () => {}).finally(() => { loading = false; });
     };
     window.addEventListener("focus", refresh);
@@ -201,7 +217,7 @@ export function Viewer({ id, source, openRawlab, canFindSimilar, singleFolder, t
   useEffect(() => {
     const s = stage.current;
     if (!s) return;
-    const ro = new ResizeObserver(() => setZoom(z => clamp(z, bounds())));
+    const ro = new ResizeObserver(() => { setView({ width: s.clientWidth, height: s.clientHeight }); setZoom(z => clamp(z, bounds())); });
     ro.observe(s);
     return () => ro.disconnect();
   }, []);
@@ -212,7 +228,10 @@ export function Viewer({ id, source, openRawlab, canFindSimilar, singleFolder, t
     void Promise.all([source.neighbour(anchor, -1), source.neighbour(anchor, 1)]).then(([a, b]) => {
       if (!live) return;
       setEnds({ prev: !!a, next: !!b });
-      for (const n of [b, a]) if (n?.preview_url) new Image().src = n.preview_url;
+      for (const n of [b, a]) {
+        if (n?.preview_url) new Image().src = n.preview_url;
+        if (n?.large_url && wantLarge.current) new Image().src = n.large_url;
+      }
     });
     return () => { live = false; };
   }, [anchor, source, source.version]);
@@ -488,6 +507,8 @@ export function Viewer({ id, source, openRawlab, canFindSimilar, singleFolder, t
   const originalTitle = originalOnly && vid?.original ? t.playOriginalHint(size(vid.original.size)) : null;
   // 全屏时按比例放到贴满屏幕；读到真图之前先用登记的宽高
   const ratio = (loaded?.src === previewSrc && loaded?.ratio) || (!showingOriginal && shown?.width && shown.height ? shown.width / shown.height : 1.5);
+  wantLarge.current = needsLarge(view, ratio, zoom.scale, devicePixelRatio);
+  const largeSrc = useLarge(vid ? null : showingOriginal ? `/api/v1/photos/${id}/large?view=original` : shown?.large_url ?? null, wantLarge.current);
   const barOn = bar === "on";
   const autoTool: Tool = { id: "auto", icon: auto ? Pause : Play, label: auto ? t.autoplayPause : t.autoplay, hint: vid ? undefined : t.spaceKey, pressed: auto, run: toggleAuto, fold: !auto };
   const viewTools: Tool[] = [
@@ -540,7 +561,7 @@ export function Viewer({ id, source, openRawlab, canFindSimilar, singleFolder, t
         ? <video ref={videoEl} key={`${id}:${partIdx}`} className="vplayer" src={activePart.url} poster={shown?.preview_url ?? undefined} controls autoPlay playsInline onKeyDown={e => { if (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === " ") e.preventDefault(); }} onError={() => { setPlaying(false); setPlayFailed(true); }} onEnded={() => { if (partIdx + 1 < playParts.length) setPartIdx(i => i + 1); else if (auto) { setPlaying(false); void advance().then(ok => { if (!ok) { setAuto(false); toast(t.loadFailed); } }); } }} />
         : <>
           {previewSrc
-            ? <img ref={pic} key={previewSrc} src={previewSrc} alt={listed?.description ?? p?.description?.text ?? ""} data-scale={zoom.scale.toFixed(2)} onLoad={e => setLoaded({ src: previewSrc, ratio: e.currentTarget.naturalWidth / (e.currentTarget.naturalHeight || 1) })} onError={() => setLoaded({ src: previewSrc, ratio: 0 })} style={{ "--ar": ratio, ...(thumbBg && { backgroundImage: `url("${thumbBg}")` }), ...(!vid && zoomed && { transform: `translate3d(${zoom.x}px, ${zoom.y}px, 0) scale(${zoom.scale})`, cursor: dragging ? "grabbing" : "grab" }) } as CSSProperties} width={showingOriginal ? undefined : (shown?.width ?? undefined)} height={showingOriginal ? undefined : (shown?.height ?? undefined)} draggable={false} />
+            ? <img ref={pic} key={previewSrc} src={largeSrc ?? previewSrc} decoding="sync" className={!showingOriginal && shown?.large_url ? "large" : undefined} alt={listed?.description ?? p?.description?.text ?? ""} data-scale={zoom.scale.toFixed(2)} onLoad={e => setLoaded({ src: previewSrc, ratio: e.currentTarget.naturalWidth / (e.currentTarget.naturalHeight || 1) })} onError={() => setLoaded({ src: previewSrc, ratio: 0 })} style={{ "--ar": ratio, ...(thumbBg && { backgroundImage: `url("${thumbBg}")` }), ...(!vid && zoomed && { transform: `translate3d(${zoom.x}px, ${zoom.y}px, 0) scale(${zoom.scale})`, cursor: dragging ? "grabbing" : "grab" }) } as CSSProperties} width={showingOriginal ? undefined : (shown?.width ?? undefined)} height={showingOriginal ? undefined : (shown?.height ?? undefined)} draggable={false} />
             : (vid && !failed ? <Film className="size-12 text-white/35" aria-hidden="true" /> : <p className="soft">{failed ? t.loadFailed : t.noPreview}</p>)}
           {vid && !playFailed && playParts.length > 0 && <div className="vplay-wrap">
             <button type="button" className="vplay" aria-label={originalLabel ?? t.playVideo} title={originalTitle ?? t.playVideoHint} onClick={() => { setPartIdx(0); setPlaying(true); }}><Play className="size-8 translate-x-0.5" fill="currentColor" /></button>
@@ -553,7 +574,7 @@ export function Viewer({ id, source, openRawlab, canFindSimilar, singleFolder, t
       {burst.length > 0 && <Strip burst={burst} start={detail!.similar.burst_start} total={detail!.similar.burst_total} id={id} onMove={onMove} />}
     </div>
     {film === "on" && <Filmstrip key={narrow ? "bottom" : side} source={source} id={anchor} side={narrow ? "bottom" : side} movable={!narrow} onMove={n => { if (n !== id) onMove(n); box.current?.focus({ preventScroll: true }); }} onSide={setSide} onHide={() => setFilm("off")} />}
-    {infoOpen && <aside className="details" aria-label={t.info}>{p && <Details key={p.id} p={p} singleFolder={singleFolder} readonly={readonly} viewOriginal={viewOriginal} onViewOriginal={switchOriginal} onChange={d => { if (d.preview_url !== detail?.preview_url) setZoom(FIT); setDetail(d); source.patch([d.id], { taken: d.taken, adjusted: d.adjusted, edited: d.edited, small_url: d.small_url, thumb_url: d.thumb_url, preview_url: d.preview_url, color: d.color, width: d.width, height: d.height, place_name: d.place_name, place_inferred: d.place_inferred, description: d.description?.text ?? null, video: d.video }); }} />}</aside>}
+    {infoOpen && <aside className="details" aria-label={t.info}>{p && <Details key={p.id} p={p} singleFolder={singleFolder} readonly={readonly} viewOriginal={viewOriginal} onViewOriginal={switchOriginal} onChange={d => { if (d.preview_url !== detail?.preview_url) setZoom(FIT); setDetail(d); source.patch([d.id], { taken: d.taken, adjusted: d.adjusted, edited: d.edited, small_url: d.small_url, thumb_url: d.thumb_url, preview_url: d.preview_url, large_url: d.large_url, color: d.color, width: d.width, height: d.height, place_name: d.place_name, place_inferred: d.place_inferred, description: d.description?.text ?? null, video: d.video }); }} />}</aside>}
   </div>;
 }
 

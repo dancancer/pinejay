@@ -214,7 +214,7 @@ def test_render_priority_over_auto_adjust_and_covers(library):
     library.store.put_previews([(fp, k, m, d, s) for k, m, d, s in blobs])
     settings.update(library.store, {"auto_adjust": True})
     with library.store.tx() as c:
-        c.execute("INSERT INTO adjustments VALUES(?,?,?,?,?,?,?,?,?)",
+        c.execute("INSERT INTO adjustments VALUES(?,?,?,?,?,?,?,?,?,0)",
                   (cid, "rawlab-auto-1", "2024-07-01T12:00:00", 1, *size, '{"edits":{"exposure":{"ev":0.5}}}', "[]", color))
 
     with client_for(library.store) as client:

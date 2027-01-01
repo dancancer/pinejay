@@ -1,9 +1,11 @@
-"""为每份内容生成三档预览图（320 WebP、480 WebP、1600 AVIF），装进 previews.db。只读原片，子进程编码、主进程写库。"""
+"""为每份内容生成预览图（320 WebP、480 WebP、1600 AVIF，大图另有 4K AVIF），装进 previews.db。只读原片，子进程编码、主进程写库。"""
+import ctypes
 import hashlib
 import io
 import logging
 import multiprocessing
 import os
+import shutil
 import sqlite3
 import subprocess
 import threading
@@ -13,12 +15,17 @@ from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_compl
 from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
 
-from PIL import Image, ImageOps
+from PIL import Image, ImageFilter, ImageOps
 
 from . import models, scan, video
 from .store import ONLINE, clear_error, record_error, retryable
 
 log = logging.getLogger(__name__)
+
+try:
+    _malloc_trim = ctypes.CDLL(None).malloc_trim
+except (AttributeError, OSError, TypeError):  # 只有 Linux 常见的 glibc 才有，别的系统会自己收回
+    _malloc_trim = None
 
 Image.MAX_IMAGE_PIXELS = 400_000_000
 MIN_EMBEDDED_EDGE = 900
@@ -31,6 +38,12 @@ VIDEO_BATCH_SECONDS = 20.0
 VIDEO_ITEM_TIMEOUT = 20.0
 VIDEO_WORKERS = 2
 LOW_SPACE_MSG = "硬盘空间不够，旧预览图先不转换，照片照常能看"
+# 4K 那档在 3840×2160 的屏幕上全屏时，一个图像点正好对一个屏幕点；竖片多留一些，放大看更清楚
+LARGE_WIDE, LARGE_TALL = (3840, 2160), 2560
+LARGE_WORTH = 1.05  # 比 1600 那档大不了多少就不另存
+LARGE_KEEP_FREE = 5 * 2 ** 30
+LARGE_SPACE_MSG = "硬盘空间不够，先不做 4K 预览图，照片照常能看"
+SHARPEN = ImageFilter.UnsharpMask(radius=.6, percent=40, threshold=0)  # 补回缩小时变软的那一点；力度是按 4K 屏上的对比图选的
 
 _ORIENT_OPS = {
     2: Image.Transpose.FLIP_LEFT_RIGHT, 3: Image.Transpose.ROTATE_180, 4: Image.Transpose.FLIP_TOP_BOTTOM,
@@ -161,6 +174,43 @@ def encode_tiers(im: Image.Image, small_edge: int, thumb_edge: int, preview_edge
         color = avg_color(im)
         blobs.extend([(small_kinds[0], "image/webp", thumb, None), (small_kinds[1], "image/webp", small, None)])
     return size, color, sha, blobs
+
+
+def large_tier(im: Image.Image, preview_edge: int, kind: str, *, sharpen: bool = False) -> tuple[Image.Image, int, list]:
+    """缩到 4K 屏幕的大小，返回 (缩好的图, 长边, 要存的图)。原图不够大时长边是 0，也没有要存的。"""
+    im = _flatten(im)
+    w, h = im.size
+    scale = min(1, LARGE_WIDE[0] / w, LARGE_WIDE[1] / h) if w >= h else min(1, LARGE_TALL / h)
+    if scale < 1:
+        im = im.resize((max(1, round(w * scale)), max(1, round(h * scale))), Image.Resampling.LANCZOS)
+    if sharpen:
+        im = im.filter(SHARPEN)
+    if max(im.size) <= preview_edge * LARGE_WORTH:
+        return im, 0, []
+    return im, max(im.size), [(kind, "image/avif", _encode(im, "AVIF", quality=AVIF_QUALITY, speed=AVIF_SPEED), None)]
+
+
+def release_memory() -> None:
+    """整张大图用完后，Linux 不会马上收回内存，几个子进程闲着也各占 1 GB；做完一张就还回去，约 0.02 秒。"""
+    if _malloc_trim:
+        _malloc_trim(0)
+
+
+def make_large(task: dict) -> dict:
+    """子进程里执行，给原片补 4K 那档。单独做，不动 1600 那档：模型看过的结果靠它的校验值对应。"""
+    try:
+        return _make_large(task)
+    finally:
+        release_memory()
+
+
+def _make_large(task: dict) -> dict:
+    try:
+        im, _ = render(Path(task["path"]), task["kind"], task["orientation"], LARGE_WIDE[0], task["exiftool"])
+        _, edge, blobs = large_tier(im, task["edge"], "large")
+        return {"ok": True, "edge": edge, "blobs": blobs}
+    except Exception as exc:
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
 
 
 def make(task: dict) -> dict:
@@ -412,6 +462,37 @@ def run(ctx, limit: int, media: str | None = None, *, deadline: float | None = N
                       (*r["size"], task["edge"], r["source"], r["sha"], r["color"], task["content_id"]))
             _reuse_analysis(c, task["content_id"], r["sha"])
             clear_error(c, task["photo_id"], "preview")
+    return done
+
+
+PENDING_LARGE = f"""SELECT p.id, d.path AS root, f.rel_path, f.kind, m.orientation, c.id AS content_id, c.fingerprint
+                    FROM photos p JOIN files f ON f.id=p.preview_file_id JOIN contents c ON c.id=f.content_id
+                    LEFT JOIN meta m ON m.photo_id=p.id {ONLINE}
+                    WHERE c.preview_edge IS NOT NULL AND c.large_edge IS NULL AND p.is_video=0 AND {retryable('large')}
+                    GROUP BY c.id ORDER BY p.taken_at DESC, p.id DESC LIMIT :limit"""
+
+
+def run_large(ctx, limit: int, stop=lambda: False) -> int:
+    """后台给原片补 4K 那档，新照片先做。stop() 为真时做完手上几张就停。"""
+    cfg, store = ctx.cfg, ctx.store
+    todo = store.conn.execute(PENDING_LARGE, {"since": ctx.since, "limit": limit}).fetchall()
+    if not todo:
+        return 0
+    if shutil.disk_usage(cfg.data_dir).free < LARGE_KEEP_FREE:
+        raise models.ModelMissing(LARGE_SPACE_MSG)
+    tasks = [{"photo_id": r["id"], "content_id": r["content_id"], "fp": r["fingerprint"], "path": os.path.join(r["root"], r["rel_path"]),
+              "kind": r["kind"], "orientation": r["orientation"], "edge": cfg.preview_edge, "exiftool": cfg.exiftool} for r in todo]
+    done = 0
+    for task, r in ctx.pool.map(make_large, tasks, stop=lambda: ctx.stopped() or stop()):
+        done += 1
+        if r["ok"]:
+            store.put_previews([(task["fp"], *blob) for blob in r["blobs"]])
+        with store.tx() as c:
+            if r["ok"]:
+                c.execute("UPDATE contents SET large_edge=? WHERE id=?", (r["edge"], task["content_id"]))
+                clear_error(c, task["photo_id"], "large")
+            else:
+                record_error(c, task["photo_id"], "large", r["error"])
     return done
 
 

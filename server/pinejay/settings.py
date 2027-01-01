@@ -23,6 +23,9 @@ class Settings:
     analysis_paused: bool = False
     # 有 RAW 的照片入库后，用 RawLab 调到合理的基础状态；原片不动，每张都能换回去
     auto_adjust: bool = False
+    # 修图交给另一台机器上的服务，见 adjust_service.py；空表示用这台机器上的 RawLab
+    adjust_url: str = ""
+    adjust_key: str = ""
     # 找出照片里的脸并按人归组；全部在本机完成，开启后首次使用会下载约 39 MB 的模型
     people_enabled: bool = False
     # 连拍收成一叠、压缩过的小图归到原图下面
@@ -134,11 +137,24 @@ def _validate(key: str, value):
             ZoneInfo(value)
         except (ZoneInfoNotFoundError, ValueError, OSError):
             raise _bad(key, "不认识这个时区") from None
-    if key == "vision_base_url":
-        value = value.rstrip("/")
-        if value and (urlsplit(value).scheme not in ("http", "https") or not urlsplit(value).hostname):
+    if key in ("vision_base_url", "adjust_url"):
+        urls = [u.rstrip("/") for u in (value.split() if key == "adjust_url" else [value]) if u]  # 修图服务可以填几台，用空格隔开
+        if any(urlsplit(u).scheme not in ("http", "https") or not urlsplit(u).hostname for u in urls):
             raise _bad(key, "应以 http:// 或 https:// 开头")
+        value = " ".join(dict.fromkeys(urls))
     return value
+
+
+def with_adjust(s: Settings, changes: dict) -> Settings:
+    """填上修图服务的地址和密钥。换了或加了地址又没给密钥时清空：原来的密钥是给别的机器的。"""
+    hosts = lambda: {urlsplit(u).netloc for u in s.adjust_url.split()}
+    old = hosts()
+    for key in ("adjust_url", "adjust_key"):
+        if key in changes:
+            setattr(s, key, _validate(key, changes[key]))
+    if hosts() != old and (not hosts() or hosts() - old) and "adjust_key" not in changes:
+        s.adjust_key = ""
+    return s
 
 
 def update(store, changes: dict) -> Settings:
@@ -152,6 +168,7 @@ def update(store, changes: dict) -> Settings:
     with store.tx() as c:
         s = load(c)
         old_host = s.vision_host
+        with_adjust(s, changes)
         for key, value in changes.items():
             setattr(s, key, _validate(key, value))
         if s.vision_host != old_host and "vision_api_key" not in changes:
@@ -177,6 +194,7 @@ def public(s: Settings) -> dict:
     """给界面看的设置：不回传 API Key 原文。"""
     out = asdict(s)
     out["vision_api_key_set"] = bool(out.pop("vision_api_key"))
+    out["adjust_key_set"] = bool(out.pop("adjust_key"))
     out.pop("vision_upload_host")
     out["vision_remote"] = s.vision_remote
     out["vision_upload_consent"] = bool(s.vision_host) and s.vision_upload_host == s.vision_host

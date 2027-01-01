@@ -21,7 +21,7 @@ import { size } from "../lib/size";
 import { LOOKS, PALETTES, type Look, type Palette, type Theme } from "../lib/theme";
 import { LOOK_SPECS } from "../looks";
 import type { Folder, Library, Scan } from "../types";
-import { Care, Clock, Connections, Vision, VisionAdvanced } from "./More";
+import { AdjustElsewhere, Care, Clock, Connections, Vision, VisionAdvanced } from "./More";
 import { ScanChanges } from "./ScanChanges";
 import { FamilyAndSharesSection } from "./Sharing";
 import { SmallVideosSection } from "./SmallVideos";
@@ -379,6 +379,7 @@ export function Settings({ look, setLook, theme, setTheme, palette, setPalette, 
           <SwitchRow id="sw-adjust" checked={!!settings?.auto_adjust && auto !== "not_installed"} disabled={!settings || !auto || auto === "not_installed"} onChange={v => void run(api.saveSettings({ auto_adjust: v }).then(reread))} title={t.autoAdjustOn}>
             <span className="soft small">{auto === "not_installed" ? t.autoAdjustMissing : t.autoAdjustHint}</span>
           </SwitchRow>
+          <AdjustElsewhere {...{ settings, reread, changed, scan }} />
           <Vision {...{ settings, reread, changed, library, scan }} />
           <SwitchRow id="sw-pause" checked={!!settings?.analysis_paused} disabled={!settings} onChange={v => void run(api.saveSettings({ analysis_paused: v }).then(reread))} title={t.pause}>
             <span className="soft small">{t.pauseHint}</span>

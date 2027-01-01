@@ -68,7 +68,9 @@ export function ambientBackground(photos: Photo[]): { color: string; background:
 
 export const isPortraitPhoto = (p: Photo): boolean => !p.video && !!p.width && !!p.height && p.height > p.width * 1.05;
 export const isLandscapeViewport = (w: number, h: number): boolean => w > h * 1.15;
-export const slidePhotoUrl = (p: Photo): string | null => p.preview_url ?? p.thumb_url ?? p.small_url ?? null;
+/** 放映总是铺满屏幕，屏幕比 1600 那档细时用 4K 那档。 */
+const fineScreen = (): boolean => typeof screen !== "undefined" && Math.max(screen.width, screen.height) * devicePixelRatio > 1680;
+export const slidePhotoUrl = (p: Photo): string | null => (fineScreen() ? p.large_url : null) ?? p.preview_url ?? p.thumb_url ?? p.small_url ?? null;
 
 export function playableVideoParts(video: Photo["video"]): VideoPart[] {
   if (!video || (video.status ?? (video.codec ? "ready" : "pending")) !== "ready") return [];

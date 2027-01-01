@@ -93,6 +93,37 @@ export function Vision({ settings, reread, changed, library, scan }: Common & { 
     {host && <Ask title={t.visionOutside} text={t.visionOutsideAsk(host)} yes={t.visionAgree} onNo={() => ask("")} onYes={() => void begin(true)} />}</div>;
 }
 
+/** 修图服务：另一台机器替这台设备跑 RawLab。先试通再保存，填错了不影响正在用的。 */
+export function AdjustElsewhere({ settings, reread, changed, scan }: Common & { scan: Scan | null }) {
+  const [open, show] = useState(false), [url, setUrl] = useState(""), [key, setKey] = useState(""), [busy, work] = useState(false);
+  const { error, fail, run } = useRun(), saved = settings?.adjust_url;
+  useEffect(() => { if (saved !== undefined) setUrl(saved); }, [saved]);
+  if (!settings) return null;
+  const done = () => { reread(); changed(); };
+  const connect = async () => {
+    work(true);
+    try {
+      const service = { adjust_url: url.trim(), ...(key ? { adjust_key: key } : {}) };
+      await api.testAdjust(service);
+      await api.saveSettings(service);
+      fail(""); setKey(""); show(false);
+    } catch (e) {
+      const a = e as ApiError;
+      fail(a.code === "adjust_unreachable" && t.adjustWhy[String(a.details.reason)] ? [a.details.host, t.adjustWhy[String(a.details.reason)]].filter(Boolean).join(" ") : a.message);
+    } finally { work(false); done(); }
+  };
+  const problem = scan?.insight.adjust_problem;
+  return <div className="sub"><h3>{t.adjustOther}</h3>
+    {saved && !open ? <><p className="soft">{t.adjustOn(saved.split(" ").map(u => new URL(u).host).join(t.roleJoin))}</p>{problem && <p className="note">{t.adjustDown(problem)}</p>}
+      <div className="acts"><Button variant="secondary" onClick={() => show(true)}>{t.visionChange}</Button><Button variant="secondary" onClick={() => run(api.saveSettings({ adjust_url: "" }), done)}>{t.adjustBack}</Button></div></>
+      : <><p className="soft">{t.adjustOtherHint}</p>{!open ? <div className="acts"><Button variant="secondary" onClick={() => show(true)}>{t.adjustSetUp}</Button></div>
+        : <form className="form" onSubmit={e => { e.preventDefault(); void connect(); }}>
+          <div className="grid gap-1.5"><Label htmlFor="adjust-url">{t.visionUrl}</Label><Input id="adjust-url" type="text" inputMode="url" spellCheck={false} required placeholder={t.adjustUrlHint} value={url} onChange={e => setUrl(e.target.value)} /></div>
+          <div className="grid gap-1.5"><Label htmlFor="adjust-key">{t.visionKey}</Label><Input id="adjust-key" type="password" autoComplete="off" required={!settings.adjust_key_set} placeholder={settings.adjust_key_set ? t.visionKeySet : t.adjustKeyNeed} value={key} onChange={e => setKey(e.target.value)} /></div>
+          <div className="acts"><Button type="submit" disabled={busy}>{busy ? t.connecting : t.adjustUse}</Button><Button type="button" variant="secondary" onClick={() => { show(false); fail(""); }}>{t.cancel}</Button></div></form>}</>}
+    <ErrorMsg>{error}</ErrorMsg></div>;
+}
+
 /** 看图模型的高级参数，收在设置页最下面的“高级”里，修改后立即保存。 */
 export function VisionAdvanced({ settings, reread, changed }: Common) {
   const { error, run } = useRun();

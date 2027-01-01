@@ -75,6 +75,7 @@ uv run pinejay serve --host 0.0.0.0 --port 8686
 | `PINEJAY_MODEL_URL` | 人物和找图模型的下载地址模板，可用 `{repo}` `{revision}` `{path}` `{name}`。不设时先连 `huggingface.co`，不行再连镜像 `hf-mirror.com`，下载后都核对校验值；也可把文件直接放进数据目录的 `models/`，文件名和校验值见 `pinejay/people.py`、`pinejay/embed.py`。找图模型第一次用时会拆成看图、读字两个文件，原文件随后删掉 |
 | `PINEJAY_RELIEF_URL` | 地形图块包的完整下载地址，设了就只用它。不设时先连 GitHub，不行再连镜像站 `gh-proxy.com` 和 `ghproxy.net`，下载后都核对校验值，见 `pinejay/relief.py` |
 | `PINEJAY_RAWLAB` | RawLab 命令行程序 `sony2fuji` 的路径。支持 `--auto-adjust` 的用来自动修图，支持 `--recipe` 导出的用来下载自动修好的全尺寸图 |
+| `PINEJAY_ADJUST_KEY` | `pinejay adjust-service` 的密钥，至少 16 个字符。只有当修图服务运行时要设 |
 | `PINEJAY_WORKERS` | 生成预览的进程数 |
 
 ### 数据目录
@@ -85,11 +86,11 @@ uv run pinejay serve --host 0.0.0.0 --port 8686
 | `backups/` | `user.db` 每天一份备份，保留最近 14 份 | 不建议 |
 | `library.db` | 文件清单、拍摄参数、模型的描述和标签 | 能，会自动重建；但模型看过的要重新看一遍 |
 | `models/` | 下载的人物和找图模型 | 能，找图模型会自动重新下载，下好之前不能按画面找图；人物模型等有新照片时再下载。换找图模型并全部分析完以后，不再用的那个可以删掉：“标准”是 `chinese-clip-vit-b16-q8.*`，“更准确”是 `chinese-clip-vit-l14.*` |
-| `previews.db` | 三档预览图（320 WebP、480 WebP、1600 AVIF），按内容指纹和种类存放，不进每日备份；升级时旧版 `previews/` 会在后台自动迁入 | 能，删掉后重启会自动重新生成（离线硬盘需重新连接） |
+| `previews.db` | 预览图（320 WebP、480 WebP、1600 AVIF，够大的照片另有给 4K 屏幕的 AVIF），按内容指纹和种类存放，不进每日备份；升级时旧版 `previews/` 会在后台自动迁入 | 能，删掉后重启会自动重新生成（离线硬盘需重新连接） |
 | `relief/` | 地图的地形图块，开启“画出地形”时下载，也可以自己画好放进来，见下面“界面”一节 | 能，“画出地形”开着时会重新下载 |
 
 > [!IMPORTANT]
-> 升级到本版本后，`library.db` 会自动升级到版本 10、`user.db` 会自动升级到版本 9，后台会逐步把旧版 `previews/` 迁入 `previews.db` 并删除旧 JPEG，原来的家人密码升级后会变成“家人”角色并需要重新登录一次。**不支持原地降级回旧版本**：`library.db` 和 `user.db` 两个都不能退回旧版，即使删掉 `library.db` 也退不回去（旧版本会因 `user.db` 版本过高拒绝启动，且已迁走的离线硬盘预览无法在旧版继续显示）。要退回旧版必须使用升级前备份的整个数据目录（或磁盘快照）。
+> 升级到本版本后，`library.db` 会自动升级到版本 11、`user.db` 会自动升级到版本 9，后台会逐步把旧版 `previews/` 迁入 `previews.db` 并删除旧 JPEG，原来的家人密码升级后会变成“家人”角色并需要重新登录一次。**不支持原地降级回旧版本**：`library.db` 和 `user.db` 两个都不能退回旧版，即使删掉 `library.db` 也退不回去（旧版本会因 `user.db` 版本过高拒绝启动，且已迁走的离线硬盘预览无法在旧版继续显示）。要退回旧版必须使用升级前备份的整个数据目录（或磁盘快照）。
 
 - 星标和相册按“内容指纹，加上最后见到的位置”认照片，规则见 `pinejay/userdata.py`。
 - 文件既改了内容又换了位置时认不出来。

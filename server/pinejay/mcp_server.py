@@ -43,7 +43,7 @@ def build(store, indexer):
             return [dump({"error": {"code": exc.code, "message": exc.message}})]
         ids = [p["id"] for p in result["photos"]]
         for p in result["photos"]:
-            del p["small_url"], p["thumb_url"], p["preview_url"]
+            del p["small_url"], p["thumb_url"], p["preview_url"], p["large_url"]
             if p.get("video"):
                 p["video"] = {k: v for k, v in p["video"].items() if k not in ("parts", "original")}
         out = [dump(result)]

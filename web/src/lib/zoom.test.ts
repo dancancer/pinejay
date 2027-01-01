@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { clamp, DOUBLE_SCALE, FIT, fitBox, MAX_SCALE, MIN_SCALE, pan, pinch, toggleZoom, zoomAt, type Bounds } from "./zoom";
+import { clamp, DOUBLE_SCALE, FIT, fitBox, MAX_SCALE, MIN_SCALE, needsLarge, pan, pinch, toggleZoom, zoomAt, type Bounds } from "./zoom";
 
 const full: Bounds = { view: { width: 1000, height: 800 }, image: { width: 1000, height: 800 } };
 const portrait: Bounds = { view: { width: 1000, height: 800 }, image: { width: 400, height: 800 } };
@@ -64,4 +64,14 @@ test("双指捏合同时处理缩放和中点移动", () => {
   expect(moved).toEqual({ scale: 2, x: 290, y: 180 });
   const shrunk = pinch(z, [{ x: 100, y: 200 }, { x: 500, y: 200 }], [{ x: 290, y: 200 }, { x: 310, y: 200 }], full);
   expect(shrunk).toEqual(FIT);
+});
+
+test("屏幕点数超过 1600 那档时才要 4K 那档", () => {
+  const screen4k = { width: 1920, height: 1080 };
+  expect(needsLarge(screen4k, 1.5, 1, 2)).toBe(true);
+  expect(needsLarge({ width: 1440, height: 900 }, 1.5, 1, 1)).toBe(false);
+  // 手机上平时不用，双指放大后才去取
+  expect(needsLarge({ width: 390, height: 800 }, 1.5, 1, 3)).toBe(false);
+  expect(needsLarge({ width: 390, height: 800 }, 1.5, 2.5, 3)).toBe(true);
+  expect(needsLarge({ width: 0, height: 0 }, 1.5, 1, 2)).toBe(false);
 });

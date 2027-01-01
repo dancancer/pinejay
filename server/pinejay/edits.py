@@ -26,6 +26,7 @@ MAX_SNAPSHOTS, MAX_IMPORT, MAX_LOOKUP, MAX_CHANGES, MAX_EDIT_BYTES = 3, 500, 100
 MAX_RENDER_BYTES = 80 * 2 ** 20
 ORPHAN_AGE_S = 3600
 EDITED_PREVIEW_KINDS = ("edited", "edited-thumb", "edited-small")
+ALL_EDITED_KINDS = (*EDITED_PREVIEW_KINDS, "edited-large")
 DIGEST_RE = re.compile(r"^[0-9a-f]{16}$")
 SUMMARY_FIELDS = {"look", "monochrome", "hdr", "local_adjustments", "crop_aspect"}
 FP_RE = re.compile(r"^[0-9a-f]{32}$")
@@ -230,7 +231,7 @@ def _remove_render_assets(store, fp: str, digest: str) -> None:
     except Exception as exc:
         log.warning("删除旧修图文件 %s-%s 失败：%s", fp, digest, exc)
     try:
-        store.delete_previews(render_preview_key(fp, digest), *EDITED_PREVIEW_KINDS)
+        store.delete_previews(render_preview_key(fp, digest), *ALL_EDITED_KINDS)
     except Exception as exc:
         log.warning("删除旧修图预览 %s-%s 失败：%s", fp, digest, exc)
 
@@ -251,7 +252,7 @@ def check_render_target(conn, fingerprint: str, version: int) -> str:
 
 
 def _decode_render_jpeg(path: Path, cfg) -> tuple[int, int, str, list]:
-    """核对上传的 JPEG 能完整解开且像素不超上限，并顺便编出三档预览与平均色。"""
+    """核对上传的 JPEG 能完整解开且像素不超上限，并顺便编出各档预览与平均色。"""
     try:
         with Image.open(path) as raw:
             if raw.format != "JPEG":
@@ -261,8 +262,9 @@ def _decode_render_jpeg(path: Path, cfg) -> tuple[int, int, str, list]:
             im = ImageOps.exif_transpose(raw)
             im.load()
             width, height = im.size
+            im, _, large = preview.large_tier(im, cfg.preview_edge, "edited-large")
             _, color, _, blobs = preview.encode_tiers(im, cfg.small_edge, cfg.thumb_edge, cfg.preview_edge, prefix="edited")
-            return width, height, color, blobs
+            return width, height, color, blobs + large
     except ApiError:
         raise
     except Image.DecompressionBombError:
@@ -303,11 +305,11 @@ def save_render(store, fingerprint: str, version: int, full: bool, tmp_path: Pat
             "size": size, "color": color, "digest": digest, "created_at": created_at}
 
 
-def rebuild_render_previews(store, fingerprint: str, digest: str) -> bool:
-    """previews.db 丢失或缺少某档 edited 预览时，从 renders/ 里留存的对应 JPEG 重新生成三档。"""
+def rebuild_render_previews(store, fingerprint: str, digest: str, *also: str) -> bool:
+    """previews.db 丢失或缺少某档 edited 预览时，从 renders/ 里留存的对应 JPEG 重新生成。also 是眼下另外要用的那档。"""
     pkey = render_preview_key(fingerprint, digest)
     with store.render_lock:
-        if store.has_previews(pkey, *EDITED_PREVIEW_KINDS):
+        if store.has_previews(pkey, *{*EDITED_PREVIEW_KINDS, *also}):
             return True
         path = store.cfg.render_path(fingerprint, digest)
         if not path.is_file():
@@ -402,7 +404,7 @@ def rebuild_missing_renders(store, *, orphan_age_s: int = ORPHAN_AGE_S) -> int:
                     pass
             fresh_sha = any(s and s.isdigit() and now_ts - int(s) < orphan_age_s for s in shas)
             if not fresh_sha:
-                store.delete_previews(key, *EDITED_PREVIEW_KINDS)
+                store.delete_previews(key, *ALL_EDITED_KINDS)
     return rebuilt
 
 

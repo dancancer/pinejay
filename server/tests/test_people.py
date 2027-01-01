@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from pinejay import models, people, settings
+from pinejay import models, people, preview, settings
 from pinejay.indexer import Context, Indexer
 
 from .conftest import make_photo
@@ -169,6 +169,7 @@ def test_off_by_default_and_missing_model_does_not_stop_the_rest(library, client
     settings.update(library.store, {"people_enabled": True})
     monkeypatch.setenv("PINEJAY_MODEL_URL", (tmp_path / "nowhere").as_uri() + "/{name}")
     indexer = Indexer(library.store)
+    preview.run_large(ctx, 10)
     assert indexer._insight_round(ctx) == 0
     assert "下载不了" in indexer.status()["insight"]["people_problem"]
     ctx.close()

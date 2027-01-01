@@ -11,9 +11,9 @@ from urllib.parse import quote
 import pytest
 from PIL import Image
 
-from pinejay import adjust, settings
+from pinejay import adjust, preview, settings
 from pinejay.indexer import Context, Indexer
-from pinejay.store import Store
+from pinejay.store import LIBRARY_VERSION, Store
 
 from .conftest import make_photo, make_program, with_config
 
@@ -26,13 +26,22 @@ if "--capabilities" in args:
     sys.exit()
 if "--recipe" in args:
     job = json.loads(Path(args[args.index("--recipe") + 1]).read_text(encoding="utf-8"))
-    if set(job) - {{"schema_version", "input", "edits", "output"}}:
+    if set(job) - {{"schema_version", "processing", "input", "edits", "output"}}:
         print(json.dumps({{"ok": False, "error": {{"code": "invalid_recipe", "message": "参数不认识"}}}}))
         sys.exit(1)
-    Image.new("RGB", (3000, 2000), (250, 10, 10)).save(job["output"]["path"], quality=job["output"]["jpeg_quality"])
+    if "--preview" in args:
+        tone = job["edits"]["tone"]
+        im = Image.new("RGB", (300, 200), (50, 90, 150))
+        if "crush" in Path(job["input"]["path"]).name and tone["black_point"] < -0.1:
+            im.paste((0, 0, 0), (0, 150, 300, 200))
+        im.save(args[args.index("--preview") + 1])
+        print(json.dumps({{"ok": True, "result": {{}}}}))
+        sys.exit()
+    Image.new("RGB", (3000, 2000), (10, 250, 10) if "big" in job["input"]["path"] else (250, 10, 10)).save(job["output"]["path"], quality=job["output"]["jpeg_quality"])
     print(json.dumps({{"ok": True, "result": {{"format": "jpeg", "input": job["input"]["path"]}}}}))
     sys.exit()
 path = args[args.index("--auto-adjust") + 1]
+name = Path(path).name
 # 每次各记一个文件：几个程序同时往一个文件追加，在 Windows 上会丢行
 log = Path(__file__).with_suffix(".log")
 log.mkdir(exist_ok=True)
@@ -40,10 +49,11 @@ log.mkdir(exist_ok=True)
 if "bad" in path:
     print(json.dumps({{"ok": False, "error": {{"code": "decode_failed", "message": "读不出来"}}}}))
     sys.exit(1)
-Image.new("RGB", (300, 200), (250, 10, 10)).save(args[args.index("--preview") + 1])
+size = (4200, 2800) if "big" in name and int(args[args.index("--long-edge") + 1]) > 4200 else (300, 200)
+Image.new("RGB", size, (20, 30, 50) if "night" in name else (70, 110, 170) if "dusk" in name else (250, 10, 10)).save(args[args.index("--preview") + 1])
 changed = "plain" not in path
 edits = {{"exposure": {{"mode": "preview", "ev": 0.45}}, "tone": {{"highlights": 0.2, "shadows": 0.33}}}} if changed else {{"exposure": {{"mode": "preview"}}}}
-print(json.dumps({{"ok": True, "result": {{"changed": changed, "notes": [], "recipe": {{"schema_version": 24, "edits": edits}}}}}}))
+print(json.dumps({{"ok": True, "result": {{"changed": changed, "notes": [], "recipe": {{"schema_version": 24, "edits": edits, **({{"processing": {{"family": "rawlab", "version": 4 if "old" in name else 5}}}} if "dusk" in name else {{}})}}}}}}))
 """
 
 
@@ -67,11 +77,11 @@ def shots(library, rawlab):
     return library
 
 
-def run(library) -> int:
+def run(library, limit=100) -> int:
     time.sleep(0.02)  # Windows 的时钟约 16 毫秒才走一格，挨得太近分不出是不是同一轮
     ctx = Context(library.store, threading.Event())
     try:
-        return adjust.run(ctx, 100)
+        return adjust.run(ctx, limit)
     finally:
         ctx.close()
 
@@ -231,6 +241,7 @@ def test_background_round_adjusts_only_when_turned_on(shots):
         finally:
             ctx.close()
     settings.update(shots.store, {"auto_adjust": False})
+    assert once() == 4, "先给四张原片看过要不要 4K 那档"
     assert once() == 0
     settings.update(shots.store, {"auto_adjust": True})
     assert once() == 3
@@ -244,7 +255,7 @@ def test_databases_from_the_first_version_are_upgraded(library, cfg):
     for path, added in ((cfg.library_db, "DROP TABLE adjustments; DROP TABLE faces; DROP TABLE face_scans; DROP INDEX photos_copies; ALTER TABLE photos DROP COLUMN copy_of; "
                          "DROP INDEX photos_like; ALTER TABLE photos DROP COLUMN like_of; ALTER TABLE photos DROP COLUMN like_kind; "
                          "DROP INDEX photos_video; DROP TABLE videos; ALTER TABLE photos DROP COLUMN is_video; ALTER TABLE photos DROP COLUMN tucked; ALTER TABLE meta DROP COLUMN apple_id; "
-                         "ALTER TABLE contents DROP COLUMN look; ALTER TABLE contents DROP COLUMN sharp; ALTER TABLE contents DROP COLUMN color; "
+                         "ALTER TABLE contents DROP COLUMN large_edge; ALTER TABLE contents DROP COLUMN look; ALTER TABLE contents DROP COLUMN sharp; ALTER TABLE contents DROP COLUMN color; "
                          "DROP TABLE embeddings; CREATE TABLE embeddings(content_id INTEGER PRIMARY KEY, model TEXT NOT NULL, vec BLOB NOT NULL); "
                          "INSERT INTO embeddings SELECT id, 'chinese-clip-vit-b16-q8', x'0000803f' FROM contents"),
                         (cfg.user_db, "ALTER TABLE sessions DROP COLUMN role_id; DROP TABLE roles; ALTER TABLE albums DROP COLUMN description; ALTER TABLE marks DROP COLUMN keep_original; ALTER TABLE marks DROP COLUMN tucked; DROP TABLE person_faces; DROP TABLE people; ALTER TABLE albums DROP COLUMN filters; DROP TABLE IF EXISTS renders; DROP TABLE edit_snapshots; DROP TABLE edits; DROP TABLE shares; ALTER TABLE sessions DROP COLUMN role; ALTER TABLE folders DROP COLUMN family_hidden")):
@@ -253,7 +264,7 @@ def test_databases_from_the_first_version_are_upgraded(library, cfg):
             c.execute("PRAGMA user_version=1")
         c.close()
     library.store = Store(cfg)
-    assert library.store.conn.execute("PRAGMA user_version").fetchone()[0] == 10
+    assert library.store.conn.execute("PRAGMA user_version").fetchone()[0] == LIBRARY_VERSION
     assert library.store.conn.execute("PRAGMA u.user_version").fetchone()[0] == 9
     assert library.id("a.jpg")
     assert library.store.conn.execute("SELECT COUNT(*) FROM adjustments").fetchone()[0] == 0
@@ -267,3 +278,108 @@ def test_databases_from_the_first_version_are_upgraded(library, cfg):
     assert [tuple(r) for r in library.store.conn.execute("SELECT content_id, model, vec FROM embeddings")] == [(1, "chinese-clip-vit-b16-q8", b"\0\0\x80?")]
     assert library.store.conn.execute("SELECT value FROM state WHERE key='embed_model'").fetchone()[0] == "chinese-clip-vit-b16-q8"
     assert "keep_original" in [r[1] for r in library.store.conn.execute("PRAGMA u.table_info(marks)")]
+
+
+def label(library, name, time_of_day="蓝调时刻", traits="天空渐变|灯光点光源"):
+    with library.store.tx() as c:
+        c.execute("""INSERT OR REPLACE INTO vision(content_id, model, prompt_ver, created_at, description, time_of_day, traits)
+                     SELECT p.content_id, 'm', 'p1', '2024-07-01', '湖边', ?, ? FROM photos p JOIN files f ON f.photo_id=p.id WHERE f.rel_path=?""", (time_of_day, traits, name))
+
+
+def stored(library, name) -> tuple[str, dict, list]:
+    r = library.store.conn.execute("""SELECT a.engine, a.recipe, a.notes FROM adjustments a JOIN files f ON f.content_id=a.content_id WHERE f.rel_path=?""", (name,)).fetchone()
+    return r["engine"], json.loads(r["recipe"])["edits"], [n["reason_code"] for n in json.loads(r["notes"])]
+
+
+@pytest.fixture
+def evening(library, rawlab):
+    for i, name in enumerate(("dusk", "dusk-crush", "dusk-night", "dusk-old", "dusk-plain", "noon")):
+        make_photo(library.root / f"{name}.jpg", seed=i)
+        (library.root / f"{name}.arw").write_bytes(f"raw {name}".encode())
+    with_config(library.store, rawlab=rawlab())
+    library.index()
+    settings.update(library.store, {"auto_adjust": True})
+    return library
+
+
+def test_blue_dusk_gets_a_deeper_sky_once_it_is_labelled(evening):
+    assert run(evening) == 6
+    plain = stored(evening, "dusk.arw")
+    assert plain[0] == adjust.ENGINE and plain[2] == []
+    for name in ("dusk", "dusk-crush", "dusk-night", "dusk-old", "dusk-plain"):
+        label(evening, f"{name}.arw")
+    label(evening, "noon.arw", "白天")
+    assert run(evening) == 5 and run(evening) == 0  # 标上以后各重做一次，白天的那张不动
+
+    engine, edits, notes = stored(evening, "dusk.arw")
+    assert engine == adjust.ENGINE + adjust.DUSK and notes == ["blue_dusk"]
+    assert edits["exposure"] == {"mode": "preview", "ev": 0.15}
+    assert edits["tone"] == {"highlights": 0.35, "shadows": 0.33, "contrast": 1.17, "black_point": -0.18} and edits["color"] == {"vibrance": 0.2}
+    assert stored(evening, "dusk-plain.arw")[2] == ["blue_dusk"]  # 规则觉得不用调的也压
+    assert stored(evening, "dusk-crush.arw")[1]["tone"]["black_point"] == -0.06  # 地面变成死黑就收回来
+    for name in ("dusk-night.arw", "dusk-old.arw"):  # 天已经黑了，或者 RawLab 是滑杆力度不同的旧版本
+        assert stored(evening, name)[1:] == plain[1:]
+    assert stored(evening, "noon.arw")[0] == adjust.ENGINE
+
+
+def test_photos_sharing_a_raw_do_not_undo_each_other(evening):
+    (evening.root / "again").mkdir()
+    shutil.copy(evening.root / "dusk.arw", evening.root / "again" / "dusk.arw")
+    make_photo(evening.root / "again" / "dusk.jpg", seed=40)
+    evening.index()
+    label(evening, "dusk.arw")
+    label(evening, "again/dusk.arw", "夜晚")
+    assert run(evening) == 6 and run(evening) == 0
+    assert stored(evening, "again/dusk.arw")[2] == ["blue_dusk"]
+
+
+@pytest.fixture
+def big(library, rawlab):
+    make_photo(library.root / "big.jpg", seed=1)
+    (library.root / "big.arw").write_bytes(b"raw big")
+    with_config(library.store, rawlab=rawlab())
+    library.index()
+    settings.update(library.store, {"auto_adjust": True})
+    return library
+
+
+def large_of(client, pid):
+    d = client.get(f"/api/v1/photos/{pid}").json()
+    im = Image.open(io.BytesIO(client.get(d["large_url"]).content))
+    return d, im.size, im.convert("RGB").getpixel((5, 5))
+
+
+def test_big_photos_get_a_picture_for_4k_screens(big, client):
+    assert run(big) == 1
+    d, size, pixel = large_of(client, big.id("big.arw"))
+    assert size == (3240, 2160) and pixel[0] > 240 and (d["width"], d["height"]) == (1600, 1067)
+
+
+@pytest.mark.parametrize("engine", [None, "rawlab-agent-1"])
+def test_pictures_made_the_old_way_are_redone_from_the_stored_settings(big, client, engine):
+    run(big)
+    pid = big.id("big.arw")
+    edit_recipe(big, pid, engine=engine)
+    with big.store.tx() as c:
+        c.execute("UPDATE adjustments SET large_edge=NULL, created_at='2024-01-01'")
+    old, kept = client.get(f"/api/v1/photos/{pid}").json(), stored(big, "big.arw")
+    assert old["adjusted"] and old["large_url"] is None, "重出之前照样看得到原来那张"
+    assert Indexer(big.store).status()["progress"]["adjust"]["done"] == 0
+    assert run(big) == 1 and run(big) == 0
+    d, size, pixel = large_of(client, pid)
+    assert size == (3000, 2000) or size == (3240, 2160)
+    assert pixel[1] > 240, "图是按存着的参数出的，没有重新自动调整"
+    assert d["preview_url"] != old["preview_url"], "网址要变，否则浏览器一直用旧图"
+    assert stored(big, "big.arw") == kept
+    assert big.store.conn.execute("SELECT created_at FROM adjustments").fetchone()[0] == "2024-01-01"
+    assert len(list(Path(big.store.cfg.rawlab).with_suffix(".log").iterdir())) == 1
+
+
+def test_noisy_photos_are_not_sharpened(tmp_path):
+    noise = Image.effect_noise((600, 400), 40).convert("RGB")
+    noise.save(tmp_path / "a.png")
+    made = lambda iso, ev=0: dict((b[0], b[2]) for b in adjust._pictures(tmp_path / "a.png", {"edits": {"exposure": {"ev": ev}}}, (50, 80, 200), iso)["blobs"])["adjusted-large"]
+    plain = preview.large_tier(noise, 200, "x")[2][0][2]
+    assert made(100) == made(None) != plain
+    assert made(6400) == plain
+    assert made(1600, 1) == plain and made(1600) != plain, "提亮多的也算"
