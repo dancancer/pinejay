@@ -1,9 +1,12 @@
 """测试数据全部现场合成，不含任何真实照片。"""
 import http.server
+import io
 import random
 import sqlite3
+import struct
 import sys
 import threading
+import zipfile
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -56,16 +59,59 @@ def make_photo(path: Path, seed: int = 0, taken: str | None = "2024-05-01T10:00:
     return path
 
 
+def _win_launcher(py: Path) -> bytes:
+    """借用当前虚拟环境里的控制台启动器替换内嵌 zip，拼出真正的 .exe。
+    .cmd 外壳在 Windows 上被 kill 时只杀掉 cmd.exe，子 Python 会继续占着管道直到跑完；
+    启动器用作业对象管子进程，杀掉即刻退出，同时沿用当前虚拟环境（含 PIL 等依赖）。"""
+    scripts = Path(sys.executable).parent
+    tpl = next((scripts / n for n in ("pinejay.exe", "pytest.exe") if (scripts / n).is_file()), None)
+    assert tpl is not None, f"在 {scripts} 下找不到可用的 Windows 启动器"
+    data = tpl.read_bytes()
+    pe = struct.unpack_from("<I", data, 0x3C)[0]
+    nsec = struct.unpack_from("<H", data, pe + 6)[0]
+    sec = pe + 24 + struct.unpack_from("<H", data, pe + 20)[0]
+    pe_end = max(
+        struct.unpack_from("<I", data, sec + i * 40 + 20)[0] + struct.unpack_from("<I", data, sec + i * 40 + 16)[0]
+        for i in range(nsec)
+    )
+    zip_start = data.find(b"PK\x03\x04", pe_end)
+    eocd = data.rfind(b"PK\x05\x06")
+    assert zip_start != -1 and eocd > zip_start, f"{tpl} 不是带内嵌 zip 的脚本启动器"
+    eocd_end = eocd + 22 + struct.unpack_from("<H", data, eocd + 20)[0]
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as zf:
+        zf.writestr("__main__.py", f"import runpy\nrunpy.run_path({str(py)!r}, run_name='__main__')\n")
+    return data[:zip_start] + buf.getvalue() + data[eocd_end:]
+
+
 def make_program(path: Path, source: str) -> str:
     """把一段 Python 写成可以直接运行的程序，返回它的路径。"""
     if sys.platform == "win32":
-        path.with_suffix(".py").write_text(source, encoding="utf-8")
-        path = path.with_suffix(".cmd")
-        path.write_text(f'@"{sys.executable}" "{path.with_suffix(".py")}" %*\n', encoding="utf-8")
-    else:
-        path.write_text(f"#!{sys.executable}\n{source}", encoding="utf-8")
-        path.chmod(0o755)
+        py = path.with_suffix(".py")
+        py.write_text(source, encoding="utf-8")
+        exe = path.with_suffix(".exe")
+        exe.write_bytes(_win_launcher(py))
+        return str(exe)
+    path.write_text(f"#!{sys.executable}\n{source}", encoding="utf-8")
+    path.chmod(0o755)
     return str(path)
+
+
+def reset_db(path: Path) -> None:
+    """模拟删掉数据库重建；Windows 上测试客户端工作线程仍持有句柄删不掉，改为原地清空。"""
+    if sys.platform == "win32":
+        if not path.exists():
+            return
+        conn = sqlite3.connect(path, timeout=30)
+        try:
+            conn.setconfig(sqlite3.SQLITE_DBCONFIG_RESET_DATABASE, True)
+            conn.execute("VACUUM")
+            conn.setconfig(sqlite3.SQLITE_DBCONFIG_RESET_DATABASE, False)
+        finally:
+            conn.close()
+        return
+    for suffix in ("", "-wal", "-shm"):
+        Path(f"{path}{suffix}").unlink(missing_ok=True)
 
 
 @dataclass
@@ -80,16 +126,7 @@ class Library:
     def rebuild(self) -> None:
         """删掉可重建的 library.db，重新打开。"""
         self.store.close()
-        if sys.platform == "win32":  # 别的线程还开着这个文件，删不掉，改为清空
-            conn = sqlite3.connect(self.store.cfg.library_db, timeout=30)
-            conn.setconfig(sqlite3.SQLITE_DBCONFIG_RESET_DATABASE, True)
-            conn.execute("VACUUM")
-            conn.setconfig(sqlite3.SQLITE_DBCONFIG_RESET_DATABASE, False)
-            conn.close()
-            self.store = Store(self.store.cfg)
-            return
-        for suffix in ("", "-wal", "-shm"):
-            Path(f"{self.store.cfg.library_db}{suffix}").unlink(missing_ok=True)
+        reset_db(self.store.cfg.library_db)
         self.store = Store(self.store.cfg)
 
     def id(self, name: str) -> int:

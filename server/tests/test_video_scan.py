@@ -539,6 +539,7 @@ def test_new_photo_discovered_quickly_while_slow_videos_index(library, tmp_path,
         assert done_videos < total_videos
 
         # 2) 视频做到一半时放进新照片并触发扫描：几秒内就能看到并出图
+        prev_last_at = idx._last_at
         make_photo(library.root / "late_photo.jpg", seed=42, taken="2025-10-01T12:00:00")
         t0 = time.monotonic()
         idx.trigger()
@@ -551,6 +552,9 @@ def test_new_photo_discovered_quickly_while_slow_videos_index(library, tmp_path,
                 break
             time.sleep(0.1)
         assert found_at is not None and found_at < 20.0
+        # preview_edge 写完时 index_once 还在跑 derive，等这一轮真正更新完 _last_at 再改它，免得后台线程马上把 year=2020 盖回去
+        while idx._last_at == prev_last_at and time.monotonic() - t0 < 20.0:
+            time.sleep(0.05)
 
         # 3) 再放一张新照片，不手动 trigger，改为让自动扫描到点：当前视频批结束后也会立刻发现它
         make_photo(library.root / "due_photo.jpg", seed=43, taken="2025-10-02T12:00:00")

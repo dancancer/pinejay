@@ -1,5 +1,6 @@
 """截图和证件默认收起：规则表、显示范围、用户手动覆写、增量重算、家人/分享、升级与 7 万张测速。"""
 import sqlite3
+import sys
 import threading
 import time
 from datetime import datetime, timedelta
@@ -343,13 +344,17 @@ def test_tuck_70k_performance_overhead_under_10ms(library):
         search.timeline(conn, {})
         search.page(conn, {}, "newest", None, 100)
 
+    # Windows 上 process_time 步长约 15.6ms，单次量不出 10ms 差别；每轮连跑多遍均摊，既保留 CPU 用时口径又把步长误差压到 ~1.3ms
+    rounds, reps = (5, 12) if sys.platform == "win32" else (7, 1)
+
     def timed_ms(fn):
         t0 = time.process_time()
-        fn()
-        return (time.process_time() - t0) * 1000
+        for _ in range(reps):
+            fn()
+        return (time.process_time() - t0) * 1000 / reps
 
     off_tls, on_tls, off_pgs, on_pgs = [], [], [], []
-    for _ in range(7):
+    for _ in range(rounds):
         settings.update(library.store, {"tuck_screenshots": False})
         off_tls.append(timed_ms(lambda: search.timeline(conn, {})))
         off_pgs.append(timed_ms(lambda: search.page(conn, {}, "newest", None, 100)))
@@ -357,8 +362,9 @@ def test_tuck_70k_performance_overhead_under_10ms(library):
         on_tls.append(timed_ms(lambda: search.timeline(conn, {})))
         on_pgs.append(timed_ms(lambda: search.page(conn, {}, "newest", None, 100)))
 
-    off_tl, on_tl = sorted(off_tls)[3], sorted(on_tls)[3]
-    off_pg, on_pg = sorted(off_pgs)[3], sorted(on_pgs)[3]
+    mid = rounds // 2
+    off_tl, on_tl = sorted(off_tls)[mid], sorted(on_tls)[mid]
+    off_pg, on_pg = sorted(off_pgs)[mid], sorted(on_pgs)[mid]
 
     assert on_tl - off_tl <= 10.0, f"7 万张时间线开启收起慢了 {on_tl - off_tl:.2f}ms (off={off_tl:.2f}ms, on={on_tl:.2f}ms)"
     assert on_pg - off_pg <= 10.0, f"7 万张首页开启收起慢了 {on_pg - off_pg:.2f}ms (off={off_pg:.2f}ms, on={on_pg:.2f}ms)"

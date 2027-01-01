@@ -15,7 +15,7 @@ from pinejay import auth, embed, models, people, preview, settings, userdata, vi
 from pinejay.indexer import Context, Indexer
 from pinejay.store import LIBRARY_VERSION, Store
 
-from .conftest import make_photo
+from .conftest import make_photo, reset_db
 
 
 def _delete_previews(store, fp: str, *kinds: str) -> None:
@@ -827,10 +827,7 @@ def test_offline_corrupt_never_served_and_new_previews_db_clears_migrate_done(li
 
     # 2. 换新 previews.db 时同一事务清掉 migrate_done，且仅剩 480 的在线照片被标回待生成
     library.store.close()
-    for suf in ("", "-wal", "-shm"):
-        p = cfg.previews_db.with_name(cfg.previews_db.name + suf)
-        if p.exists():
-            p.unlink()
+    reset_db(cfg.previews_db)
     library.store = Store(cfg)
     assert preview.migration_pending(library.store) is True
     assert library.store.conn.execute("SELECT preview_edge FROM contents WHERE fingerprint=?", (on_fp,)).fetchone()[0] is None

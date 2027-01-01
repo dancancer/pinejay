@@ -72,6 +72,8 @@ def test_find_tools_priority_and_missing(tmp_path, monkeypatch):
     cfg_fp = make_program(cfg_dir / "ffprobe", "import sys; sys.exit(0)")
     make_program(bun_dir / "ffmpeg", "import sys; sys.exit(0)")
     make_program(bun_dir / "ffprobe", "import sys; sys.exit(0)")
+    # 隔离宿主环境：_bundled_dirs 会查 sys.executable 上级目录里的 ffmpeg/，避免把测试机自带的 ffmpeg 扫进来
+    monkeypatch.setattr(video.sys, "executable", str(tmp_path / "py" / "python"))
 
     # 配置优先于安装包目录
     t1 = video.find_tools(ffmpeg=cfg_ff, ffprobe=cfg_fp, bundled_dir=bun_dir, search_path=False)

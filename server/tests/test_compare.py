@@ -1,8 +1,12 @@
 """两个文件夹内容比较测试：大小过滤、指纹复用、三类结果、不可读文件、CSV、取消、同/包含目录拒绝与权限。"""
+import contextlib
 import csv
+import ctypes
 import io
 import os
 import shutil
+import subprocess
+import sys
 import time
 
 from pinejay import compare, content
@@ -122,6 +126,33 @@ def test_compare_subfolder_and_rejects_same_or_nested(library, client, tmp_path)
     assert done["counts"]["only_left"] == 1 and done["counts"]["only_right"] == 1
 
 
+@contextlib.contextmanager
+def _unreadable(*paths):
+    """让这些文件和文件夹暂时读不了。"""
+    if sys.platform != "win32":
+        modes = [p.stat().st_mode for p in paths]
+        try:
+            for p in paths:
+                p.chmod(0)
+            yield
+        finally:
+            for p, mode in zip(paths, modes):
+                p.chmod(mode)
+        return
+    # Windows 的 chmod 挡不住读取，要用 icacls；管理员带着“备份”特权（编号 17）时照样能列出文件夹，先收起来
+    adjust, was = ctypes.windll.ntdll.RtlAdjustPrivilege, ctypes.c_ubyte()
+    adjust(17, False, False, ctypes.byref(was))
+    try:
+        for p in paths:
+            subprocess.run(["icacls", str(p), "/deny", "*S-1-1-0:(RD)"], check=True, stdout=subprocess.DEVNULL)
+        yield
+    finally:
+        for p in paths:
+            subprocess.run(["icacls", str(p), "/remove:d", "*S-1-1-0"], stdout=subprocess.DEVNULL)
+        if was.value:
+            adjust(17, True, False, ctypes.byref(was))
+
+
 def test_compare_lists_unreadable_separately_never_counts_as_present(library, client, tmp_path):
     left = tmp_path / "left_dir"
     right = tmp_path / "right_dir"
@@ -134,15 +165,10 @@ def test_compare_lists_unreadable_separately_never_counts_as_present(library, cl
     bad_dir.mkdir()
     (bad_dir / "hidden.jpg").write_bytes(payload)
 
-    os.chmod(right / "a.jpg", 0)
-    os.chmod(bad_dir, 0)
-    try:
+    with _unreadable(right / "a.jpg", bad_dir):
         r = client.post("/api/v1/folders/compare", json={"left": {"path": str(left)}, "right": {"path": str(right)}})
         assert r.status_code == 202
         done = _wait_done(client)
-    finally:
-        os.chmod(right / "a.jpg", 0o644)
-        os.chmod(bad_dir, 0o755)
 
     assert done["status"] == "done"
     # 右边 a.jpg 读不了，绝不能算成“两边都有”：左边的 a.jpg 必须算作右边没找到，且右边的 a.jpg 与 locked 出现在 unreadable
