@@ -97,6 +97,23 @@ def make_program(path: Path, source: str) -> str:
     return str(path)
 
 
+def reset_db(path: Path) -> None:
+    """模拟删掉数据库重建；Windows 上测试客户端工作线程仍持有句柄删不掉，改为原地清空。"""
+    if sys.platform == "win32":
+        if not path.exists():
+            return
+        conn = sqlite3.connect(path, timeout=30)
+        try:
+            conn.setconfig(sqlite3.SQLITE_DBCONFIG_RESET_DATABASE, True)
+            conn.execute("VACUUM")
+            conn.setconfig(sqlite3.SQLITE_DBCONFIG_RESET_DATABASE, False)
+        finally:
+            conn.close()
+        return
+    for suffix in ("", "-wal", "-shm"):
+        Path(f"{path}{suffix}").unlink(missing_ok=True)
+
+
 @dataclass
 class Library:
     store: Store
@@ -109,16 +126,7 @@ class Library:
     def rebuild(self) -> None:
         """删掉可重建的 library.db，重新打开。"""
         self.store.close()
-        if sys.platform == "win32":  # 别的线程还开着这个文件，删不掉，改为清空
-            conn = sqlite3.connect(self.store.cfg.library_db, timeout=30)
-            conn.setconfig(sqlite3.SQLITE_DBCONFIG_RESET_DATABASE, True)
-            conn.execute("VACUUM")
-            conn.setconfig(sqlite3.SQLITE_DBCONFIG_RESET_DATABASE, False)
-            conn.close()
-            self.store = Store(self.store.cfg)
-            return
-        for suffix in ("", "-wal", "-shm"):
-            Path(f"{self.store.cfg.library_db}{suffix}").unlink(missing_ok=True)
+        reset_db(self.store.cfg.library_db)
         self.store = Store(self.store.cfg)
 
     def id(self, name: str) -> int:

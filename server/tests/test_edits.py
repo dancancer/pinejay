@@ -8,7 +8,7 @@ from PIL import Image
 from pinejay import content, edits, folders, scan, similar, userdata
 from pinejay.store import Store, USER_VERSION
 
-from .conftest import client_for, make_photo
+from .conftest import client_for, make_photo, reset_db
 
 ZERO_FP = "0" * 32
 OTHER_FP = "a1b2c3d4e5f60718293a4b5c6d7e8f90"
@@ -589,8 +589,7 @@ def test_library_uuid_backup_restore_epoch_rotation_and_v4_upgrade(env, tmp_path
 
     # user.db 重建换新 epoch
     env.store.close()
-    for suffix in ("", "-wal", "-shm"):
-        env.store.cfg.user_db.with_name(env.store.cfg.user_db.name + suffix).unlink(missing_ok=True)
+    reset_db(env.store.cfg.user_db)
     env.store = Store(env.store.cfg)
     assert env.store.edits_epoch() not in (e1, e2)
 

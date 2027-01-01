@@ -18,7 +18,7 @@ from pinejay import adjust, app as app_mod, edits, preview, search, settings, si
 from pinejay.indexer import Indexer
 from pinejay.store import Store, USER_VERSION
 
-from .conftest import client_for, make_photo
+from .conftest import client_for, make_photo, reset_db
 
 ZERO_FP = "0" * 32
 
@@ -351,8 +351,7 @@ def test_previews_db_rebuild_library_rebuild_and_v5_upgrade(env):
     # 1) 删掉 previews.db，接口访问即时从 renders/ 重建三档预览，renders/ 文件完好
     cfg = env.store.cfg
     env.store.close()
-    for suf in ("", "-wal", "-shm"):
-        cfg.previews_db.with_name(cfg.previews_db.name + suf).unlink(missing_ok=True)
+    reset_db(cfg.previews_db)
     env.store = Store(cfg)
     assert cfg.render_path(fp, dig).read_bytes() == edited_jpg
     with client_for(env.store) as c2:
@@ -362,8 +361,7 @@ def test_previews_db_rebuild_library_rebuild_and_v5_upgrade(env):
 
     # 2) 再删一次 previews.db，跑一轮 index_once 也能主动补齐三档预览
     env.store.close()
-    for suf in ("", "-wal", "-shm"):
-        cfg.previews_db.with_name(cfg.previews_db.name + suf).unlink(missing_ok=True)
+    reset_db(cfg.previews_db)
     env.store = Store(cfg)
     env.index()
     assert env.store.has_previews(pkey, "edited", "edited-thumb", "edited-small")
