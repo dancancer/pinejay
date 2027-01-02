@@ -26,7 +26,7 @@ import { ScanChanges } from "./ScanChanges";
 import { FamilyAndSharesSection } from "./Sharing";
 import { SmallVideosSection } from "./SmallVideos";
 
-declare global { interface Window { pinejayDesktop?: { chooseFolder(): Promise<string | null> } } }
+declare global { interface Window { pinejayDesktop?: { chooseFolder(): Promise<string | null>; openLogs?(): Promise<void> } } }
 
 export function SwitchRow({ id, checked, disabled, onChange, title, children }: { id: string; checked: boolean; disabled?: boolean; onChange(v: boolean): void; title: string; children?: ReactNode }) {
   return <label htmlFor={id} className="switch-row min-h-10 py-0.5 cursor-pointer has-[button:disabled]:cursor-default">

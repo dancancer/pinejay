@@ -125,7 +125,7 @@ export interface FolderChild { name: string; dir: string; photos: number; direct
 export interface FolderChildren { folder_id: number; dir: string; status: Folder["status"]; photos: number; direct_photos: number; has_videos?: boolean; children: FolderChild[] }
 export interface Progress { done?: number; total?: number; failed?: number; enabled?: boolean }
 export interface Scan {
-  running: boolean; stage: string | null; next_scan_at: string | null;
+  running: boolean; stage: string | null; next_scan_at: string | null; disk_low?: boolean;
   last_finished: { at: string; ok: boolean; stopped: boolean; added: number; changed: number; removed: number } | null;
   video?: { running: boolean; stage: string | null; started_at?: string | null };
   progress: { photos: number; small?: { failed: number } } & Record<"identify" | "meta" | "preview" | "embed" | "vision" | "adjust" | "people" | "large", Progress>;

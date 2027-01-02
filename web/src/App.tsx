@@ -208,6 +208,7 @@ function useScopeName(scope: SearchScope | null, albums: Album[] | undefined, fo
 function Status({ scan, lost }: { scan: Scan | null; lost: boolean | null }) {
   if (lost) return <p className="status" role="status">{t.offline}</p>;
   if (!scan) return null;
+  if (scan.disk_low) return <div className="status" role="status"><b>{t.diskLowTitle}</b><span>{t.diskLowHint}</span></div>;
   const stage = scan.running ? scan.stage : scan.video?.running ? scan.video.stage : scan.insight.running ? scan.insight.stage : scan.relief.download ? "relief" : null;
   if (!stage) return null;
   const got = stage === "embed" ? scan.insight.semantic_download : stage === "relief" ? scan.relief.download : null;
