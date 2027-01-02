@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import sqlite3
+import threading
 import uuid
 from collections import defaultdict
 from datetime import datetime
@@ -15,10 +16,11 @@ from pathlib import Path
 
 from .access import OWNER, Access
 from .content import fingerprint
-from .errors import ApiError
-from .store import MAX_ATTEMPTS, ONLINE, now
+from .errors import ApiError, is_disk_full
+from .store import MAX_ATTEMPTS, ONLINE, USER_VERSION, IncompatibleDatabase, now, upgrade_user_db
 
 log = logging.getLogger(__name__)
+_restore_lock = threading.Lock()
 
 
 # ---------- 标记与照片的对应 ----------
@@ -562,7 +564,15 @@ def _healthy(conn) -> bool:
 def backup(cfg) -> Path:
     """用 SQLite 的备份接口复制 user.db（正在写入时直接复制文件会得到坏的副本），只保留最近若干份。"""
     cfg.backup_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-    target = cfg.backup_dir / f"user-{datetime.now():%Y%m%d-%H%M%S}.db"
+    stamp = f"user-{datetime.now():%Y%m%d-%H%M%S}"
+    target = cfg.backup_dir / f"{stamp}.db"
+    # 同一秒连续备份（如刚备份立刻恢复）时加 _01 后缀，ASCII '_' > '.' 保证排在后面且不覆盖前一份
+    if target.exists():
+        for i in range(1, 100):
+            cand = cfg.backup_dir / f"{stamp}_{i:02d}.db"
+            if not cand.exists():
+                target = cand
+                break
     tmp = target.with_suffix(".tmp")
     tmp.unlink(missing_ok=True)
     src, dst, ok = sqlite3.connect(cfg.user_db, timeout=30), sqlite3.connect(tmp), False
@@ -639,6 +649,301 @@ def restore(cfg, source: Path) -> None:
     finally:
         dst.close()
         content.close()
+
+
+def _resolve_backup_name(cfg, name) -> Path:
+    """只接受 backups(cfg) 里列出的纯文件名，拒绝任何路径或不存在的名字。"""
+    if not isinstance(name, str) or not name.strip():
+        raise ApiError("invalid_request", "请选择要恢复的备份", details={"field": "name"})
+    if "/" in name or "\\" in name or Path(name).name != name or name in (".", ".."):
+        raise ApiError("invalid_request", "备份文件名不能包含路径", details={"field": "name"})
+    by_name = {p.name: p for p in backups(cfg)}
+    if name not in by_name:
+        raise ApiError("not_found", "找不到这份备份", 404, {"name": name})
+    return by_name[name]
+
+
+def _restore_reason(exc: BaseException) -> str:
+    """把恢复失败的异常归成固定原因代码，原始报错只写进日志，不直接露给界面。"""
+    if is_disk_full(exc):
+        return "disk_full"
+    if isinstance(exc, IncompatibleDatabase):
+        return "newer_version"
+    if isinstance(exc, ApiError):
+        if exc.code == "incompatible_backup":
+            return "newer_version"
+        if exc.code == "invalid_backup":
+            return "bad_backup"
+        if exc.code == "not_found":
+            return "missing"
+        return "failed"
+    if isinstance(exc, FileNotFoundError):
+        return "missing"
+    if isinstance(exc, (json.JSONDecodeError, ValueError)):
+        return "bad_backup"
+    return "failed"
+
+
+def _load_and_upgrade_backup(source: Path) -> sqlite3.Connection:
+    """把备份读进内存并升级到当前结构；关闭原文件句柄，避免 Windows 上占着文件或被轮转清掉。"""
+    src = None
+    mem = sqlite3.connect(":memory:", isolation_level=None)
+    try:
+        try:
+            src = sqlite3.connect(f"{source.resolve().as_uri()}?mode=ro", uri=True)
+            if not _healthy(src) or not src.execute("SELECT 1 FROM sqlite_master WHERE name='mark_files'").fetchone():
+                raise ApiError("invalid_backup", "这份备份已损坏，无法恢复", 409, {"reason": "bad_backup"})
+            ver = src.execute("PRAGMA user_version").fetchone()[0]
+            if ver <= 0:
+                raise ApiError("invalid_backup", "这份备份已损坏，无法恢复", 409, {"reason": "bad_backup"})
+            if ver > USER_VERSION:
+                raise ApiError("incompatible_backup", f"这份备份是更新版本的 RawLab Photos 建立的（版本 {ver}，当前支持 {USER_VERSION}），无法恢复", 409,
+                               {"reason": "newer_version", "version": ver, "supported": USER_VERSION})
+            src.backup(mem)
+        except ApiError:
+            raise
+        except (sqlite3.DatabaseError, OSError) as exc:
+            raise ApiError("invalid_backup", "这份备份已损坏，无法恢复", 409, {"reason": "bad_backup"}) from exc
+        finally:
+            if src is not None:
+                src.close()
+        try:
+            mem.execute("BEGIN IMMEDIATE")
+            upgrade_user_db(mem)
+            mem.execute("COMMIT")
+            if not _healthy(mem):
+                raise RuntimeError("备份校验未通过")
+        except IncompatibleDatabase as exc:
+            raise ApiError("incompatible_backup", str(exc), 409, {"reason": "newer_version"}) from exc
+        except (sqlite3.DatabaseError, RuntimeError) as exc:
+            raise ApiError("invalid_backup", "这份备份已损坏，无法恢复", 409, {"reason": "bad_backup"}) from exc
+        return mem
+    except BaseException:
+        mem.close()
+        raise
+
+
+def validate_backup(cfg, name) -> Path:
+    """检查备份名合法、文件完好、版本不比当前程序新，且旧版能正常升级。"""
+    path = _resolve_backup_name(cfg, name)
+    mem = _load_and_upgrade_backup(path)
+    mem.close()
+    return path
+
+
+def has_pending_restore(cfg) -> bool:
+    return cfg.restore_pending.exists()
+
+
+def queue_restore(cfg, name) -> dict:
+    """校验备份并在数据目录写待办文件；已有待办时拒绝并发覆盖。"""
+    with _restore_lock:
+        if cfg.restore_pending.exists():
+            raise ApiError("conflict", "正在恢复另一份备份，请稍候", 409)
+        path = validate_backup(cfg, name)
+        payload = {"name": path.name, "id": uuid.uuid4().hex}
+        cfg.data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        tmp = cfg.restore_pending.with_suffix(".tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        os.chmod(tmp, 0o600)
+        tmp.replace(cfg.restore_pending)
+        return payload
+
+
+def _merge_into_current(cur: sqlite3.Connection, bak: sqlite3.Connection) -> None:
+    """只把备份里的整理结果（星标、相册、人物、todo_album_id）合并进当前库，其余保持现状。"""
+    bak_marks = bak.execute(
+        "SELECT id, created_at, starred_at, taken_at, place, description, keep_original, tucked FROM marks").fetchall()
+    bak_mark_files = bak.execute("SELECT mark_id, folder_id, rel_path, fingerprint FROM mark_files").fetchall()
+    bak_mark_history = bak.execute("SELECT mark_id, fingerprint FROM mark_history").fetchall()
+    bak_albums = bak.execute(
+        "SELECT id, title, position, cover_mark_id, created_at, updated_at, filters, description FROM albums").fetchall()
+    bak_album_items = bak.execute("SELECT album_id, mark_id, position, added_at FROM album_items").fetchall()
+    bak_people = bak.execute("SELECT id, name, hidden, created_at FROM people").fetchall()
+    bak_person_faces = bak.execute("SELECT person_id, fingerprint, cx, cy, belongs FROM person_faces").fetchall()
+    bak_share_keys = {(r[0], r[1]) for r in bak.execute("SELECT token, album_id FROM shares")}
+    bak_album_ids = {r[0] for r in bak_albums}
+    bak_settings_row = bak.execute("SELECT value FROM kv WHERE key='settings'").fetchone()
+    bak_todo = json.loads(bak_settings_row[0]).get("todo_album_id") if bak_settings_row else None
+
+    bak_edits = bak.execute(
+        "SELECT fingerprint, folder_id, rel_path, version, seq, cleared, state, unknown_slices, summary, updated_at FROM edits ORDER BY seq ASC").fetchall()
+    bak_snaps = defaultdict(list)
+    for r in bak.execute("SELECT fingerprint, version, state, unknown_slices, summary, created_at FROM edit_snapshots ORDER BY id ASC"):
+        bak_snaps[r[0]].append(r)
+    bak_renders = {r[0]: r for r in bak.execute(
+        "SELECT fingerprint, version, full, width, height, size, color, digest, created_at FROM renders")}
+
+    cur.execute("PRAGMA foreign_keys=OFF")
+    cur.execute("BEGIN IMMEDIATE")
+    try:
+        # shares 只留现在有、备份里也有的（令牌和相册编号都对得上），内容按现在的
+        kept_shares = [
+            r for r in cur.execute("SELECT id, token, album_id, allow_download, allow_video, created_at, expires_at FROM shares").fetchall()
+            if (r[1], r[2]) in bak_share_keys and r[2] in bak_album_ids
+        ]
+
+        for table in ("links", "shares", "album_items", "albums", "mark_files", "mark_history", "marks", "person_faces", "people"):
+            cur.execute(f"DELETE FROM {table}")
+
+        cur.executemany("INSERT INTO marks(id, created_at, starred_at, taken_at, place, description, keep_original, tucked) VALUES(?,?,?,?,?,?,?,?)", bak_marks)
+        cur.executemany("INSERT INTO mark_files(mark_id, folder_id, rel_path, fingerprint) VALUES(?,?,?,?)", bak_mark_files)
+        cur.executemany("INSERT INTO mark_history(mark_id, fingerprint) VALUES(?,?)", bak_mark_history)
+        cur.executemany("INSERT INTO albums(id, title, position, cover_mark_id, created_at, updated_at, filters, description) VALUES(?,?,?,?,?,?,?,?)", bak_albums)
+        cur.executemany("INSERT INTO album_items(album_id, mark_id, position, added_at) VALUES(?,?,?,?)", bak_album_items)
+        cur.executemany("INSERT INTO people(id, name, hidden, created_at) VALUES(?,?,?,?)", bak_people)
+        cur.executemany("INSERT INTO person_faces(person_id, fingerprint, cx, cy, belongs) VALUES(?,?,?,?,?)", bak_person_faces)
+        cur.executemany("INSERT INTO shares(id, token, album_id, allow_download, allow_video, created_at, expires_at) VALUES(?,?,?,?,?,?,?)", kept_shares)
+
+        # RawLab 修图全部保持现在的；备份里有、现在没有的补进来，seq 接在现在最大的后面，不重复
+        cur_fps = {r[0] for r in cur.execute("SELECT fingerprint FROM edits")}
+        cur_places = {(r[0], r[1].casefold()) for r in cur.execute("SELECT folder_id, rel_path FROM edits WHERE folder_id IS NOT NULL")}
+        kv_seq_row = cur.execute("SELECT CAST(value AS INTEGER) FROM kv WHERE key='edit_seq'").fetchone()
+        max_seq = cur.execute("SELECT COALESCE(MAX(seq), 0) FROM edits").fetchone()[0]
+        seq = max(kv_seq_row[0] if kv_seq_row else 0, max_seq)
+        for e in bak_edits:
+            fp = e[0]
+            if fp in cur_fps:
+                continue
+            folder_id, rel_path = e[1], e[2]
+            if folder_id is not None and (folder_id, rel_path.casefold()) in cur_places:
+                folder_id, rel_path = None, None
+            elif folder_id is not None:
+                cur_places.add((folder_id, rel_path.casefold()))
+            seq += 1
+            cur.execute(
+                "INSERT INTO edits(fingerprint, folder_id, rel_path, version, seq, cleared, state, unknown_slices, summary, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (fp, folder_id, rel_path, e[3], seq, e[5], e[6], e[7], e[8], e[9]))
+            if snaps := bak_snaps.get(fp):
+                cur.executemany(
+                    "INSERT INTO edit_snapshots(fingerprint, version, state, unknown_slices, summary, created_at) VALUES(?,?,?,?,?,?)", snaps)
+            if ren := bak_renders.get(fp):
+                cur.execute(
+                    "INSERT INTO renders(fingerprint, version, full, width, height, size, color, digest, created_at) VALUES(?,?,?,?,?,?,?,?,?)", ren)
+        if seq > 0 or kv_seq_row is not None:
+            cur.execute("INSERT OR REPLACE INTO kv(key, value) VALUES('edit_seq', ?)", (str(seq),))
+
+        # 设置里只有 todo_album_id 跟着备份里的相册编号走，其余设置保持现状
+        cur_settings_row = cur.execute("SELECT value FROM kv WHERE key='settings'").fetchone()
+        if cur_settings_row:
+            cur_s = json.loads(cur_settings_row[0])
+            cur_s["todo_album_id"] = bak_todo
+            cur.execute("INSERT OR REPLACE INTO kv(key, value) VALUES('settings', ?)", (json.dumps(cur_s, ensure_ascii=False),))
+        elif bak_todo is not None:
+            cur.execute("INSERT OR REPLACE INTO kv(key, value) VALUES('settings', ?)", (json.dumps({"todo_album_id": bak_todo}, ensure_ascii=False),))
+
+        cur.execute("DELETE FROM kv WHERE key='library_id'")
+        cur.execute("INSERT OR REPLACE INTO kv(key, value) VALUES('edits_epoch', ?)", (uuid.uuid4().hex,))
+        cur.execute("COMMIT")
+    except BaseException:
+        cur.execute("ROLLBACK")
+        raise
+    cur.execute("PRAGMA foreign_keys=ON")
+    if cur.execute("PRAGMA foreign_key_check").fetchall():
+        raise RuntimeError("合并后的备份外键检查未通过")
+
+
+def _write_user_db_atomic(cfg, mem: sqlite3.Connection, *, move_damaged: bool = False) -> None:
+    """先把内存里的成品写到临时文件并校验，再清掉旧日志并一次替换 user.db，中途失败不动原数据。"""
+    tmp = cfg.data_dir / "user.db.restore.tmp"
+    tmp.unlink(missing_ok=True)
+    dst = sqlite3.connect(tmp)
+    ok = False
+    try:
+        mem.backup(dst)
+        dst.execute("PRAGMA journal_mode=DELETE")
+        ok = _healthy(dst)
+    finally:
+        dst.close()
+        if not ok:
+            tmp.unlink(missing_ok=True)
+    if not ok:
+        raise RuntimeError("恢复后的文件检查未通过，已保持原样")
+    os.chmod(tmp, 0o600)
+    try:
+        if move_damaged:
+            aside = f"{cfg.user_db.name}.damaged-{datetime.now():%Y%m%d-%H%M%S}"
+            for suffix in ("-wal", "-shm", ""):
+                if (part := cfg.user_db.with_name(cfg.user_db.name + suffix)).exists():
+                    part.replace(cfg.user_db.with_name(aside + suffix))
+            log.warning("现在的 user.db 已经损坏，原样留在 %s", aside)
+        else:
+            # 替换前先删旧 -wal/-shm（此时旧库已另存并切回 DELETE 模式，无未刷盘内容），避免替换后断电把旧日志套到新文件上
+            for suffix in ("-wal", "-shm"):
+                cfg.user_db.with_name(cfg.user_db.name + suffix).unlink(missing_ok=True)
+        tmp.replace(cfg.user_db)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def restore_from_backup(cfg, source: Path) -> None:
+    """界面恢复：把备份里的整理结果拼进当前 user.db，只做一次原子替换；写前先备份现状。"""
+    bak_mem = _load_and_upgrade_backup(source)
+    cur_mem = None
+    try:
+        damaged = False
+        has_current = cfg.user_db.exists()
+        if has_current:
+            try:
+                backup(cfg)
+            except (sqlite3.OperationalError, OSError):
+                raise  # 硬盘满了、被占用之类，不能动现在的 user.db
+            except (sqlite3.DatabaseError, RuntimeError):
+                damaged = True
+
+        if not has_current or damaged:
+            # 现在的 user.db 读不了时，整份用备份的，但清掉 sessions 和 shares
+            bak_mem.execute("BEGIN IMMEDIATE")
+            bak_mem.execute("DELETE FROM sessions")
+            bak_mem.execute("DELETE FROM shares")
+            bak_mem.execute("DELETE FROM links")
+            bak_mem.execute("DELETE FROM kv WHERE key='library_id'")
+            bak_mem.execute("INSERT OR REPLACE INTO kv(key, value) VALUES('edits_epoch', ?)", (uuid.uuid4().hex,))
+            bak_mem.execute("COMMIT")
+            _write_user_db_atomic(cfg, bak_mem, move_damaged=damaged)
+            return
+
+        cur_mem = sqlite3.connect(":memory:", isolation_level=None)
+        cur_src = sqlite3.connect(cfg.user_db, timeout=30, isolation_level=None)
+        try:
+            cur_src.backup(cur_mem)
+            # 先把旧库 WAL 全部刷回主文件并切回 DELETE 模式，保证下面删旧 -wal/-shm 之前原库已完整独立
+            cur_src.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            cur_src.execute("PRAGMA journal_mode=DELETE")
+        finally:
+            cur_src.close()
+        cur_mem.execute("BEGIN IMMEDIATE")
+        upgrade_user_db(cur_mem)
+        cur_mem.execute("COMMIT")
+        _merge_into_current(cur_mem, bak_mem)
+        _write_user_db_atomic(cfg, cur_mem)
+    finally:
+        if cur_mem is not None:
+            cur_mem.close()
+        bak_mem.close()
+
+
+def apply_pending_restore(cfg) -> dict | None:
+    """启动拿到锁、打开 Store 之前调用：有待办文件就恢复，无论成败都删掉待办文件，避免反复卡住。"""
+    pending_path = cfg.restore_pending
+    if not pending_path.exists():
+        return None
+    name, rid = "", None
+    try:
+        raw = json.loads(pending_path.read_text(encoding="utf-8"))
+        name = raw.get("name", "") if isinstance(raw, dict) else ""
+        rid = raw.get("id") if isinstance(raw, dict) else None
+        source = _resolve_backup_name(cfg, name)
+        restore_from_backup(cfg, source)
+        log.info("已从备份恢复用户数据：%s", name)
+        return {"id": rid, "name": name, "ok": True, "reason": None, "at": now()}
+    except Exception as exc:
+        reason = _restore_reason(exc)
+        log.exception("从备份恢复失败（%s，原因 %s）", name or "?", reason)
+        return {"id": rid, "name": name, "ok": False, "reason": reason, "at": now()}
+    finally:
+        pending_path.unlink(missing_ok=True)
 
 
 def place_json(value: dict) -> str:

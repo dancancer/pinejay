@@ -1,5 +1,6 @@
 """命令行入口。"""
 import argparse
+import gc
 import getpass
 import json
 import logging
@@ -10,6 +11,7 @@ import signal
 import socket
 import sys
 import threading
+import time
 from pathlib import Path
 
 from . import __version__, auth, config, folders, uploads, userdata
@@ -100,8 +102,8 @@ def access_mode(store, host: str, desktop: bool) -> str:
     return "token" if desktop or not has_password else "password"
 
 
-def _listen(host: str, port: int) -> socket.socket:
-    """port 为 0 时由系统随机给一个。"""
+def _listen(host: str, port: int, *, retry: bool = False) -> socket.socket:
+    """port 为 0 时由系统随机给一个；重启沿用旧端口时短等一下，防止系统尚未释放。"""
     def bind(number):
         sock = socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET, socket.SOCK_STREAM)
         if sys.platform != "win32":  # Windows 上这个选项会允许别的程序抢占同一端口
@@ -109,14 +111,30 @@ def _listen(host: str, port: int) -> socket.socket:
         sock.bind((host, number))
         return sock
 
-    try:
-        sock = bind(port)
-        while not port and sock.getsockname()[1] in BLOCKED_PORTS:
-            refused, sock = sock, bind(0)  # 旧的还占着，系统才会给别的
-            refused.close()
-        return sock
-    except OSError as exc:
-        raise SystemExit(f"无法监听 {host}:{port}：{exc.strerror}") from None
+    deadline = time.monotonic() + (3.0 if retry else 0.0)
+    while True:
+        try:
+            sock = bind(port)
+            while not port and sock.getsockname()[1] in BLOCKED_PORTS:
+                refused, sock = sock, bind(0)  # 旧的还占着，系统才会给别的
+                refused.close()
+            return sock
+        except OSError as exc:
+            if retry and time.monotonic() < deadline:
+                time.sleep(0.05)
+                continue
+            raise SystemExit(f"无法监听 {host}:{port}：{exc.strerror}") from None
+
+
+def _post_restore_sync(store) -> None:
+    """恢复后开门前只做快的 relink、tidy 和恢复已确认的人物归属；耗时的 derive 留给后台首轮整理。出错只记日志，照常启动。"""
+    from . import people
+
+    for label, fn in (("重新对应星标和相册", userdata.relink), ("整理人物记录", people.tidy), ("恢复人物归属", people.restore_confirmed)):
+        try:
+            fn(store)
+        except Exception:
+            log.exception("恢复备份后%s失败，稍后由后台整理重试", label)
 
 
 def serve(cfg, args) -> int:
@@ -127,71 +145,124 @@ def serve(cfg, args) -> int:
 
     lock = _lock(cfg)
     log_handler = _setup_desktop_log(cfg) if args.desktop else None
-    if args.desktop:
-        shell = _own_stdin()
-    store = Store(cfg)
-    if not args.desktop and (given := _password_from_env()):
-        current = auth.stored_password(store.conn)
-        # 只在变了时重设：重设会让所有设备退出登录
-        if current is None or not auth.verify_password(given, current):
-            auth.set_password(store, given)
-    host = args.host
-    mode = access_mode(store, host, args.desktop)
-    for path in filter(None, os.environ.get("PINEJAY_FOLDERS", "").split(os.pathsep)):
-        # 首次启动时自动添加；用户在界面里移除过的不再加回来
-        if str(Path(path).resolve()) not in {f["path"] for f in folders.rows(store.conn, include_removed=True)}:
-            folders.add(store, path)
-    uploads.sweep(store.conn)
+    shell = _own_stdin() if args.desktop else None
+    stopping = threading.Event()
+    active_server: list = [None]
 
-    sock = _listen(host, args.port)
-    port = sock.getsockname()[1]
-    shown = f"[{host}]" if ":" in host else host
-    token = secrets.token_urlsafe(32) if mode == "token" else None
-    if log_handler is not None:
-        log_handler.secret = token
-    strict = {f"{h}:{port}" for h in (shown, "127.0.0.1", "localhost")} if token else None
-    allowed = [h.strip() for h in os.environ.get("PINEJAY_ALLOWED_HOSTS", "").split(",") if h.strip()]
-    indexer = Indexer(store)
-    application = web.build(store, indexer, token, allowed, strict)
+    def stop_server(*_):
+        stopping.set()
+        if srv := active_server[0]:
+            srv.should_exit = True
 
-    # 访问日志会把 /open?token=... 记下来，关掉
-    server = uvicorn.Server(uvicorn.Config(application, log_config=None, access_log=False, server_header=False,
-                                           timeout_graceful_shutdown=3, proxy_headers=False))
-
-    async def startup(sockets=None, original=server.startup):
-        await original(sockets=sockets)
-        if not server.started:
-            return
-        indexer.start()
-        url = f"http://{shown}:{port}"
-        if args.desktop:
-            # 桌面外壳从标准输出读这一行；令牌不放在命令行参数里，免得同机其他用户从进程列表看到
-            print(json.dumps({"event": "ready", "url": url, "token": token, "logs": str(cfg.log_dir)}), flush=True)
-        elif token:
-            print(f"RawLab Photos 已启动，在这台电脑的浏览器里打开：{url}/open?token={token}", flush=True)
-        else:
-            print(f"RawLab Photos 已启动：{url}", flush=True)
-
-    server.startup = startup
-    # uvicorn 停下后会把收到的信号再发一遍；先换掉默认处理，否则进程当场结束，来不及收尾
+    # uvicorn 停下后会把收到的信号再发一遍；这里记下停止意图，防止收到 Ctrl+C / docker stop 后又循环重启
     for sig in (signal.SIGINT, signal.SIGTERM):
-        signal.signal(sig, lambda *_: setattr(server, "should_exit", True))
-    if args.desktop:
-        # 外壳退出（包括崩溃）时标准输入会关闭，服务端跟着退出，不留在后台
+        signal.signal(sig, stop_server)
+    if shell is not None:
+        # 外壳退出（包括崩溃）时标准输入会关闭，服务端跟着结束循环，不留在后台
         def watch():
             while os.read(shell, 4096):
                 pass
-            server.should_exit = True
+            stop_server()
         threading.Thread(target=watch, daemon=True).start()
-    server.run(sockets=[sock])
-    clean = indexer.close()
-    store.close()
-    lock.close()
-    if not clean:
-        # 还有请求卡在等模型回复，数据都已逐条提交，直接退出是安全的
-        logging.shutdown()
-        sys.stdout.flush()
-        os._exit(0)
+
+    host = args.host
+    port = args.port
+    shown = f"[{host}]" if ":" in host else host
+    token: str | None = None
+    announced = False
+    last_restore: dict | None = None
+
+    try:
+        while not stopping.is_set():
+            pending = userdata.apply_pending_restore(cfg)
+            if pending is not None:
+                last_restore = pending
+
+            store = Store(cfg)
+            if pending and pending["ok"]:
+                _post_restore_sync(store)
+
+            if not args.desktop and (given := _password_from_env()):
+                current = auth.stored_password(store.conn)
+                # 只在变了时重设：重设会让所有设备退出登录
+                if current is None or not auth.verify_password(given, current):
+                    auth.set_password(store, given)
+            mode = access_mode(store, host, args.desktop)
+            for path in filter(None, os.environ.get("PINEJAY_FOLDERS", "").split(os.pathsep)):
+                # 首次启动时自动添加；用户在界面里移除过的不再加回来
+                if str(Path(path).resolve()) not in {f["path"] for f in folders.rows(store.conn, include_removed=True)}:
+                    folders.add(store, path)
+            uploads.sweep(store.conn)
+
+            if mode == "token" and token is None:
+                token = secrets.token_urlsafe(32)
+            elif mode != "token":
+                token = None
+            if log_handler is not None:
+                log_handler.secret = token
+
+            sock = _listen(host, port, retry=announced)
+            port = sock.getsockname()[1]
+            strict = {f"{h}:{port}" for h in (shown, "127.0.0.1", "localhost")} if token else None
+            allowed = [h.strip() for h in os.environ.get("PINEJAY_ALLOWED_HOSTS", "").split(",") if h.strip()]
+            indexer = Indexer(store)
+            server = None
+
+            def request_restart():
+                if server is not None:
+                    server.should_exit = True
+
+            application = web.build(
+                store, indexer, token, allowed, strict,
+                last_restore=last_restore, request_restart=request_restart,
+            )
+
+            # 访问日志会把 /open?token=... 记下来，关掉
+            server = uvicorn.Server(uvicorn.Config(application, log_config=None, access_log=False, server_header=False,
+                                                   timeout_graceful_shutdown=3, proxy_headers=False))
+
+            async def startup(sockets=None, original=server.startup):
+                nonlocal announced
+                await original(sockets=sockets)
+                if not server.started:
+                    return
+                indexer.start()
+                if announced:
+                    return
+                announced = True
+                url = f"http://{shown}:{port}"
+                if args.desktop:
+                    # 桌面外壳从标准输出读这一行；令牌不放在命令行参数里，免得同机其他用户从进程列表看到
+                    print(json.dumps({"event": "ready", "url": url, "token": token, "logs": str(cfg.log_dir)}), flush=True)
+                elif token:
+                    print(f"RawLab Photos 已启动，在这台电脑的浏览器里打开：{url}/open?token={token}", flush=True)
+                else:
+                    print(f"RawLab Photos 已启动：{url}", flush=True)
+
+            server.startup = startup
+            active_server[0] = server
+            if stopping.is_set():
+                sock.close()
+                indexer.close()
+                store.close()
+                break
+            server.run(sockets=[sock])
+            active_server[0] = None
+            # 有待恢复任务时多等后台一会儿（例如正在等看图模型回话），避免强退触发桌面版“意外停止”；平时正常退出保持 5 秒
+            pending_next = not stopping.is_set() and userdata.has_pending_restore(cfg)
+            clean = indexer.close(timeout=45 if pending_next else 5)
+            store.close()
+            gc.collect()
+            if not clean:
+                # 还有请求卡在等模型回复，数据都已逐条提交，直接退出；若有待办文件则留到下次打开继续恢复
+                lock.close()
+                logging.shutdown()
+                sys.stdout.flush()
+                os._exit(0)
+            if stopping.is_set() or not pending_next:
+                break
+    finally:
+        lock.close()
     return 0
 
 

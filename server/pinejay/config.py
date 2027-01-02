@@ -54,6 +54,11 @@ class Config:
         return self.data_dir / "backups"
 
     @property
+    def restore_pending(self) -> Path:
+        """界面发起恢复时留下的待办文件；重启拿到锁后按它恢复，哪怕中途断电下次也会接着做。"""
+        return self.data_dir / "restore.pending"
+
+    @property
     def log_dir(self) -> Path:
         return self.data_dir / "logs"
 
