@@ -76,11 +76,11 @@
 | 421 | `host_not_allowed` |
 | 429 | `too_many_attempts` |
 | 500 | `internal_error`、`render_failed` |
-| 502 | `model_unreachable` |
+| 502 | `model_unreachable`、`adjust_unreachable`、`update_check_failed` |
 | 503 | `folder_offline` |
 | 507 | `disk_full` |
 
-其中 404 的 `photo_not_ready` 表示缩略图、预览图或人物头像文件尚未准备好，409 的 `photo_not_ready` 表示用 `similar_to` 找相似时目标照片尚未生成图像向量。413 的请求体上限为 4 MB，上传照片和修图成片另有各自的上限。421 表示使用了未在 `PINEJAY_ALLOWED_HOSTS` 中登记的外部域名访问。
+其中 404 的 `photo_not_ready` 表示缩略图、预览图或人物头像文件尚未准备好，409 的 `photo_not_ready` 表示用 `similar_to` 找相似时目标照片尚未生成图像向量。413 的请求体上限为 4 MB，上传照片和修图成片另有各自的上限。421 表示使用了未在 `PINEJAY_ALLOWED_HOSTS` 中登记的外部域名访问。507 的 `disk_full` 表示写入数据目录或收件箱时硬盘已满（包括写入 SQLite 返回空间不足或系统返回 `ENOSPC`），本次改动未保存，清出空间后可重试。
 
 ## 自带的与推测的信息
 
@@ -527,6 +527,7 @@
   "started_at": "…",
   "last_finished": null,
   "next_scan_at": null,
+  "disk_low": false,
   "video": {"running": false, "stage": null, "started_at": null},
   "progress": {
     "photos": 5000,
@@ -556,7 +557,8 @@
 
 文件整理线 `stage` 依次为 `scan`、`identify`、`meta`、`preview`、`similar` 和 `finish`。分析线 `insight.stage` 依次为 `preview_migrate`（仅存在旧版 `previews/` 目录时）、`adjust`、`people`、`embed`、`vision` 和 `geo`。照片刚扫描到时就会出现在列表里，缩略图随后补上。
 
-- `insight.preview_problem` 是后台转换旧预览图或做 4K 预览图时遇到的环境问题（如硬盘空间不足），正常时为 `null`。
+- `disk_low` 为 `true` 表示数据目录所在硬盘剩余不到 1 GB，后台整理（扫描、预览、分析、地形下载和小视频）已自动暂停以留出空间给用户操作；空间恢复后约 1 分钟内自动继续。
+- `insight.preview_problem` 是后台转换旧预览图或做 4K 预览图时遇到的环境问题（如剩余空间不足 5 GB 无法生成 4K 预览，或低于旧预览转换所需的空间门槛），正常时为 `null`；剩余不到 1 GB 触发 `disk_low` 时后台整理已整体暂停，不会进入这两步。
 
 - `relief` 是地图的地形：`top` 同 `GET /photos/map` 的 `relief`；`download` 在下载时为 `{"done", "total"}`，单位是字节，其余时候为 `null`；`problem` 是下载不了的原因，每隔 10 分钟自动重试。
 - `progress.embed` 只数当前选用的模型看过的照片，刚换模型时从 0 开始。
@@ -638,3 +640,4 @@
 | `POST /backups` | 立即备份 `user.db`，返回 `201 {"name"}` |
 | `POST /backups/restore` | 仅主人。传 `{"name"}`（必须是 `GET /backups` 列出的文件名，不能含路径）。校验备份完好且版本不比当前程序新（否则返回 409）后写待办文件，返回 `202 {"name", "id"}`，随后服务自动停下并用同一端口与令牌重启。恢复前会先把现在的 `user.db` 另存一份；只把备份里的星标、相册、人物、手动修正和 `todo_album_id` 合并回当前库，保持现在的文件夹、登录会话、家人角色、密码与其他设置不变，收回的分享不复活，现有 RawLab 修图保留并补回备份里独有的记录（新 `seq` 顺延）。结果记在 `GET /backups` 的 `last_restore` |
 | `GET /backups/export` | 流式打包导出全部整理结果（`application/zip`，不落盘大临时文件）：含带 BOM 的 `照片.csv`、`相册.csv`、整理过照片的 `xmp/` 附属文件（仅写入用户改过的时间与地点）以及 `说明.txt` |
+| `POST /updates/check` | 仅主人。向 `api.github.com/repos/dancancer/rawlab-photos/releases` 查询正式版（`v数字.数字.数字`，跳过草稿和预发布；10 秒超时，请求只带通用程序名）。返回 `{"current", "status": "up_to_date" \| "update_available" \| "no_releases", "latest": "x.y.z" \| null, "url": "https://github.com/dancancer/rawlab-photos/releases/tag/v…" \| null}`。连不上、超时、被限流或内容无法识别时返回 502 `update_check_failed` |

@@ -18,7 +18,7 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
 from . import api, auth, mcp_server, shares, uploads
-from .errors import ApiError
+from .errors import ApiError, is_disk_full
 
 log = logging.getLogger(__name__)
 
@@ -308,8 +308,12 @@ def build(store, indexer, token: str | None = None, allowed_hosts=(), strict_hos
         return response
 
     async def unexpected(request: Request, exc: Exception):
+        if is_disk_full(exc):
+            log.warning("处理 %s %s 时硬盘已满", request.method, _safe_log_path(request.url.path))
+            return error_response(ApiError("disk_full", "硬盘满了，这次没有存上。清出一些空间再试一次。", 507))
         log.exception("处理 %s %s 时出错", request.method, _safe_log_path(request.url.path), exc_info=exc)
-        return error_response(ApiError("internal_error", "服务端出错了，详情见日志", 500))
+        msg = "服务端出错了，请到“设置 -> 关于”打开日志" if store.cfg.desktop else "服务端出错了，详情见日志"
+        return error_response(ApiError("internal_error", msg, 500))
 
     async def http_error(request: Request, exc):
         if exc.status_code == 404 and request.url.path.startswith("/api/v1/shared/"):

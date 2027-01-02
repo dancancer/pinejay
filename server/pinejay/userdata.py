@@ -4,7 +4,6 @@
 所以文件搬动、改名、被别的软件改了拍摄信息，或者整个 library.db 删掉重建，星标和相册都能接回；
 暂时对不上的（磁盘没接、照片被删）原样留着，照片回来时自动恢复。
 """
-import errno
 import json
 import logging
 import os
@@ -17,7 +16,7 @@ from pathlib import Path
 
 from .access import OWNER, Access
 from .content import fingerprint
-from .errors import ApiError
+from .errors import ApiError, is_disk_full
 from .store import MAX_ATTEMPTS, ONLINE, USER_VERSION, IncompatibleDatabase, now, upgrade_user_db
 
 log = logging.getLogger(__name__)
@@ -664,17 +663,9 @@ def _resolve_backup_name(cfg, name) -> Path:
     return by_name[name]
 
 
-def _is_disk_full(exc: BaseException) -> bool:
-    """最小判断是否为磁盘空间不足；合入主分支时与 app.py 统一。"""
-    if isinstance(exc, OSError) and exc.errno == errno.ENOSPC:
-        return True
-    msg = str(exc).lower()
-    return "disk is full" in msg or "no space left" in msg or "enospc" in msg
-
-
 def _restore_reason(exc: BaseException) -> str:
     """把恢复失败的异常归成固定原因代码，原始报错只写进日志，不直接露给界面。"""
-    if _is_disk_full(exc):
+    if is_disk_full(exc):
         return "disk_full"
     if isinstance(exc, IncompatibleDatabase):
         return "newer_version"

@@ -6,6 +6,7 @@
 地图的地形另用一个线程下载，和照片无关，暂停分析时也照样下。
 """
 import logging
+import shutil
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -30,6 +31,8 @@ VIDEO_STEP_BATCH = 20
 DERIVE_EVERY = 60      # 整理期间每隔这么多秒统一校正一次时间和地点
 MODEL_RETRY = 120      # 模型连不上时，过这么多秒再试
 RELIEF_EVERY = 600     # 每隔这么多秒看一次缺不缺地形：上次没下成的再试，被删掉的重新下
+DISK_LOW_BYTES = 1 * 2 ** 30  # 数据目录剩余不到 1 GB 时暂停后台写入，留空间给用户操作
+DISK_CHECK_EVERY = 60  # 空间不够时每隔这么多秒复查一次，清出空间后自动接着做
 SMALL_WAIT = {"done": 0, "busy": 5, "stopped": 1}  # 生成小视频的各种结果之后等多久再看；其余（没活、满了、没连上）等 60 秒或被叫醒
 
 
@@ -193,6 +196,7 @@ class Indexer:
         self._relief_busy = False          # 正在下载地形，或者马上就要开始
         self._device: dict = {}            # 最近一次看图用的是显卡还是处理器，见 embed.Looker
         self._counts: tuple | None = None
+        self._backup_retry_at = 0.0
         self._scan_due = threading.Event()
         self._similar_due = threading.Event()
 
@@ -262,6 +266,34 @@ class Indexer:
             started = self._state[lane].get("started_at") or now()
             self._state[lane] = {"started_at": started, **kw} if kw.get("stage") else {"stage": None}
 
+    def _disk_low(self) -> bool:
+        """数据目录剩余空间不到 1 GB 时返回 True；读不到时不误拦。"""
+        try:
+            return shutil.disk_usage(self.store.cfg.data_dir).free < DISK_LOW_BYTES
+        except OSError:
+            return False
+
+    def _wait_if_disk_low(self, lane: Lane) -> bool:
+        """空间不足时暂停当前后台线程并定时复查，清出空间后自动继续。"""
+        if not self._disk_low():
+            return False
+        lane.wake.clear()
+        if self.closing.is_set():
+            return True
+        lane.wake.wait(DISK_CHECK_EVERY)
+        return True
+
+    def _backup_if_due(self) -> None:
+        """每日备份照常执行；硬盘真写满时只记一行告警，隔一小时或空间恢复后再试。"""
+        if time.monotonic() < self._backup_retry_at:
+            return
+        try:
+            userdata.backup_if_due(self.store.cfg)
+            self._backup_retry_at = 0.0
+        except Exception as exc:
+            log.warning("自动备份用户数据失败：%s", exc)
+            self._backup_retry_at = time.monotonic() + 3600
+
     def status(self) -> dict:
         conn = self.store.conn
         with self._lock:
@@ -275,6 +307,7 @@ class Indexer:
             "running": files["stage"] is not None, "stage": files["stage"], "folder_id": files.get("folder_id"),
             "started_at": files.get("started_at"), "last_finished": last,
             "next_scan_at": due.isoformat(timespec="seconds") if due else None,
+            "disk_low": self._disk_low(),
             "video": {"running": vid["stage"] is not None, "stage": vid["stage"], "started_at": vid.get("started_at")},
             "progress": self._progress(conn, s),
             "insight": {"running": insight["stage"] is not None, "stage": insight["stage"], "paused": s.analysis_paused, "waiting_for_model": waiting,
@@ -314,16 +347,28 @@ class Indexer:
 
     def _files_loop(self) -> None:
         while not self.closing.is_set():
+            self._backup_if_due()
+            if self._wait_if_disk_low(self.files):
+                if not self._disk_low():
+                    self._backup_retry_at = 0.0
+                continue
             if self._guard(lambda: tuck.pending(self.store.conn), False):
                 self._guard(lambda: tuck.refresh(self.store))
             minutes = self._guard(lambda: settings.load(self.store.conn).scan_interval_minutes, 30)
             due = self._due(minutes)
             left = (due - datetime.now().astimezone()).total_seconds() if due else 3600
             # 备份每天一次；最多隔一小时醒来看看，电脑睡眠跨天也不会漏
-            triggered = self.files.wake.wait(max(0.1, min(3600, left)))
+            if self._scan_due.is_set() or self._similar_due.is_set():
+                triggered = True
+            else:
+                triggered = self.files.wake.wait(max(0.1, min(3600, left)))
             if self.closing.is_set():
                 return
-            self._guard(lambda: userdata.backup_if_due(self.store.cfg))
+            self._backup_if_due()
+            if self._wait_if_disk_low(self.files):
+                if not self._disk_low():
+                    self._backup_retry_at = 0.0
+                continue
             need_scan = self._scan_due.is_set() or (due is not None and datetime.now().astimezone() >= due)
             if not need_scan:
                 if self._similar_due.is_set():
@@ -343,7 +388,14 @@ class Indexer:
                 return
             with self._lock:
                 accept, self._accept = self._accept, set()
-            result = self._guard(lambda: index_once(self.store, accept, self.files.stop, lambda **kw: self._report("files", **kw), include_videos=False))
+
+            def report_files(**kw):
+                self._report("files", **kw)
+                if self._disk_low():
+                    self._scan_due.set()
+                    self.files.stop.set()
+
+            result = self._guard(lambda: index_once(self.store, accept, self.files.stop, report_files, include_videos=False))
             self._report("files", stage=None)
             self._last_at = datetime.now().astimezone()
             self._last = {"at": now(), "ok": result is not None, "stopped": bool(result and result["stopped"]),
@@ -354,6 +406,9 @@ class Indexer:
             # 中途有新的扫描请求立即跳出执行扫描，有连拍重算请求就地插进来做完再接着补剩下的视频
             video_since = datetime.now().astimezone().isoformat()
             while not self.closing.is_set() and not self.files.stop.is_set():
+                if self._disk_low():
+                    self._scan_due.set()
+                    break
                 minutes = self._guard(lambda: settings.load(self.store.conn).scan_interval_minutes, 30)
                 due = self._due(minutes)
                 if self._scan_due.is_set() or (due is not None and datetime.now().astimezone() >= due):
@@ -420,6 +475,8 @@ class Indexer:
 
     def _small_loop(self) -> None:
         while not self.closing.is_set():
+            if self._wait_if_disk_low(self.small):
+                continue
             self.small.wake.clear()
             self.small.stop.clear()
             result = self._guard(lambda: small.work(self.store, self._small_control, self._small_report), "error")
@@ -431,6 +488,9 @@ class Indexer:
     def _insight_loop(self) -> None:
         ctx = None
         while not self.closing.is_set():
+            if self._wait_if_disk_low(self.insight):
+                ctx = None
+                continue
             if ctx is None:
                 ctx = self._guard(lambda: Context(self.store, self.insight.stop, self._device))
             busy = ctx is not None and self._guard(lambda: self._insight_round(ctx), 0)
@@ -448,7 +508,7 @@ class Indexer:
             ctx.looker = None
         n = local = told = 0
         for name, step, size in (("preview_migrate", lambda c, lim: preview.migrate(c, lim, budget=preview.MIGRATE_ROUND), MIGRATE_BATCH), ("adjust", self._adjust, ADJUST_BATCH), ("large", preview.run_large, LARGE_BATCH), ("people", people.run, PEOPLE_BATCH), ("embed", embed.run, EMBED_BATCH), ("vision", vision.run, max(INSIGHT_BATCH, s.vision_concurrency * 8)), ("geo", geo.run, 1)):
-            if ctx.stopped():
+            if ctx.stopped() or self._disk_low():
                 return 0
             if name == "preview_migrate" and not preview.migration_pending(self.store):
                 self._problems.pop(name, None)
@@ -510,6 +570,8 @@ class Indexer:
 
     def _relief_loop(self) -> None:
         while not self.closing.is_set():
+            if self._wait_if_disk_low(self.relief):
+                continue
             # 先清掉再读设置：读过之后才改的，会再把它们设上
             self.relief.wake.clear()
             self.relief.stop.clear()
@@ -518,7 +580,8 @@ class Indexer:
             problem = None
             if self._guard(lambda: settings.load(self.store.conn).map_relief) == "on":
                 self._relief_problem, self._relief_busy = None, True
-                problem = self._guard(self._fetch_relief, "下载地形时出错了，详情见日志")
+                err_msg = "下载地形时出错了，请到“设置 -> 关于”打开日志" if self.store.cfg.desktop else "下载地形时出错了，详情见日志"
+                problem = self._guard(self._fetch_relief, err_msg)
             self._relief_problem, self._relief_busy = problem, False
             self.relief.wake.wait(RELIEF_EVERY)
 

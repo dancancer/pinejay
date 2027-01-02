@@ -31,6 +31,7 @@ class Config:
     rawlab: str | None = None
     # 生成预览用的进程数；0 表示不开子进程，在当前线程里做（测试用）
     workers: int = field(default_factory=_default_workers)
+    desktop: bool = False
     small_edge: int = 320
     thumb_edge: int = 480
     preview_edge: int = 1600
@@ -58,6 +59,10 @@ class Config:
         return self.data_dir / "restore.pending"
 
     @property
+    def log_dir(self) -> Path:
+        return self.data_dir / "logs"
+
+    @property
     def places_file(self) -> Path:
         """可选的行政区边界数据，用来把坐标换成地名，见 geo.py。"""
         return self.data_dir / "geo" / "places.geojson"
@@ -83,7 +88,7 @@ class Config:
         return self.data_dir / "renders" / fingerprint[:2] / f"{fingerprint}-{digest}.jpg"
 
 
-def load(data_dir: str | None = None, web_dir: str | None = None) -> Config:
+def load(data_dir: str | None = None, web_dir: str | None = None, *, desktop: bool = False) -> Config:
     env = os.environ
     web = web_dir or env.get("PINEJAY_WEB_DIR")
     # 从源码运行时默认用仓库里构建好的界面
@@ -100,4 +105,5 @@ def load(data_dir: str | None = None, web_dir: str | None = None) -> Config:
         ffmpeg=tools.ffmpeg,
         ffprobe=tools.ffprobe,
         rawlab=shutil.which(env.get("PINEJAY_RAWLAB") or "sony2fuji"),
+        desktop=desktop,
         **extra)

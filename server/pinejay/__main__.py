@@ -4,6 +4,7 @@ import gc
 import getpass
 import json
 import logging
+import logging.handlers
 import os
 import secrets
 import signal
@@ -18,6 +19,39 @@ from .errors import ApiError
 from .store import IncompatibleDatabase, Store
 
 log = logging.getLogger("pinejay")
+
+LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
+LOG_MAX_BYTES = 1 * 2 ** 20
+LOG_BACKUP_COUNT = 2  # 连同正在写的 server.log 共保留 3 个文件
+
+
+class _DesktopLogHandler(logging.handlers.RotatingFileHandler):
+    """桌面版日志文件：写不进去（如硬盘已满）时静默跳过，且不让登录令牌落盘。"""
+
+    def __init__(self, path: Path):
+        super().__init__(path, maxBytes=LOG_MAX_BYTES, backupCount=LOG_BACKUP_COUNT, encoding="utf-8")
+        self.secret: str | None = None
+
+    def format(self, record) -> str:
+        text = super().format(record)
+        return text.replace(self.secret, "<redacted>") if self.secret and self.secret in text else text
+
+    def handleError(self, record) -> None:
+        if isinstance(sys.exc_info()[1], OSError):
+            return
+        super().handleError(record)
+
+
+def _setup_desktop_log(cfg) -> _DesktopLogHandler | None:
+    """桌面版把日志额外写进数据目录的 logs/server.log；建目录或打开失败时不拦启动。"""
+    try:
+        cfg.log_dir.mkdir(parents=True, exist_ok=True)
+        handler = _DesktopLogHandler(cfg.log_dir / "server.log")
+    except OSError:
+        return None
+    handler.setFormatter(logging.Formatter(LOG_FORMAT))
+    logging.getLogger().addHandler(handler)
+    return handler
 
 DEFAULT_PORT = 8686
 ADJUST_PORT = 8690
@@ -110,6 +144,7 @@ def serve(cfg, args) -> int:
     from .indexer import Indexer
 
     lock = _lock(cfg)
+    log_handler = _setup_desktop_log(cfg) if args.desktop else None
     shell = _own_stdin() if args.desktop else None
     stopping = threading.Event()
     active_server: list = [None]
@@ -163,6 +198,8 @@ def serve(cfg, args) -> int:
                 token = secrets.token_urlsafe(32)
             elif mode != "token":
                 token = None
+            if log_handler is not None:
+                log_handler.secret = token
 
             sock = _listen(host, port, retry=announced)
             port = sock.getsockname()[1]
@@ -196,7 +233,7 @@ def serve(cfg, args) -> int:
                 url = f"http://{shown}:{port}"
                 if args.desktop:
                     # 桌面外壳从标准输出读这一行；令牌不放在命令行参数里，免得同机其他用户从进程列表看到
-                    print(json.dumps({"event": "ready", "url": url, "token": token}), flush=True)
+                    print(json.dumps({"event": "ready", "url": url, "token": token, "logs": str(cfg.log_dir)}), flush=True)
                 elif token:
                     print(f"RawLab Photos 已启动，在这台电脑的浏览器里打开：{url}/open?token={token}", flush=True)
                 else:
@@ -265,10 +302,10 @@ def main(argv=None) -> int:
     r = sub.add_parser("restore", help="用备份恢复用户数据（先停止服务）")
     r.add_argument("file", type=Path)
     args = ap.parse_args(argv)
-    logging.basicConfig(level=logging.INFO, stream=sys.stderr, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    logging.basicConfig(level=logging.INFO, stream=sys.stderr, format=LOG_FORMAT)
     # exifread 对每个没有拍摄信息的文件都会告警
     logging.getLogger("exifread").setLevel(logging.ERROR)
-    cfg = config.load(args.data_dir, getattr(args, "web_dir", None))
+    cfg = config.load(args.data_dir, getattr(args, "web_dir", None), desktop=bool(getattr(args, "desktop", False)))
     try:
         if args.cmd == "serve":
             if args.port is None:

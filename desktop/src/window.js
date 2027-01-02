@@ -11,7 +11,7 @@ const isOwn = (address, origin) => {
   }
 };
 
-function createWindow({ url, token }, options = {}) {
+function createWindow({ url, token, logs }, options = {}) {
   const origin = new URL(url).origin;
   // 会话只放在内存里：令牌每次启动都换，没有需要留到下次的东西
   const partition = session.fromPartition("pinejay");
@@ -56,6 +56,12 @@ function createWindow({ url, token }, options = {}) {
     if (event.sender !== contents || !isOwn(event.senderFrame?.url, origin)) return null;
     const result = await dialog.showOpenDialog(window, { properties: ["openDirectory"] });
     return result.canceled ? null : result.filePaths[0];
+  });
+
+  ipcMain.removeHandler("open-logs");
+  ipcMain.handle("open-logs", async (event) => {
+    if (event.sender !== contents || !isOwn(event.senderFrame?.url, origin) || !logs) return;
+    await shell.openPath(logs);
   });
 
   const loaded = window.loadURL(`${url}/open?token=${encodeURIComponent(token)}`);

@@ -27,7 +27,15 @@ async function run() {
     const post = `fetch("/api/v1/albums", { method: "POST", headers: { "Content-Type": "application/json" }, body: '{"title":"x"}' }).then((r) => r.status)`;
     assert.equal(await page(post), 201);
     assert.equal(await page(`document.cookie`), "", "页面脚本不应读得到令牌");
-    assert.deepEqual(await page(`[typeof require, typeof process, typeof window.pinejayDesktop.chooseFolder]`), ["undefined", "undefined", "function"]);
+    assert.deepEqual(
+      await page(`[typeof require, typeof process, typeof window.pinejayDesktop.chooseFolder, typeof window.pinejayDesktop.openLogs]`),
+      ["undefined", "undefined", "function", "function"],
+    );
+
+    const openedPaths = [];
+    shell.openPath = async (target) => { openedPaths.push(target); return ""; };
+    await page(`window.pinejayDesktop.openLogs("/should/be/ignored")`);
+    assert.deepEqual(openedPaths, [address.logs]);
 
     const opened = [];
     shell.openExternal = async (target) => opened.push(target);

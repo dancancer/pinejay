@@ -186,6 +186,8 @@ def test_migration_keeps_old_file_when_verify_fails(library, monkeypatch):
 
 
 def test_migration_stops_on_low_disk_space_without_deleting(library, monkeypatch):
+    from pinejay import indexer as idx_mod
+
     for i in range(3):
         make_photo(library.root / f"d{i}.jpg", seed=i + 10)
     library.index()
@@ -195,14 +197,26 @@ def test_migration_stops_on_low_disk_space_without_deleting(library, monkeypatch
     Usage = namedtuple("Usage", "total used free")
     monkeypatch.setattr(shutil, "disk_usage", lambda _: Usage(10_000_000_000, 9_950_000_000, 50_000_000))
 
+    # 默认 1 GB 门槛：这一轮什么都不做，旧图一张不删，并上报 disk_low
     indexer = Indexer(library.store)
     ctx = Context(library.store, threading.Event())
     try:
-        indexer._insight_round(ctx)
+        assert indexer._insight_round(ctx) == 0
     finally:
         ctx.close()
+    assert indexer.status()["disk_low"] is True
+    assert all(t.is_file() and l.is_file() for t, l in legacy), "空间不足时绝不能删掉任何旧图"
 
-    assert indexer.status()["insight"]["preview_problem"] == preview.LOW_SPACE_MSG
+    # 放开 1 GB 总门槛：仍核对旧预览转换自己的空间保护，给出 LOW_SPACE_MSG，旧图一张不删
+    monkeypatch.setattr(idx_mod, "DISK_LOW_BYTES", 0)
+    indexer2 = Indexer(library.store)
+    ctx2 = Context(library.store, threading.Event())
+    try:
+        indexer2._insight_round(ctx2)
+    finally:
+        ctx2.close()
+
+    assert indexer2.status()["insight"]["preview_problem"] == preview.LOW_SPACE_MSG
     assert all(t.is_file() and l.is_file() for t, l in legacy), "空间不足时绝不能删掉任何旧图"
 
 

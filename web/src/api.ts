@@ -1,5 +1,5 @@
-import { lang } from "./i18n";
-import type { Trip, Album, FamilyRole, Permission, Backups, ClockRule, ClockScope, CompareGroup, CompareItemsPage, CompareSideInput, CompareStatus, Problems, SessionInfo, SettingsData, Share, SmallEstimate, SmallVideos, Token, Facets, Filters, Folder, FolderChildren, Library, MapPoint, MemoriesData, MonthCount, CopyGroups, Person, PhotoDetail, PhotoPage, PlaceCandidate, Scan, ScanChangeKind, ScanReportDetail, ScanReportSummary, TogetherPerson, UnderstandResult, Zoom } from "./types";
+import { lang, t } from "./i18n";
+import type { Trip, Album, FamilyRole, Permission, Backups, ClockRule, ClockScope, CompareGroup, CompareItemsPage, CompareSideInput, CompareStatus, Problems, SessionInfo, SettingsData, Share, SmallEstimate, SmallVideos, Token, Facets, Filters, Folder, FolderChildren, Library, MapPoint, MemoriesData, MonthCount, CopyGroups, Person, PhotoDetail, PhotoPage, PlaceCandidate, Scan, ScanChangeKind, ScanReportDetail, ScanReportSummary, TogetherPerson, UnderstandResult, UpdateCheck, Zoom } from "./types";
 import type { UploadResult } from "./lib/uploads";
 
 export class ApiError extends Error {
@@ -44,7 +44,14 @@ async function call<T>(method: string, path: string, body?: unknown, signal?: Ab
 function failure(status: number, data: { error?: { code: string; message: string; details?: Record<string, unknown> } } | null, notify = true): ApiError {
   const e = data?.error;
   if (notify && ((status === 401 && e?.code === "not_authenticated") || (status === 403 && e?.code === "forbidden"))) signedOut.dispatchEvent(new Event("change"));
-  return new ApiError(e?.code ?? "internal_error", e?.message ?? `HTTP ${status}`, status, e?.details);
+  const code = e?.code ?? "internal_error";
+  const desktop = typeof window !== "undefined" && !!window.pinejayDesktop;
+  const message = code === "disk_full"
+    ? t.diskFull
+    : e?.code === "internal_error"
+      ? (desktop ? t.serverErrorDesktop : t.serverError)
+      : (e?.message ?? `HTTP ${status}`);
+  return new ApiError(code, message, status, e?.details);
 }
 
 const STALLED = 30_000;
@@ -150,6 +157,7 @@ export const api = {
   backups: (signal?: AbortSignal) => get<Backups>("/backups", signal),
   makeBackup: () => call<unknown>("POST", "/backups", {}),
   restoreBackup: (name: string) => call<{ name: string; id: string }>("POST", "/backups/restore", { name }),
+  checkUpdates: () => call<UpdateCheck>("POST", "/updates/check", {}),
   tokens: () => get<{ tokens: Token[] }>("/tokens").then(r => r.tokens),
   createToken: (name: string) => call<{ name: string; token: string }>("POST", "/tokens", { name }),
   deleteToken: (id: number) => call<void>("DELETE", `/tokens/${id}`),
