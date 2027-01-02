@@ -1,24 +1,29 @@
 """界面从备份恢复：选择性合并、校验拒绝、旧版升级、失败兜底与真实 serve --desktop 重启循环。"""
+import errno
 import io
 import json
+import logging
 import os
 import shutil
 import signal
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
+import numpy as np
 import pytest
 from PIL import Image
 
-from pinejay import auth, edits, folders, settings, shares, userdata
+from pinejay import __main__ as cli_main, auth, edits, folders, indexer, people, settings, shares, userdata
 from pinejay.config import Config
 from pinejay.store import Store, USER_VERSION, now
 
-from .conftest import make_photo
+from .conftest import client_for, make_photo
 
 
 def _file_fp(lib, rel: str) -> str:
@@ -98,7 +103,8 @@ def test_desktop_serve_restore_roundtrip_and_undo(tmp_path):
             after1 = _wait_for_restore(http, rid1)
             assert after1["last_restore"]["ok"] is True
             assert after1["last_restore"]["name"] == bak1
-            assert after1["last_restore"]["error"] is None
+            assert after1["last_restore"]["reason"] is None
+            assert "error" not in after1["last_restore"]
 
             # 同一个地址和令牌还能用，星标、相册、说明都回到 bak1，照片能对上
             starred = {p["id"] for p in http.get("/api/v1/photos?starred=true").json()["photos"]}
@@ -362,8 +368,8 @@ def test_old_v4_backup_can_be_restored_selectively(library, tmp_path):
     assert edits.is_active(store.conn, fp2)
 
 
-def test_write_failure_keeps_data_and_clears_pending(library, monkeypatch):
-    """写入中途失败（备份阶段磁盘满 / 替换失败）：数据不变，待办文件被删，服务照常用原数据启动。"""
+def test_write_failure_keeps_data_and_clears_pending(library, monkeypatch, caplog):
+    """写入中途失败（磁盘满 / 缺文件 / 坏备份 / 替换失败）：返回规范原因代码、原始错只进日志、数据不变、待办删掉。"""
     make_photo(library.root / "a.jpg", seed=1)
     library.index()
     store = library.store
@@ -372,30 +378,275 @@ def test_write_failure_keeps_data_and_clears_pending(library, monkeypatch):
     bak = userdata.backup(cfg)
     userdata.set_star(store, [pid], True)
 
-    # 情况 1：写前 backup(cfg) 因磁盘满失败
+    # 情况 1：写前 backup(cfg) 因磁盘满失败（SQLite OperationalError 与 ENOSPC 都归为 disk_full）
+    caplog.set_level(logging.ERROR)
     pending1 = userdata.queue_restore(cfg, bak.name)
     store.close()
     monkeypatch.setattr(userdata, "backup", lambda _cfg: (_ for _ in ()).throw(sqlite3.OperationalError("database or disk is full")))
     res1 = userdata.apply_pending_restore(cfg)
-    assert res1["id"] == pending1["id"] and res1["ok"] is False and "disk is full" in res1["error"]
+    assert res1["id"] == pending1["id"] and res1["ok"] is False and res1["reason"] == "disk_full"
+    assert "error" not in res1
+    assert "database or disk is full" in caplog.text
     assert not userdata.has_pending_restore(cfg)
     store = Store(cfg)
     library.store = store
     userdata.relink(store)
     assert library.starred() == {"a.jpg"}  # 原数据未变
 
-    # 情况 2：写临时文件并替换中途失败
+    # ENOSPC 也归为 disk_full
+    pending_enospc = userdata.queue_restore(cfg, bak.name)
+    store.close()
+    monkeypatch.setattr(userdata, "backup", lambda _cfg: (_ for _ in ()).throw(OSError(errno.ENOSPC, "No space left on device")))
+    res_enospc = userdata.apply_pending_restore(cfg)
+    assert res_enospc["id"] == pending_enospc["id"] and res_enospc["ok"] is False and res_enospc["reason"] == "disk_full"
+    store = Store(cfg)
+    library.store = store
+
+    # 情况 2：其他写入失败归为 failed，原数据不变，待办被删
     monkeypatch.undo()
     pending2 = userdata.queue_restore(cfg, bak.name)
     store.close()
     monkeypatch.setattr(userdata, "_write_user_db_atomic", lambda *a, **kw: (_ for _ in ()).throw(OSError("模拟写入失败")))
     res2 = userdata.apply_pending_restore(cfg)
-    assert res2["id"] == pending2["id"] and res2["ok"] is False and "模拟写入失败" in res2["error"]
+    assert res2["id"] == pending2["id"] and res2["ok"] is False and res2["reason"] == "failed"
     assert not userdata.has_pending_restore(cfg)
     store = Store(cfg)
     library.store = store
     userdata.relink(store)
     assert library.starred() == {"a.jpg"}
+
+    # 情况 3：待办指向已不存在的备份 -> missing；损坏备份 -> bad_backup
+    cfg.restore_pending.write_text(json.dumps({"name": "user-19990101-000000.db", "id": "m1"}), encoding="utf-8")
+    res_missing = userdata.apply_pending_restore(cfg)
+    assert res_missing["ok"] is False and res_missing["reason"] == "missing" and not userdata.has_pending_restore(cfg)
+
+    bad = cfg.backup_dir / "user-20200101-000000.db"
+    bad.write_bytes(b"corrupt")
+    cfg.restore_pending.write_text(json.dumps({"name": bad.name, "id": "b1"}), encoding="utf-8")
+    res_bad = userdata.apply_pending_restore(cfg)
+    assert res_bad["ok"] is False and res_bad["reason"] == "bad_backup" and not userdata.has_pending_restore(cfg)
+
+
+def test_wal_removed_before_replace_and_failure_keeps_original_openable(library, monkeypatch):
+    """替换前先删旧 -wal/-shm；即使替换失败，原库因已刷盘并切回 DELETE 模式，依然完整可打开。"""
+    make_photo(library.root / "a.jpg", seed=1)
+    library.index()
+    store = library.store
+    cfg = store.cfg
+    pid = library.id("a.jpg")
+    bak = userdata.backup(cfg)
+    # 备份后加星标（写入 WAL），然后关闭 Store
+    userdata.set_star(store, [pid], True)
+    store.close()
+
+    # 伪造残留的 -wal/-shm（模拟异常退出后重启恢复），并截获 replace 检查调用时序
+    wal = cfg.user_db.with_name(cfg.user_db.name + "-wal")
+    shm = cfg.user_db.with_name(cfg.user_db.name + "-shm")
+    events: list[str] = []
+    real_replace = Path.replace
+    real_unlink = Path.unlink
+
+    def spy_unlink(self, *a, **kw):
+        if self in (wal, shm):
+            events.append(f"unlink:{self.name}")
+        return real_unlink(self, *a, **kw)
+
+    def fail_replace(self, target):
+        if target == cfg.user_db:
+            assert not wal.exists() and not shm.exists()
+            events.append("replace:user.db")
+            raise OSError("模拟替换失败")
+        return real_replace(self, target)
+
+    # 先让 replace 失败：验证 -wal/-shm 已在 replace 前删除，且原库仍可正常打开并保留星标
+    wal.write_bytes(b"stale-wal")
+    shm.write_bytes(b"stale-shm")
+    monkeypatch.setattr(Path, "unlink", spy_unlink)
+    monkeypatch.setattr(Path, "replace", fail_replace)
+    with pytest.raises(OSError, match="模拟替换失败"):
+        userdata.restore_from_backup(cfg, bak)
+    assert events.index(f"unlink:{wal.name}") < events.index("replace:user.db")
+    assert events.index(f"unlink:{shm.name}") < events.index("replace:user.db")
+    assert not (cfg.data_dir / "user.db.restore.tmp").exists()
+    monkeypatch.undo()
+
+    # 恢复失败后，原 user.db 依然健康且星标完好
+    store = Store(cfg)
+    library.store = store
+    userdata.relink(store)
+    assert library.starred() == {"a.jpg"}
+
+
+def test_restore_triggers_background_derive_without_user_action(tmp_path):
+    """恢复后开门前不跑 derive；重启后后台首轮整理自动跑完 derive，手动时间与地点无需操作就会更新回来。"""
+    photos = tmp_path / "photos"
+    data = tmp_path / "data"
+    make_photo(photos / "a.jpg", seed=77, taken="2024-05-01T10:00:00")
+    env = {**os.environ, "PINEJAY_RELIEF_URL": "http://127.0.0.1:1/", "PINEJAY_WORKERS": "0"}
+    subprocess.run([sys.executable, "-m", "pinejay", "--data-dir", str(data), "add-folder", str(photos)], check=True, env=env)
+    subprocess.run([sys.executable, "-m", "pinejay", "--data-dir", str(data), "scan"], check=True, env=env)
+
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "pinejay", "--data-dir", str(data), "serve", "--desktop"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
+    )
+    try:
+        ready = json.loads(proc.stdout.readline())
+        url, token = ready["url"], ready["token"]
+        with httpx.Client(base_url=url, headers={"Authorization": f"Bearer {token}", "Origin": url}, timeout=10.0) as http:
+            pid = http.get("/api/v1/photos").json()["photos"][0]["id"]
+            # 改时间和地点（这两项派生字段由 clock.run / geo.refresh 在 derive 里刷新，relink 不会改）
+            assert http.patch(f"/api/v1/photos/{pid}", json={"taken_at": "2010-03-04T05:06:07", "place": {"city": "杭州"}}).status_code == 200
+            bak = http.post("/api/v1/backups", json={}).json()["name"]
+            # 撤销修改
+            assert http.patch(f"/api/v1/photos/{pid}", json={"taken_at": None, "place": None}).status_code == 200
+            before = http.get(f"/api/v1/photos/{pid}").json()
+            assert before["taken"]["source"] != "manual" and before["place"] is None
+
+            # 发起恢复后不点任何扫描，等后台首轮整理自己把 derive 跑完
+            resp = http.post("/api/v1/backups/restore", json={"name": bak})
+            assert resp.status_code == 202
+            _wait_for_restore(http, resp.json()["id"])
+
+            deadline = time.monotonic() + 15.0
+            detail = None
+            while time.monotonic() < deadline:
+                detail = http.get(f"/api/v1/photos/{pid}").json()
+                if detail["taken"]["source"] == "manual" and detail["place"] and detail["place"]["city"] == "杭州":
+                    break
+                time.sleep(0.15)
+            assert detail["taken"]["source"] == "manual"
+            assert detail["taken"]["at"] == "2010-03-04T05:06:07"
+            assert detail["place"] and detail["place"]["city"] == "杭州"
+        proc.stdin.close()
+        assert proc.wait(timeout=10) == 0
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            proc.wait(timeout=5)
+
+
+def test_post_restore_sync_logs_and_continues_on_errors(library, monkeypatch, caplog):
+    """恢复后 relink 或 people.tidy 抛异常时只记日志，不中断另一个步骤，也不挡服务启动。"""
+    calls: list[str] = []
+
+    def fail_relink(_store):
+        calls.append("relink")
+        raise RuntimeError("relink 模拟失败")
+
+    def fail_tidy(_store):
+        calls.append("tidy")
+        raise RuntimeError("tidy 模拟失败")
+
+    monkeypatch.setattr(userdata, "relink", fail_relink)
+    monkeypatch.setattr(people, "tidy", fail_tidy)
+    caplog.set_level(logging.ERROR)
+    cli_main._post_restore_sync(library.store)
+    assert calls == ["relink", "tidy"]
+    assert "relink 模拟失败" in caplog.text and "tidy 模拟失败" in caplog.text
+
+
+def test_indexer_close_timeout_longer_only_when_restore_pending(tmp_path, monkeypatch):
+    """有待恢复任务时 indexer.close 等 45 秒；平时正常退出仍保持 5 秒。"""
+    cfg = Config(data_dir=tmp_path / "data", workers=0)
+    Store(cfg).close()
+    bak = userdata.backup(cfg)
+    timeouts: list[float] = []
+    runs = 0
+
+    class FakeIndexer:
+        def __init__(self, store):
+            self.store = store
+        def start(self):
+            pass
+        def close(self, timeout=5):
+            timeouts.append(timeout)
+            return True
+
+    class FakeServer:
+        def __init__(self, _config):
+            self.started = True
+            self.should_exit = False
+        async def startup(self, sockets=None):
+            pass
+        def run(self, sockets=None):
+            nonlocal runs
+            runs += 1
+            for s in sockets or ():
+                s.close()
+            if runs == 1:
+                userdata.queue_restore(cfg, bak.name)
+
+    import uvicorn
+    monkeypatch.setattr(uvicorn, "Server", FakeServer)
+    monkeypatch.setattr(indexer, "Indexer", FakeIndexer)
+    args = SimpleNamespace(host="127.0.0.1", port=0, desktop=False)
+    assert cli_main.serve(cfg, args) == 0
+    assert timeouts == [45, 5]
+
+
+def test_restore_older_backup_cleans_dangling_faces_and_regroups(library):
+    """备份 → 新建人物并把脸归过去 → 恢复旧备份：人物页/详情/按人物搜索均正常，悬空脸能被重新分组。"""
+    for i in range(6):
+        make_photo(library.root / f"f{i}.jpg", seed=90 + i, taken=f"2024-07-0{i + 1}T10:00:00")
+    library.index()
+    store = library.store
+    cfg = store.cfg
+    settings.update(store, {"people_enabled": True})
+
+    cids = [store.conn.execute("SELECT content_id FROM photos WHERE stem=?", (f"f{i}",)).fetchone()[0] for i in range(6)]
+    pids = [library.id(f"f{i}.jpg") for i in range(6)]
+    v1 = np.zeros(128, np.float32); v1[0] = 1.0
+    v2 = np.zeros(128, np.float32); v2[1] = 1.0
+
+    # 备份前：全部 6 张脸已扫完；0..2 属于小红（person 1），3..5 还没归属
+    with store.tx() as c:
+        p_red = c.execute("INSERT INTO u.people(name, hidden, created_at) VALUES('小红', 0, ?)", (now(),)).lastrowid
+        for idx, cid in enumerate(cids):
+            vec = v1 if idx < 3 else v2
+            pid_face = p_red if idx < 3 else None
+            c.execute("INSERT INTO faces(content_id, x, y, w, h, score, vec, person_id) VALUES(?,0.2,0.2,0.3,0.3,0.99,?,?)",
+                      (cid, vec.tobytes(), pid_face))
+            c.execute("INSERT INTO face_scans(content_id, model) VALUES(?,?)", (cid, people.MODEL))
+        people.remember(c, [p_red])
+    bak = userdata.backup(cfg)
+
+    # 备份后：新建人物小明（person 2）并把 3..5 的脸归过去；同时把小红的第 0 张脸移出
+    with store.tx() as c:
+        p_blue = c.execute("INSERT INTO u.people(name, hidden, created_at) VALUES('小明', 0, ?)", (now(),)).lastrowid
+        for cid in cids[3:]:
+            c.execute("UPDATE faces SET person_id=? WHERE content_id=?", (p_blue, cid))
+        people.remember(c, [p_blue])
+    people.remove(store, p_red, [pids[0]])
+    assert len(people.listing(store.conn)) == 2
+
+    # 恢复旧备份，执行开门前的 relink + tidy
+    store.close()
+    userdata.restore_from_backup(cfg, bak)
+    store = Store(cfg)
+    library.store = store
+    cli_main._post_restore_sync(store)
+
+    with client_for(store) as c:
+        # 人物页：只有小红（3 张），没有小明，也没有没名字的空人物
+        listed = c.get("/api/v1/people").json()["people"]
+        assert [(x["id"], x["name"], x["photos"]) for x in listed] == [(p_red, "小红", 3)]
+        # 照片详情：小红的第 0 张恢复了归属，3..5 不报错且不指向已不存在的小明
+        assert [x["name"] for x in c.get(f"/api/v1/photos/{pids[0]}").json()["people"]] == ["小红"]
+        assert c.get(f"/api/v1/photos/{pids[3]}").json()["people"] == []
+        # 按人物搜索：搜已不存在的小明（person 2）返回 0 张，搜小红返回 3 张
+        assert c.get(f"/api/v1/photos?person_id={p_blue}").json()["photos"] == []
+        assert len(c.get(f"/api/v1/photos?person_id={p_red}").json()["photos"]) == 3
+
+    # 即使所有照片都已在 face_scans 里，后台 people.run 仍会把清成 NULL 的 3..5 重新分组
+    ctx = indexer.Context(store, threading.Event())
+    try:
+        assert people.run(ctx, 64) == 1
+    finally:
+        ctx.close()
+    listed_after = people.listing(store.conn)
+    assert len(listed_after) == 2
+    assert {(x["name"], x["photos"]) for x in listed_after} == {(None, 3), ("小红", 3)}
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="SIGTERM 行为仅在类 Unix 上测")

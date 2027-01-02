@@ -4,6 +4,7 @@
 所以文件搬动、改名、被别的软件改了拍摄信息，或者整个 library.db 删掉重建，星标和相册都能接回；
 暂时对不上的（磁盘没接、照片被删）原样留着，照片回来时自动恢复。
 """
+import errno
 import json
 import logging
 import os
@@ -663,6 +664,35 @@ def _resolve_backup_name(cfg, name) -> Path:
     return by_name[name]
 
 
+def _is_disk_full(exc: BaseException) -> bool:
+    """最小判断是否为磁盘空间不足；合入主分支时与 app.py 统一。"""
+    if isinstance(exc, OSError) and exc.errno == errno.ENOSPC:
+        return True
+    msg = str(exc).lower()
+    return "disk is full" in msg or "no space left" in msg or "enospc" in msg
+
+
+def _restore_reason(exc: BaseException) -> str:
+    """把恢复失败的异常归成固定原因代码，原始报错只写进日志，不直接露给界面。"""
+    if _is_disk_full(exc):
+        return "disk_full"
+    if isinstance(exc, IncompatibleDatabase):
+        return "newer_version"
+    if isinstance(exc, ApiError):
+        if exc.code == "incompatible_backup":
+            return "newer_version"
+        if exc.code == "invalid_backup":
+            return "bad_backup"
+        if exc.code == "not_found":
+            return "missing"
+        return "failed"
+    if isinstance(exc, FileNotFoundError):
+        return "missing"
+    if isinstance(exc, (json.JSONDecodeError, ValueError)):
+        return "bad_backup"
+    return "failed"
+
+
 def _load_and_upgrade_backup(source: Path) -> sqlite3.Connection:
     """把备份读进内存并升级到当前结构；关闭原文件句柄，避免 Windows 上占着文件或被轮转清掉。"""
     src = None
@@ -671,10 +701,10 @@ def _load_and_upgrade_backup(source: Path) -> sqlite3.Connection:
         try:
             src = sqlite3.connect(f"{source.resolve().as_uri()}?mode=ro", uri=True)
             if not _healthy(src) or not src.execute("SELECT 1 FROM sqlite_master WHERE name='mark_files'").fetchone():
-                raise ApiError("invalid_backup", "这份备份已损坏，无法恢复", 409, {"reason": "corrupt"})
+                raise ApiError("invalid_backup", "这份备份已损坏，无法恢复", 409, {"reason": "bad_backup"})
             ver = src.execute("PRAGMA user_version").fetchone()[0]
             if ver <= 0:
-                raise ApiError("invalid_backup", "这份备份已损坏，无法恢复", 409, {"reason": "corrupt"})
+                raise ApiError("invalid_backup", "这份备份已损坏，无法恢复", 409, {"reason": "bad_backup"})
             if ver > USER_VERSION:
                 raise ApiError("incompatible_backup", f"这份备份是更新版本的 RawLab Photos 建立的（版本 {ver}，当前支持 {USER_VERSION}），无法恢复", 409,
                                {"reason": "newer_version", "version": ver, "supported": USER_VERSION})
@@ -682,7 +712,7 @@ def _load_and_upgrade_backup(source: Path) -> sqlite3.Connection:
         except ApiError:
             raise
         except (sqlite3.DatabaseError, OSError) as exc:
-            raise ApiError("invalid_backup", "这份备份已损坏，无法恢复", 409, {"reason": "corrupt"}) from exc
+            raise ApiError("invalid_backup", "这份备份已损坏，无法恢复", 409, {"reason": "bad_backup"}) from exc
         finally:
             if src is not None:
                 src.close()
@@ -695,7 +725,7 @@ def _load_and_upgrade_backup(source: Path) -> sqlite3.Connection:
         except IncompatibleDatabase as exc:
             raise ApiError("incompatible_backup", str(exc), 409, {"reason": "newer_version"}) from exc
         except (sqlite3.DatabaseError, RuntimeError) as exc:
-            raise ApiError("invalid_backup", "这份备份已损坏，无法恢复", 409, {"reason": "corrupt"}) from exc
+            raise ApiError("invalid_backup", "这份备份已损坏，无法恢复", 409, {"reason": "bad_backup"}) from exc
         return mem
     except BaseException:
         mem.close()
@@ -823,7 +853,7 @@ def _merge_into_current(cur: sqlite3.Connection, bak: sqlite3.Connection) -> Non
 
 
 def _write_user_db_atomic(cfg, mem: sqlite3.Connection, *, move_damaged: bool = False) -> None:
-    """先把内存里的成品写到临时文件并校验，再一次替换 user.db，中途失败不动原文件。"""
+    """先把内存里的成品写到临时文件并校验，再清掉旧日志并一次替换 user.db，中途失败不动原数据。"""
     tmp = cfg.data_dir / "user.db.restore.tmp"
     tmp.unlink(missing_ok=True)
     dst = sqlite3.connect(tmp)
@@ -846,9 +876,11 @@ def _write_user_db_atomic(cfg, mem: sqlite3.Connection, *, move_damaged: bool = 
                 if (part := cfg.user_db.with_name(cfg.user_db.name + suffix)).exists():
                     part.replace(cfg.user_db.with_name(aside + suffix))
             log.warning("现在的 user.db 已经损坏，原样留在 %s", aside)
+        else:
+            # 替换前先删旧 -wal/-shm（此时旧库已另存并切回 DELETE 模式，无未刷盘内容），避免替换后断电把旧日志套到新文件上
+            for suffix in ("-wal", "-shm"):
+                cfg.user_db.with_name(cfg.user_db.name + suffix).unlink(missing_ok=True)
         tmp.replace(cfg.user_db)
-        for suffix in ("-wal", "-shm"):
-            cfg.user_db.with_name(cfg.user_db.name + suffix).unlink(missing_ok=True)
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
@@ -882,9 +914,12 @@ def restore_from_backup(cfg, source: Path) -> None:
             return
 
         cur_mem = sqlite3.connect(":memory:", isolation_level=None)
-        cur_src = sqlite3.connect(cfg.user_db, timeout=30)
+        cur_src = sqlite3.connect(cfg.user_db, timeout=30, isolation_level=None)
         try:
             cur_src.backup(cur_mem)
+            # 先把旧库 WAL 全部刷回主文件并切回 DELETE 模式，保证下面删旧 -wal/-shm 之前原库已完整独立
+            cur_src.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            cur_src.execute("PRAGMA journal_mode=DELETE")
         finally:
             cur_src.close()
         cur_mem.execute("BEGIN IMMEDIATE")
@@ -911,11 +946,11 @@ def apply_pending_restore(cfg) -> dict | None:
         source = _resolve_backup_name(cfg, name)
         restore_from_backup(cfg, source)
         log.info("已从备份恢复用户数据：%s", name)
-        return {"id": rid, "name": name, "ok": True, "error": None, "at": now()}
+        return {"id": rid, "name": name, "ok": True, "reason": None, "at": now()}
     except Exception as exc:
-        msg = exc.message if isinstance(exc, ApiError) else str(exc)
-        log.error("从备份恢复失败（%s）：%s", name or "?", msg)
-        return {"id": rid, "name": name, "ok": False, "error": msg, "at": now()}
+        reason = _restore_reason(exc)
+        log.exception("从备份恢复失败（%s，原因 %s）", name or "?", reason)
+        return {"id": rid, "name": name, "ok": False, "reason": reason, "at": now()}
     finally:
         pending_path.unlink(missing_ok=True)
 

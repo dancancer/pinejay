@@ -92,10 +92,21 @@ def _listen(host: str, port: int, *, retry: bool = False) -> socket.socket:
             raise SystemExit(f"无法监听 {host}:{port}：{exc.strerror}") from None
 
 
+def _post_restore_sync(store) -> None:
+    """恢复后开门前只做快的 relink 和 tidy；耗时的 derive 留给后台首轮整理。出错只记日志，照常启动。"""
+    from . import people
+
+    for label, fn in (("重新对应星标和相册", userdata.relink), ("整理人物记录", people.tidy)):
+        try:
+            fn(store)
+        except Exception:
+            log.exception("恢复备份后%s失败，稍后由后台整理重试", label)
+
+
 def serve(cfg, args) -> int:
     import uvicorn
 
-    from . import app as web, indexer as idx_mod, people
+    from . import app as web
     from .indexer import Indexer
 
     lock = _lock(cfg)
@@ -134,10 +145,7 @@ def serve(cfg, args) -> int:
 
             store = Store(cfg)
             if pending and pending["ok"]:
-                # 刚恢复完，在重新接请求前把星标、相册、人物和手动修正重新对应上，页面刷新后立刻看到结果
-                userdata.relink(store)
-                people.tidy(store)
-                idx_mod.derive(store)
+                _post_restore_sync(store)
 
             if not args.desktop and (given := _password_from_env()):
                 current = auth.stored_password(store.conn)
@@ -203,7 +211,9 @@ def serve(cfg, args) -> int:
                 break
             server.run(sockets=[sock])
             active_server[0] = None
-            clean = indexer.close()
+            # 有待恢复任务时多等后台一会儿（例如正在等看图模型回话），避免强退触发桌面版“意外停止”；平时正常退出保持 5 秒
+            pending_next = not stopping.is_set() and userdata.has_pending_restore(cfg)
+            clean = indexer.close(timeout=45 if pending_next else 5)
             store.close()
             gc.collect()
             if not clean:
@@ -212,7 +222,7 @@ def serve(cfg, args) -> int:
                 logging.shutdown()
                 sys.stdout.flush()
                 os._exit(0)
-            if stopping.is_set() or not userdata.has_pending_restore(cfg):
+            if stopping.is_set() or not pending_next:
                 break
     finally:
         lock.close()

@@ -84,10 +84,18 @@ PENDING = f"""SELECT p.id, c.id AS content_id, c.fingerprint FROM photos p JOIN 
 
 def run(ctx, limit: int, finder=None) -> int:
     store = ctx.store
-    if not settings.load(store.conn).people_enabled or not (finder or installed()):
+    if not settings.load(store.conn).people_enabled:
         return 0
     todo = store.conn.execute(PENDING, {"model": MODEL, "since": ctx.since, "limit": limit}).fetchall()
     if not todo:
+        # 恢复旧备份清掉悬空的人物编号后，即使没有未扫描的照片也要把这些脸重新分组
+        if store.conn.execute("SELECT 1 FROM state WHERE key='people_regroup'").fetchone():
+            with store.tx() as c:
+                c.execute("DELETE FROM state WHERE key='people_regroup'")
+                group(c, None)
+            return 1
+        return 0
+    if not (finder or installed()):
         return 0
     finder = finder or ctx.face_finder()
 
@@ -113,6 +121,8 @@ def run(ctx, limit: int, finder=None) -> int:
             c.execute("INSERT OR REPLACE INTO face_scans(content_id, model) VALUES(?,?)", (r["content_id"], MODEL))
             clear_error(c, r["id"], "people")
         # 最后一批再把所有没归属的脸重新比一遍，补上先出现、后来才认得出的
+        if len(todo) < limit:
+            c.execute("DELETE FROM state WHERE key='people_regroup'")
         group(c, None if len(todo) < limit else {r["content_id"] for r in todo})
     return len(todo)
 
@@ -252,9 +262,39 @@ def remember(c, person_ids) -> None:
 
 
 def tidy(store) -> None:
-    """library.db 重建后，没起过名的旧分组已经没有脸了，清掉。"""
+    """核对 library.db 的脸与 user.db 的人物：清掉已不存在的人物编号、按 u.person_faces 恢复已确认归属，并删掉没有脸的未命名分组。"""
     with store.tx() as c:
+        cleared = c.execute(
+            "UPDATE faces SET person_id=NULL WHERE person_id IS NOT NULL AND person_id NOT IN (SELECT id FROM u.people)"
+        ).rowcount
+        valid_people = {r[0] for r in c.execute("SELECT id FROM u.people")}
+        known = _known(c)
+        if known:
+            fps = list(known)
+            for i in range(0, len(fps), 500):
+                chunk = fps[i:i + 500]
+                marks = ",".join("?" * len(chunk))
+                for f in c.execute(
+                    f"""SELECT a.id, a.person_id, a.x+a.w/2 AS cx, a.y+a.h/2 AS cy, ct.fingerprint
+                        FROM faces a JOIN contents ct ON ct.id=a.content_id WHERE ct.fingerprint IN ({marks})""",
+                    chunk,
+                ).fetchall():
+                    cur_pid = f["person_id"]
+                    wanted, barred = None, set()
+                    for spot, pid, belongs in known.get(f["fingerprint"], ()):
+                        if _same_spot(spot, (f["cx"], f["cy"])):
+                            if belongs and pid in valid_people:
+                                wanted = pid
+                            elif not belongs:
+                                barred.add(pid)
+                    if wanted is not None and cur_pid != wanted:
+                        c.execute("UPDATE faces SET person_id=? WHERE id=?", (wanted, f["id"]))
+                    elif wanted is None and cur_pid is not None and cur_pid in barred:
+                        c.execute("UPDATE faces SET person_id=NULL WHERE id=?", (f["id"],))
+                        cleared += 1
         c.execute("DELETE FROM u.people WHERE name IS NULL AND hidden=0 AND id NOT IN (SELECT person_id FROM faces WHERE person_id IS NOT NULL)")
+        if cleared:
+            c.execute("INSERT OR REPLACE INTO state(key, value) VALUES('people_regroup', '1')")
 
 
 def _require(conn, person_id: int):
