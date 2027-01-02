@@ -6391,6 +6391,28 @@ test("硬盘快满左下角常驻提示，写满时按语言显示原因", async
       await enCtx.close();
     }
 
+    // 手机宽度下左下角状态栏隐藏，但设置页里能看到硬盘快满提示，且与 preview_problem 并存时只显示这一条
+    const mobCtx = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: "zh-CN" });
+    try {
+      const mobPage = await mobCtx.newPage();
+      await mobPage.route("**/api/v1/scan", async route => {
+        const res = await route.fetch();
+        const body = await res.json();
+        body.disk_low = true;
+        body.insight.preview_problem = "硬盘空间不够，旧预览图先不转换";
+        await route.fulfill({ response: res, json: body });
+      });
+      await mobPage.goto(`${address.url}/open?token=${address.token}`);
+      await mobPage.locator(".tile img").first().waitFor();
+      await mobPage.getByRole("link", { name: "设置" }).click();
+      const note = mobPage.locator("#set-folders .note");
+      await note.waitFor();
+      assert.equal(await note.count(), 1);
+      assert.equal(await note.textContent(), "硬盘快满了，先停下整理，清出空间后会自动接着做");
+    } finally {
+      await mobCtx.close();
+    }
+
     // 家人登录时不显示左下角硬盘提示
     const famCtx = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: "zh-CN" });
     try {

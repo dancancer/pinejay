@@ -558,7 +558,7 @@
 文件整理线 `stage` 依次为 `scan`、`identify`、`meta`、`preview`、`similar` 和 `finish`。分析线 `insight.stage` 依次为 `preview_migrate`（仅存在旧版 `previews/` 目录时）、`adjust`、`people`、`embed`、`vision` 和 `geo`。照片刚扫描到时就会出现在列表里，缩略图随后补上。
 
 - `disk_low` 为 `true` 表示数据目录所在硬盘剩余不到 1 GB，后台整理（扫描、预览、分析、地形下载和小视频）已自动暂停以留出空间给用户操作；空间恢复后约 1 分钟内自动继续。
-- `insight.preview_problem` 是后台转换旧预览图或做 4K 预览图时遇到的环境问题（如硬盘空间不足），正常时为 `null`。
+- `insight.preview_problem` 是后台转换旧预览图或做 4K 预览图时遇到的环境问题（如剩余空间不足 5 GB 无法生成 4K 预览，或低于旧预览转换所需的空间门槛），正常时为 `null`；剩余不到 1 GB 触发 `disk_low` 时后台整理已整体暂停，不会进入这两步。
 
 - `relief` 是地图的地形：`top` 同 `GET /photos/map` 的 `relief`；`download` 在下载时为 `{"done", "total"}`，单位是字节，其余时候为 `null`；`problem` 是下载不了的原因，每隔 10 分钟自动重试。
 - `progress.embed` 只数当前选用的模型看过的照片，刚换模型时从 0 开始。
