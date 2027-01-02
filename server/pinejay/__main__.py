@@ -3,6 +3,7 @@ import argparse
 import getpass
 import json
 import logging
+import logging.handlers
 import os
 import secrets
 import signal
@@ -16,6 +17,45 @@ from .errors import ApiError
 from .store import IncompatibleDatabase, Store
 
 log = logging.getLogger("pinejay")
+
+LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
+LOG_MAX_BYTES = 1 * 2 ** 20
+LOG_BACKUP_COUNT = 2  # 连同正在写的 server.log 共保留 3 个文件
+
+
+class _DesktopLogHandler(logging.handlers.RotatingFileHandler):
+    """桌面版日志文件：写不进去（如硬盘已满）时静默跳过，且不让登录令牌落盘。"""
+
+    def __init__(self, path: Path):
+        super().__init__(path, maxBytes=LOG_MAX_BYTES, backupCount=LOG_BACKUP_COUNT, encoding="utf-8")
+        self.secret: str | None = None
+
+    def format(self, record) -> str:
+        text = super().format(record)
+        return text.replace(self.secret, "<redacted>") if self.secret and self.secret in text else text
+
+    def emit(self, record) -> None:
+        try:
+            super().emit(record)
+        except OSError:
+            pass
+
+    def handleError(self, record) -> None:
+        if isinstance(sys.exc_info()[1], OSError):
+            return
+        super().handleError(record)
+
+
+def _setup_desktop_log(cfg) -> _DesktopLogHandler | None:
+    """桌面版把日志额外写进数据目录的 logs/server.log；建目录或打开失败时不拦启动。"""
+    try:
+        cfg.log_dir.mkdir(parents=True, exist_ok=True)
+        handler = _DesktopLogHandler(cfg.log_dir / "server.log")
+    except OSError:
+        return None
+    handler.setFormatter(logging.Formatter(LOG_FORMAT))
+    logging.getLogger().addHandler(handler)
+    return handler
 
 DEFAULT_PORT = 8686
 ADJUST_PORT = 8690
@@ -92,70 +132,78 @@ def serve(cfg, args) -> int:
     from .indexer import Indexer
 
     lock = _lock(cfg)
-    if args.desktop:
-        shell = _own_stdin()
-    store = Store(cfg)
-    if not args.desktop and (given := _password_from_env()):
-        current = auth.stored_password(store.conn)
-        # 只在变了时重设：重设会让所有设备退出登录
-        if current is None or not auth.verify_password(given, current):
-            auth.set_password(store, given)
-    host = args.host
-    mode = access_mode(store, host, args.desktop)
-    for path in filter(None, os.environ.get("PINEJAY_FOLDERS", "").split(os.pathsep)):
-        # 首次启动时自动添加；用户在界面里移除过的不再加回来
-        if str(Path(path).resolve()) not in {f["path"] for f in folders.rows(store.conn, include_removed=True)}:
-            folders.add(store, path)
-    uploads.sweep(store.conn)
-
-    sock = _listen(host, args.port)
-    port = sock.getsockname()[1]
-    shown = f"[{host}]" if ":" in host else host
-    token = secrets.token_urlsafe(32) if mode == "token" else None
-    strict = {f"{h}:{port}" for h in (shown, "127.0.0.1", "localhost")} if token else None
-    allowed = [h.strip() for h in os.environ.get("PINEJAY_ALLOWED_HOSTS", "").split(",") if h.strip()]
-    indexer = Indexer(store)
-    application = web.build(store, indexer, token, allowed, strict)
-
-    # 访问日志会把 /open?token=... 记下来，关掉
-    server = uvicorn.Server(uvicorn.Config(application, log_config=None, access_log=False, server_header=False,
-                                           timeout_graceful_shutdown=3, proxy_headers=False))
-
-    async def startup(sockets=None, original=server.startup):
-        await original(sockets=sockets)
-        if not server.started:
-            return
-        indexer.start()
-        url = f"http://{shown}:{port}"
+    log_handler = _setup_desktop_log(cfg) if args.desktop else None
+    try:
         if args.desktop:
-            # 桌面外壳从标准输出读这一行；令牌不放在命令行参数里，免得同机其他用户从进程列表看到
-            print(json.dumps({"event": "ready", "url": url, "token": token}), flush=True)
-        elif token:
-            print(f"RawLab Photos 已启动，在这台电脑的浏览器里打开：{url}/open?token={token}", flush=True)
-        else:
-            print(f"RawLab Photos 已启动：{url}", flush=True)
+            shell = _own_stdin()
+        store = Store(cfg)
+        if not args.desktop and (given := _password_from_env()):
+            current = auth.stored_password(store.conn)
+            # 只在变了时重设：重设会让所有设备退出登录
+            if current is None or not auth.verify_password(given, current):
+                auth.set_password(store, given)
+        host = args.host
+        mode = access_mode(store, host, args.desktop)
+        for path in filter(None, os.environ.get("PINEJAY_FOLDERS", "").split(os.pathsep)):
+            # 首次启动时自动添加；用户在界面里移除过的不再加回来
+            if str(Path(path).resolve()) not in {f["path"] for f in folders.rows(store.conn, include_removed=True)}:
+                folders.add(store, path)
+        uploads.sweep(store.conn)
 
-    server.startup = startup
-    # uvicorn 停下后会把收到的信号再发一遍；先换掉默认处理，否则进程当场结束，来不及收尾
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        signal.signal(sig, lambda *_: setattr(server, "should_exit", True))
-    if args.desktop:
-        # 外壳退出（包括崩溃）时标准输入会关闭，服务端跟着退出，不留在后台
-        def watch():
-            while os.read(shell, 4096):
-                pass
-            server.should_exit = True
-        threading.Thread(target=watch, daemon=True).start()
-    server.run(sockets=[sock])
-    clean = indexer.close()
-    store.close()
-    lock.close()
-    if not clean:
-        # 还有请求卡在等模型回复，数据都已逐条提交，直接退出是安全的
-        logging.shutdown()
-        sys.stdout.flush()
-        os._exit(0)
-    return 0
+        sock = _listen(host, args.port)
+        port = sock.getsockname()[1]
+        shown = f"[{host}]" if ":" in host else host
+        token = secrets.token_urlsafe(32) if mode == "token" else None
+        if log_handler is not None:
+            log_handler.secret = token
+        strict = {f"{h}:{port}" for h in (shown, "127.0.0.1", "localhost")} if token else None
+        allowed = [h.strip() for h in os.environ.get("PINEJAY_ALLOWED_HOSTS", "").split(",") if h.strip()]
+        indexer = Indexer(store)
+        application = web.build(store, indexer, token, allowed, strict)
+
+        # 访问日志会把 /open?token=... 记下来，关掉
+        server = uvicorn.Server(uvicorn.Config(application, log_config=None, access_log=False, server_header=False,
+                                               timeout_graceful_shutdown=3, proxy_headers=False))
+
+        async def startup(sockets=None, original=server.startup):
+            await original(sockets=sockets)
+            if not server.started:
+                return
+            indexer.start()
+            url = f"http://{shown}:{port}"
+            if args.desktop:
+                # 桌面外壳从标准输出读这一行；令牌不放在命令行参数里，免得同机其他用户从进程列表看到
+                print(json.dumps({"event": "ready", "url": url, "token": token, "logs": str(cfg.log_dir)}), flush=True)
+            elif token:
+                print(f"RawLab Photos 已启动，在这台电脑的浏览器里打开：{url}/open?token={token}", flush=True)
+            else:
+                print(f"RawLab Photos 已启动：{url}", flush=True)
+
+        server.startup = startup
+        # uvicorn 停下后会把收到的信号再发一遍；先换掉默认处理，否则进程当场结束，来不及收尾
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            signal.signal(sig, lambda *_: setattr(server, "should_exit", True))
+        if args.desktop:
+            # 外壳退出（包括崩溃）时标准输入会关闭，服务端跟着退出，不留在后台
+            def watch():
+                while os.read(shell, 4096):
+                    pass
+                server.should_exit = True
+            threading.Thread(target=watch, daemon=True).start()
+        server.run(sockets=[sock])
+        clean = indexer.close()
+        store.close()
+        if not clean:
+            # 还有请求卡在等模型回复，数据都已逐条提交，直接退出是安全的
+            logging.shutdown()
+            sys.stdout.flush()
+            os._exit(0)
+        return 0
+    finally:
+        if log_handler is not None:
+            logging.getLogger().removeHandler(log_handler)
+            log_handler.close()
+        lock.close()
 
 
 def serve_adjust(cfg, args) -> int:
@@ -194,10 +242,10 @@ def main(argv=None) -> int:
     r = sub.add_parser("restore", help="用备份恢复用户数据（先停止服务）")
     r.add_argument("file", type=Path)
     args = ap.parse_args(argv)
-    logging.basicConfig(level=logging.INFO, stream=sys.stderr, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    logging.basicConfig(level=logging.INFO, stream=sys.stderr, format=LOG_FORMAT)
     # exifread 对每个没有拍摄信息的文件都会告警
     logging.getLogger("exifread").setLevel(logging.ERROR)
-    cfg = config.load(args.data_dir, getattr(args, "web_dir", None))
+    cfg = config.load(args.data_dir, getattr(args, "web_dir", None), desktop=bool(getattr(args, "desktop", False)))
     try:
         if args.cmd == "serve":
             if args.port is None:
