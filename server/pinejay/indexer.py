@@ -59,7 +59,6 @@ class Context:
         return self._finder
 
     def close(self) -> None:
-        self.reader.close()
         self.pool.close()
 
 

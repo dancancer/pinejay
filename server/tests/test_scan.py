@@ -1,6 +1,6 @@
 import os
 
-from pinejay import config, content, folders, preview, scan
+from pinejay import config, content, folders, meta, preview, scan
 from pinejay.store import now
 
 from .conftest import make_photo, make_program, with_config
@@ -166,17 +166,9 @@ def test_result_is_dropped_if_folder_was_removed_while_scanning(library, monkeyp
 def test_metadata_is_read_again_once_exiftool_is_available(library, tmp_path):
     fake = make_program(tmp_path / "exiftool", '''
 import json, sys
-paths = []
-for line in sys.stdin:
-    line = line.rstrip("\\n")
-    if line == "-execute":
-        print(json.dumps([{"SourceFile": p, "Model": "From exiftool", "DateTimeOriginal": "2020:02:02 02:02:02"} for p in paths]))
-        print("{ready}", flush=True)
-        paths = []
-    elif line == "False":
-        break
-    elif not line.startswith("-"):
-        paths.append(line)
+assert "-stay_open" not in sys.argv
+paths = [line.rstrip("\\r\\n") for line in sys.stdin if line.strip() and not line.startswith("-")]
+print(json.dumps([{"SourceFile": p, "Model": "From exiftool", "DateTimeOriginal": "2020:02:02 02:02:02"} for p in paths]))
 ''')
     make_photo(library.root / "a.jpg", seed=1)
     library.index()
@@ -189,6 +181,54 @@ for line in sys.stdin:
     with_config(library.store, exiftool=None)
     library.index()
     assert tuple(model()) == ("From exiftool", "exiftool")
+
+
+def test_exiftool_nonzero_exit_still_reads_other_files(library, tmp_path):
+    fake = make_program(tmp_path / "exiftool", '''
+import json, sys
+from pathlib import Path
+paths = [line.rstrip("\\r\\n") for line in sys.stdin if line.strip() and not line.startswith("-")]
+out, failed = [], False
+for p in paths:
+    if Path(p).name == "bad.jpg":
+        out.append({"SourceFile": p, "Error": "File format error"})
+        failed = True
+    else:
+        out.append({"SourceFile": p, "Model": "From exiftool", "DateTimeOriginal": "2020:02:02 02:02:02"})
+print(json.dumps(out))
+sys.exit(1 if failed else 0)
+''')
+    # 放 8 张（7 好 1 坏），4 路并发每批 2 张，确保坏文件和好文件在同一批 exiftool 调用里
+    for i in range(7):
+        make_photo(library.root / f"good{i}.jpg", seed=i)
+    make_photo(library.root / "bad.jpg", seed=99)
+    with_config(library.store, exiftool=fake)
+    library.index()
+    rows = {r["stem"]: (r["model"], r["reader"]) for r in library.store.conn.execute(
+        "SELECT p.stem, m.model, m.reader FROM photos p JOIN meta m ON m.photo_id=p.id")}
+    assert rows == {f"good{i}": ("From exiftool", "exiftool") for i in range(7)}
+    errs = [(r["photo_id"], r["stage"], r["message"]) for r in library.store.conn.execute(
+        "SELECT photo_id, stage, message FROM errors")]
+    assert errs == [(library.id("bad.jpg"), "meta", "File format error")]
+
+
+def test_exiftool_empty_batch_and_fallback(tmp_path, caplog):
+    touched = tmp_path / "ran"
+    empty_out = make_program(tmp_path / "empty_exiftool", f"""
+from pathlib import Path
+Path({str(touched)!r}).write_text("1", encoding="utf-8")
+""")
+    bad_json = make_program(tmp_path / "bad_json_exiftool", "print('not json')")
+    assert meta.Reader(empty_out).read([]) == []
+    assert not touched.exists()
+
+    photo = make_photo(tmp_path / "a.jpg", seed=1)
+    for exe in (empty_out, bad_json, str(tmp_path / "missing_exiftool")):
+        caplog.clear()
+        with caplog.at_level("WARNING"):
+            recs = meta.Reader(exe).read([photo])
+        assert recs[0]["Model"] == "Cam-1"
+        assert any("改用简单读法" in r.message for r in caplog.records)
 
 
 def test_folder_dates_are_used_before_photos_are_read(library, client):
