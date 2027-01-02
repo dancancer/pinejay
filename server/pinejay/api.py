@@ -338,7 +338,7 @@ class Views:
                 for key, value in fields.items():
                     userdata.set_field(store, pid, key, value)
                 if "taken_at" in fields:
-                    _apply_taken_at(c, [(pid, fields["taken_at"])])
+                    userdata.apply_taken_at(c, [(pid, fields["taken_at"])])
             if {"taken_at", "place"} & set(fields):
                 geo.refresh(store, only=pid)
                 search.refresh_vocab(store, places_only=True)
@@ -349,14 +349,12 @@ class Views:
         acc = self._access(request)
         acc.need("info")
         only(data, "photo_ids", "place", "skip_gps", "shift_s", "date", "reset", "before")
-
-        # 先把请求格式和参数全部检查完再进事务，避免改一半
+        kw: dict = {"access": acc}
         if "before" in data:
             only(data, "before")
-            mode = "before"
-            before_items = _before_items(data["before"])
+            kw["before"] = _before_items(data["before"])
         else:
-            uniq_ids = list(dict.fromkeys(id_list(data, "photo_ids")))
+            kw["photo_ids"] = id_list(data, "photo_ids")
             modes = [k for k in ("place", "shift_s", "date", "reset") if k in data]
             if len(modes) != 1:
                 raise ApiError("invalid_request", "place、shift_s、date、reset 必须且只能传其中一项")
@@ -366,165 +364,27 @@ class Views:
             if mode == "place":
                 if data["place"] is None:
                     raise ApiError("invalid_request", "place 不能为空，恢复自动地点请用 reset", details={"field": "place"})
-                place_str = _place(data["place"])
-                skip_gps = boolean(data, "skip_gps") if "skip_gps" in data else False
+                kw["place"] = _place(data["place"])
+                kw["skip_gps"] = boolean(data, "skip_gps") if "skip_gps" in data else False
             elif mode == "shift_s":
                 shift_s = data["shift_s"]
                 if type(shift_s) is not int:
                     raise ApiError("invalid_request", "shift_s 应为整数", details={"field": "shift_s"})
                 try:
-                    delta = clock.timedelta(seconds=shift_s)
+                    clock.timedelta(seconds=shift_s)
                 except OverflowError:
                     raise ApiError("invalid_request", "调整后的时间超出有效年份范围", details={"field": "shift_s"}) from None
+                kw["shift_s"] = shift_s
             elif mode == "date":
-                target_ymd = _date_only(data["date"])
+                kw["date"] = _date_only(data["date"])
             elif mode == "reset":
                 if not boolean(data, "reset"):
                     raise ApiError("invalid_request", "reset 应为 true", details={"field": "reset"})
-
-        store = self.store
-        geo_ids: list[int] = []
-        touched_place = False
-        with store.derive_lock:
-            with store.tx() as c:
-                if mode == "before":
-                    target_ids = [item["photo_id"] for item in before_items]
-                    acc.need_photos(c, target_ids)
-                    found: set[int] = set()
-                    for i in range(0, len(target_ids), 900):
-                        chunk = target_ids[i:i + 900]
-                        found.update(r[0] for r in c.execute(
-                            f"SELECT DISTINCT photo_id FROM files WHERE photo_id IN ({','.join('?' * len(chunk))})", chunk))
-                    for pid in target_ids:
-                        if pid not in found:
-                            raise ApiError("not_found", f"没有编号 {pid} 的照片", 404, {"photo_id": pid})
-
-                    old_taken, old_place = _manual_values(c, target_ids)
-                    before_out, need_marks = [], []
-                    place_updates: list[tuple[str | None, int]] = []
-                    taken_updates: list[tuple[int, str | None]] = []
-                    for item in before_items:
-                        pid = item["photo_id"]
-                        entry: dict = {"photo_id": pid}
-                        if "taken_at" in item:
-                            entry["taken_at"] = old_taken.get(pid)
-                            taken_updates.append((pid, item["taken_at"]))
-                            if item["taken_at"] is not None:
-                                need_marks.append(pid)
-                        if "place" in item:
-                            entry["place"] = json.loads(old_place[pid]) if pid in old_place else None
-                            place_updates.append((item["place"], pid))
-                            if item["place"] is not None:
-                                need_marks.append(pid)
-                            touched_place = True
-                        before_out.append(entry)
-
-                    if need_marks:
-                        userdata.ensure_marks(store, c, need_marks)
-                    if place_updates:
-                        c.executemany("UPDATE u.marks SET place=? WHERE id IN (SELECT mark_id FROM u.links WHERE photo_id=?)", place_updates)
-                    if taken_updates:
-                        c.executemany("UPDATE u.marks SET taken_at=? WHERE id IN (SELECT mark_id FROM u.links WHERE photo_id=?)",
-                                      [(at, pid) for pid, at in taken_updates])
-                        _apply_taken_at(c, taken_updates)
-                    geo_ids = target_ids
-                    changed_count, skipped_count = len(before_items), 0
-                else:
-                    acc.need_photos(c, uniq_ids)
-                    stack = userdata._stack_ids(c, uniq_ids)
-                    # 展开连拍/副本后，家人看不到的文件夹里的照片不改也不返回
-                    rows_by_id = {}
-                    for i in range(0, len(stack), 900):
-                        chunk = stack[i:i + 900]
-                        for r in c.execute(
-                            f"SELECT id, folder_id, taken_at, taken_src FROM photos WHERE id IN ({','.join('?' * len(chunk))})", chunk):
-                            if acc.can_see_folder(r["folder_id"]):
-                                rows_by_id[r["id"]] = r
-                    visible = [pid for pid in stack if pid in rows_by_id]
-                    old_taken, old_place = _manual_values(c, visible)
-
-                    if mode == "place":
-                        gps_ids: set[int] = set()
-                        if skip_gps and visible:
-                            for i in range(0, len(visible), 900):
-                                chunk = visible[i:i + 900]
-                                gps_ids.update(r[0] for r in c.execute(
-                                    f"SELECT photo_id FROM places WHERE source='gps' AND photo_id IN ({','.join('?' * len(chunk))})", chunk))
-                        targets = [pid for pid in visible if pid not in gps_ids]
-                        before_out = [{"photo_id": pid, "place": json.loads(old_place[pid]) if pid in old_place else None} for pid in targets]
-                        if targets:
-                            userdata.ensure_marks(store, c, targets)
-                            c.executemany("UPDATE u.marks SET place=? WHERE id IN (SELECT mark_id FROM u.links WHERE photo_id=?)",
-                                          [(place_str, pid) for pid in targets])
-                            geo_ids = targets
-                            touched_place = True
-                        changed_count = sum(1 for pid in uniq_ids if pid not in gps_ids)
-                        skipped_count = sum(1 for pid in uniq_ids if pid in gps_ids)
-
-                    elif mode == "shift_s":
-                        if shift_s == 0:
-                            before_out, changed_count, skipped_count = [], 0, 0
-                        else:
-                            # 先算完所有目标时间再写库，任一张超年份范围直接返回 400
-                            taken_updates = []
-                            for pid in visible:
-                                try:
-                                    cur = clock.datetime.fromisoformat(rows_by_id[pid]["taken_at"][:19])
-                                    shifted = (cur + delta).isoformat()
-                                except (OverflowError, ValueError):
-                                    raise ApiError("invalid_request", "调整后的时间超出有效年份范围", details={"field": "shift_s"}) from None
-                                taken_updates.append((pid, shifted))
-                            before_out = [{"photo_id": pid, "taken_at": old_taken.get(pid)} for pid in visible]
-                            if visible:
-                                userdata.ensure_marks(store, c, visible)
-                                c.executemany("UPDATE u.marks SET taken_at=? WHERE id IN (SELECT mark_id FROM u.links WHERE photo_id=?)",
-                                              [(at, pid) for pid, at in taken_updates])
-                                _apply_taken_at(c, taken_updates)
-                                geo_ids = visible
-                            changed_count, skipped_count = len(uniq_ids), 0
-
-                    elif mode == "date":
-                        y, mo, d = target_ymd
-                        taken_updates = []
-                        for pid in visible:
-                            cur = clock.datetime.fromisoformat(rows_by_id[pid]["taken_at"][:19])
-                            taken_updates.append((pid, clock.datetime(y, mo, d, cur.hour, cur.minute, cur.second).isoformat()))
-                        before_out = [{"photo_id": pid, "taken_at": old_taken.get(pid)} for pid in visible]
-                        if visible:
-                            userdata.ensure_marks(store, c, visible)
-                            c.executemany("UPDATE u.marks SET taken_at=? WHERE id IN (SELECT mark_id FROM u.links WHERE photo_id=?)",
-                                          [(at, pid) for pid, at in taken_updates])
-                            _apply_taken_at(c, taken_updates)
-                            geo_ids = visible
-                        changed_count, skipped_count = len(uniq_ids), 0
-
-                    elif mode == "reset":
-                        had_manual = [pid for pid in visible if pid in old_taken or pid in old_place]
-                        had_set = set(had_manual)
-                        before_out = [
-                            {"photo_id": pid, "taken_at": old_taken.get(pid), "place": json.loads(old_place[pid]) if pid in old_place else None}
-                            for pid in had_manual
-                        ]
-                        if had_manual:
-                            c.executemany("UPDATE u.marks SET taken_at=NULL, place=NULL WHERE id IN (SELECT mark_id FROM u.links WHERE photo_id=?)",
-                                          [(pid,) for pid in had_manual])
-                            taken_resets = [(pid, None) for pid in had_manual if pid in old_taken or rows_by_id[pid]["taken_src"] == "manual"]
-                            if taken_resets:
-                                _apply_taken_at(c, taken_resets)
-                            geo_ids = had_manual
-                            touched_place = any(pid in old_place for pid in had_manual)
-                        changed_count = sum(1 for pid in uniq_ids if pid in had_set)
-                        if had_manual and changed_count == 0:
-                            changed_count = min(len(uniq_ids), len(had_manual))
-                        skipped_count = 0
-
-            if geo_ids:
-                geo_res = geo.refresh(store, only=geo_ids)
-                if touched_place or geo_res["changed"]:
-                    search.refresh_vocab(store, places_only=True)
-        if geo_ids:
-            self.indexer.trigger()  # 旅行、连拍和搜索词交给后台补算
-        return {"changed": changed_count, "skipped": skipped_count, "before": before_out}
+                kw["reset"] = True
+        result = userdata.correct_photos(self.store, **kw)
+        if result["before"]:
+            self.indexer.trigger()  # 旅行和连拍交给后台补算
+        return result
 
     def clock_scopes(self, request):
         return {"scopes": clock.scopes(self.store.conn, request.path_params["id"])}
@@ -1306,18 +1166,6 @@ def token_name(value) -> str:
     return name
 
 
-def _apply_taken_at(c, updates: list[tuple[int, str | None]]) -> None:
-    """把手动修改的拍摄时间同步到 photos 表；值为 None 时换回自动得出的时间。"""
-    set_rows = [(at, pid) for pid, at in updates if at is not None]
-    clear_rows = [(pid,) for pid, at in updates if at is None]
-    if set_rows:
-        c.executemany("UPDATE photos SET taken_at=?, taken_src='manual' WHERE id=?", set_rows)
-    if clear_rows:
-        # 撤销：换回自动得出的时间；还没读到拍摄参数的，稍后整理时会更新
-        c.executemany("""UPDATE photos SET (taken_at, taken_src)=(SELECT COALESCE(MAX(auto_at), photos.taken_at), COALESCE(MAX(auto_src), 'file')
-                         FROM meta WHERE photo_id=photos.id) WHERE id=? AND taken_src='manual'""", clear_rows)
-
-
 def _date_only(value) -> tuple[int, int, int]:
     m = re.fullmatch(r"(\d{4})-(\d\d)-(\d\d)", value) if isinstance(value, str) else None
     try:
@@ -1348,24 +1196,6 @@ def _before_items(value) -> list[dict]:
             entry["place"] = _place(item["place"])
         out.append(entry)
     return out
-
-
-def _manual_values(c, ids: list[int]) -> tuple[dict[int, str], dict[int, str]]:
-    """读取这批照片已有的手动时间和地点（只读目标编号，不扫全表）。"""
-    taken, place = {}, {}
-    for i in range(0, len(ids), 900):
-        chunk = ids[i:i + 900]
-        marks = ",".join("?" * len(chunk))
-        for pid, t_val, p_val in c.execute(
-            f"""SELECT l.photo_id, k.taken_at, k.place FROM u.marks k JOIN u.links l ON l.mark_id=k.id
-                WHERE l.photo_id IN ({marks}) AND (k.taken_at IS NOT NULL OR k.place IS NOT NULL) ORDER BY k.id DESC""",
-            chunk,
-        ):
-            if t_val is not None:
-                taken[pid] = t_val
-            if p_val is not None:
-                place[pid] = p_val
-    return taken, place
 
 
 def _taken_at(value) -> str | None:

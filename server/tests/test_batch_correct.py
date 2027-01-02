@@ -3,7 +3,7 @@ import shutil
 
 from starlette.testclient import TestClient
 
-from pinejay import app, auth, folders, geo, shares, userdata
+from pinejay import app, auth, edits, folders, geo, search, shares, userdata
 from pinejay.indexer import Indexer
 
 from .conftest import BASE, client_for, make_photo
@@ -296,3 +296,62 @@ def test_geo_refresh_accepts_batch_ids(library):
     assert conn.execute("SELECT city FROM places WHERE photo_id=?", (g1,)).fetchone()[0] == "南京"
     assert conn.execute("SELECT city FROM places WHERE photo_id=?", (g2,)).fetchone()[0] == "厦门"
     assert conn.execute("SELECT city FROM places WHERE photo_id=?", (g3,)).fetchone() is None
+
+
+def test_batch_place_and_undo_immediately_searchable_by_text(library):
+    """批量改地点、恢复自动与撤销返回后，无需等后台整理就能立刻按文字搜到新地名、搜不到旧地名。"""
+    make_photo(library.root / "s1.jpg", seed=95, taken="2024-10-01T10:00:00")
+    make_photo(library.root / "s2.jpg", seed=96, taken="2024-10-02T10:00:00")
+    library.index()
+    s1, s2 = library.id("s1.jpg"), library.id("s2.jpg")
+
+    with client_for(library.store) as c:
+        # 先把两张改成苏州，再批量改成杭州：返回后立刻能搜到杭州、搜不到苏州
+        r0 = c.post("/api/v1/photos/correct", json={
+            "photo_ids": [s1, s2],
+            "place": {"country": "中国", "province": "江苏省", "city": "苏州"},
+        })
+        assert r0.status_code == 200
+        assert {p["id"] for p in c.get("/api/v1/photos", params={"q": "苏州"}).json()["photos"]} == {s1, s2}
+
+        r1 = c.post("/api/v1/photos/correct", json={
+            "photo_ids": [s1, s2],
+            "place": {"country": "中国", "province": "浙江省", "city": "杭州"},
+        })
+        assert r1.status_code == 200
+        assert {p["id"] for p in c.get("/api/v1/photos", params={"q": "杭州"}).json()["photos"]} == {s1, s2}
+        assert c.get("/api/v1/photos", params={"q": "苏州"}).json()["photos"] == []
+
+        # 撤销后立刻搜回苏州、搜不到杭州
+        assert c.post("/api/v1/photos/correct", json={"before": r1.json()["before"]}).status_code == 200
+        assert {p["id"] for p in c.get("/api/v1/photos", params={"q": "苏州"}).json()["photos"]} == {s1, s2}
+        assert c.get("/api/v1/photos", params={"q": "杭州"}).json()["photos"] == []
+
+        # 恢复自动后立刻搜不到苏州；撤销恢复自动后立刻又搜得到苏州
+        r2 = c.post("/api/v1/photos/correct", json={"photo_ids": [s1, s2], "reset": True})
+        assert r2.status_code == 200
+        assert c.get("/api/v1/photos", params={"q": "苏州"}).json()["photos"] == []
+        assert c.post("/api/v1/photos/correct", json={"before": r2.json()["before"]}).status_code == 200
+        assert {p["id"] for p in c.get("/api/v1/photos", params={"q": "苏州"}).json()["photos"]} == {s1, s2}
+
+
+def test_refresh_texts_and_summary_texts_accept_batch_ids(library):
+    """search.refresh_texts 和 edits.summary_texts 支持传一组编号与空列表，只刷新指定照片。"""
+    make_photo(library.root / "t1.jpg", seed=97, taken="2024-11-01T10:00:00")
+    make_photo(library.root / "t2.jpg", seed=98, taken="2024-11-02T10:00:00")
+    library.index()
+    t1, t2 = library.id("t1.jpg"), library.id("t2.jpg")
+    fp1 = library.store.conn.execute("SELECT c.fingerprint FROM files f JOIN contents c ON c.id=f.content_id WHERE f.photo_id=?", (t1,)).fetchone()[0]
+    fp2 = library.store.conn.execute("SELECT c.fingerprint FROM files f JOIN contents c ON c.id=f.content_id WHERE f.photo_id=?", (t2,)).fetchone()[0]
+    edits.put(library.store, fp1, 0, {"exp": 0.1}, summary={"look": "Velvia", "monochrome": False, "hdr": False, "local_adjustments": False})
+    edits.put(library.store, fp2, 0, {"exp": 0.2}, summary={"look": "Acros", "monochrome": True, "hdr": False, "local_adjustments": False})
+
+    assert edits.summary_texts(library.store.conn, []) == {}
+    got = edits.summary_texts(library.store.conn, [t1, t2])
+    assert "Velvia" in got[t1] and "Acros" in got[t2]
+
+    search.refresh_texts(library.store, [])
+    search.refresh_texts(library.store, [t1, t2])
+    texts = dict(library.store.conn.execute("SELECT photo_id, text FROM texts WHERE photo_id IN (?,?)", (t1, t2)).fetchall())
+    assert "velvia" in texts[t1] and "acros" in texts[t2]
+
