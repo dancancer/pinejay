@@ -293,7 +293,8 @@ class WebApp(StaticFiles):
         return response
 
 
-def build(store, indexer, token: str | None = None, allowed_hosts=(), strict_hosts: set[str] | None = None) -> Gate:
+def build(store, indexer, token: str | None = None, allowed_hosts=(), strict_hosts: set[str] | None = None,
+          *, last_restore: dict | None = None, request_restart=None) -> Gate:
     checker = auth.Auth(store, token)
     mcp_app, mcp_lifespan = mcp_server.build(store, indexer)
 
@@ -327,7 +328,7 @@ def build(store, indexer, token: str | None = None, allowed_hosts=(), strict_hos
 
     web = store.cfg.web_dir or PLACEHOLDER
     app = Starlette(routes=[
-        Mount("/api/v1", routes=api.routes(store, indexer, checker)),
+        Mount("/api/v1", routes=api.routes(store, indexer, checker, last_restore=last_restore, request_restart=request_restart)),
         Mount("/api", routes=[]),
         Route("/mcp", endpoint=mcp_app, methods=["GET", "POST", "DELETE"]),
         Route("/open", open_with_token, methods=["GET"]),

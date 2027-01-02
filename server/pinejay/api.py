@@ -11,6 +11,7 @@ import tempfile
 from pathlib import Path
 from urllib.parse import quote
 
+from starlette.background import BackgroundTask
 from starlette.datastructures import QueryParams
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect, Request
@@ -94,8 +95,9 @@ def query_zoom(query) -> float:
 
 
 class Views:
-    def __init__(self, store, indexer, checker: auth.Auth):
+    def __init__(self, store, indexer, checker: auth.Auth, *, last_restore: dict | None = None, request_restart=None):
         self.store, self.indexer, self.auth = store, indexer, checker
+        self.last_restore, self.request_restart = last_restore, request_restart
         self.comparer = compare.Comparer(store)
         self.vectors = embed.VectorIndex()
         self.inbox = uploads.Inbox(store)
@@ -1093,10 +1095,20 @@ class Views:
         return {"rules": rules}
 
     def backups(self, request):
-        return {"folder": str(self.store.cfg.backup_dir), "backups": [{"name": p.name, "size": p.stat().st_size} for p in reversed(userdata.backups(self.store.cfg))]}
+        return {
+            "folder": str(self.store.cfg.backup_dir),
+            "backups": [{"name": p.name, "size": p.stat().st_size} for p in reversed(userdata.backups(self.store.cfg))],
+            "last_restore": self.last_restore,
+        }
 
     def make_backup(self, request, data):
         return {"name": userdata.backup(self.store.cfg).name}, 201
+
+    def restore_backup(self, request, data):
+        name = only(data, "name").get("name")
+        pending = userdata.queue_restore(self.store.cfg, name)
+        bg = BackgroundTask(self.request_restart) if self.request_restart else None
+        return JSONResponse(pending, status_code=202, background=bg)
 
     async def export_archive(self, request):
         return StreamingResponse(
@@ -1186,8 +1198,8 @@ def _language(request) -> None:
     places.language.set("zh" if not first or first.startswith(("zh", "*")) else "en")
 
 
-def routes(store, indexer, checker: auth.Auth) -> list[Route]:
-    v = Views(store, indexer, checker)
+def routes(store, indexer, checker: auth.Auth, *, last_restore: dict | None = None, request_restart=None) -> list[Route]:
+    v = Views(store, indexer, checker, last_restore=last_restore, request_restart=request_restart)
 
     def read(fn):
         async def endpoint(request):
@@ -1334,11 +1346,14 @@ def routes(store, indexer, checker: auth.Auth) -> list[Route]:
         *table("/settings/adjust/test", POST=write(v.test_adjust)),
         *table("/clock-rules", GET=read(v.get_rules), PUT=write(v.put_rules)),
         *table("/backups", GET=read(v.backups), POST=write(v.make_backup)),
+        *table("/backups/restore", POST=write(v.restore_backup)),
         *table("/backups/export", GET=v.export_archive),
     ]
 
 
 def _reply(result) -> Response:
+    if isinstance(result, Response):
+        return result
     if result is None:
         return Response(status_code=204)
     value, status = result if isinstance(result, tuple) else (result, 200)

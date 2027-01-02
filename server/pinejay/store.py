@@ -380,6 +380,20 @@ def split_tags(value: str | None) -> list[str]:
     return [v for v in (value or "").split("|") if v]
 
 
+def upgrade_user_db(conn: sqlite3.Connection) -> None:
+    """把内存或临时连接里的旧版 user.db 升到当前版本；比当前程序新时拒绝。"""
+    found = conn.execute("PRAGMA user_version").fetchone()[0]
+    if found <= 0:
+        raise RuntimeError("备份版本无效")
+    if found > USER_VERSION:
+        raise IncompatibleDatabase(f"备份是更新版本的 RawLab Photos 建立的（版本 {found}，当前支持 {USER_VERSION}）")
+    if found < USER_VERSION:
+        for step in range(found + 1, USER_VERSION + 1):
+            for statement in _statements(USER_UPGRADES[step]):
+                conn.execute(statement)
+        conn.execute(f"PRAGMA user_version={USER_VERSION}")
+
+
 def _prepare(path, schema: str, version: int, upgrades: dict[int, str]) -> None:
     conn = sqlite3.connect(path, timeout=30, isolation_level=None)
     try:
@@ -421,6 +435,8 @@ class Store:
         _prepare(cfg.user_db, USER_SCHEMA, USER_VERSION, USER_UPGRADES)
         _prepare(cfg.previews_db, PREVIEWS_SCHEMA, PREVIEWS_VERSION, {})
         self._local = threading.local()
+        self._conns_lock = threading.Lock()
+        self._conns: list[tuple[threading.Thread, sqlite3.Connection]] = []
         # 时间和地点的推算要通读全库再写回；与手动修正同时进行时会用旧结果盖掉新的，用这把锁排队
         self.derive_lock = threading.RLock()
         # 渲染图替换、清除和重建预览涉及磁盘文件、previews.db 与 user.db，用这把锁保证一致
@@ -517,12 +533,29 @@ class Store:
         for r in c.execute("SELECT c.fingerprint FROM adjustments a JOIN contents c ON c.id=a.content_id WHERE a.changed=1 AND a.width IS NOT NULL").fetchall():
             self.sync_preview_state(r["fingerprint"], adjusted=True, conn=c)
 
+    def _track(self, conn: sqlite3.Connection) -> sqlite3.Connection:
+        """登记各线程打开的连接；close() 时能跨线程一并关掉，避免 Windows 上文件被占用而无法替换。"""
+        me = threading.current_thread()
+        with self._conns_lock:
+            alive = []
+            for t, c in self._conns:
+                if t.is_alive():
+                    alive.append((t, c))
+                else:
+                    try:
+                        c.close()
+                    except sqlite3.Error:
+                        pass
+            alive.append((me, conn))
+            self._conns = alive
+        return conn
+
     @property
     def conn(self) -> sqlite3.Connection:
         """每个线程各用一个连接，读不互相等待。"""
         conn = getattr(self._local, "conn", None)
         if conn is None:
-            conn = sqlite3.connect(self.cfg.library_db, timeout=30, isolation_level=None)
+            conn = sqlite3.connect(self.cfg.library_db, timeout=30, isolation_level=None, check_same_thread=False)
             conn.execute("ATTACH DATABASE ? AS u", (str(self.cfg.user_db),))
             conn.execute("PRAGMA foreign_keys=ON")
             conn.execute("PRAGMA main.synchronous=NORMAL")
@@ -531,7 +564,7 @@ class Store:
             conn.execute("PRAGMA journal_size_limit=16777216")
             conn.create_function("english_place", 3, places.english_text, deterministic=True)
             conn.row_factory = sqlite3.Row
-            self._local.conn = conn
+            self._local.conn = self._track(conn)
         return conn
 
     @contextmanager
@@ -554,11 +587,11 @@ class Store:
         """单独连 previews.db，避免写大图时挡住 library.db 的查询；自动提交，读完一张立刻结束事务。"""
         conn = getattr(self._local, "preview_conn", None)
         if conn is None:
-            conn = sqlite3.connect(self.cfg.previews_db, timeout=30, isolation_level=None)
+            conn = sqlite3.connect(self.cfg.previews_db, timeout=30, isolation_level=None, check_same_thread=False)
             conn.execute("PRAGMA synchronous=NORMAL")
             conn.execute("PRAGMA cache_size=-16000")
             conn.execute("PRAGMA journal_size_limit=16777216")
-            self._local.preview_conn = conn
+            self._local.preview_conn = self._track(conn)
         return conn
 
     def _p_one(self, sql: str, args=()):
@@ -688,11 +721,15 @@ class Store:
         conn.execute("COMMIT")
 
     def close(self) -> None:
-        for attr in ("conn", "preview_conn"):
-            conn = getattr(self._local, attr, None)
-            if conn is not None:
+        self._local = threading.local()
+        with self._conns_lock:
+            conns = self._conns
+            self._conns = []
+        for _, conn in conns:
+            try:
                 conn.close()
-                setattr(self._local, attr, None)
+            except sqlite3.Error:
+                pass
 
 
 def record_error(conn, photo_id: int, stage: str, message: str) -> None:
