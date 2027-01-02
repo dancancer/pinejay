@@ -3,14 +3,18 @@ import errno
 import json
 import logging
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
+import time
 import urllib.request
 from pathlib import Path
 
 from pinejay import __main__ as cli
 from pinejay import app as web
+from pinejay import indexer as idx_mod
+from pinejay import settings
 from pinejay.indexer import Indexer
 from starlette.testclient import TestClient
 
@@ -160,3 +164,78 @@ def test_desktop_log_handler_redacts_secret_and_ignores_disk_full(tmp_path):
     finally:
         handler.stream = None
         handler.close()
+
+
+def test_disk_low_pauses_indexer_allows_user_writes_and_auto_resumes(library, monkeypatch):
+    make_photo(library.root / "old.jpg", seed=1)
+    library.index()
+    old_id = library.id("old.jpg")
+
+    # 切到剩余 500 MB（不到 1 GB），再放进一张新照片
+    free_bytes = [500 * 2 ** 20]
+    monkeypatch.setattr(shutil, "disk_usage", lambda _p: shutil._ntuple_diskusage(10 * 2 ** 30, 9 * 2 ** 30, free_bytes[0]))
+    monkeypatch.setattr(idx_mod, "DISK_CHECK_EVERY", 0.05)
+    make_photo(library.root / "new.jpg", seed=2)
+
+    indexer = Indexer(library.store)
+    built = web.build(library.store, indexer, "t" * 43)
+    indexer.start()
+    try:
+        with TestClient(built, base_url=BASE, raise_server_exceptions=False) as client:
+            client.headers["Authorization"] = f"Bearer {'t' * 43}"
+            time.sleep(0.25)
+            st = client.get("/api/v1/scan").json()
+            assert st["disk_low"] is True
+            assert st["running"] is False
+            # 后台没有扫描新照片
+            assert library.store.conn.execute("SELECT COUNT(*) FROM files WHERE rel_path='new.jpg'").fetchone()[0] == 0
+
+            # 已有照片照常浏览、加星标、建相册
+            assert len(client.get("/api/v1/photos").json()["photos"]) == 1
+            assert client.post("/api/v1/photos/star", json={"photo_ids": [old_id], "starred": True}).status_code == 200
+            assert client.post("/api/v1/albums", json={"title": "低空间相册", "photo_ids": [old_id]}).status_code == 201
+
+            # 恢复空间后，不用用户手动触发，后台应自动接着把新照片整理完
+            free_bytes[0] = 10 * 2 ** 30
+            deadline = time.monotonic() + 5.0
+            ready = False
+            while time.monotonic() < deadline:
+                row = library.store.conn.execute(
+                    """SELECT c.preview_edge FROM files f
+                       JOIN photos p ON p.id=f.photo_id
+                       LEFT JOIN contents c ON c.id=p.content_id
+                       WHERE f.rel_path='new.jpg'""").fetchone()
+                if row and row[0] is not None:
+                    ready = True
+                    break
+                time.sleep(0.05)
+            assert ready, "空间恢复后后台应自动扫描并生成预览"
+            assert client.get("/api/v1/scan").json()["disk_low"] is False
+    finally:
+        indexer.close()
+
+
+def test_relief_error_message_for_nas_and_desktop(library, monkeypatch):
+    settings.update(library.store, {"map_relief": "on"})
+    monkeypatch.setattr(idx_mod, "RELIEF_EVERY", 0.05)
+    monkeypatch.setattr(idx_mod.relief, "fetch", lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("boom")))
+
+    for is_desktop, expected in ((False, "下载地形时出错了，详情见日志"), (True, "设置 -> 关于")):
+        with_config(library.store, desktop=is_desktop)
+        indexer = Indexer(library.store)
+        indexer.relief.thread.start()
+        try:
+            deadline = time.monotonic() + 3.0
+            problem = None
+            while time.monotonic() < deadline:
+                problem = indexer.status()["relief"]["problem"]
+                if problem:
+                    break
+                time.sleep(0.02)
+            assert problem is not None
+            if is_desktop:
+                assert expected in problem
+            else:
+                assert problem == expected
+        finally:
+            indexer.close()
