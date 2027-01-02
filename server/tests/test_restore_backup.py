@@ -527,7 +527,7 @@ def test_restore_triggers_background_derive_without_user_action(tmp_path):
 
 
 def test_post_restore_sync_logs_and_continues_on_errors(library, monkeypatch, caplog):
-    """恢复后 relink 或 people.tidy 抛异常时只记日志，不中断另一个步骤，也不挡服务启动。"""
+    """恢复后 relink、people.tidy 或 people.restore_confirmed 抛异常时只记日志，不中断其他步骤，也不挡服务启动。"""
     calls: list[str] = []
 
     def fail_relink(_store):
@@ -538,12 +538,17 @@ def test_post_restore_sync_logs_and_continues_on_errors(library, monkeypatch, ca
         calls.append("tidy")
         raise RuntimeError("tidy 模拟失败")
 
+    def fail_restore_confirmed(_store):
+        calls.append("restore_confirmed")
+        raise RuntimeError("restore_confirmed 模拟失败")
+
     monkeypatch.setattr(userdata, "relink", fail_relink)
     monkeypatch.setattr(people, "tidy", fail_tidy)
+    monkeypatch.setattr(people, "restore_confirmed", fail_restore_confirmed)
     caplog.set_level(logging.ERROR)
     cli_main._post_restore_sync(library.store)
-    assert calls == ["relink", "tidy"]
-    assert "relink 模拟失败" in caplog.text and "tidy 模拟失败" in caplog.text
+    assert calls == ["relink", "tidy", "restore_confirmed"]
+    assert "relink 模拟失败" in caplog.text and "tidy 模拟失败" in caplog.text and "restore_confirmed 模拟失败" in caplog.text
 
 
 def test_indexer_close_timeout_longer_only_when_restore_pending(tmp_path, monkeypatch):
@@ -647,6 +652,66 @@ def test_restore_older_backup_cleans_dangling_faces_and_regroups(library):
     listed_after = people.listing(store.conn)
     assert len(listed_after) == 2
     assert {(x["name"], x["photos"]) for x in listed_after} == {(None, 3), ("小红", 3)}
+
+
+def test_close_confirmed_faces_never_swap_across_tidy_group_and_restore(library):
+    """合照里挨得近的两张脸（相距 < SAME_SPOT）：tidy 不动、清空重分组各回各的、恢复备份各回各的，且不误伤旁边未确认的脸。"""
+    make_photo(library.root / "g.jpg", seed=5)
+    library.index()
+    store = library.store
+    cfg = store.cfg
+    settings.update(store, {"people_enabled": True})
+    cid = store.conn.execute("SELECT content_id FROM photos").fetchone()[0]
+    a, b = np.zeros(128, np.float32), np.zeros(128, np.float32)
+    a[0] = b[1] = 1
+    gap = people.SAME_SPOT * 0.8
+
+    with store.tx() as c:
+        pa = c.execute("INSERT INTO u.people(name, hidden, created_at) VALUES('甲', 0, ?)", (now(),)).lastrowid
+        pb = c.execute("INSERT INTO u.people(name, hidden, created_at) VALUES('乙', 0, ?)", (now(),)).lastrowid
+        for x, v, p in ((0.30, a, pa), (0.30 + gap, b, pb)):
+            c.execute("INSERT INTO faces(content_id, x, y, w, h, score, vec, person_id) VALUES(?,?,0.2,0.02,0.03,0.99,?,?)",
+                      (cid, x, v.tobytes(), p))
+        c.execute("INSERT INTO face_scans(content_id, model) VALUES(?,?)", (cid, people.MODEL))
+        people.remember(c, [pa, pb])
+    want = [pa, pb]
+
+    # 1. 挨得近的甲、乙，tidy 后不变
+    people.tidy(store)
+    assert [r[0] for r in store.conn.execute("SELECT person_id FROM faces ORDER BY x")] == want
+
+    # 2. person_id 都清空后跑 group(c, None)，各回各的
+    with store.tx() as c:
+        c.execute("UPDATE faces SET person_id=NULL")
+        people.group(c, None)
+    assert [r[0] for r in store.conn.execute("SELECT person_id FROM faces ORDER BY x")] == want
+
+    # 3. 备份 → 改乱人物与归属 → 恢复备份后各回各的
+    bak = userdata.backup(cfg)
+    with store.tx() as c:
+        pc = c.execute("INSERT INTO u.people(name, hidden, created_at) VALUES('丙', 0, ?)", (now(),)).lastrowid
+        c.execute("UPDATE faces SET person_id=?", (pc,))
+    store.close()
+    userdata.restore_from_backup(cfg, bak)
+    store = Store(cfg)
+    library.store = store
+    cli_main._post_restore_sync(store)
+    assert [r[0] for r in store.conn.execute("SELECT person_id FROM faces ORDER BY x")] == want
+
+    # 4. 甲确认过、旁边的脸没确认过时，旁边的脸不会被当成甲（restore_confirmed 与 group 两种路径都核对）
+    with store.tx() as c:
+        c.execute("DELETE FROM u.person_faces WHERE person_id=?", (pb,))
+        c.execute("DELETE FROM u.people WHERE id=?", (pb,))
+        c.execute("UPDATE faces SET person_id=NULL WHERE x>0.31")
+    people.restore_confirmed(store)
+    assert [r[0] for r in store.conn.execute("SELECT person_id FROM faces ORDER BY x")] == [pa, None]
+    with store.tx() as c:
+        people.group(c, None)
+    assert [r[0] for r in store.conn.execute("SELECT person_id FROM faces ORDER BY x")] == [pa, None]
+    with store.tx() as c:
+        c.execute("UPDATE faces SET person_id=NULL")
+        people.group(c, None)
+    assert [r[0] for r in store.conn.execute("SELECT person_id FROM faces ORDER BY x")] == [pa, None]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="SIGTERM 行为仅在类 Unix 上测")

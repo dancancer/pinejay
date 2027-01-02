@@ -93,10 +93,10 @@ def _listen(host: str, port: int, *, retry: bool = False) -> socket.socket:
 
 
 def _post_restore_sync(store) -> None:
-    """恢复后开门前只做快的 relink 和 tidy；耗时的 derive 留给后台首轮整理。出错只记日志，照常启动。"""
+    """恢复后开门前只做快的 relink、tidy 和恢复已确认的人物归属；耗时的 derive 留给后台首轮整理。出错只记日志，照常启动。"""
     from . import people
 
-    for label, fn in (("重新对应星标和相册", userdata.relink), ("整理人物记录", people.tidy)):
+    for label, fn in (("重新对应星标和相册", userdata.relink), ("整理人物记录", people.tidy), ("恢复人物归属", people.restore_confirmed)):
         try:
             fn(store)
         except Exception:

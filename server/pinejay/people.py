@@ -131,12 +131,38 @@ def _same_spot(a, b) -> bool:
     return abs(a[0] - b[0]) < SAME_SPOT and abs(a[1] - b[1]) < SAME_SPOT
 
 
+def _spot_dist2(a: tuple[float, float], b: tuple[float, float]) -> float:
+    dx, dy = a[0] - b[0], a[1] - b[1]
+    return dx * dx + dy * dy
+
+
 def _known(c) -> dict[str, list]:
     """内容指纹 -> [(中心, 人物, 是不是这个人)]，用户确认过的。"""
     out = defaultdict(list)
     for r in c.execute("SELECT fingerprint, cx, cy, person_id, belongs FROM u.person_faces"):
         out[r["fingerprint"]].append(((r["cx"], r["cy"]), r["person_id"], r["belongs"]))
     return out
+
+
+def _match_known(faces: list[tuple[int, float, float]], records: list[tuple[tuple[float, float], int, int]],
+                 valid_people) -> tuple[dict[int, int], dict[int, set[int]]]:
+    """以 u.person_faces 记录为准匹配同一份内容里的脸：每条记录只认离它最近且在 SAME_SPOT 内的脸；
+    一张脸被多条“是这个人”的记录选中时取最近的；“不是这个人”的记录也只作用在离它最近的那张脸上。
+    """
+    best: dict[int, tuple[float, int]] = {}
+    barred: dict[int, set[int]] = defaultdict(set)
+    for spot, pid, belongs in records:
+        if belongs and pid not in valid_people:
+            continue
+        near = [(_spot_dist2(spot, (cx, cy)), fid) for fid, cx, cy in faces if _same_spot(spot, (cx, cy))]
+        if not near:
+            continue
+        dist2, fid = min(near)
+        if not belongs:
+            barred[fid].add(pid)
+        elif fid not in best or dist2 < best[fid][0]:
+            best[fid] = (dist2, pid)
+    return {fid: pid for fid, (_, pid) in best.items()}, barred
 
 
 def group(c, fresh: set[int] | None = None) -> None:
@@ -166,13 +192,30 @@ def group(c, fresh: set[int] | None = None) -> None:
         sums[pid] = sums[pid] + vecs[i] if pid in sums else vecs[i].copy()
         sizes[pid] += 1
 
+    # 按整张图里的所有脸做最近匹配，避免已确认的脸把旁边没确认的脸也吸走
+    wanted_by_fid: dict[int, int] = {}
+    barred_by_fid: dict[int, set[int]] = defaultdict(set)
+    fp_by_cid = {r["content_id"]: r["fingerprint"] for r in rows if r["fingerprint"] in known}
+    if fp_by_cid:
+        cids = list(fp_by_cid)
+        all_faces: dict[int, list[tuple[int, float, float]]] = defaultdict(list)
+        for i in range(0, len(cids), 900):
+            chunk = cids[i:i + 900]
+            marks = ",".join("?" * len(chunk))
+            for f in c.execute(f"SELECT id, content_id, x+w/2 AS cx, y+h/2 AS cy FROM faces WHERE content_id IN ({marks})", chunk):
+                all_faces[f["content_id"]].append((f["id"], f["cx"], f["cy"]))
+        for cid, fp in fp_by_cid.items():
+            wanted, barred_map = _match_known(all_faces[cid], known[fp], people)
+            wanted_by_fid.update(wanted)
+            for fid, pids in barred_map.items():
+                barred_by_fid[fid].update(pids)
+
     for i, r in enumerate(rows):
-        for spot, pid, belongs in known.get(r["fingerprint"], ()):
-            if _same_spot(spot, (r["cx"], r["cy"])):
-                if not belongs:
-                    barred[i].add(pid)
-                elif pid in people:
-                    join(i, pid)
+        fid = r["id"]
+        if fid in barred_by_fid:
+            barred[i].update(barred_by_fid[fid])
+        if (pid := wanted_by_fid.get(fid)) is not None and (r["content_id"], pid) not in together:
+            join(i, pid)
 
     new = [i for i, r in enumerate(rows) if owner[i] is None and (fresh is None or r["content_id"] in fresh)]
     if new and (ids := [p for p in sums if p in people]):
@@ -262,37 +305,48 @@ def remember(c, person_ids) -> None:
 
 
 def tidy(store) -> None:
-    """核对 library.db 的脸与 user.db 的人物：清掉已不存在的人物编号、按 u.person_faces 恢复已确认归属，并删掉没有脸的未命名分组。"""
+    """清掉指向已不存在人物的悬空编号，并删掉没有脸的未命名分组。"""
     with store.tx() as c:
         cleared = c.execute(
             "UPDATE faces SET person_id=NULL WHERE person_id IS NOT NULL AND person_id NOT IN (SELECT id FROM u.people)"
         ).rowcount
+        c.execute("DELETE FROM u.people WHERE name IS NULL AND hidden=0 AND id NOT IN (SELECT person_id FROM faces WHERE person_id IS NOT NULL)")
+        if cleared:
+            c.execute("INSERT OR REPLACE INTO state(key, value) VALUES('people_regroup', '1')")
+
+
+def restore_confirmed(store) -> None:
+    """恢复备份后，按备份里的 u.person_faces 把已确认归属（及排除）同步回 library.db 的 faces。"""
+    with store.tx() as c:
         valid_people = {r[0] for r in c.execute("SELECT id FROM u.people")}
         known = _known(c)
-        if known:
-            fps = list(known)
-            for i in range(0, len(fps), 500):
-                chunk = fps[i:i + 500]
-                marks = ",".join("?" * len(chunk))
-                for f in c.execute(
-                    f"""SELECT a.id, a.person_id, a.x+a.w/2 AS cx, a.y+a.h/2 AS cy, ct.fingerprint
-                        FROM faces a JOIN contents ct ON ct.id=a.content_id WHERE ct.fingerprint IN ({marks})""",
-                    chunk,
-                ).fetchall():
-                    cur_pid = f["person_id"]
-                    wanted, barred = None, set()
-                    for spot, pid, belongs in known.get(f["fingerprint"], ()):
-                        if _same_spot(spot, (f["cx"], f["cy"])):
-                            if belongs and pid in valid_people:
-                                wanted = pid
-                            elif not belongs:
-                                barred.add(pid)
-                    if wanted is not None and cur_pid != wanted:
-                        c.execute("UPDATE faces SET person_id=? WHERE id=?", (wanted, f["id"]))
-                    elif wanted is None and cur_pid is not None and cur_pid in barred:
-                        c.execute("UPDATE faces SET person_id=NULL WHERE id=?", (f["id"],))
+        if not known:
+            return
+        cleared = 0
+        fps = list(known)
+        for i in range(0, len(fps), 500):
+            chunk = fps[i:i + 500]
+            marks = ",".join("?" * len(chunk))
+            by_content: dict[int, tuple[str, list[tuple[int, float, float, int | None]]]] = {}
+            for f in c.execute(
+                f"""SELECT a.id, a.content_id, a.person_id, a.x+a.w/2 AS cx, a.y+a.h/2 AS cy, ct.fingerprint
+                    FROM faces a JOIN contents ct ON ct.id=a.content_id WHERE ct.fingerprint IN ({marks})""",
+                chunk,
+            ).fetchall():
+                entry = by_content.get(f["content_id"])
+                if entry is None:
+                    entry = (f["fingerprint"], [])
+                    by_content[f["content_id"]] = entry
+                entry[1].append((f["id"], f["cx"], f["cy"], f["person_id"]))
+            for fp, face_rows in by_content.values():
+                wanted, barred_map = _match_known([(fid, cx, cy) for fid, cx, cy, _ in face_rows], known[fp], valid_people)
+                for fid, _, _, cur_pid in face_rows:
+                    if fid in wanted:
+                        if cur_pid != wanted[fid]:
+                            c.execute("UPDATE faces SET person_id=? WHERE id=?", (wanted[fid], fid))
+                    elif cur_pid is not None and cur_pid in barred_map.get(fid, ()):
+                        c.execute("UPDATE faces SET person_id=NULL WHERE id=?", (fid,))
                         cleared += 1
-        c.execute("DELETE FROM u.people WHERE name IS NULL AND hidden=0 AND id NOT IN (SELECT person_id FROM faces WHERE person_id IS NOT NULL)")
         if cleared:
             c.execute("INSERT OR REPLACE INTO state(key, value) VALUES('people_regroup', '1')")
 

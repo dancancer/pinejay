@@ -232,16 +232,16 @@ function RestoreBackupDialog({ backups, onDone, onClose, returnFocus }: { backup
               location.reload();
               return;
             }
-              setError(restoreErrorText(last.reason));
-              setStep("confirm");
-              setBusy(false);
-              onDone();
-              return;
-            }
-          } catch {
-            // 服务重启过程中会短暂断连，继续等它起来
+            setError(restoreErrorText(last.reason));
+            setStep("confirm");
+            setBusy(false);
+            onDone();
+            return;
           }
+        } catch {
+          // 服务重启过程中会短暂断连，继续等它起来
         }
+      }
     } catch (e) {
       setError(restoreApiError(e));
       setBusy(false);
