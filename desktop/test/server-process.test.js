@@ -71,7 +71,8 @@ test("runs the real server and stops it cleanly", async () => {
   const server = new ServerProcess({ command: defaultCommand() });
   try {
     const { url, token, logs } = await server.start();
-    assert.equal(logs, path.join(realpathSync(data), "logs"));
+    // Windows 临时目录常带 8.3 短路径（如 RUNNER~1），realpathSync.native 才展开成与服务端一致的长路径
+    assert.equal(logs, path.join(realpathSync.native(data), "logs"));
     assert.ok(existsSync(path.join(logs, "server.log")));
     const get = (headers) => fetch(`${url}/api/v1/library`, { headers });
     assert.equal((await get({})).status, 401);

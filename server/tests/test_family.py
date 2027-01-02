@@ -1,8 +1,10 @@
 """家人角色、隐藏文件夹零泄漏、路由权限表全覆盖与相册分享测试。"""
+import http.server
 import io
 import json
 import sqlite3
 import sys
+import threading
 import time
 from datetime import datetime, timedelta
 
@@ -11,7 +13,7 @@ import pytest
 from PIL import Image
 from starlette.testclient import TestClient
 
-from pinejay import access, api, app, auth, copies, edits, embed, folders, geo, people, places, scan, search, settings, shares, similar, trips, userdata
+from pinejay import access, api, app, auth, copies, edits, embed, folders, geo, people, places, scan, search, settings, shares, similar, trips, updates, userdata
 from pinejay.indexer import Indexer
 from pinejay.store import Store, now
 
@@ -1095,6 +1097,7 @@ def test_geo_refresh_isolates_hidden_nearby_and_geo_days_and_toggles_both_ways(l
     assert fam.get("/api/v1/photos", params={"q": "京都"}).json()["total"] == 0
 
 
+@pytest.mark.timing
 def test_geo_refresh_70k_performance(library, tmp_path):
     """7 万张照片（含隐藏文件夹、GPS 锚点与 100 天 geo_days）重算地点耗时平稳。"""
     secret_root = tmp_path / "hidden70k_geo"
@@ -1140,6 +1143,7 @@ def test_geo_refresh_70k_performance(library, tmp_path):
     assert median_ms < limit_ms, f"7 万张照片 geo.refresh 过慢：{median_ms:.1f}ms"
 
 
+@pytest.mark.timing
 def test_family_70k_performance_overhead_under_10ms(library, tmp_path):
     """7 万张照片时，家人首页与时间线比主人多花不超过 10 毫秒。"""
     secret_root = tmp_path / "hidden70k"
@@ -1250,38 +1254,58 @@ def test_limit_and_all_passwords_checked(library, monkeypatch):
 
 def test_permissions_on_every_route(library, monkeypatch):
     monkeypatch.setattr(auth, "SCRYPT_LOG_N", 8)
-    store = library.store
-    built = _pw_app(store)
-    owner = _login(built, OWNER_PW)
-    share = shares.create(store, userdata.create_album(store, "公开", []), allow_download=True)["token"]
-    routes = api.routes(store, Indexer(store), auth.Auth(store, None))
-    # 每个请求都经过 Gate 和路由。空参数和不存在的编号可以报业务错误，不能跳过验权。
-    for mode in ["guest", "share", "none", *access.PERMISSIONS, "owner"]:
-        if mode in ("guest", "share"):
-            c = TestClient(built, base_url=BASE, headers={"Origin": BASE})
-            if mode == "share":
-                c.headers["Authorization"] = f"Bearer {share}"
-        elif mode == "owner":
-            c = owner
-        else:
-            auth.save_role(store, {"name": mode, "password": "password-" + mode, "can": [] if mode == "none" else [mode]})
-            c = _login(built, "password-" + mode)
-        for route in sorted(routes, key=lambda r: r.path == "/session" and "DELETE" in r.methods):
-            path = route.path
-            method, = route.methods - {"HEAD"}
-            key = method, path
-            url = "/api/v1" + _sample_path(path.replace("{token:str}", share).replace("{id:int}", "99999"))
-            kw = {"json": {}} if method in ("POST", "PATCH", "PUT") and path != "/uploads" else {}
-            r = c.request(method, url, **kw)
-            if key in EXPECTED_PUBLIC_ROUTES or mode == "owner":
-                allowed = r.status_code not in (401, 403)
-            elif mode in ("guest", "share"):
-                allowed = r.status_code == 401
-            elif key in COVERED_FAMILY_ROUTES or mode in PERMISSION_ROUTES.get(key, ()):
-                allowed = r.status_code not in (401, 403)
+
+    # POST /updates/check 会查版本更新，测试不能连外网，用本机假接口兜住
+    class FakeReleases(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"[]")
+
+        def log_message(self, *_):
+            pass
+
+    fake_github = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeReleases)
+    threading.Thread(target=fake_github.serve_forever, daemon=True).start()
+    monkeypatch.setattr(updates, "RELEASES_URL", f"http://127.0.0.1:{fake_github.server_port}/releases")
+    try:
+        store = library.store
+        built = _pw_app(store)
+        owner = _login(built, OWNER_PW)
+        share = shares.create(store, userdata.create_album(store, "公开", []), allow_download=True)["token"]
+        routes = api.routes(store, Indexer(store), auth.Auth(store, None))
+        # 每个请求都经过 Gate 和路由。空参数和不存在的编号可以报业务错误，不能跳过验权。
+        for mode in ["guest", "share", "none", *access.PERMISSIONS, "owner"]:
+            if mode in ("guest", "share"):
+                c = TestClient(built, base_url=BASE, headers={"Origin": BASE})
+                if mode == "share":
+                    c.headers["Authorization"] = f"Bearer {share}"
+            elif mode == "owner":
+                c = owner
             else:
-                allowed = r.status_code == 403
-            assert allowed and r.status_code < 500, (mode, key, r.status_code, r.text[:150])
+                auth.save_role(store, {"name": mode, "password": "password-" + mode, "can": [] if mode == "none" else [mode]})
+                c = _login(built, "password-" + mode)
+            for route in sorted(routes, key=lambda r: r.path == "/session" and "DELETE" in r.methods):
+                path = route.path
+                method, = route.methods - {"HEAD"}
+                key = method, path
+                url = "/api/v1" + _sample_path(path.replace("{token:str}", share).replace("{id:int}", "99999"))
+                kw = {"json": {}} if method in ("POST", "PATCH", "PUT") and path != "/uploads" else {}
+                r = c.request(method, url, **kw)
+                if key in EXPECTED_PUBLIC_ROUTES or mode == "owner":
+                    allowed = r.status_code not in (401, 403)
+                elif mode in ("guest", "share"):
+                    allowed = r.status_code == 401
+                elif key in COVERED_FAMILY_ROUTES or mode in PERMISSION_ROUTES.get(key, ()):
+                    allowed = r.status_code not in (401, 403)
+                else:
+                    allowed = r.status_code == 403
+                assert allowed and r.status_code < 500, (mode, key, r.status_code, r.text[:150])
+    finally:
+        fake_github.shutdown()
+        fake_github.server_close()
 
 
 def test_hidden_album_slots_and_edits(library, tmp_path):

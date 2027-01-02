@@ -31,6 +31,8 @@ uv run pytest -n auto                    # 运行测试
 uv run python bench/bench_api.py         # 用合成的 10 万张实测接口耗时
 ```
 
+卡着具体耗时的测试标了 `timing`，本机默认照跑；推送到 GitHub 后由 `.github/workflows/test.yml` 在 Linux、macOS、Windows 上自动跑全套测试并用 `-m "not timing"` 跳过这类耗时门槛。
+
 本机启动（不用密码，按提示打开带令牌的链接）：
 
 ```sh

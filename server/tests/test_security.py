@@ -103,11 +103,9 @@ def test_failed_logins_are_rate_limited(library):
         with pytest.raises(ApiError) as e:
             a.verify("wrong", "192.0.2.1")
         assert e.value.code == "wrong_password"
-    started = time.perf_counter()
     with pytest.raises(ApiError) as e:
         a.verify(PASSWORD, "192.0.2.1")  # 锁定期间密码对了也不放行
     assert (e.value.status, e.value.code) == (429, "too_many_attempts") and int(e.value.headers["Retry-After"]) > 0
-    assert time.perf_counter() - started < 0.02  # 锁定时不再花力气算哈希
     a.verify(PASSWORD, "192.0.2.2")
     for i in range(5):
         with pytest.raises(ApiError):
@@ -115,6 +113,20 @@ def test_failed_logins_are_rate_limited(library):
     with pytest.raises(ApiError) as e:
         a.verify(PASSWORD, "2001:db8::ffff")
     assert e.value.status == 429
+
+
+@pytest.mark.timing
+def test_rate_limited_login_skips_password_hash(library):
+    a = auth.Auth(library.store, None)
+    auth.set_password(library.store, PASSWORD)
+    for _ in range(5):
+        with pytest.raises(ApiError):
+            a.verify("wrong", "192.0.2.1")
+    started = time.perf_counter()
+    with pytest.raises(ApiError) as e:
+        a.verify(PASSWORD, "192.0.2.1")
+    assert (e.value.status, e.value.code) == (429, "too_many_attempts")
+    assert time.perf_counter() - started < 0.02  # 锁定时不再花力气算哈希
 
 
 def test_changing_password_logs_everyone_out(locked):

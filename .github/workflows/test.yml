@@ -1,0 +1,268 @@
+name: Tests
+
+on:
+  push:
+    branches:
+      - main
+      - development
+      - "feature/**"
+    paths-ignore:
+      - "docs/**"
+      - "design/**"
+      - "*.md"
+  pull_request:
+    paths-ignore:
+      - "docs/**"
+      - "design/**"
+      - "*.md"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Windows 下让 Python 统一用 UTF-8，避免中文日志和断言输出乱码
+  PYTHONUTF8: "1"
+
+jobs:
+  server:
+    name: Server (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - macos-15
+          - windows-latest
+    steps:
+      - name: Keep LF line endings on Windows
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          # 固定 0.9.5（与各开发机一致）：新版 uv 在 Windows 生成的 .exe 启动器不再内嵌 zip，tests/conftest.py 里的 _win_launcher 认不出来
+          version: "0.9.5"
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: "server/uv.lock"
+          working-directory: server
+
+      - name: Install ffmpeg (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+
+      - name: Set up Node for ffmpeg installer
+        if: runner.os != 'Linux'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      - name: Install ffmpeg (macOS / Windows)
+        if: runner.os != 'Linux'
+        run: |
+          node --input-type=module -e '
+            import { appendFileSync } from "node:fs";
+            import path from "node:path";
+            import { installFfmpeg } from "./desktop/scripts/ffmpeg.mjs";
+            const base = process.env.RUNNER_TEMP || ".";
+            const outDir = path.join(base, "pinejay-ffmpeg", "bin");
+            const cacheDir = path.join(base, "pinejay-ffmpeg", "cache");
+            const res = await installFfmpeg({ cacheDir, outDir });
+            console.log("installed ffmpeg:", res.key, res.files.join(", "));
+            if (!process.env.GITHUB_PATH) throw new Error("GITHUB_PATH is not set");
+            appendFileSync(process.env.GITHUB_PATH, outDir + "\n");
+          '
+
+      - name: Sync server dependencies
+        working-directory: server
+        run: uv sync --locked
+
+      - name: Verify ffmpeg and HEVC encoding
+        working-directory: server
+        run: |
+          uv run python -c "import shutil, subprocess, tempfile; from pathlib import Path; from pinejay import video; t = video.find_tools(); assert t.status == 'ready' and t.ffmpeg and t.ffprobe, t; d = tempfile.mkdtemp(); out = Path(d) / 'hevc.mp4'; subprocess.run([t.ffmpeg, '-y', '-v', 'error', '-f', 'lavfi', '-i', 'color=c=blue:s=64x64:r=24:d=0.2', '-c:v', 'libx265', '-pix_fmt', 'yuv420p10le', '-x265-params', 'log-level=error', '-tag:v', 'hvc1', str(out)], check=True); info = video.probe(out, tools=t); shutil.rmtree(d, ignore_errors=True); assert info['codec'] == 'hevc', info; print('ffmpeg ready:', t.ffmpeg)"
+
+      - name: Run server tests (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        working-directory: server
+        run: |
+          # macOS runner 默认打开文件数上限可能偏低（256），并行跑 SQLite 测试前先抬高软上限
+          ulimit -n 4096 2>/dev/null || true
+          uv run pytest -n auto -m "not timing"
+
+      - name: Run server tests (Windows)
+        if: runner.os == 'Windows'
+        working-directory: server
+        run: uv run pytest -n auto -m "not timing"
+
+  web:
+    name: Web
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Rewrite painted-atlas SSH URL to HTTPS
+        run: |
+          # painted-atlas 是公开仓库但锁文件记的是 ssh 地址，runner 没有 ssh 钥匙，这里临时改走 https
+          git config --global url."https://github.com/dancancer/painted-atlas".insteadOf "ssh://git@github.com/dancancer/painted-atlas"
+          git config --global --add url."https://github.com/dancancer/painted-atlas".insteadOf "git@github.com:dancancer/painted-atlas"
+
+      - name: Install web dependencies
+        working-directory: web
+        run: npm ci
+
+      - name: Typecheck, test, and build web
+        working-directory: web
+        run: |
+          npm run check
+          npm test
+          node --test e2e/split.test.mjs
+          npm run build
+
+  e2e:
+    name: Browser E2E (shard ${{ matrix.shard }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard:
+          - 0
+          - 1
+          - 2
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          # 固定 0.9.5（与各开发机一致）：新版 uv 在 Windows 生成的 .exe 启动器不再内嵌 zip，tests/conftest.py 里的 _win_launcher 认不出来
+          version: "0.9.5"
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: "server/uv.lock"
+          working-directory: server
+
+      - name: Install ffmpeg and CJK fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg fonts-noto-cjk
+          google-chrome --version
+          test -n "$(fc-list :lang=zh)"
+
+      - name: Rewrite painted-atlas SSH URL to HTTPS
+        run: |
+          git config --global url."https://github.com/dancancer/painted-atlas".insteadOf "ssh://git@github.com/dancancer/painted-atlas"
+          git config --global --add url."https://github.com/dancancer/painted-atlas".insteadOf "git@github.com:dancancer/painted-atlas"
+
+      - name: Sync server dependencies
+        working-directory: server
+        run: uv sync --locked
+
+      - name: Verify ffmpeg and HEVC encoding
+        working-directory: server
+        run: |
+          uv run python -c "import shutil, subprocess, tempfile; from pathlib import Path; from pinejay import video; t = video.find_tools(); assert t.status == 'ready' and t.ffmpeg and t.ffprobe, t; d = tempfile.mkdtemp(); out = Path(d) / 'hevc.mp4'; subprocess.run([t.ffmpeg, '-y', '-v', 'error', '-f', 'lavfi', '-i', 'color=c=blue:s=64x64:r=24:d=0.2', '-c:v', 'libx265', '-pix_fmt', 'yuv420p10le', '-x265-params', 'log-level=error', '-tag:v', 'hvc1', str(out)], check=True); info = video.probe(out, tools=t); shutil.rmtree(d, ignore_errors=True); assert info['codec'] == 'hevc', info; print('ffmpeg ready:', t.ffmpeg)"
+
+      - name: Install and build web
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Run browser E2E shard
+        working-directory: web
+        env:
+          E2E_SHARD: ${{ matrix.shard }}
+        run: |
+          node e2e/split.mjs --check --total 3
+          node e2e/split.mjs --shard "$E2E_SHARD" --total 3 --log "$RUNNER_TEMP/e2e-shard-${E2E_SHARD}.log"
+
+      - name: Upload E2E log on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-log-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/e2e-shard-${{ matrix.shard }}.log
+          if-no-files-found: warn
+          retention-days: 7
+
+  desktop:
+    name: Desktop (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - macos-15
+          - windows-latest
+    steps:
+      - name: Keep LF line endings on Windows
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          # 固定 0.9.5（与各开发机一致）：新版 uv 在 Windows 生成的 .exe 启动器不再内嵌 zip，tests/conftest.py 里的 _win_launcher 认不出来
+          version: "0.9.5"
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: "server/uv.lock"
+          working-directory: server
+
+      - name: Sync server runtime dependencies
+        working-directory: server
+        run: uv sync --locked --no-dev
+
+      - name: Run desktop tests
+        working-directory: desktop
+        run: npm test

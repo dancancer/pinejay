@@ -43,3 +43,6 @@ packages = ["pinejay"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+markers = [
+  "timing: 卡着具体耗时的速度测试，本机默认照跑，云端 CI 用 -m 'not timing' 跳过",
+]

@@ -251,6 +251,13 @@ def test_place_suggestions_accept_common_formats(library, client, query, expecte
     assert (top["country"], top["province"], top["city"]) == expected
 
 
+def test_place_warmup_prepares_suggestions(library, client):
+    places.warmup(library.store.cfg.places_file)
+    res = client.get("/api/v1/places", params={"q": "杭州市"})
+    assert res.status_code == 200 and res.json()["places"][0]["city"] == "杭州"
+
+
+@pytest.mark.timing
 def test_place_warmup_makes_first_suggestion_fast(library, client):
     import time
     places.warmup(library.store.cfg.places_file)

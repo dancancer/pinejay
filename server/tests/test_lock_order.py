@@ -4,6 +4,7 @@ import threading
 import time
 import traceback
 
+import pytest
 from PIL import Image
 
 from pinejay import edits, folders, userdata
@@ -230,7 +231,7 @@ def test_all_write_apis_respect_lock_order_and_behavior(library, tmp_path):
     assert not violations
 
 
-def _run_concurrent_with_derive_lock(store, action):
+def _run_concurrent_with_derive_lock(store, action, *, check_elapsed: bool = True):
     """线程 A 拿着 derive_lock 准备开事务，线程 B 同时执行 action；旧写法下必互锁耗尽 busy_timeout。"""
     a_has_lock = threading.Event()
     b_entered_tx = threading.Event()
@@ -287,11 +288,12 @@ def _run_concurrent_with_derive_lock(store, action):
 
     assert not ta.is_alive() and not tb.is_alive(), "并发线程卡死未退出"
     assert not errors, f"并发出错：{errors!r}"
-    assert elapsed < 0.7, f"并发耗时过长（疑似锁序反转等待）：{elapsed:.2f}s"
+    if check_elapsed:
+        assert elapsed < 0.7, f"并发耗时过长（疑似锁序反转等待）：{elapsed:.2f}s"
 
 
 def test_concurrent_derive_lock_and_create_album_or_clear_edit(library):
-    """一个线程拿着 derive_lock 准备开事务，另一个线程建相册或清编辑，都要很快完成。"""
+    """一个线程拿着 derive_lock 准备开事务，另一个线程建相册或清编辑，不会死锁或报错。"""
     _make_screenshot(library.root / "Screenshot_a.png", (50, 90, 130))
     _make_screenshot(library.root / "Screenshot_b.png", (130, 90, 50))
     library.index()
@@ -304,9 +306,31 @@ def test_concurrent_derive_lock_and_create_album_or_clear_edit(library):
 
     created = {}
     _run_concurrent_with_derive_lock(
-        store, lambda: created.__setitem__("id", userdata.create_album(store, "并发相册", [shot_a]))
+        store,
+        lambda: created.__setitem__("id", userdata.create_album(store, "并发相册", [shot_a])),
+        check_elapsed=False,
     )
     assert created.get("id") and _tucked(store, shot_a) == 0
 
-    _run_concurrent_with_derive_lock(store, lambda: edits.clear(store, fp_b, 1))
+    _run_concurrent_with_derive_lock(store, lambda: edits.clear(store, fp_b, 1), check_elapsed=False)
     assert _tucked(store, shot_b) == 1
+
+
+@pytest.mark.timing
+def test_concurrent_derive_lock_finishes_within_700ms(library):
+    """同上，额外核对并发耗时卡在 0.7 秒内（防止锁序反转等待）。"""
+    _make_screenshot(library.root / "Screenshot_a.png", (50, 90, 130))
+    _make_screenshot(library.root / "Screenshot_b.png", (130, 90, 50))
+    library.index()
+    store = library.store
+    shot_a = library.id("Screenshot_a.png")
+    shot_b = library.id("Screenshot_b.png")
+    fp_b = _fp_of(store, shot_b)
+    edits.put(store, fp_b, 0, {"exp": 0.3})
+
+    _run_concurrent_with_derive_lock(
+        store,
+        lambda: userdata.create_album(store, "并发相册", [shot_a]),
+        check_elapsed=True,
+    )
+    _run_concurrent_with_derive_lock(store, lambda: edits.clear(store, fp_b, 1), check_elapsed=True)

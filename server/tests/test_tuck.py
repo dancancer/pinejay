@@ -314,6 +314,7 @@ def test_tuck_vision_incremental_refresh_and_v8_background_upgrade(library, cfg,
     assert library.store.conn.execute("SELECT tucked FROM photos WHERE id=?", (up_pid,)).fetchone()[0] == 1
 
 
+@pytest.mark.timing
 def test_tuck_70k_performance_overhead_under_10ms(library):
     """7 万张照片（含 3500 张收起截图与用户标记）时，开启收起比关闭多花不超过 10 毫秒。"""
     fid = library.folder_id

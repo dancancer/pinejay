@@ -31,7 +31,7 @@ for i in range(12):
 `, join(dir, "photos")], { cwd: SERVER });
   execFileSync("uv", ["run", "pinejay", "--data-dir", join(dir, "data"), "add-folder", join(dir, "photos")], { cwd: SERVER });
   execFileSync("uv", ["run", "pinejay", "--data-dir", join(dir, "data"), "scan"], { cwd: SERVER });
-  server = spawn("uv", ["run", "pinejay", "--data-dir", join(dir, "data"), "serve", "--desktop"], { cwd: SERVER, stdio: ["pipe", "pipe", "ignore"], env: { ...process.env, PINEJAY_RELIEF_URL: "http://127.0.0.1:1/" } }); // 地形不真的去下载
+  server = spawn("uv", ["run", "pinejay", "--data-dir", join(dir, "data"), "serve", "--desktop"], { cwd: SERVER, stdio: ["pipe", "pipe", "ignore"], env: { ...process.env, PINEJAY_RELIEF_URL: "http://127.0.0.1:1/", PINEJAY_MODEL_URL: "http://127.0.0.1:1/{name}" } }); // 地形和模型不真的去下载
   const line = await new Promise(resolve => server.stdout.once("data", d => resolve(JSON.parse(String(d).split("\n")[0]))));
   address = line;
   browser = await chromium.launch({ channel: "chrome" });
@@ -2045,14 +2045,21 @@ test("相册换顺序、刷新不闪错序、正序年份条跳转与普通相�
     await page.locator(`.tile[data-id="${setup.picked[2]}"] .pick`).click();
     await page.getByRole("button", { name: "设为封面" }).waitFor();
 
-    // 设为封面后，相册列表立刻显示新封面
+    // 设为封面后，等相册列表刷新出新封面（相册页会先画缓存再拉最新列表）
+    const waitCover = async (photoId, msg) => {
+      try {
+        await card.locator(`img[src*="/photos/${photoId}/small"]`).waitFor({ timeout: 5000 });
+      } catch {
+        assert.fail(`${msg}（实际封面：${await card.locator("img").getAttribute("src").catch(() => null)}）`);
+      }
+    };
     const patched = page.waitForResponse(r => r.url().endsWith(`/albums/${setup.manual.id}`) && r.request().method() === "PATCH" && r.ok());
     await page.getByRole("button", { name: "设为封面" }).click();
     await patched;
     await page.getByRole("link", { name: "相册" }).click();
     const card = page.locator(".albums button", { hasText: "顺序封面测试" });
     await card.waitFor();
-    assert.ok((await card.locator("img").getAttribute("src")).includes(`/photos/${coverCandidate}/small`), "相册列表未立刻更新为新封面");
+    await waitCover(coverCandidate, "相册列表未立刻更新为新封面");
 
     // 把封面照片移出相册后，封面回到自动选的第一张
     await card.click();
@@ -2064,7 +2071,7 @@ test("相册换顺序、刷新不闪错序、正序年份条跳转与普通相�
     await removed;
     await page.getByRole("link", { name: "相册" }).click();
     await card.waitFor();
-    assert.ok((await card.locator("img").getAttribute("src")).includes(`/photos/${setup.picked[0]}/small`), "移出封面后未回到自动选的第一张");
+    await waitCover(setup.picked[0], "移出封面后未回到自动选的第一张");
 
     // 2. 普通相册切到从早到晚：右侧年份正序排，年份标签月份框和挂历年份跳转都对，Shift 连选也对
     await card.click();
@@ -4949,18 +4956,21 @@ Image.new("RGB", (300, 600), (40, 120, 200)).save(root / "shots/IMG_long.png", f
     execFileSync("uv", ["run", "pinejay", "--data-dir", dataDir, "add-folder", photoRoot], { cwd: SERVER });
     execFileSync("uv", ["run", "pinejay", "--data-dir", dataDir, "scan"], { cwd: SERVER });
     // 给收起的截屏图写入一个仅出现在收起照片里的人物，供验证人物页全收起空状态
+    // 同时把全部照片记为已扫脸，防止后台 people.run 重扫纯色合成图时把这里写入的假人脸删掉
     execFileSync("uv", ["run", "python", "-c", `
 import sys, numpy as np
 from pathlib import Path
 from pinejay.config import Config
 from pinejay.store import Store, now
-from pinejay import settings
+from pinejay import people, settings
 store = Store(Config(Path(sys.argv[1])))
 with store.tx() as c:
     cid = c.execute("SELECT content_id FROM photos WHERE stem='img_long'").fetchone()[0]
     pid = c.execute("INSERT INTO u.people(name, hidden, created_at) VALUES('截屏小人', 0, ?)", (now(),)).lastrowid
     c.execute("INSERT INTO faces(content_id, x, y, w, h, score, vec, person_id) VALUES(?, 0.1, 0.1, 0.4, 0.4, 0.9, ?, ?)",
               (cid, np.ones(128, dtype=np.float32).tobytes(), pid))
+    c.executemany("INSERT OR REPLACE INTO face_scans(content_id, model) VALUES(?, ?)",
+                  [(r[0], people.MODEL) for r in c.execute("SELECT id FROM contents").fetchall()])
 settings.update(store, {"people_enabled": True})
 store.close()
 `, dataDir], { cwd: SERVER });
@@ -4968,7 +4978,7 @@ store.close()
     tuckServer = spawn("uv", ["run", "pinejay", "--data-dir", dataDir, "serve", "--host", "127.0.0.1", "--port", "0"], {
       cwd: SERVER,
       stdio: ["ignore", "pipe", "ignore"],
-      env: { ...process.env, PINEJAY_RELIEF_URL: "http://127.0.0.1:1/" },
+      env: { ...process.env, PINEJAY_RELIEF_URL: "http://127.0.0.1:1/", PINEJAY_MODEL_URL: "http://127.0.0.1:1/{name}" },
     });
     const openUrl = await new Promise((resolve, reject) => {
       let buf = "";

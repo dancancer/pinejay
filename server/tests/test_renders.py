@@ -600,6 +600,28 @@ def test_burst_cover_updates_only_on_edit_state_toggle(library):
         idx.close()
 
 
+def test_timeline_query_plan_skips_edits_and_renders(library):
+    """时间线查询不触碰 u.edits / u.renders，且返回总数正确。"""
+    make_photo(library.root / "a.jpg", seed=1, taken="2024-06-01T10:00:00")
+    make_photo(library.root / "b.jpg", seed=2, taken="2024-06-02T10:00:00")
+    library.index()
+    conn = library.store.conn
+    fp = conn.execute("SELECT fingerprint FROM contents LIMIT 1").fetchone()[0]
+    with library.store.tx() as c:
+        c.execute(
+            "INSERT INTO u.edits(fingerprint, version, seq, cleared, state, unknown_slices, updated_at) VALUES(?,1,1,0,'{}','{}','2024-06-01T00:00:00')",
+            (fp,))
+        c.execute(
+            "INSERT INTO u.renders(fingerprint, version, full, width, height, size, color, digest, created_at) VALUES(?,1,1,1600,1200,500000,'#123456','0123456789abcdef','2024-06-01T00:00:00')",
+            (fp,))
+    where, args = search.build_where({})
+    tl_plan = " ".join(r["detail"] for r in conn.execute(
+        f"EXPLAIN QUERY PLAN SELECT substr(p.taken_at,1,7), COUNT(*) FROM {search._source(where)} WHERE {where} GROUP BY 1 ORDER BY 1 DESC", args))
+    assert "edits" not in tl_plan and "renders" not in tl_plan
+    assert search.timeline(conn, {})["total"] == 2
+
+
+@pytest.mark.timing
 def test_70k_photos_500_edits_home_and_timeline_overhead_under_5ms(cfg):
     """7 万张照片里 500 条编辑时，首页和时间线查询多花不超过 5 毫秒。"""
     store = Store(cfg)
