@@ -6690,3 +6690,163 @@ test("硬盘快满左下角常驻提示，写满时按语言显示原因", async
     await page.unroute("**/api/v1/photos/star");
   }
 });
+
+test("多选批量改地点和时间、恢复自动、撤销、键盘走通与权限隔离", async () => {
+  await home();
+  // 跳到 2022 年 7 月（只有十余张照片，全部直接渲染在首屏，既有无定位照片也有 trip 里带 GPS 的照片）
+  const picks = await page.evaluate(async () => {
+    const pg = await fetch("/api/v1/photos?date_from=2022-07-01&date_to=2022-07-31&limit=50").then(r => r.json());
+    const gps = pg.photos.find(p => p.place_name && !p.place_inferred);
+    const plain = pg.photos.filter(p => !p.place_name).slice(0, 2);
+    return { gps, plain };
+  });
+  assert.ok(picks.gps && picks.plain.length === 2, "测试集应包含 2022-07 带 GPS 与无定位照片");
+  const ids = [picks.plain[0].id, picks.plain[1].id, picks.gps.id];
+
+  // 先把其中一张无定位照片单张改成苏州，验证后面批量改并撤销时能恢复这个手动值
+  await page.evaluate(id => fetch(`/api/v1/photos/${id}`, {
+    method: "PATCH", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ place: { country: "中国", province: "江苏省", city: "苏州" } }),
+  }), picks.plain[0].id);
+
+  // 进 2022-07 筛选视图，3 张照片全部在屏幕上直接勾选
+  await page.goto(`${address.url}/?from=2022-07-01&to=2022-07-31`);
+  await page.locator(".tile img").first().waitFor();
+  for (const id of ids) {
+    const tile = page.locator(`.tile[data-id="${id}"]`);
+    await tile.scrollIntoViewIfNeeded();
+    await tile.locator(".pick").click({ force: true });
+  }
+  await page.locator(".bar").getByText("已选 3 张").waitFor();
+
+  // 1) 失败时弹窗不关、选择不丢、说清原因
+  await page.route("**/api/v1/photos/correct", route => route.fulfill({
+    status: 500, contentType: "application/json",
+    body: JSON.stringify({ error: { code: "internal_error", message: "boom" } }),
+  }), { times: 1 });
+  await page.locator(".bar").getByRole("button", { name: "改地点和时间" }).click();
+  await page.getByRole("menuitem", { name: "改地点" }).click();
+  const dlg = page.getByRole("dialog");
+  await dlg.getByLabel("改地点").fill("杭州市");
+  await dlg.getByRole("option", { name: "中国 浙江省 杭州" }).click();
+  await dlg.getByRole("button", { name: "保存" }).click();
+  await dlg.locator(".err").waitFor();
+  assert.equal(await dlg.isVisible(), true, "失败时弹窗不能关闭");
+  assert.equal(await page.locator(".bar").getByText("已选 3 张").isVisible(), true, "失败时选择不能丢失");
+
+  // 2) 真请求保存：默认勾选“自带定位的照片不改”，应提示“已改 2 张，1 张自带定位，没有改”，带撤销
+  await dlg.getByRole("button", { name: "保存" }).click();
+  await dlg.waitFor({ state: "detached" });
+  const toastEl = page.locator("[data-sonner-toast]", { hasText: "已改 2 张，1 张自带定位，没有改" });
+  await toastEl.waitFor();
+  assert.equal(await page.locator(".bar").count(), 0, "成功后应清空选择");
+  // 验证服务端状态：无定位的 2 张已改成杭州，带 GPS 的没改
+  const afterPlace = await page.evaluate(arr => Promise.all(arr.map(id => fetch(`/api/v1/photos/${id}`).then(r => r.json()))), ids);
+  assert.equal(afterPlace[0].place.city, "杭州");
+  assert.equal(afterPlace[1].place.city, "杭州");
+  assert.equal(afterPlace[2].place.source, "gps");
+
+  // 3) 点撤销：恢复之前的手动值（苏州）和原本无定位的状态
+  await toastEl.getByRole("button", { name: "撤销" }).click();
+  await page.locator("[data-sonner-toast]", { hasText: "已撤销" }).waitFor();
+  const afterUndoPlace = await page.evaluate(arr => Promise.all(arr.map(id => fetch(`/api/v1/photos/${id}`).then(r => r.json()))), ids);
+  assert.equal(afterUndoPlace[0].place.city, "苏州");
+  assert.equal(afterUndoPlace[1].place, null);
+
+  // 4) 批量改时间（整体挪动）+ 撤销
+  for (const id of [picks.plain[0].id, picks.plain[1].id]) {
+    const tile = page.locator(`.tile[data-id="${id}"]`);
+    await tile.scrollIntoViewIfNeeded();
+    await tile.locator(".pick").click({ force: true });
+  }
+  await page.locator(".bar").getByRole("button", { name: "改地点和时间" }).click();
+  await page.getByRole("menuitem", { name: "改时间" }).click();
+  const timeDlg = page.getByRole("dialog");
+  await timeDlg.getByText(/最早一张现在是/).waitFor();
+  const origAt0 = afterUndoPlace[0].taken.at;
+  const origAt1 = afterUndoPlace[1].taken.at;
+  const earliestOrig = origAt0 < origAt1 ? origAt0 : origAt1;
+  const shiftedTarget = earliestOrig.replace(/T\d\d:/, "T12:");
+  await timeDlg.getByLabel("最早一张的真实时间").fill(shiftedTarget);
+  await timeDlg.getByText(/改完后：/).waitFor();
+  await timeDlg.getByRole("button", { name: "保存" }).click();
+  await timeDlg.waitFor({ state: "detached" });
+  const timeToast = page.locator("[data-sonner-toast]", { hasText: "已改 2 张" }).last();
+  await timeToast.waitFor();
+  const afterShift = await page.evaluate(arr => Promise.all(arr.map(id => fetch(`/api/v1/photos/${id}`).then(r => r.json()))), [picks.plain[0].id, picks.plain[1].id]);
+  assert.notEqual(afterShift[0].taken.at, origAt0);
+  await timeToast.getByRole("button", { name: "撤销" }).click();
+  await page.waitForTimeout(300);
+  const afterUndoShift = await page.evaluate(arr => Promise.all(arr.map(id => fetch(`/api/v1/photos/${id}`).then(r => r.json()))), [picks.plain[0].id, picks.plain[1].id]);
+  assert.equal(afterUndoShift[0].taken.at, origAt0);
+  assert.equal(afterUndoShift[1].taken.at, origAt1);
+
+  // 5) 恢复自动的地点和时间：先清掉 plain[0] 的苏州，再点一次提示都没有手动改过
+  const t0 = page.locator(`.tile[data-id="${picks.plain[0].id}"]`);
+  await t0.scrollIntoViewIfNeeded();
+  await t0.locator(".pick").click({ force: true });
+  await page.locator(".bar").getByRole("button", { name: "改地点和时间" }).click();
+  await page.getByRole("menuitem", { name: "恢复自动的地点和时间" }).click();
+  await page.locator("[data-sonner-toast]", { hasText: "已改 1 张" }).last().waitFor();
+  await t0.locator(".pick").click({ force: true });
+  await page.locator(".bar").getByRole("button", { name: "改地点和时间" }).click();
+  await page.getByRole("menuitem", { name: "恢复自动的地点和时间" }).click();
+  await page.locator("[data-sonner-toast]", { hasText: "选中的照片都没有手动改过地点或时间" }).waitFor();
+  await page.keyboard.press("Escape");
+  await page.locator(".bar").waitFor({ state: "detached" });
+
+  // 6) 纯键盘走通：选照片 -> 打开菜单 -> 打开改地点弹窗 -> 按 Esc 不清空选择并回焦点 -> 再打开 -> 键盘输入并保存 -> 恢复
+  await t0.locator(".open").focus();
+  await page.keyboard.press("x");
+  await page.locator(".bar").waitFor();
+  const batchTrigger = page.locator(".bar").getByRole("button", { name: "改地点和时间" });
+  await batchTrigger.focus();
+  await page.keyboard.press("Enter");
+  await page.getByRole("menuitem", { name: "改地点" }).waitFor();
+  await page.keyboard.press("Enter");
+  await page.getByRole("dialog").waitFor();
+  await page.keyboard.press("Escape");
+  await page.getByRole("dialog").waitFor({ state: "detached" });
+  assert.equal(await page.locator(".bar").getByText("已选 1 张").isVisible(), true, "弹窗按 Esc 不应清空已选");
+  await page.waitForFunction(() => document.activeElement?.textContent?.includes("改地点和时间"));
+  await page.keyboard.press("Enter");
+  await page.getByRole("menuitem", { name: "改地点" }).waitFor();
+  await page.keyboard.press("Enter");
+  await page.getByRole("dialog").waitFor();
+  await page.keyboard.type("苏州");
+  await page.getByRole("option", { name: /苏州/ }).first().waitFor();
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Space"); // 取消勾选“自带定位的照片不改”
+  assert.equal(await page.getByRole("checkbox", { name: "自带定位的照片不改" }).getAttribute("data-state"), "unchecked");
+  await page.keyboard.press("Tab"); // 取消
+  await page.keyboard.press("Tab"); // 保存
+  await page.keyboard.press("Enter");
+  await page.getByRole("dialog").waitFor({ state: "detached" });
+  await page.locator("[data-sonner-toast]", { hasText: "已改 1 张" }).last().waitFor();
+  // 还原测试数据
+  await page.evaluate(id => fetch(`/api/v1/photos/${id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ place: null }) }), picks.plain[0].id);
+
+  // 7) 权限隔离：没有 info 权限的家人看不到按钮；只有 info 权限的家人能选中并看到按钮
+  const famNoInfoCtx = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: "zh-CN" });
+  const famOnlyInfoCtx = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: "zh-CN" });
+  try {
+    const p1 = await famNoInfoCtx.newPage();
+    await p1.route("**/api/v1/session", r => r.fulfill({ json: { authenticated: true, mode: "password", role: "family", can: ["star", "albums"], role_name: "无改信息权" } }));
+    await p1.goto(`${address.url}/open?token=${address.token}`);
+    await p1.locator(".tile img").first().waitFor();
+    await p1.locator(".tile .pick").first().click({ force: true });
+    await p1.locator(".bar").waitFor();
+    assert.equal(await p1.locator(".bar").getByRole("button", { name: "改地点和时间" }).count(), 0);
+
+    const p2 = await famOnlyInfoCtx.newPage();
+    await p2.route("**/api/v1/session", r => r.fulfill({ json: { authenticated: true, mode: "password", role: "family", can: ["info"], role_name: "只改信息" } }));
+    await p2.goto(`${address.url}/open?token=${address.token}`);
+    await p2.locator(".tile img").first().waitFor();
+    await p2.locator(".tile .pick").first().click({ force: true });
+    await p2.locator(".bar").getByRole("button", { name: "改地点和时间" }).waitFor();
+  } finally {
+    await famNoInfoCtx.close();
+    await famOnlyInfoCtx.close();
+  }
+  assert.deepEqual(errors, []);
+});

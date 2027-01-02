@@ -67,6 +67,9 @@ export interface Place {
   source: PlaceSource; inferred: boolean; name_inferred?: boolean;
 }
 export interface PlaceCandidate { country: string | null; province: string | null; city: string | null; name: string }
+export interface PlaceInput { country?: string | null; province?: string | null; city?: string | null; lat?: number | null; lon?: number | null }
+export interface CorrectBeforeItem { photo_id: number; taken_at?: string | null; place?: PlaceInput | null }
+export interface CorrectResult { changed: number; skipped: number; before: CorrectBeforeItem[] }
 
 export interface PhotoFile { id: number; rel_path: string; kind: string; role: string; size: number; download_url: string }
 export interface PhotoEdit {

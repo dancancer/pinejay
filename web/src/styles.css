@@ -603,14 +603,15 @@ svg.lucide rect { rx: 1px; }
 .mapbox .maplibregl-ctrl-attrib a { color: inherit; }
 [data-theme="dark"] .mapbox .maplibregl-ctrl-attrib-button { filter: invert(1); }
 [data-sonner-toast] { --y: translateY(0) !important; transition: opacity .14s !important; }
-body:has(.upload-bar):has(.bar) [data-sonner-toaster] { --offset-bottom: 160px !important; }
+body:has(.bar) [data-sonner-toaster] { --offset-bottom: calc(max(96px, var(--bar-h, 54px) + 38px)) !important; }
+body:has(.upload-bar):has(.bar) [data-sonner-toaster] { --offset-bottom: calc(max(160px, var(--bar-h, 54px) + 102px)) !important; }
 @media (max-width: 760px) {
   body:has(.bar) [data-sonner-toaster] {
-    --offset-bottom: calc(176px + env(safe-area-inset-bottom)) !important;
-    --mobile-offset-bottom: calc(176px + env(safe-area-inset-bottom)) !important;
+    --offset-bottom: calc(var(--bar-h, 140px) + 82px + env(safe-area-inset-bottom)) !important;
+    --mobile-offset-bottom: calc(var(--bar-h, 140px) + 82px + env(safe-area-inset-bottom)) !important;
   }
   body:has(.upload-bar):has(.bar) [data-sonner-toaster] {
-    --offset-bottom: calc(240px + env(safe-area-inset-bottom)) !important;
-    --mobile-offset-bottom: calc(240px + env(safe-area-inset-bottom)) !important;
+    --offset-bottom: calc(var(--bar-h, 140px) + 146px + env(safe-area-inset-bottom)) !important;
+    --mobile-offset-bottom: calc(var(--bar-h, 140px) + 146px + env(safe-area-inset-bottom)) !important;
   }
 }

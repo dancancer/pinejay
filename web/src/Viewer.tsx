@@ -3,6 +3,7 @@ import { Aperture, Archive, ArchiveRestore, ChevronDown, ChevronLeft, ChevronRig
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { toast } from "sonner";
 import { ErrorMsg } from "@/components/ErrorMsg";
+import { PlacePicker } from "@/components/PlacePicker";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -24,7 +25,7 @@ import { readStorage, writeStorage } from "./lib/theme";
 import { AUTOPLAY_SECONDS, readAutoplaySeconds, useFullscreen, useIdle, useStored } from "./lib/viewing";
 import { clamp, FIT, MIN_SCALE, needsLarge, pan, pinch, toggleZoom, zoomAt, type Bounds, type Box, type Point, type Zoom } from "./lib/zoom";
 import { useLookSpec } from "./looks";
-import type { AdjustField, ClockScope, Photo, PhotoDetail, PhotoFile, PhotoRender, PlaceCandidate } from "./types";
+import type { AdjustField, ClockScope, Photo, PhotoDetail, PhotoFile, PhotoRender, PlaceInput } from "./types";
 import { folderUrl } from "./views/Folders";
 
 const TOOL = "size-10 max-[760px]:size-11 rounded-lg text-white hover:bg-white/15 hover:text-white dark:hover:bg-white/15";
@@ -752,46 +753,14 @@ function NoteSection({ p, readonly, onChange }: { p: PhotoDetail; readonly?: boo
 }
 
 function PlaceEditor({ p, onChange }: { p: PhotoDetail; onChange(d: PhotoDetail): void }) {
-  const trigger = useRef<HTMLButtonElement>(null), composing = useRef(false);
-  const timer = useRef<number | null>(null), gen = useRef(0);
-  const inflight = useRef<{ q: string; promise: Promise<PlaceCandidate[]>; stop: AbortController } | null>(null);
-  const [editing, setEditing] = useState(false), [q, setQ] = useState("");
-  const [result, setResult] = useState<{ q: string; items: PlaceCandidate[] } | null>(null);
-  const [active, setActive] = useState(0), [saving, setSaving] = useState(false), [error, setError] = useState("");
-  const typed = q.trim(), fresh = result?.q === typed, items = fresh ? result.items : [];
-  const cancelPending = () => {
-    if (timer.current !== null) { clearTimeout(timer.current); timer.current = null; }
-    inflight.current?.stop.abort();
-    inflight.current = null;
-  };
+  const trigger = useRef<HTMLButtonElement>(null), gen = useRef(0);
+  const [editing, setEditing] = useState(false), [saving, setSaving] = useState(false), [error, setError] = useState("");
   const close = () => {
     gen.current++;
-    cancelPending();
-    setEditing(false); setQ(""); setResult(null); setSaving(false);
+    setEditing(false); setSaving(false);
     requestAnimationFrame(() => trigger.current?.focus());
   };
-  useEffect(() => {
-    if (!editing) return;
-    cancelPending();
-    const run = () => {
-      timer.current = null;
-      const stop = new AbortController();
-      const promise = api.places(typed, stop.signal);
-      inflight.current = { q: typed, promise, stop };
-      void promise.then(list => {
-        if (inflight.current?.promise === promise) inflight.current = null;
-        setResult({ q: typed, items: list });
-        setActive(0);
-      }, () => {
-        if (inflight.current?.promise === promise) inflight.current = null;
-      });
-    };
-    if (typed) timer.current = window.setTimeout(run, 120);
-    else run();
-    return cancelPending;
-  }, [editing, typed]);
-
-  const save = async (next: { country?: string | null; province?: string | null; city?: string | null } | null) => {
+  const save = async (next: PlaceInput | null) => {
     const id = gen.current;
     setSaving(true); setError("");
     try {
@@ -802,69 +771,18 @@ function PlaceEditor({ p, onChange }: { p: PhotoDetail; onChange(d: PhotoDetail)
       if (gen.current === id) { setError((e as Error).message); setSaving(false); }
     }
   };
-  const options: ({ kind: "pick"; item: PlaceCandidate } | { kind: "typed"; text: string })[] = [
-    ...items.map(item => ({ kind: "pick" as const, item })),
-    ...(typed ? [{ kind: "typed" as const, text: typed }] : []),
-  ];
-  const choose = (opt: (typeof options)[number]) => {
-    if (opt.kind === "pick") void save({ country: opt.item.country, province: opt.item.province, city: opt.item.city });
-    else void save({ city: opt.text });
-  };
-  // 按回车时若当前输入的候选还没回来，先等它回来再决定选候选还是按自定义城市保存
-  const submit = async () => {
-    if (saving) return;
-    if (fresh) {
-      const pick = options[active] ?? options[0];
-      if (pick) choose(pick);
-      return;
-    }
-    const id = gen.current;
-    setSaving(true); setError("");
-    try {
-      let list: PlaceCandidate[];
-      if (inflight.current?.q === typed) {
-        list = await inflight.current.promise;
-      } else {
-        cancelPending();
-        const stop = new AbortController();
-        const promise = api.places(typed, stop.signal);
-        inflight.current = { q: typed, promise, stop };
-        list = await promise;
-        if (inflight.current?.promise === promise) inflight.current = null;
-      }
-      if (gen.current !== id) return;
-      setResult({ q: typed, items: list });
-      setActive(0);
-      if (list[0]) await save({ country: list[0].country, province: list[0].province, city: list[0].city });
-      else if (typed) await save({ city: typed });
-      else setSaving(false);
-    } catch (e) {
-      if (gen.current === id) { setError((e as Error).message); setSaving(false); }
-    }
-  };
 
   if (!editing) {
     return <>
       <p className="mt-1">
-        <Button ref={trigger} variant="link" className="h-auto p-0 mr-3.5 text-sm font-normal" onClick={() => { setQ(""); setResult(null); setError(""); setEditing(true); }}>{t.fixPlace}</Button>
+        <Button ref={trigger} variant="link" className="h-auto p-0 mr-3.5 text-sm font-normal" onClick={() => { setError(""); setEditing(true); }}>{t.fixPlace}</Button>
         {p.place?.source === "manual" && <Button variant="link" className="h-auto p-0 text-sm font-normal" disabled={saving} onClick={() => void save(null)}>{t.undoPlace}</Button>}
       </p>
       <ErrorMsg>{error}</ErrorMsg>
     </>;
   }
-  return <form onSubmit={e => { e.preventDefault(); if (!composing.current) void submit(); }}>
-    <Input autoFocus aria-label={t.fixPlace} placeholder={t.placeHint} value={q} disabled={saving} onFocus={e => e.currentTarget.scrollIntoView({ block: "center" })} onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }} onChange={e => setQ(e.target.value)} onKeyDown={e => {
-      if (e.nativeEvent.isComposing) return;
-      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); }
-      else if (e.key === "Enter") { e.preventDefault(); void submit(); }
-      else if (e.key === "ArrowDown" && options.length) { e.preventDefault(); setActive(i => (i + 1) % options.length); }
-      else if (e.key === "ArrowUp" && options.length) { e.preventDefault(); setActive(i => (i - 1 + options.length) % options.length); }
-    }} />
-    {options.length > 0 && <div role="listbox" aria-label={t.placeHint} className="mt-1.5 grid gap-0.5 rounded-lg border border-border bg-popover p-1">
-      {options.map((opt, i) => <Button key={opt.kind === "pick" ? `${opt.item.country ?? ""}|${opt.item.province ?? ""}|${opt.item.city ?? ""}|${i}` : `typed:${opt.text}`} type="button" variant="ghost" role="option" aria-selected={i === active} disabled={saving} className={i === active ? "h-auto min-h-9 w-full justify-start whitespace-normal px-2.5 py-1.5 text-left text-sm font-normal bg-accent text-accent-foreground" : "h-auto min-h-9 w-full justify-start whitespace-normal px-2.5 py-1.5 text-left text-sm font-normal"} onMouseEnter={() => setActive(i)} onClick={() => choose(opt)}>
-        {opt.kind === "pick" ? opt.item.name : t.useTypedPlace(opt.text)}
-      </Button>)}
-    </div>}
+  return <form onSubmit={e => e.preventDefault()}>
+    <PlacePicker autoFocus disabled={saving} scrollOnFocus onPick={place => void save(place)} onEscape={close} onError={setError} />
     <div className="acts"><Button type="button" variant="secondary" onClick={close}>{t.cancel}</Button></div>
     <ErrorMsg>{error}</ErrorMsg>
   </form>;
