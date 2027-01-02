@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { buildSearch, exitSearchUrl, readScope, searchUrl, withoutScopeUrl, withPlainUrl } from "./search";
+import { buildSearch, emptySearchSemanticNotice, exitSearchUrl, readScope, searchPlaceholder, searchUrl, withoutScopeUrl, withPlainUrl } from "./search";
 
 describe("readScope", () => {
   it("reads scope from person, album, starred, trip, and /search urls", () => {
@@ -199,5 +199,34 @@ describe("buildSearch", () => {
     );
     expect(crossTrip.empty).toBe(false);
     expect(crossTrip.filters).toEqual({ date_from: "2020-01-01", date_to: "2020-01-05" });
+  });
+});
+
+describe("searchPlaceholder & emptySearchSemanticNotice", () => {
+  const labels = {
+    searchIn: (n: string) => `在“${n}”里找`,
+    searchHint: "说说你要找的画面",
+    searchHintBasic: "搜人名、地点、年份、相机或文件名",
+  };
+
+  it("shows semantic hint only when ready, hides hint while loading, and keeps scoped hint", () => {
+    expect(searchPlaceholder(null, undefined, labels)).toBe("");
+    expect(searchPlaceholder(null, "ready", labels)).toBe("说说你要找的画面");
+    expect(searchPlaceholder(null, "off", labels)).toBe("搜人名、地点、年份、相机或文件名");
+    expect(searchPlaceholder(null, "preparing", labels)).toBe("搜人名、地点、年份、相机或文件名");
+    expect(searchPlaceholder(null, "not_installed", labels)).toBe("搜人名、地点、年份、相机或文件名");
+    expect(searchPlaceholder("京都", undefined, labels)).toBe("在“京都”里找");
+    expect(searchPlaceholder("京都", "off", labels)).toBe("在“京都”里找");
+  });
+
+  it("shows empty-search smart guidance only to owner with text search when off or preparing", () => {
+    expect(emptySearchSemanticNotice("off", false, true)).toBe("off");
+    expect(emptySearchSemanticNotice("preparing", false, true)).toBe("preparing");
+    expect(emptySearchSemanticNotice("ready", false, true)).toBeNull();
+    expect(emptySearchSemanticNotice("not_installed", false, true)).toBeNull();
+    expect(emptySearchSemanticNotice(undefined, false, true)).toBeNull();
+    expect(emptySearchSemanticNotice("off", true, true)).toBeNull();
+    expect(emptySearchSemanticNotice("preparing", true, true)).toBeNull();
+    expect(emptySearchSemanticNotice("off", false, false)).toBeNull();
   });
 });

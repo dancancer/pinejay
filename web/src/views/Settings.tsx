@@ -20,13 +20,13 @@ import { go, useAsync } from "../lib/hooks";
 import { size } from "../lib/size";
 import { LOOKS, PALETTES, type Look, type Palette, type Theme } from "../lib/theme";
 import { LOOK_SPECS } from "../looks";
-import type { Folder, Library, Scan } from "../types";
+import type { Folder, Library, Scan, UpdateCheck } from "../types";
 import { AdjustElsewhere, Care, Clock, Connections, Vision, VisionAdvanced } from "./More";
 import { ScanChanges } from "./ScanChanges";
 import { FamilyAndSharesSection } from "./Sharing";
 import { SmallVideosSection } from "./SmallVideos";
 
-declare global { interface Window { pinejayDesktop?: { chooseFolder(): Promise<string | null> } } }
+declare global { interface Window { pinejayDesktop?: { chooseFolder(): Promise<string | null>; openLogs?(): Promise<void> } } }
 
 export function SwitchRow({ id, checked, disabled, onChange, title, children }: { id: string; checked: boolean; disabled?: boolean; onChange(v: boolean): void; title: string; children?: ReactNode }) {
   return <label htmlFor={id} className="switch-row min-h-10 py-0.5 cursor-pointer has-[button:disabled]:cursor-default">
@@ -244,6 +244,7 @@ const SETTINGS_SECTIONS = [
   ["set-look", () => t.lookAndFeel],
   ["set-backup", () => t.backup],
   ["set-keys", () => t.keysTitle],
+  ["set-about", () => t.aboutTitle],
 ] as const;
 
 export function Settings({ look, setLook, theme, setTheme, palette, setPalette, mode, library, changed, scan }: { look: Look; setLook(v: Look): void; theme: Theme; setTheme(v: Theme): void; palette: Palette; setPalette(v: Palette): void; mode: string; library?: Library; changed(): void; scan: Scan | null }) {
@@ -254,7 +255,7 @@ export function Settings({ look, setLook, theme, setTheme, palette, setPalette, 
   const menuBtns = useRef<Record<number, HTMLButtonElement | null>>({});
   const [error, fail] = useState(""), [advError, failAdv] = useState(""), scanning = !!scan?.running;
   const [activeSection, setActiveSection] = useState<string>("set-folders");
-  const pageRef = useRef<HTMLDivElement>(null), lookSecRef = useRef<HTMLElement>(null), keepLookY = useRef<number | null>(null), lockTocUntil = useRef(0);
+  const pageRef = useRef<HTMLDivElement>(null), lookSecRef = useRef<HTMLElement>(null), keepLookY = useRef<number | null>(null), lockTocUntil = useRef(0), pendingHash = useRef(location.hash.slice(1));
   const again = () => { reload(); changed(); };
   const excluding = folders?.find(f => f.id === excludingId) ?? null;
   const runAdv = async (job: Promise<unknown>) => { try { await job; failAdv(""); again(); } catch (e) { failAdv((e as Error).message); } };
@@ -310,6 +311,25 @@ export function Settings({ look, setLook, theme, setTheme, palette, setPalette, 
     const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
     el.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "start" });
   };
+
+  // 从外部跳到 /settings#set-xxx 时滚到对应一节；文件夹与设置加载撑高页面后再对齐一次，用户手动滚动则取消
+  useEffect(() => {
+    if (!pendingHash.current) return;
+    const cancel = () => { pendingHash.current = ""; };
+    for (const ev of ["wheel", "touchstart", "pointerdown"] as const) window.addEventListener(ev, cancel, { capture: true, passive: true, once: true });
+    return () => { for (const ev of ["wheel", "touchstart", "pointerdown"] as const) window.removeEventListener(ev, cancel, { capture: true }); };
+  }, []);
+
+  useEffect(() => {
+    const id = pendingHash.current;
+    if (!id) return;
+    const el = document.getElementById(id);
+    if (!el) { pendingHash.current = ""; return; }
+    lockTocUntil.current = Date.now() + 400;
+    setActiveSection(id);
+    el.scrollIntoView({ behavior: "auto", block: "start" });
+    if (folders !== undefined && settings !== undefined) pendingHash.current = "";
+  }, [folders, settings]);
 
   const seen = scan?.progress.embed, sem = library?.features.semantic_search, got = scan?.insight.semantic_download, device = scan?.insight.semantic_device, auto = library?.features.auto_adjust, faces = library?.features.people;
   return <div ref={pageRef} className="page settings-page"><header className="title"><h1>{t.settings}</h1></header>
@@ -448,6 +468,8 @@ export function Settings({ look, setLook, theme, setTheme, palette, setPalette, 
         <Separator />
         <section id="set-keys" className="set"><h2>{t.keysTitle}</h2><div className="set-body"><p className="soft">{t.keysHint}</p>
           <div className="acts"><Button variant="secondary" onClick={() => dispatchEvent(new Event("show-shortcuts"))}>{t.keysShow}</Button></div></div></section>
+        <Separator />
+        <AboutSection version={library?.version} />
         {mode === "password" && <><Separator /><section className="set"><span className="set-spacer" aria-hidden="true" /><div className="set-body"><Button variant="secondary" onClick={() => void api.signOut().finally(() => location.assign("/"))}>{t.signOut}</Button></div></section></>}
       </div>
     </div>
@@ -457,6 +479,57 @@ export function Settings({ look, setLook, theme, setTheme, palette, setPalette, 
     {excluding && <ExcludeDialog folder={excluding} onDone={again} onClose={() => setExcludingId(null)} returnFocus={dialogReturn} />}
     {removing && <Ask title={t.removeFolder} text={t.removeFolderAsk(removing.name || removing.path || "")} yes={t.removeFolder} onNo={() => remove(null)} onYes={() => { void run(api.removeFolder(removing.id)); remove(null); }} returnFocus={dialogReturn} />}
   </div>;
+}
+
+const REPO_URL = "https://github.com/dancancer/rawlab-photos";
+const RELEASES_PAGE = `${REPO_URL}/releases`;
+
+function AboutSection({ version }: { version?: string }) {
+  const [checking, setChecking] = useState(false);
+  const [result, setResult] = useState<UpdateCheck | null>(null);
+  const [failed, setFailed] = useState(false);
+  const openLogs = window.pinejayDesktop?.openLogs;
+
+  const check = async () => {
+    setChecking(true);
+    setFailed(false);
+    setResult(null);
+    try {
+      setResult(await api.checkUpdates());
+    } catch {
+      setFailed(true);
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  const downloadUrl = result?.url?.startsWith(`${RELEASES_PAGE}/`) ? result.url : null;
+  return <section id="set-about" className="set"><h2>{t.aboutTitle}</h2><div className="set-body">
+    <p className="font-medium text-foreground">RawLab Photos{version && <span className="soft num font-normal ml-2">{version}</span>}</p>
+    <div className="acts items-center">
+      <Button variant="secondary" disabled={checking} onClick={() => void check()}>{checking ? t.updateChecking : t.updateCheck}</Button>
+      {result?.status === "up_to_date" && <span className="soft text-sm" role="status">{t.updateLatest}</span>}
+      {result?.status === "no_releases" && <span className="soft text-sm" role="status">{t.updateNone}</span>}
+      {result?.status === "update_available" && result.latest && (
+        <span className="text-sm inline-flex flex-wrap items-center gap-x-2 gap-y-1" role="status">
+          <span>{t.updateAvailable(result.latest)}</span>
+          {downloadUrl && <Button asChild variant="link" className="h-auto p-0 text-sm font-normal"><a href={downloadUrl} target="_blank" rel="noopener noreferrer">{t.updateDownload}</a></Button>}
+        </span>
+      )}
+      {failed && (
+        <ErrorMsg className="mt-0">
+          {t.updateFailed}{" "}
+          <Button asChild variant="link" className="h-auto p-0 text-[13px] font-normal align-baseline"><a href={RELEASES_PAGE} target="_blank" rel="noopener noreferrer">{t.updateReleases}</a></Button>
+        </ErrorMsg>
+      )}
+    </div>
+    {openLogs && <div className="acts"><Button variant="secondary" onClick={() => void openLogs().catch(() => {})}>{t.aboutOpenLogs}</Button></div>}
+    <p className="soft small mt-4">
+      <Button asChild variant="link" className="h-auto p-0 text-[13px] font-normal">
+        <a href={REPO_URL} target="_blank" rel="noopener noreferrer">{t.aboutSource}</a>
+      </Button>
+    </p>
+  </div></section>;
 }
 
 /** 用各主题自己的变量画小示意图，跟着当前深浅和配色自动变化，不触发另一套数字字体下载。 */
