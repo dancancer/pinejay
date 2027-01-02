@@ -634,6 +634,7 @@
 | --- | --- |
 | `POST /settings/vision/test` | 使用已保存的 `vision_base_url` 和密钥请求模型列表，返回 `{"models": […]}`。传入 `{"model": "名称"}` 时改为发一张纯色小图试用这个模型。失败时返回 502 `model_unreachable`，`details.reason` 为 `certificate`、`refused`、`not_found`、`busy`、`timeout`、`no_answer` 或 `rejected` |
 | `POST /settings/adjust/test` | 问修图服务能不能用，返回 `{"parallel"}`，即最多同时修几张，填了几台时是合计。可传还没保存的 `adjust_url`、`adjust_key` 先试，不传就用已保存的。失败时返回 502 `adjust_unreachable`，`details.reason` 为 `refused`、`not_found`、`timeout`、`no_answer`、`outdated`（服务和这边的版本不一样）或服务自己给的错误代码；填了几台时，`details.host` 是不能用的那一台 |
-| `GET /backups` | 返回备份目录路径和已有备份文件列表 `{"folder", "backups": [{"name", "size"}]}` |
+| `GET /backups` | 返回备份目录路径、已有备份文件列表和本次运行最近一次恢复结果 `{"folder", "backups": [{"name", "size"}], "last_restore": {"id", "name", "ok", "error", "at"} \| null}` |
 | `POST /backups` | 立即备份 `user.db`，返回 `201 {"name"}` |
+| `POST /backups/restore` | 仅主人。传 `{"name"}`（必须是 `GET /backups` 列出的文件名，不能含路径）。校验备份完好且版本不比当前程序新（否则返回 409）后写待办文件，返回 `202 {"name", "id"}`，随后服务自动停下并用同一端口与令牌重启。恢复前会先把现在的 `user.db` 另存一份；只把备份里的星标、相册、人物、手动修正和 `todo_album_id` 合并回当前库，保持现在的文件夹、登录会话、家人角色、密码与其他设置不变，收回的分享不复活，现有 RawLab 修图保留并补回备份里独有的记录（新 `seq` 顺延）。结果记在 `GET /backups` 的 `last_restore` |
 | `GET /backups/export` | 流式打包导出全部整理结果（`application/zip`，不落盘大临时文件）：含带 BOM 的 `照片.csv`、`相册.csv`、整理过照片的 `xmp/` 附属文件（仅写入用户改过的时间与地点）以及 `说明.txt` |
