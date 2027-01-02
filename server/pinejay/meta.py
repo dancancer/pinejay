@@ -1,10 +1,8 @@
 """读取拍摄参数。装了 exiftool 就用它（认得的相机和格式最全），没有就用自带的 exifread 读常见字段。"""
 import json
 import logging
-import os
 import re
 import subprocess
-import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
@@ -36,39 +34,6 @@ TAGS = [
 BAD_LENS = re.compile(r"^(unknown|----|-+|0|n/a|none|\(?unknown.*)$", re.IGNORECASE)
 # 富士用拜耳传感器的机型，其余 RAF 视为 X-Trans
 FUJI_BAYER = re.compile(r"GFX|X-A\d|X-T100|X-T200|XF10|^X100$|FinePix", re.IGNORECASE)
-
-
-class ExifTool:
-    """常驻进程，省去每批照片重新启动的时间。只传读取用的参数。"""
-
-    def __init__(self, exe: str):
-        self.proc = subprocess.Popen(
-            [exe, "-stay_open", "True", "-@", "-", "-common_args", "-json", "-fast", "-charset", "filename=utf8"],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-        self.lock = threading.Lock()
-
-    def metadata(self, paths: list[str]) -> list[dict]:
-        # 参数按行传递，文件名里带换行就可能被当成别的参数（包括会改写文件的参数），调用方要先挑出来
-        assert not any("\n" in p or "\r" in p for p in paths)
-        with self.lock:
-            self.proc.stdin.write(("\n".join([f"-{t}" for t in TAGS] + paths) + "\n-execute\n").encode("utf-8"))
-            self.proc.stdin.flush()
-            buf, fd = bytearray(), self.proc.stdout.fileno()
-            while not buf.rstrip(b"\r\n").endswith(b"{ready}"):
-                chunk = os.read(fd, 65536)
-                if not chunk:
-                    raise RuntimeError("exiftool 进程意外退出")
-                buf.extend(chunk)
-        out = bytes(buf).rstrip(b"\r\n")[: -len(b"{ready}")].strip()
-        return json.loads(out) if out else []
-
-    def close(self) -> None:
-        try:
-            self.proc.stdin.write(b"-stay_open\nFalse\n")
-            self.proc.stdin.flush()
-            self.proc.wait(timeout=5)
-        except Exception:
-            self.proc.kill()
 
 
 def read_basic(path) -> dict:
@@ -203,31 +168,47 @@ COLUMNS = list(extract({}, "jpg", "", 0))
 
 
 class Reader:
-    """一轮整理期间共用的读取器；exiftool 进程用到时才启动。"""
+    """并发读取一批照片的拍摄参数；每批启动一次 exiftool，读完即退，不常驻后台。"""
 
     def __init__(self, exiftool: str | None, workers: int = 4):
         self.exe, self.workers = exiftool, workers
-        self._tools: list[ExifTool] = []
+
+    def _exiftool(self, paths: list[str]) -> list[dict]:
+        # 参数按行传递，文件名里带换行就可能被当成别的参数（包括会改写文件的参数），调用方要先挑出来
+        assert not any("\n" in p or "\r" in p for p in paths)
+        if not paths:
+            return []
+        payload = ("\n".join([*(f"-{t}" for t in TAGS), *paths]) + "\n").encode("utf-8")
+        # 有文件读不出来时 exiftool 退出码非 0，但其余文件的 JSON 照常可用，不能按退出码判失败
+        res = subprocess.run(
+            [self.exe, "-json", "-fast", "-charset", "filename=utf8", "-@", "-"],
+            input=payload, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        )
+        out = res.stdout.strip()
+        if not out:
+            raise RuntimeError(f"exiftool 没有输出（退出码 {res.returncode}）")
+        data = json.loads(out)
+        if not isinstance(data, list) or not all(isinstance(r, dict) for r in data):
+            raise ValueError("exiftool 返回格式异常")
+        return data
 
     def read(self, paths: list) -> list[dict]:
         """逐个返回记录，读不了的返回 {"Error": 原因}。"""
-        if self.exe and not self._tools:
-            self._tools = [ExifTool(self.exe) for _ in range(self.workers)]
+        if not paths:
+            return []
         chunks = [list(range(i, len(paths), self.workers)) for i in range(min(self.workers, len(paths)))]
         out: list[dict] = [{}] * len(paths)
 
         def work(n: int) -> None:
-            simple = [i for i in chunks[n] if self._tools and not set("\r\n") & set(str(paths[i]))]
+            simple = [i for i in chunks[n] if self.exe and not set("\r\n") & set(str(paths[i]))]
             if simple:
                 try:
-                    found = {r.get("SourceFile"): r for r in self._tools[n].metadata([paths[i].as_posix() for i in simple])}
+                    found = {r.get("SourceFile"): r for r in self._exiftool([paths[i].as_posix() for i in simple])}
                     for i in simple:
                         out[i] = found.get(paths[i].as_posix()) or {"Error": "exiftool 没有返回结果"}
                 except (OSError, RuntimeError, ValueError) as exc:
-                    # 某个文件让它崩了：这一批改用自带的读法，进程重新启动
+                    # 这一批出错时改用自带的读法
                     log.warning("exiftool 出错，改用简单读法：%s", exc)
-                    self._tools[n].close()
-                    self._tools[n] = ExifTool(self.exe)
                     simple = []
             for i in set(chunks[n]) - set(simple):
                 try:
@@ -240,11 +221,6 @@ class Reader:
         with ThreadPoolExecutor(self.workers) as ex:
             list(ex.map(work, range(len(chunks))))
         return out
-
-    def close(self) -> None:
-        for t in self._tools:
-            t.close()
-        self._tools = []
 
 
 # 后来装上了 exiftool 时，之前用简单读法读的重读一遍，补全镜头和冷门格式。
