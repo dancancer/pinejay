@@ -239,3 +239,57 @@ def test_relief_error_message_for_nas_and_desktop(library, monkeypatch):
                 assert problem == expected
         finally:
             indexer.close()
+
+
+def test_disk_low_keeps_daily_backup_and_avoids_log_spam_when_truly_full(library, monkeypatch, caplog):
+    from pinejay import userdata
+
+    free_bytes = [500 * 2 ** 20]
+    monkeypatch.setattr(shutil, "disk_usage", lambda _p: shutil._ntuple_diskusage(10 * 2 ** 30, 9 * 2 ** 30, free_bytes[0]))
+    monkeypatch.setattr(idx_mod, "DISK_CHECK_EVERY", 0.05)
+
+    # 剩几百 MB 时后台整理停住，但每日备份照常完成
+    make_photo(library.root / "pending.jpg", seed=9)
+    indexer = Indexer(library.store)
+    indexer.start()
+    try:
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline and not userdata.backups(library.store.cfg):
+            time.sleep(0.02)
+        assert len(userdata.backups(library.store.cfg)) == 1
+        assert library.store.conn.execute("SELECT COUNT(*) FROM files WHERE rel_path='pending.jpg'").fetchone()[0] == 0
+    finally:
+        assert indexer.close(timeout=2)
+
+    # 真写满导致备份失败时，每轮复查不重复刷错，且只记一行告警不打堆栈；空间恢复后再自动补上
+    for p in userdata.backups(library.store.cfg):
+        p.unlink()
+    real_backup = userdata.backup_if_due
+    attempts = [0]
+    fail = [True]
+
+    def flaky_backup(cfg):
+        attempts[0] += 1
+        if fail[0]:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real_backup(cfg)
+
+    monkeypatch.setattr(userdata, "backup_if_due", flaky_backup)
+    caplog.set_level(logging.WARNING, logger="pinejay.indexer")
+    indexer2 = Indexer(library.store)
+    indexer2.start()
+    try:
+        time.sleep(0.3)
+        assert attempts[0] == 1
+        warns = [r for r in caplog.records if "自动备份用户数据失败" in r.getMessage()]
+        assert len(warns) == 1
+        assert warns[0].exc_info is None
+
+        fail[0] = False
+        free_bytes[0] = 10 * 2 ** 30
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline and not userdata.backups(library.store.cfg):
+            time.sleep(0.02)
+        assert len(userdata.backups(library.store.cfg)) == 1
+    finally:
+        assert indexer2.close(timeout=2)

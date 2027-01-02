@@ -196,6 +196,7 @@ class Indexer:
         self._relief_busy = False          # 正在下载地形，或者马上就要开始
         self._device: dict = {}            # 最近一次看图用的是显卡还是处理器，见 embed.Looker
         self._counts: tuple | None = None
+        self._backup_retry_at = 0.0
         self._scan_due = threading.Event()
         self._similar_due = threading.Event()
 
@@ -277,8 +278,21 @@ class Indexer:
         if not self._disk_low():
             return False
         lane.wake.clear()
+        if self.closing.is_set():
+            return True
         lane.wake.wait(DISK_CHECK_EVERY)
         return True
+
+    def _backup_if_due(self) -> None:
+        """每日备份照常执行；硬盘真写满时只记一行告警，隔一小时或空间恢复后再试。"""
+        if time.monotonic() < self._backup_retry_at:
+            return
+        try:
+            userdata.backup_if_due(self.store.cfg)
+            self._backup_retry_at = 0.0
+        except Exception as exc:
+            log.warning("自动备份用户数据失败：%s", exc)
+            self._backup_retry_at = time.monotonic() + 3600
 
     def status(self) -> dict:
         conn = self.store.conn
@@ -333,7 +347,10 @@ class Indexer:
 
     def _files_loop(self) -> None:
         while not self.closing.is_set():
+            self._backup_if_due()
             if self._wait_if_disk_low(self.files):
+                if not self._disk_low():
+                    self._backup_retry_at = 0.0
                 continue
             if self._guard(lambda: tuck.pending(self.store.conn), False):
                 self._guard(lambda: tuck.refresh(self.store))
@@ -347,9 +364,11 @@ class Indexer:
                 triggered = self.files.wake.wait(max(0.1, min(3600, left)))
             if self.closing.is_set():
                 return
+            self._backup_if_due()
             if self._wait_if_disk_low(self.files):
+                if not self._disk_low():
+                    self._backup_retry_at = 0.0
                 continue
-            self._guard(lambda: userdata.backup_if_due(self.store.cfg))
             need_scan = self._scan_due.is_set() or (due is not None and datetime.now().astimezone() >= due)
             if not need_scan:
                 if self._similar_due.is_set():
