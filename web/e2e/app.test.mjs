@@ -31,7 +31,7 @@ for i in range(12):
 `, join(dir, "photos")], { cwd: SERVER });
   execFileSync("uv", ["run", "pinejay", "--data-dir", join(dir, "data"), "add-folder", join(dir, "photos")], { cwd: SERVER });
   execFileSync("uv", ["run", "pinejay", "--data-dir", join(dir, "data"), "scan"], { cwd: SERVER });
-  server = spawn("uv", ["run", "pinejay", "--data-dir", join(dir, "data"), "serve", "--desktop"], { cwd: SERVER, stdio: ["pipe", "pipe", "ignore"], env: { ...process.env, PINEJAY_RELIEF_URL: "http://127.0.0.1:1/" } }); // 地形不真的去下载
+  server = spawn("uv", ["run", "pinejay", "--data-dir", join(dir, "data"), "serve", "--desktop"], { cwd: SERVER, stdio: ["pipe", "pipe", "ignore"], env: { ...process.env, PINEJAY_RELIEF_URL: "http://127.0.0.1:1/", PINEJAY_MODEL_URL: "http://127.0.0.1:1/{name}" } }); // 地形和模型不真的去下载
   const line = await new Promise(resolve => server.stdout.once("data", d => resolve(JSON.parse(String(d).split("\n")[0]))));
   address = line;
   browser = await chromium.launch({ channel: "chrome" });
@@ -4956,18 +4956,21 @@ Image.new("RGB", (300, 600), (40, 120, 200)).save(root / "shots/IMG_long.png", f
     execFileSync("uv", ["run", "pinejay", "--data-dir", dataDir, "add-folder", photoRoot], { cwd: SERVER });
     execFileSync("uv", ["run", "pinejay", "--data-dir", dataDir, "scan"], { cwd: SERVER });
     // 给收起的截屏图写入一个仅出现在收起照片里的人物，供验证人物页全收起空状态
+    // 同时把全部照片记为已扫脸，防止后台 people.run 重扫纯色合成图时把这里写入的假人脸删掉
     execFileSync("uv", ["run", "python", "-c", `
 import sys, numpy as np
 from pathlib import Path
 from pinejay.config import Config
 from pinejay.store import Store, now
-from pinejay import settings
+from pinejay import people, settings
 store = Store(Config(Path(sys.argv[1])))
 with store.tx() as c:
     cid = c.execute("SELECT content_id FROM photos WHERE stem='img_long'").fetchone()[0]
     pid = c.execute("INSERT INTO u.people(name, hidden, created_at) VALUES('截屏小人', 0, ?)", (now(),)).lastrowid
     c.execute("INSERT INTO faces(content_id, x, y, w, h, score, vec, person_id) VALUES(?, 0.1, 0.1, 0.4, 0.4, 0.9, ?, ?)",
               (cid, np.ones(128, dtype=np.float32).tobytes(), pid))
+    c.executemany("INSERT OR REPLACE INTO face_scans(content_id, model) VALUES(?, ?)",
+                  [(r[0], people.MODEL) for r in c.execute("SELECT id FROM contents").fetchall()])
 settings.update(store, {"people_enabled": True})
 store.close()
 `, dataDir], { cwd: SERVER });
@@ -4975,7 +4978,7 @@ store.close()
     tuckServer = spawn("uv", ["run", "pinejay", "--data-dir", dataDir, "serve", "--host", "127.0.0.1", "--port", "0"], {
       cwd: SERVER,
       stdio: ["ignore", "pipe", "ignore"],
-      env: { ...process.env, PINEJAY_RELIEF_URL: "http://127.0.0.1:1/" },
+      env: { ...process.env, PINEJAY_RELIEF_URL: "http://127.0.0.1:1/", PINEJAY_MODEL_URL: "http://127.0.0.1:1/{name}" },
     });
     const openUrl = await new Promise((resolve, reject) => {
       let buf = "";
