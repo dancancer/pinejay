@@ -183,7 +183,22 @@ function formatBackupTime(name: string): string {
   return m ? `${t.day(new Date(+m[1]!, +m[2]! - 1, +m[3]!))} ${m[4]}:${m[5]}:${m[6]}` : name;
 }
 
-const RESTORE_TIMEOUT_MS = 60_000;
+const RESTORE_TIMEOUT_MS = 120_000;
+
+function restoreErrorText(reason: string | null | undefined): string {
+  return (reason && t.backupRestoreWhy[reason]) || t.backupRestoreFailed;
+}
+
+function restoreApiError(e: unknown): string {
+  if (e instanceof ApiError) {
+    const detailReason = typeof e.details.reason === "string" ? e.details.reason : undefined;
+    const codeReason = e.code === "not_found" ? "missing" : e.code === "invalid_backup" ? "bad_backup" : e.code === "incompatible_backup" ? "newer_version" : undefined;
+    const known = detailReason ?? codeReason;
+    if (known && t.backupRestoreWhy[known]) return t.backupRestoreWhy[known];
+    if (e.message) return e.message;
+  }
+  return t.backupRestoreFailed;
+}
 
 function RestoreBackupDialog({ backups, onDone, onClose, returnFocus }: { backups: Backups["backups"]; onDone(): void; onClose(): void; returnFocus?: HTMLElement | null }) {
   const [selected, setSelected] = useState(backups[0]?.name ?? "");
@@ -217,18 +232,18 @@ function RestoreBackupDialog({ backups, onDone, onClose, returnFocus }: { backup
               location.reload();
               return;
             }
-            setError(last.error || t.backupRestoreFailed);
-            setStep("confirm");
-            setBusy(false);
-            onDone();
-            return;
+              setError(restoreErrorText(last.reason));
+              setStep("confirm");
+              setBusy(false);
+              onDone();
+              return;
+            }
+          } catch {
+            // 服务重启过程中会短暂断连，继续等它起来
           }
-        } catch {
-          // 服务重启过程中会短暂断连，继续等它起来
         }
-      }
     } catch (e) {
-      setError((e as Error).message || t.backupRestoreFailed);
+      setError(restoreApiError(e));
       setBusy(false);
     }
   };
