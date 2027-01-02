@@ -1,5 +1,5 @@
 import { lang, t } from "./i18n";
-import type { Trip, Album, FamilyRole, Permission, Backups, ClockRule, ClockScope, CompareGroup, CompareItemsPage, CompareSideInput, CompareStatus, Problems, SessionInfo, SettingsData, Share, SmallEstimate, SmallVideos, Token, Facets, Filters, Folder, FolderChildren, Library, MapPoint, MemoriesData, MonthCount, CopyGroups, Person, PhotoDetail, PhotoPage, PlaceCandidate, Scan, ScanChangeKind, ScanReportDetail, ScanReportSummary, TogetherPerson, UnderstandResult, Zoom } from "./types";
+import type { Trip, Album, FamilyRole, Permission, Backups, ClockRule, ClockScope, CompareGroup, CompareItemsPage, CompareSideInput, CompareStatus, Problems, SessionInfo, SettingsData, Share, SmallEstimate, SmallVideos, Token, Facets, Filters, Folder, FolderChildren, Library, MapPoint, MemoriesData, MonthCount, CopyGroups, Person, PhotoDetail, PhotoPage, PlaceCandidate, Scan, ScanChangeKind, ScanReportDetail, ScanReportSummary, TogetherPerson, UnderstandResult, UpdateCheck, Zoom } from "./types";
 import type { UploadResult } from "./lib/uploads";
 
 export class ApiError extends Error {
@@ -156,6 +156,7 @@ export const api = {
   retryProblems: () => call<unknown>("POST", "/problems/retry", {}),
   backups: () => get<Backups>("/backups"),
   makeBackup: () => call<unknown>("POST", "/backups", {}),
+  checkUpdates: () => call<UpdateCheck>("POST", "/updates/check", {}),
   tokens: () => get<{ tokens: Token[] }>("/tokens").then(r => r.tokens),
   createToken: (name: string) => call<{ name: string; token: string }>("POST", "/tokens", { name }),
   deleteToken: (id: number) => call<void>("DELETE", `/tokens/${id}`),

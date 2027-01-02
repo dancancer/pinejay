@@ -17,7 +17,7 @@ from starlette.requests import ClientDisconnect, Request
 from starlette.responses import FileResponse, JSONResponse, MalformedRangeHeader, RangeNotSatisfiable, Response, StreamingResponse
 from starlette.routing import Route
 
-from . import __version__, access, adjust, auth, clock, compare, copies, edits, embed, export, folders, geo, highlights, memories, models, people, places, preview, relief, scan_report, search, settings, shares, small, trips, tuck, uploads, userdata, vision
+from . import __version__, access, adjust, auth, clock, compare, copies, edits, embed, export, folders, geo, highlights, memories, models, people, places, preview, relief, scan_report, search, settings, shares, small, trips, tuck, updates, uploads, userdata, vision
 from .errors import ApiError
 from .indexer import FILE_STEPS
 
@@ -1098,6 +1098,10 @@ class Views:
     def make_backup(self, request, data):
         return {"name": userdata.backup(self.store.cfg).name}, 201
 
+    def check_updates(self, request, data):
+        only(data)
+        return updates.check()
+
     async def export_archive(self, request):
         return StreamingResponse(
             export.stream_zip(self.store),
@@ -1335,6 +1339,7 @@ def routes(store, indexer, checker: auth.Auth) -> list[Route]:
         *table("/clock-rules", GET=read(v.get_rules), PUT=write(v.put_rules)),
         *table("/backups", GET=read(v.backups), POST=write(v.make_backup)),
         *table("/backups/export", GET=v.export_archive),
+        *table("/updates/check", POST=write(v.check_updates)),
     ]
 
 

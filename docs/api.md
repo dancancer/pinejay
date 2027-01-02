@@ -76,7 +76,7 @@
 | 421 | `host_not_allowed` |
 | 429 | `too_many_attempts` |
 | 500 | `internal_error`、`render_failed` |
-| 502 | `model_unreachable` |
+| 502 | `model_unreachable`、`adjust_unreachable`、`update_check_failed` |
 | 503 | `folder_offline` |
 | 507 | `disk_full` |
 
@@ -639,3 +639,4 @@
 | `GET /backups` | 返回备份目录路径和已有备份文件列表 `{"folder", "backups": [{"name", "size"}]}` |
 | `POST /backups` | 立即备份 `user.db`，返回 `201 {"name"}` |
 | `GET /backups/export` | 流式打包导出全部整理结果（`application/zip`，不落盘大临时文件）：含带 BOM 的 `照片.csv`、`相册.csv`、整理过照片的 `xmp/` 附属文件（仅写入用户改过的时间与地点）以及 `说明.txt` |
+| `POST /updates/check` | 仅主人。向 `api.github.com/repos/dancancer/rawlab-photos/releases` 查询正式版（`v数字.数字.数字`，跳过草稿和预发布；10 秒超时，请求只带通用程序名）。返回 `{"current", "status": "up_to_date" \| "update_available" \| "no_releases", "latest": "x.y.z" \| null, "url": "https://github.com/dancancer/rawlab-photos/releases/tag/v…" \| null}`。连不上、超时、被限流或内容无法识别时返回 502 `update_check_failed` |
