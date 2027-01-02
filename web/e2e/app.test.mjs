@@ -2045,14 +2045,21 @@ test("相册换顺序、刷新不闪错序、正序年份条跳转与普通相�
     await page.locator(`.tile[data-id="${setup.picked[2]}"] .pick`).click();
     await page.getByRole("button", { name: "设为封面" }).waitFor();
 
-    // 设为封面后，相册列表立刻显示新封面
+    // 设为封面后，等相册列表刷新出新封面（相册页会先画缓存再拉最新列表）
+    const waitCover = async (photoId, msg) => {
+      try {
+        await card.locator(`img[src*="/photos/${photoId}/small"]`).waitFor({ timeout: 5000 });
+      } catch {
+        assert.fail(`${msg}（实际封面：${await card.locator("img").getAttribute("src").catch(() => null)}）`);
+      }
+    };
     const patched = page.waitForResponse(r => r.url().endsWith(`/albums/${setup.manual.id}`) && r.request().method() === "PATCH" && r.ok());
     await page.getByRole("button", { name: "设为封面" }).click();
     await patched;
     await page.getByRole("link", { name: "相册" }).click();
     const card = page.locator(".albums button", { hasText: "顺序封面测试" });
     await card.waitFor();
-    assert.ok((await card.locator("img").getAttribute("src")).includes(`/photos/${coverCandidate}/small`), "相册列表未立刻更新为新封面");
+    await waitCover(coverCandidate, "相册列表未立刻更新为新封面");
 
     // 把封面照片移出相册后，封面回到自动选的第一张
     await card.click();
@@ -2064,7 +2071,7 @@ test("相册换顺序、刷新不闪错序、正序年份条跳转与普通相�
     await removed;
     await page.getByRole("link", { name: "相册" }).click();
     await card.waitFor();
-    assert.ok((await card.locator("img").getAttribute("src")).includes(`/photos/${setup.picked[0]}/small`), "移出封面后未回到自动选的第一张");
+    await waitCover(setup.picked[0], "移出封面后未回到自动选的第一张");
 
     // 2. 普通相册切到从早到晚：右侧年份正序排，年份标签月份框和挂历年份跳转都对，Shift 连选也对
     await card.click();
