@@ -6314,6 +6314,103 @@ Image.new("RGB", (320, 240), (180, 180, 180)).save(root / "05_no_exif_scan.png")
   }
 });
 
+test("设置里从备份恢复星标和相册：确认后自动重启刷新，也能用恢复前另存的那份换回来", async () => {
+  const work = mkdtempSync(join(tmpdir(), "pinejay-e2e-restore-"));
+  let srv;
+  try {
+    execFileSync("uv", ["run", "python", "-c", `
+import sys
+from pathlib import Path
+from tests.conftest import make_photo
+root = Path(sys.argv[1])
+for i in range(3):
+    make_photo(root / f"p{i}.jpg", seed=500 + i, taken=f"2024-08-0{i + 1}T10:00:00")
+`, join(work, "photos")], { cwd: SERVER });
+    execFileSync("uv", ["run", "pinejay", "--data-dir", join(work, "data"), "add-folder", join(work, "photos")], { cwd: SERVER });
+    execFileSync("uv", ["run", "pinejay", "--data-dir", join(work, "data"), "scan"], { cwd: SERVER });
+    srv = spawn("uv", ["run", "pinejay", "--data-dir", join(work, "data"), "serve", "--desktop"], {
+      cwd: SERVER, stdio: ["pipe", "pipe", "ignore"], env: { ...process.env, PINEJAY_RELIEF_URL: "http://127.0.0.1:1/" },
+    });
+    const addr = await new Promise(resolve => srv.stdout.once("data", d => resolve(JSON.parse(String(d).split("\n")[0]))));
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: "zh-CN" });
+    const errs = [];
+    try {
+      const p = await ctx.newPage();
+      p.on("pageerror", e => errs.push(e.message));
+      await p.goto(`${addr.url}/open?token=${addr.token}`);
+      await p.locator(".tile img").first().waitFor();
+
+      // 首次扫描会自动生成每日备份；先清空备份目录，验证没有备份时不显示“从备份恢复”按钮
+      await p.waitForFunction(async () => !(await (await fetch("/api/v1/scan")).json()).running);
+      rmSync(join(work, "data", "backups"), { recursive: true, force: true });
+      await p.goto(`${addr.url}/settings`);
+      await p.locator("#set-backup").getByText("还没有备份").waitFor();
+      assert.equal(await p.locator("#set-backup").getByRole("button", { name: "从备份恢复" }).count(), 0);
+
+      // 加星标和相册，然后在设置里点“现在备份”
+      const ids = await p.evaluate(async () => {
+        const list = (await (await fetch("/api/v1/photos")).json()).photos.map(x => x.id);
+        await fetch("/api/v1/photos/star", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ photo_ids: [list[0]], starred: true }) });
+        const alb = await (await fetch("/api/v1/albums", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title: "老回忆", photo_ids: [list[0], list[1]] }) })).json();
+        return { list, albId: alb.id };
+      });
+      await p.locator("#set-backup").getByRole("button", { name: "现在备份" }).click();
+      await p.locator("#set-backup").getByRole("button", { name: "从备份恢复" }).waitFor();
+
+      // 改掉星标和相册
+      await p.evaluate(async ({ list, albId }) => {
+        await fetch("/api/v1/photos/star", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ photo_ids: [list[0]], starred: false }) });
+        await fetch("/api/v1/photos/star", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ photo_ids: [list[2]], starred: true }) });
+        await fetch(`/api/v1/albums/${albId}`, { method: "DELETE" });
+        await fetch("/api/v1/albums", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title: "改动后", photo_ids: [list[2]] }) });
+      }, ids);
+
+      // 点“从备份恢复” -> 选备份 -> 确认说明 -> 恢复并自动刷新提示成功
+      await p.locator("#set-backup").getByRole("button", { name: "从备份恢复" }).click();
+      const dlg = p.locator('[data-slot="dialog-content"]');
+      await dlg.getByRole("radiogroup", { name: "选择要恢复的备份" }).waitFor();
+      await dlg.getByRole("button", { name: "恢复", exact: true }).click();
+      await dlg.getByText(/星标、相册、人名和你改过的信息/).waitFor();
+      await dlg.getByText(/先把现在的另存一份/).waitFor();
+      await dlg.getByText(/照片不受影响/).waitFor();
+      const reloaded = p.waitForEvent("load", { timeout: 25000 });
+      await dlg.getByRole("button", { name: "恢复", exact: true }).click();
+      await reloaded;
+      await p.getByText("已从备份恢复").waitFor({ timeout: 10000 });
+
+      // 验证星标和相册回到备份时的样子
+      await p.getByRole("link", { name: "相册" }).click();
+      await p.getByRole("button", { name: /老回忆.*2 张/ }).waitFor();
+      assert.equal(await p.getByRole("button", { name: /改动后/ }).count(), 0);
+      await p.getByRole("link", { name: "星标" }).click();
+      await p.locator(".tile").first().waitFor();
+      assert.equal(await p.locator(".tile").count(), 1);
+
+      // 再用恢复前自动另存的那份（排在最前）换回来
+      await p.goto(`${addr.url}/settings`);
+      await p.locator("#set-backup").getByRole("button", { name: "从备份恢复" }).click();
+      assert.equal(await dlg.locator('[role="radio"]').count(), 2);
+      await dlg.getByRole("button", { name: "恢复", exact: true }).click();
+      const reloaded2 = p.waitForEvent("load", { timeout: 25000 });
+      await dlg.getByRole("button", { name: "恢复", exact: true }).click();
+      await reloaded2;
+      await p.getByText("已从备份恢复").waitFor({ timeout: 10000 });
+
+      await p.getByRole("link", { name: "相册" }).click();
+      await p.getByRole("button", { name: /改动后.*1 张/ }).waitFor();
+      assert.equal(await p.getByRole("button", { name: /老回忆/ }).count(), 0);
+      assert.deepEqual(errs, []);
+    } finally {
+      await ctx.close();
+    }
+  } finally {
+    const gone = srv && new Promise(resolve => srv.once("exit", resolve));
+    srv?.stdin.end();
+    await gone;
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
 test("还没有添加文件夹时显示欢迎页，不是空白", async () => {
   const data = mkdtempSync(join(tmpdir(), "pinejay-e2e-empty-"));
   const srv = spawn("uv", ["run", "pinejay", "--data-dir", data, "serve", "--desktop"], { cwd: SERVER, stdio: ["pipe", "pipe", "ignore"] });
