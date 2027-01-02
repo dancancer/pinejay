@@ -37,7 +37,7 @@ class ServerProcess {
     this.stopping = false;
   }
 
-  // 返回 { url, token }；服务端没起来就抛错，并带上它最后的输出
+  // 返回 { url, token, logs }；服务端没起来就抛错，并带上它最后的输出
   start() {
     const detached = process.platform !== "win32"; // 自成一组，必要时能连同子进程一起结束
     const child = spawn(this.command.file, this.command.args, { env: this.command.env, stdio: ["pipe", "pipe", "pipe"], detached, windowsHide: true });
@@ -70,7 +70,7 @@ class ServerProcess {
         if (message.event !== "ready") return;
         ready = true;
         clearTimeout(timer);
-        resolve({ url: message.url, token: message.token });
+        resolve({ url: message.url, token: message.token, logs: message.logs });
       });
       this.exited.then(({ error, code, signal }) => {
         clearTimeout(timer);

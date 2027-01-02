@@ -1,14 +1,14 @@
 "use strict";
 const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
-const { existsSync, mkdirSync, mkdtempSync, rmSync } = require("node:fs");
+const { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 const { ServerProcess, defaultCommand } = require("../src/server-process");
 
 const fake = (script) => ({ file: process.execPath, args: ["-e", script] });
-const READY = `console.log("noise"); console.log(JSON.stringify({ event: "ready", url: "http://127.0.0.1:1", token: "t" }));`;
+const READY = `console.log("noise"); console.log(JSON.stringify({ event: "ready", url: "http://127.0.0.1:1", token: "t", logs: "/tmp/pinejay-logs" }));`;
 const alive = (pid) => {
   try {
     process.kill(pid, 0);
@@ -70,7 +70,9 @@ test("runs the real server and stops it cleanly", async () => {
   process.env.PINEJAY_DATA_DIR = data;
   const server = new ServerProcess({ command: defaultCommand() });
   try {
-    const { url, token } = await server.start();
+    const { url, token, logs } = await server.start();
+    assert.equal(logs, path.join(realpathSync(data), "logs"));
+    assert.ok(existsSync(path.join(logs, "server.log")));
     const get = (headers) => fetch(`${url}/api/v1/library`, { headers });
     assert.equal((await get({})).status, 401);
     assert.equal((await get({ Authorization: `Bearer ${token}` })).status, 200);

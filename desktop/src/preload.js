@@ -5,4 +5,5 @@ const { contextBridge, ipcRenderer } = require("electron");
 contextBridge.exposeInMainWorld("pinejayDesktop", {
   platform: process.platform,
   chooseFolder: () => ipcRenderer.invoke("choose-folder"),
+  openLogs: () => ipcRenderer.invoke("open-logs"),
 });
