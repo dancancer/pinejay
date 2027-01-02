@@ -1094,6 +1094,7 @@ def test_geo_refresh_isolates_hidden_nearby_and_geo_days_and_toggles_both_ways(l
     assert fam.get("/api/v1/photos", params={"q": "京都"}).json()["total"] == 0
 
 
+@pytest.mark.timing
 def test_geo_refresh_70k_performance(library, tmp_path):
     """7 万张照片（含隐藏文件夹、GPS 锚点与 100 天 geo_days）重算地点耗时平稳。"""
     secret_root = tmp_path / "hidden70k_geo"
@@ -1139,6 +1140,7 @@ def test_geo_refresh_70k_performance(library, tmp_path):
     assert median_ms < limit_ms, f"7 万张照片 geo.refresh 过慢：{median_ms:.1f}ms"
 
 
+@pytest.mark.timing
 def test_family_70k_performance_overhead_under_10ms(library, tmp_path):
     """7 万张照片时，家人首页与时间线比主人多花不超过 10 毫秒。"""
     secret_root = tmp_path / "hidden70k"
