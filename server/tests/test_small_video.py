@@ -131,7 +131,8 @@ def test_resume_after_crash_pause_and_yield(library, monkeypatch):
     (tmp / "job-deadbeef.mp4").write_bytes(b"half done")      # 上次断电留下的
     assert small.work(store, GO) == "done"
     assert not (tmp / "job-deadbeef.mp4").exists()
-    first = next(p for p in small.root(store.cfg).rglob("*.mp4") if "tmp" not in p.parts)
+    small_root = small.root(store.cfg)
+    first = next(p for p in small_root.rglob("*.mp4") if "tmp" not in p.relative_to(small_root).parts)
     mtime = first.stat().st_mtime_ns
 
     # 暂停要马上停下：生成到一半叫停，0.5 秒内收手，不留临时文件、不记失败
@@ -280,7 +281,8 @@ def test_same_content_once_rename_keeps_it_delete_and_redo(library):
     _select(library, "a")
     _select(library, "b")
     assert _drain(store) == ["done", "idle"]   # 同一份内容只做一次
-    made = list(p for p in small.root(store.cfg).rglob("*.mp4") if "tmp" not in p.parts)
+    small_root = small.root(store.cfg)
+    made = [p for p in small_root.rglob("*.mp4") if "tmp" not in p.relative_to(small_root).parts]
     assert len(made) == 1
     # 选了上级就包含下级；以后新增的视频也自动排队
     _select(library)
