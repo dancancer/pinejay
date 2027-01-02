@@ -12,7 +12,7 @@ import pytest
 
 from pinejay import __main__ as command
 
-from .conftest import make_photo
+from .conftest import make_photo, make_program
 
 
 @pytest.fixture
@@ -120,6 +120,88 @@ def test_server_killed_hard_leaves_no_decoder_processes(spawn, tmp_path):
     p.kill()
     for kid in kids:
         wait_for(lambda: gone(kid), 10)
+
+
+def test_server_killed_hard_leaves_no_exiftool_processes(spawn, tmp_path):
+    make_photo(tmp_path / "photos/a.jpg", seed=1)
+    started = tmp_path / "started"
+    fake = make_program(tmp_path / "exiftool", f"""
+import json, os, sys, time
+from pathlib import Path
+
+stay = "-stay_open" in sys.argv
+marker = Path({str(started)!r})
+
+
+def reply(paths, ready=False):
+    tmp = marker.with_suffix(".tmp")
+    tmp.write_text(str(os.getpid()), encoding="utf-8")
+    tmp.replace(marker)
+    time.sleep(2.5)
+    try:
+        print(json.dumps([{{"SourceFile": p, "Model": "FakeCam"}} for p in paths]), flush=True)
+        if ready:
+            print("{{ready}}", flush=True)
+    except OSError:
+        pass
+
+
+if stay:
+    paths, skip = [], False
+    while True:
+        line = sys.stdin.readline()
+        if not line:
+            # 真的 exiftool 带 -stay_open 时，输入断开并不退出，而是持续空转等待命令
+            end = time.monotonic() + 30
+            while time.monotonic() < end:
+                time.sleep(0.05)
+            break
+        line = line.rstrip("\\r\\n")
+        if skip:
+            skip = False
+        elif line == "-charset":
+            skip = True
+        elif line == "-execute":
+            reply(paths, ready=True)
+            paths = []
+        elif line == "False":
+            break
+        elif line and not line.startswith("-"):
+            paths.append(line)
+else:
+    paths, skip = [], False
+    for raw in sys.stdin:
+        line = raw.rstrip("\\r\\n")
+        if skip:
+            skip = False
+        elif line == "-charset":
+            skip = True
+        elif line and not line.startswith("-"):
+            paths.append(line)
+    if paths:
+        reply(paths)
+""")
+    p = spawn("serve", "--desktop", env={
+        "PINEJAY_FOLDERS": str(tmp_path / "photos"),
+        "PINEJAY_WORKERS": "0",
+        "PINEJAY_EXIFTOOL": fake,
+    })
+    json.loads(p.stdout.readline())
+    pid = wait_for(lambda: started.is_file() and started.read_text(encoding="utf-8").strip())
+    kids = children(p.pid)
+    assert pid in kids
+    p.kill()
+    p.wait(5)
+    try:
+        for kid in kids:
+            wait_for(lambda k=kid: gone(k), 8)
+    finally:
+        for kid in kids:
+            if not gone(kid):
+                try:
+                    os.kill(int(kid), signal.SIGKILL if sys.platform != "win32" else signal.SIGTERM)
+                except OSError:
+                    pass
 
 
 def test_set_password_from_stdin(spawn):
