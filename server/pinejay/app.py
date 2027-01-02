@@ -1,9 +1,11 @@
 """把接口、界面和 MCP 组装成一个应用，并在最外层统一把关：校验 Host 和 Origin、检查登录、加安全响应头。"""
+import errno
 import gzip
 import ipaddress
 import logging
 import mimetypes
 import re
+import sqlite3
 from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -115,6 +117,25 @@ def split_host(value: str) -> str:
         return (urlsplit(f"//{value}").hostname or "").lower()
     except ValueError:
         return ""
+
+
+def _is_disk_full(exc: BaseException) -> bool:
+    """识别直接或经 __cause__/__context__ 包装的硬盘写满异常。"""
+    full_errnos = tuple(e for e in (errno.ENOSPC, getattr(errno, "EDQUOT", None)) if e is not None)
+    stack: list[BaseException | None] = [exc]
+    seen: set[int] = set()
+    while stack:
+        cur = stack.pop()
+        if cur is None or id(cur) in seen:
+            continue
+        seen.add(id(cur))
+        if isinstance(cur, sqlite3.OperationalError) and getattr(cur, "sqlite_errorcode", None) == sqlite3.SQLITE_FULL:
+            return True
+        if isinstance(cur, OSError) and cur.errno in full_errnos:
+            return True
+        stack.append(cur.__cause__)
+        stack.append(cur.__context__)
+    return False
 
 
 def error_response(exc: ApiError) -> JSONResponse:
@@ -307,8 +328,12 @@ def build(store, indexer, token: str | None = None, allowed_hosts=(), strict_hos
         return response
 
     async def unexpected(request: Request, exc: Exception):
+        if _is_disk_full(exc):
+            log.warning("处理 %s %s 时硬盘已满", request.method, _safe_log_path(request.url.path))
+            return error_response(ApiError("disk_full", "硬盘满了，这次没有存上。清出一些空间再试一次。", 507))
         log.exception("处理 %s %s 时出错", request.method, _safe_log_path(request.url.path), exc_info=exc)
-        return error_response(ApiError("internal_error", "服务端出错了，详情见日志", 500))
+        msg = "服务端出错了，请到“设置 -> 关于”打开日志" if store.cfg.desktop else "服务端出错了，详情见日志"
+        return error_response(ApiError("internal_error", msg, 500))
 
     async def http_error(request: Request, exc):
         if exc.status_code == 404 and request.url.path.startswith("/api/v1/shared/"):

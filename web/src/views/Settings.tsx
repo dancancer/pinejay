@@ -377,7 +377,9 @@ export function Settings({ look, setLook, theme, setTheme, palette, setPalette, 
               </SelectContent>
             </Select></div></div>
           {settings && folders && <Inbox folders={folders} current={settings.inbox_folder_id} onDone={() => { reread(); again(); }} />}
-          {scan?.insight.preview_problem && <p className="note">{lang === "zh" ? scan.insight.preview_problem : t.previewMigratePaused}</p>}
+          {scan?.disk_low
+            ? <p className="note" role="status">{t.diskLowTitle}{lang === "en" ? ". " : "，"}{t.diskLowHint}</p>
+            : scan?.insight.preview_problem && <p className="note">{lang === "zh" ? scan.insight.preview_problem : t.previewMigratePaused}</p>}
           <ErrorMsg>{error || (!dialog ? addError : "")}</ErrorMsg></div></section>
         <Separator />
         <SmallVideosSection />

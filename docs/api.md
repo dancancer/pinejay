@@ -80,7 +80,7 @@
 | 503 | `folder_offline` |
 | 507 | `disk_full` |
 
-其中 404 的 `photo_not_ready` 表示缩略图、预览图或人物头像文件尚未准备好，409 的 `photo_not_ready` 表示用 `similar_to` 找相似时目标照片尚未生成图像向量。413 的请求体上限为 4 MB，上传照片和修图成片另有各自的上限。421 表示使用了未在 `PINEJAY_ALLOWED_HOSTS` 中登记的外部域名访问。
+其中 404 的 `photo_not_ready` 表示缩略图、预览图或人物头像文件尚未准备好，409 的 `photo_not_ready` 表示用 `similar_to` 找相似时目标照片尚未生成图像向量。413 的请求体上限为 4 MB，上传照片和修图成片另有各自的上限。421 表示使用了未在 `PINEJAY_ALLOWED_HOSTS` 中登记的外部域名访问。507 的 `disk_full` 表示写入数据目录或收件箱时硬盘已满（包括写入 SQLite 返回空间不足或系统返回 `ENOSPC`），本次改动未保存，清出空间后可重试。
 
 ## 自带的与推测的信息
 
@@ -527,6 +527,7 @@
   "started_at": "…",
   "last_finished": null,
   "next_scan_at": null,
+  "disk_low": false,
   "video": {"running": false, "stage": null, "started_at": null},
   "progress": {
     "photos": 5000,
@@ -556,7 +557,8 @@
 
 文件整理线 `stage` 依次为 `scan`、`identify`、`meta`、`preview`、`similar` 和 `finish`。分析线 `insight.stage` 依次为 `preview_migrate`（仅存在旧版 `previews/` 目录时）、`adjust`、`people`、`embed`、`vision` 和 `geo`。照片刚扫描到时就会出现在列表里，缩略图随后补上。
 
-- `insight.preview_problem` 是后台转换旧预览图或做 4K 预览图时遇到的环境问题（如硬盘空间不足），正常时为 `null`。
+- `disk_low` 为 `true` 表示数据目录所在硬盘剩余不到 1 GB，后台整理（扫描、预览、分析、地形下载和小视频）已自动暂停以留出空间给用户操作；空间恢复后约 1 分钟内自动继续。
+- `insight.preview_problem` 是后台转换旧预览图或做 4K 预览图时遇到的环境问题（如剩余空间不足 5 GB 无法生成 4K 预览，或低于旧预览转换所需的空间门槛），正常时为 `null`；剩余不到 1 GB 触发 `disk_low` 时后台整理已整体暂停，不会进入这两步。
 
 - `relief` 是地图的地形：`top` 同 `GET /photos/map` 的 `relief`；`download` 在下载时为 `{"done", "total"}`，单位是字节，其余时候为 `null`；`problem` 是下载不了的原因，每隔 10 分钟自动重试。
 - `progress.embed` 只数当前选用的模型看过的照片，刚换模型时从 0 开始。

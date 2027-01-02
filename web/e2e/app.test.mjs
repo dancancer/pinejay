@@ -6493,3 +6493,103 @@ test("还没有添加文件夹时显示欢迎页，不是空白", async () => {
     rmSync(data, { recursive: true, force: true });
   }
 });
+
+test("硬盘快满左下角常驻提示，写满时按语言显示原因", async () => {
+  // 拦截 /api/v1/scan 返回 disk_low: true，确认三套主题左下角一直显示中文提示，写满 507 弹人话
+  await home();
+  await page.route("**/api/v1/scan", async route => {
+    const res = await route.fetch();
+    const body = await res.json();
+    body.disk_low = true;
+    await route.fulfill({ response: res, json: body });
+  });
+  await page.route("**/api/v1/photos/star", async route => {
+    await route.fulfill({
+      status: 507,
+      contentType: "application/json",
+      body: JSON.stringify({ error: { code: "disk_full", message: "硬盘满了，这次没有存上。清出一些空间再试一次。" } }),
+    });
+  });
+  try {
+    await page.reload();
+    await page.locator(".tile img").first().waitFor();
+    for (const look of LOOKS) {
+      await useLook(look);
+      const st = page.locator(".side .status");
+      await st.waitFor();
+      assert.match(await st.textContent(), /硬盘快满了.*清出空间后会自动接着做/);
+    }
+    await home();
+    await page.locator(".tile").first().hover();
+    await page.locator(".tile .fav").first().click();
+    await page.getByText("硬盘满了，这次没有存上。清出一些空间再试一次。").waitFor();
+
+    // 英文界面：左下角和 507 提示都显示英文
+    const enCtx = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: "en-US" });
+    try {
+      const enPage = await enCtx.newPage();
+      await enPage.route("**/api/v1/scan", async route => {
+        const res = await route.fetch();
+        const body = await res.json();
+        body.disk_low = true;
+        await route.fulfill({ response: res, json: body });
+      });
+      await enPage.route("**/api/v1/photos/star", async route => {
+        await route.fulfill({
+          status: 507,
+          contentType: "application/json",
+          body: JSON.stringify({ error: { code: "disk_full", message: "硬盘满了，这次没有存上。清出一些空间再试一次。" } }),
+        });
+      });
+      await enPage.goto(`${address.url}/open?token=${address.token}`);
+      await enPage.locator(".tile img").first().waitFor();
+      const enSt = enPage.locator(".side .status");
+      await enSt.waitFor();
+      assert.match(await enSt.textContent(), /Disk almost full.*free up space/i);
+      await enPage.locator(".tile").first().hover();
+      await enPage.locator(".tile .fav").first().click();
+      await enPage.getByText("The disk is full, so this could not be saved. Free up some space and try again.").waitFor();
+    } finally {
+      await enCtx.close();
+    }
+
+    // 手机宽度下左下角状态栏隐藏，但设置页里能看到硬盘快满提示，且与 preview_problem 并存时只显示这一条
+    const mobCtx = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: "zh-CN" });
+    try {
+      const mobPage = await mobCtx.newPage();
+      await mobPage.route("**/api/v1/scan", async route => {
+        const res = await route.fetch();
+        const body = await res.json();
+        body.disk_low = true;
+        body.insight.preview_problem = "硬盘空间不够，旧预览图先不转换";
+        await route.fulfill({ response: res, json: body });
+      });
+      await mobPage.goto(`${address.url}/open?token=${address.token}`);
+      await mobPage.locator(".tile img").first().waitFor();
+      await mobPage.getByRole("link", { name: "设置" }).click();
+      const note = mobPage.locator("#set-folders .note");
+      await note.waitFor();
+      assert.equal(await note.count(), 1);
+      assert.equal(await note.textContent(), "硬盘快满了，先停下整理，清出空间后会自动接着做");
+    } finally {
+      await mobCtx.close();
+    }
+
+    // 家人登录时不显示左下角硬盘提示
+    const famCtx = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: "zh-CN" });
+    try {
+      const famPage = await famCtx.newPage();
+      await famPage.route("**/api/v1/session", async route => {
+        await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ authenticated: true, mode: "password", role: "family", can: ["star"], role_name: "家人" }) });
+      });
+      await famPage.goto(`${address.url}/open?token=${address.token}`);
+      await famPage.locator(".tile img").first().waitFor();
+      assert.equal(await famPage.locator(".side .status").count(), 0);
+    } finally {
+      await famCtx.close();
+    }
+  } finally {
+    await page.unroute("**/api/v1/scan");
+    await page.unroute("**/api/v1/photos/star");
+  }
+});
