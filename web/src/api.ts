@@ -1,5 +1,5 @@
 import { lang, t } from "./i18n";
-import type { Trip, Album, FamilyRole, Permission, Backups, ClockRule, ClockScope, CompareGroup, CompareItemsPage, CompareSideInput, CompareStatus, Problems, SessionInfo, SettingsData, Share, SmallEstimate, SmallVideos, Token, Facets, Filters, Folder, FolderChildren, Library, MapPoint, MemoriesData, MonthCount, CopyGroups, Person, PhotoDetail, PhotoPage, PlaceCandidate, Scan, ScanChangeKind, ScanReportDetail, ScanReportSummary, TogetherPerson, UnderstandResult, UpdateCheck, Zoom } from "./types";
+import type { Trip, Album, FamilyRole, Permission, Backups, ClockRule, ClockScope, CompareGroup, CompareItemsPage, CompareSideInput, CompareStatus, CorrectBeforeItem, CorrectResult, Problems, SessionInfo, SettingsData, Share, SmallEstimate, SmallVideos, Token, Facets, Filters, Folder, FolderChildren, Library, MapPoint, MemoriesData, MonthCount, CopyGroups, Person, PhotoDetail, PhotoPage, PlaceCandidate, PlaceInput, Scan, ScanChangeKind, ScanReportDetail, ScanReportSummary, TogetherPerson, UnderstandResult, UpdateCheck, Zoom } from "./types";
 import type { UploadResult } from "./lib/uploads";
 
 export class ApiError extends Error {
@@ -97,6 +97,8 @@ export const api = {
   photo: (id: number, signal?: AbortSignal) => get<PhotoDetail>(`/photos/${id}`, signal),
   edit: (id: number, change: Record<string, unknown>) => call<PhotoDetail>("PATCH", `/photos/${id}`, change),
   star: (photo_ids: number[], starred: boolean) => call<unknown>("POST", "/photos/star", { photo_ids, starred }),
+  correct: (body: { photo_ids: number[]; place: PlaceInput; skip_gps?: boolean } | { photo_ids: number[]; shift_s: number } | { photo_ids: number[]; date: string } | { photo_ids: number[]; reset: true } | { before: CorrectBeforeItem[] }) =>
+    call<CorrectResult>("POST", "/photos/correct", body),
   tuck: (photo_ids: number[], tucked: boolean) => call<unknown>("POST", "/photos/tuck", { photo_ids, tucked }),
   map: (f: Filters, signal?: AbortSignal) => get<{ points: MapPoint[]; total: number; without_place: number; relief?: number }>(`/photos/map${query(f)}`, signal),
   places: (q: string, signal?: AbortSignal) => get<{ places: PlaceCandidate[] }>(`/places${query({ q })}`, signal).then(r => r.places),

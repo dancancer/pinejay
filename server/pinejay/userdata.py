@@ -11,7 +11,7 @@ import sqlite3
 import threading
 import uuid
 from collections import defaultdict
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from .access import OWNER, Access
@@ -321,6 +321,154 @@ def corrections(conn, key: str) -> dict[int, str]:
     assert key in ("taken_at", "place")
     return dict(conn.execute(f"""SELECT l.photo_id, k.{key} FROM u.marks k JOIN u.links l ON l.mark_id=k.id
                                  WHERE k.{key} IS NOT NULL ORDER BY k.id DESC""").fetchall())
+
+
+def apply_taken_at(c, updates: list[tuple[int, str | None]]) -> None:
+    """把手动修改的拍摄时间同步到 photos 表；值为 None 时换回自动得出的时间。"""
+    set_rows = [(at, pid) for pid, at in updates if at is not None]
+    clear_rows = [(pid,) for pid, at in updates if at is None]
+    if set_rows:
+        c.executemany("UPDATE photos SET taken_at=?, taken_src='manual' WHERE id=?", set_rows)
+    if clear_rows:
+        # 撤销：换回自动得出的时间；还没读到拍摄参数的，稍后整理时会更新
+        c.executemany("""UPDATE photos SET (taken_at, taken_src)=(SELECT COALESCE(MAX(auto_at), photos.taken_at), COALESCE(MAX(auto_src), 'file')
+                         FROM meta WHERE photo_id=photos.id) WHERE id=? AND taken_src='manual'""", clear_rows)
+
+
+def _manual_values(c, ids: list[int]) -> tuple[dict[int, str], dict[int, str]]:
+    """读取这批照片已有的手动时间和地点（只读目标编号，不扫全表）。"""
+    taken, place = {}, {}
+    for i in range(0, len(ids), 900):
+        chunk = ids[i:i + 900]
+        marks = ",".join("?" * len(chunk))
+        for pid, t_val, p_val in c.execute(
+            f"""SELECT l.photo_id, k.taken_at, k.place FROM u.marks k JOIN u.links l ON l.mark_id=k.id
+                WHERE l.photo_id IN ({marks}) AND (k.taken_at IS NOT NULL OR k.place IS NOT NULL) ORDER BY k.id DESC""",
+            chunk,
+        ):
+            if t_val is not None:
+                taken[pid] = t_val
+            if p_val is not None:
+                place[pid] = p_val
+    return taken, place
+
+
+def correct_photos(
+    store, *, access: Access = OWNER, photo_ids: list[int] | None = None,
+    place: str | None = None, skip_gps: bool = False, shift_s: int | None = None,
+    date: tuple[int, int, int] | None = None, reset: bool = False, before: list[dict] | None = None,
+) -> dict:
+    """批量修改照片的地点或时间、恢复自动，或按 before 撤销；连拍与重复副本整叠一起改。"""
+    from . import geo, search
+
+    with store.derive_lock:
+        with store.tx() as c:
+            # 1) 每种写法只算“哪张照片、哪个字段、改成什么”以及按格子计数的 changed / skipped
+            plan: dict[int, dict[str, str | None]] = {}
+            changed_count = skipped_count = 0
+            cached_old: tuple[dict[int, str], dict[int, str]] | None = None
+            if before is not None:
+                target_ids = [item["photo_id"] for item in before]
+                access.need_photos(c, target_ids)
+                found: set[int] = set()
+                for i in range(0, len(target_ids), 900):
+                    chunk = target_ids[i:i + 900]
+                    found.update(r[0] for r in c.execute(
+                        f"SELECT DISTINCT photo_id FROM files WHERE photo_id IN ({','.join('?' * len(chunk))})", chunk))
+                for pid in target_ids:
+                    if pid not in found:
+                        raise ApiError("not_found", f"没有编号 {pid} 的照片", 404, {"photo_id": pid})
+                for item in before:
+                    plan[item["photo_id"]] = {k: item[k] for k in ("taken_at", "place") if k in item}
+                changed_count = len(before)
+            else:
+                uniq_ids = list(dict.fromkeys(photo_ids or ()))
+                access.need_photos(c, uniq_ids)
+                stack = _stack_ids(c, uniq_ids)
+                # 展开连拍/副本后，家人看不到的文件夹里的照片不改也不返回
+                rows_by_id = {}
+                for i in range(0, len(stack), 900):
+                    chunk = stack[i:i + 900]
+                    for r in c.execute(
+                        f"SELECT id, folder_id, taken_at, taken_src FROM photos WHERE id IN ({','.join('?' * len(chunk))})", chunk):
+                        if access.can_see_folder(r["folder_id"]):
+                            rows_by_id[r["id"]] = r
+                visible = [pid for pid in stack if pid in rows_by_id]
+
+                if place is not None:
+                    gps_ids: set[int] = set()
+                    if skip_gps and visible:
+                        for i in range(0, len(visible), 900):
+                            chunk = visible[i:i + 900]
+                            gps_ids.update(r[0] for r in c.execute(
+                                f"SELECT photo_id FROM places WHERE source='gps' AND photo_id IN ({','.join('?' * len(chunk))})", chunk))
+                    plan = {pid: {"place": place} for pid in visible if pid not in gps_ids}
+                    changed_count = sum(1 for pid in uniq_ids if pid not in gps_ids)
+                    skipped_count = sum(1 for pid in uniq_ids if pid in gps_ids)
+                elif shift_s is not None:
+                    if shift_s != 0:
+                        delta = timedelta(seconds=shift_s)
+                        for pid in visible:
+                            try:
+                                shifted = (datetime.fromisoformat(rows_by_id[pid]["taken_at"][:19]) + delta).isoformat()
+                            except (OverflowError, ValueError):
+                                raise ApiError("invalid_request", "调整后的时间超出有效年份范围", details={"field": "shift_s"}) from None
+                            plan[pid] = {"taken_at": shifted}
+                        changed_count = len(uniq_ids)
+                elif date is not None:
+                    y, mo, d = date
+                    for pid in visible:
+                        cur = datetime.fromisoformat(rows_by_id[pid]["taken_at"][:19])
+                        plan[pid] = {"taken_at": datetime(y, mo, d, cur.hour, cur.minute, cur.second).isoformat()}
+                    changed_count = len(uniq_ids)
+                elif reset:
+                    cached_old = _manual_values(c, visible)
+                    old_t, old_p = cached_old
+                    plan = {pid: {"taken_at": None, "place": None} for pid in visible if pid in old_t or pid in old_p}
+                    changed_count = sum(1 for pid in uniq_ids if pid in plan)
+                    if plan and changed_count == 0:
+                        changed_count = min(len(uniq_ids), len(plan))
+
+            # 2) 共用入库：查旧值拼 before -> ensure_marks -> 写标记 -> 同步 photos.taken_at
+            ids = list(plan)
+            before_out: list[dict] = []
+            touched_place = False
+            if ids:
+                old_taken, old_place = cached_old if cached_old is not None else _manual_values(c, ids)
+                need_marks: list[int] = []
+                place_updates: list[tuple[str | None, int]] = []
+                taken_updates: list[tuple[int, str | None]] = []
+                for pid, fields in plan.items():
+                    entry: dict = {"photo_id": pid}
+                    if "taken_at" in fields:
+                        entry["taken_at"] = old_taken.get(pid)
+                        taken_updates.append((pid, fields["taken_at"]))
+                        if fields["taken_at"] is not None:
+                            need_marks.append(pid)
+                    if "place" in fields:
+                        entry["place"] = json.loads(old_place[pid]) if pid in old_place else None
+                        place_updates.append((fields["place"], pid))
+                        if fields["place"] is not None:
+                            need_marks.append(pid)
+                        if fields["place"] is not None or pid in old_place:
+                            touched_place = True
+                    before_out.append(entry)
+                if need_marks:
+                    ensure_marks(store, c, need_marks)
+                if place_updates:
+                    c.executemany("UPDATE u.marks SET place=? WHERE id IN (SELECT mark_id FROM u.links WHERE photo_id=?)", place_updates)
+                if taken_updates:
+                    c.executemany("UPDATE u.marks SET taken_at=? WHERE id IN (SELECT mark_id FROM u.links WHERE photo_id=?)",
+                                  [(at, pid) for pid, at in taken_updates])
+                    apply_taken_at(c, taken_updates)
+
+        # 3) 刷新这批照片的地点、地点词表与搜索文字，返回前即可按文字搜到
+        if ids:
+            geo_res = geo.refresh(store, only=ids)
+            if touched_place or geo_res["changed"]:
+                search.refresh_vocab(store, places_only=True)
+            search.refresh_texts(store, ids)
+    return {"changed": changed_count, "skipped": skipped_count, "before": before_out}
 
 
 # ---------- 相册 ----------

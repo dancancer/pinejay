@@ -10,6 +10,7 @@ import re
 import stat
 import time
 from collections import defaultdict
+from collections.abc import Iterable
 from pathlib import Path
 
 from PIL import Image, ImageOps
@@ -544,10 +545,22 @@ def for_photo(conn, photo_id: int) -> list[dict]:
     return [{"file_id": r["file_id"], "file_name": r["file_name"], "version": r["version"], "seq": r["seq"], "fingerprint": r["fingerprint"],
              "summary": None if r["summary"] is None else json.loads(r["summary"]), "updated_at": r["updated_at"]} for r in rows]
 
-def summary_texts(conn, photo_id: int | None = None) -> dict[int, str]:
-    extra, args = (" AND e.summary IS NOT NULL AND f.photo_id=?", (photo_id,)) if photo_id is not None else (" AND e.summary IS NOT NULL", ())
+def summary_texts(conn, photo_id: int | Iterable[int] | None = None) -> dict[int, str]:
     by_photo: dict[int, list[str]] = defaultdict(list)
-    for r in conn.execute(f"{ACTIVE_FILES_SQL}{extra}", args):
+    if photo_id is None:
+        rows = conn.execute(f"{ACTIVE_FILES_SQL} AND e.summary IS NOT NULL")
+    else:
+        ids = [photo_id] if isinstance(photo_id, int) and not isinstance(photo_id, bool) else list(dict.fromkeys(photo_id))
+        if not ids:
+            return {}
+        rows = []
+        for i in range(0, len(ids), 900):
+            chunk = ids[i:i + 900]
+            rows.extend(conn.execute(
+                f"{ACTIVE_FILES_SQL} AND e.summary IS NOT NULL AND f.photo_id IN ({','.join('?' * len(chunk))})",
+                chunk,
+            ))
+    for r in rows:
         s = json.loads(r["summary"])
         by_photo[r["photo_id"]].extend(w for w in (s.get("look"), "黑白 monochrome" if s.get("monochrome") else None, "hdr" if s.get("hdr") else None,
                                                    "局部调整 local" if s.get("local_adjustments") else None, s.get("crop_aspect")) if w)

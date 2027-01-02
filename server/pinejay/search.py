@@ -8,6 +8,7 @@ import os
 import re
 import stat
 import unicodedata
+from collections.abc import Iterable
 from pathlib import Path, PureWindowsPath
 from typing import NamedTuple
 
@@ -530,17 +531,30 @@ def thumb_urls(conn, photo_ids: list[int], size: str = "small") -> dict[int, str
     return out
 
 
-def refresh_texts(store, photo_id: int | None = None) -> None:
+def refresh_texts(store, photo_id: int | Iterable[int] | None = None) -> None:
     """更新供关键词搜索的文字，只写有变化的。现查现拼十万张要近半秒，提前拼好只要几十毫秒。"""
-    where, args = ("WHERE p.id=?", (photo_id,)) if photo_id is not None else ("", ())
-    edit_words = edits.summary_texts(store.conn, photo_id)
-    changed = [(r[0], text) for r in store.conn.execute(f"SELECT p.id, {SEARCHABLE} || ' ' || english_place(g.country, g.province, g.city), x.text FROM {FROM} {where}", args)
-               if (text := f"{r[1]} {edit_words.get(r[0], '')}".casefold()) != r[2]]
+    ids: list[int] | None = None
+    if photo_id is not None:
+        ids = [photo_id] if isinstance(photo_id, int) and not isinstance(photo_id, bool) else list(dict.fromkeys(photo_id))
+        if not ids:
+            return
+    edit_words = edits.summary_texts(store.conn, ids)
+    if ids is None:
+        rows = store.conn.execute(f"SELECT p.id, {SEARCHABLE} || ' ' || english_place(g.country, g.province, g.city), x.text FROM {FROM}")
+    else:
+        rows = []
+        for i in range(0, len(ids), 900):
+            chunk = ids[i:i + 900]
+            rows.extend(store.conn.execute(
+                f"SELECT p.id, {SEARCHABLE} || ' ' || english_place(g.country, g.province, g.city), x.text FROM {FROM} WHERE p.id IN ({','.join('?' * len(chunk))})",
+                chunk,
+            ))
+    changed = [(r[0], text) for r in rows if (text := f"{r[1]} {edit_words.get(r[0], '')}".casefold()) != r[2]]
     if changed:
         with store.tx() as c:
             c.executemany("INSERT OR REPLACE INTO texts(photo_id, text) SELECT id, ? FROM photos WHERE id=?",
                           [(text, pid) for pid, text in changed])
-    if photo_id is None:
+    if ids is None:
         refresh_vocab(store)
 
 

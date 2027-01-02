@@ -337,17 +337,54 @@ class Views:
                     userdata.set_tuck(store, [pid], data["tucked"])
                 for key, value in fields.items():
                     userdata.set_field(store, pid, key, value)
-                if fields.get("taken_at"):
-                    c.execute("UPDATE photos SET taken_at=?, taken_src='manual' WHERE id=?", (fields["taken_at"], pid))
-                elif "taken_at" in fields and row["taken_src"] == "manual":
-                    # 撤销：换回自动得出的时间；还没读到拍摄参数的，稍后整理时会更新
-                    c.execute("""UPDATE photos SET (taken_at, taken_src)=(SELECT COALESCE(MAX(auto_at), photos.taken_at), COALESCE(MAX(auto_src), 'file')
-                                 FROM meta WHERE photo_id=photos.id) WHERE id=?""", (pid,))
+                if "taken_at" in fields:
+                    userdata.apply_taken_at(c, [(pid, fields["taken_at"])])
             if {"taken_at", "place"} & set(fields):
                 geo.refresh(store, only=pid)
                 search.refresh_vocab(store, places_only=True)
             search.refresh_texts(store, pid)
         return self._detail(pid, access=acc)
+
+    def correct_photos(self, request, data):
+        acc = self._access(request)
+        acc.need("info")
+        only(data, "photo_ids", "place", "skip_gps", "shift_s", "date", "reset", "before")
+        kw: dict = {"access": acc}
+        if "before" in data:
+            only(data, "before")
+            kw["before"] = _before_items(data["before"])
+        else:
+            kw["photo_ids"] = id_list(data, "photo_ids")
+            modes = [k for k in ("place", "shift_s", "date", "reset") if k in data]
+            if len(modes) != 1:
+                raise ApiError("invalid_request", "place、shift_s、date、reset 必须且只能传其中一项")
+            mode = modes[0]
+            if mode != "place" and "skip_gps" in data:
+                raise ApiError("invalid_request", "skip_gps 只能和 place 一起使用", details={"field": "skip_gps"})
+            if mode == "place":
+                if data["place"] is None:
+                    raise ApiError("invalid_request", "place 不能为空，恢复自动地点请用 reset", details={"field": "place"})
+                kw["place"] = _place(data["place"])
+                kw["skip_gps"] = boolean(data, "skip_gps") if "skip_gps" in data else False
+            elif mode == "shift_s":
+                shift_s = data["shift_s"]
+                if type(shift_s) is not int:
+                    raise ApiError("invalid_request", "shift_s 应为整数", details={"field": "shift_s"})
+                try:
+                    clock.timedelta(seconds=shift_s)
+                except OverflowError:
+                    raise ApiError("invalid_request", "调整后的时间超出有效年份范围", details={"field": "shift_s"}) from None
+                kw["shift_s"] = shift_s
+            elif mode == "date":
+                kw["date"] = _date_only(data["date"])
+            elif mode == "reset":
+                if not boolean(data, "reset"):
+                    raise ApiError("invalid_request", "reset 应为 true", details={"field": "reset"})
+                kw["reset"] = True
+        result = userdata.correct_photos(self.store, **kw)
+        if result["before"]:
+            self.indexer.trigger()  # 旅行和连拍交给后台补算
+        return result
 
     def clock_scopes(self, request):
         return {"scopes": clock.scopes(self.store.conn, request.path_params["id"])}
@@ -1129,6 +1166,38 @@ def token_name(value) -> str:
     return name
 
 
+def _date_only(value) -> tuple[int, int, int]:
+    m = re.fullmatch(r"(\d{4})-(\d\d)-(\d\d)", value) if isinstance(value, str) else None
+    try:
+        d = clock.datetime(int(m[1]), int(m[2]), int(m[3]))
+        return d.year, d.month, d.day
+    except (TypeError, ValueError):
+        raise ApiError("invalid_request", "date 应为日期，如 1998-07-01", details={"field": "date"}) from None
+
+
+def _before_items(value) -> list[dict]:
+    if not isinstance(value, list) or not value or len(value) > MAX_IDS * 5:
+        raise ApiError("invalid_request", "before 应为非空列表", details={"field": "before"})
+    out, seen = [], set()
+    for item in value:
+        if not isinstance(item, dict):
+            raise ApiError("invalid_request", "before 里的每一项都应为对象", details={"field": "before"})
+        only(item, "photo_id", "taken_at", "place")
+        pid = integer(item.get("photo_id"), "photo_id")
+        if pid in seen:
+            raise ApiError("invalid_request", f"before 里有重复的照片编号：{pid}", details={"field": "before"})
+        seen.add(pid)
+        if "taken_at" not in item and "place" not in item:
+            raise ApiError("invalid_request", "before 里的每一项至少要有 taken_at 或 place", details={"field": "before"})
+        entry: dict = {"photo_id": pid}
+        if "taken_at" in item:
+            entry["taken_at"] = _taken_at(item["taken_at"])
+        if "place" in item:
+            entry["place"] = _place(item["place"])
+        out.append(entry)
+    return out
+
+
 def _taken_at(value) -> str | None:
     if value is None:
         return None
@@ -1280,6 +1349,7 @@ def routes(store, indexer, checker: auth.Auth, *, last_restore: dict | None = No
         *table("/places", GET=family(read(v.places), "info")),
         *table("/photos/download", GET=family(v.photos_download, "download")),
         *table("/photos/star", POST=family(write(v.star), "star")),
+        *table("/photos/correct", POST=family(write(v.correct_photos), "info")),
         *table("/photos/tuck", POST=write(v.tuck)),
         *table("/photos/{id:int}", GET=family(read(v.photo)), PATCH=family(write(v.update_photo), "info", "star")),
         *table("/photos/{id:int}/clock", GET=read(v.clock_scopes), POST=write(v.fix_clock)),

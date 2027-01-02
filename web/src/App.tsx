@@ -1,9 +1,10 @@
-import { Album as AlbumIcon, Archive, ArchiveRestore, Download, Image as ImageIcon, Images, ListFilter, ListTodo, LogOut, Map as MapIcon, Pencil, Play, Search, Settings as Gear, Share2, SquarePen, Star, StarOff, Trash2, UserRoundX, UsersRound, X } from "lucide-react";
+import { Album as AlbumIcon, Archive, ArchiveRestore, CalendarClock, ChevronDown, Clock, Download, Image as ImageIcon, Images, ListFilter, ListTodo, LogOut, Map as MapIcon, MapPin, Pencil, Play, RotateCcw, Search, Settings as Gear, Share2, SquarePen, Star, StarOff, Trash2, UserRoundX, UsersRound, X } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { ErrorMsg } from "@/components/ErrorMsg";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
@@ -27,6 +28,7 @@ import { size } from "./lib/size";
 import { downloadUrl } from "./lib/download";
 import { enterFullscreen } from "./lib/slideshow";
 import { OrderSwitch } from "./components/OrderSwitch";
+import { BatchPlaceDialog, BatchTimeDialog } from "./components/BatchEdit";
 import { Shortcuts, typing } from "./components/Shortcuts";
 import { TitleEnd, TopEnd } from "./components/TitleEnd";
 import { parseOrder, PhotoSource, TRIP_ORDERS } from "./lib/source";
@@ -34,7 +36,7 @@ import { readLook, readPalette, readTheme, resolveTheme, saveLook, savePalette, 
 import { cn } from "./lib/utils";
 import { LOOK_SPECS, LookContext } from "./looks";
 import { clearUploads, UploadBar, UploadButton } from "./Uploads";
-import type { Album, Facets, Filters, Folder, FolderChildren, Photo, Scan, SessionRole, UnderstandPart, UnderstandResult, Zoom } from "./types";
+import type { Album, CorrectResult, Facets, Filters, Folder, FolderChildren, Photo, Scan, SessionRole, UnderstandPart, UnderstandResult, Zoom } from "./types";
 import { span, Albums } from "./views/Albums";
 import { FolderBreadcrumbs, FolderRoots, FolderSmallAction, folderUrl, photosViewUrl, SubfolderGrid, type PhotosView } from "./views/Folders";
 import { MemoriesStrip } from "./views/Memories";
@@ -720,8 +722,22 @@ function PhotoLibrary({ filters, playFilters, byMonth, by, flat, compact, hideYe
   const effectiveFilters = useMemo(() => ({ ...filters, ...(sort && { sort }) }), [JSON.stringify(filters), sort]);
   const source = useSource(effectiveFilters, byMonth, by, !by && !!(filters.starred || filters.person_id));
   const [picked, setPicked] = useState<Set<number>>(() => new Set()), last = useRef(0);
-  const [doing, act] = useState<"choose" | "new" | null>(null);
+  const [doing, act] = useState<"choose" | "new" | "place" | "time" | null>(null);
   const [todoBusy, setTodoBusy] = useState(false), todoLock = useRef(false);
+  const [batchBusy, setBatchBusy] = useState(false);
+  const batchBtn = useRef<HTMLButtonElement>(null), barRef = useRef<HTMLDivElement>(null);
+  const canPick = can("star") || can("albums") || can("info");
+  const showBar = canPick && picked.size > 0 && !photo && !play;
+  // 多选工具条在窄屏或相册里可能折成多行，把实际高度写进 --bar-h 让提示条始终避开它
+  useEffect(() => {
+    const el = showBar ? barRef.current : null;
+    if (!el) { document.documentElement.style.removeProperty("--bar-h"); return; }
+    const sync = () => document.documentElement.style.setProperty("--bar-h", `${Math.ceil(el.getBoundingClientRect().height)}px`);
+    sync();
+    const ro = new ResizeObserver(sync);
+    ro.observe(el);
+    return () => { ro.disconnect(); document.documentElement.style.removeProperty("--bar-h"); };
+  }, [showBar]);
   useEffect(() => { setPicked(new Set()); }, [source]);
   const say = useCallback((msg: string) => { if (msg) toast(msg); }, []);
 
@@ -826,12 +842,50 @@ function PhotoLibrary({ filters, playFilters, byMonth, by, flat, compact, hideYe
     return () => removeEventListener("keydown", key);
   }, [picked.size, photo, play]);
 
+  const finishBatch = useCallback(async (res: CorrectResult) => {
+    act(null);
+    if (res.changed === 0 && res.skipped === 0) {
+      toast(t.batchResetNone);
+      return;
+    }
+    const open = new Set(source.sections.filter(s => s.photos.length).map(s => s.key));
+    const msg = res.changed > 0
+      ? (res.skipped > 0 ? t.batchDoneSkipped(res.changed, res.skipped) : t.batchDone(res.changed))
+      : t.batchOnlySkipped(res.skipped);
+    const undo = async () => {
+      try {
+        await api.correct({ before: res.before });
+        const openNow = new Set(source.sections.filter(s => s.photos.length).map(s => s.key));
+        await source.refresh(openNow);
+        reloadAlbums();
+        toast(t.batchUndone);
+      } catch (e) { say((e as Error).message); }
+    };
+    setPicked(new Set());
+    toast(msg, res.before.length ? { action: { label: t.undo, onClick: () => void undo() } } : undefined);
+    if (res.changed > 0) {
+      await source.refresh(open);
+      reloadAlbums();
+    }
+  }, [source, reloadAlbums, say]);
+  const resetBatch = useCallback(async (targetIds: number[]) => {
+    if (batchBusy || !targetIds.length) return;
+    setBatchBusy(true);
+    try {
+      await finishBatch(await api.correct({ photo_ids: targetIds, reset: true }));
+    } catch (e) {
+      say((e as Error).message);
+    } finally {
+      setBatchBusy(false);
+    }
+  }, [batchBusy, finishBatch, say]);
+
   // 照片墙的快捷键：对准键盘停着的那张，没有就是鼠标下面那张
   const onWall = useRef<(e: KeyboardEvent) => void>(() => {});
   onWall.current = e => {
     if (photo || play || compact || by || source.state !== "ready" || !source.total || typing(e) || e.altKey) return;
     const key = e.key.toLowerCase();
-    if (key === "a" && (e.metaKey || e.ctrlKey) && !e.shiftKey && (can("star") || can("albums"))) {
+    if (key === "a" && (e.metaKey || e.ctrlKey) && !e.shiftKey && canPick) {
       e.preventDefault();
       if (source.total > 2000) { say(t.tooManyToPick); return; }
       void (async () => {
@@ -846,7 +900,7 @@ function PhotoLibrary({ filters, playFilters, byMonth, by, flat, compact, hideYe
     const el = document.activeElement?.closest<HTMLElement>(".tile[data-id]") ?? document.querySelector<HTMLElement>(".tile[data-id]:hover"), item = el && source.find(Number(el.dataset.id));
     if (!item) return;
     if (key === "s" && can("star")) { e.preventDefault(); starOne(item); }
-    if (key === "x" && (can("star") || can("albums"))) { e.preventDefault(); pick(item.id, false); }
+    if (key === "x" && canPick) { e.preventDefault(); pick(item.id, false); }
   };
   useEffect(() => { const on = (e: KeyboardEvent) => onWall.current(e); addEventListener("keydown", on); return () => removeEventListener("keydown", on); }, []);
 
@@ -902,13 +956,24 @@ function PhotoLibrary({ filters, playFilters, byMonth, by, flat, compact, hideYe
     {source.state === "failed" && <div className="empty"><h2>{failText}</h2><Button variant="secondary" onClick={() => void source.start()}>{t.retry}</Button></div>}
     {none && !hideEmpty && (!checkingPersonTucked || personTucked !== null) && <div className="empty"><h2>{emptyText[0]}</h2>{emptyText[1] && <p>{emptyText[1]}</p>}{!compact && narrowedBy > 0 && <Button variant="secondary" className="mt-2" onClick={() => setParams(clearFilters(inTrip), true)}>{t.dropFilters}</Button>}{emptyAction}</div>}
     {source.state === "ready" && !none && by && <Overview key={by} source={source} by={by} label={t.photos} onYearChange={onYearChange} />}
-    {source.state === "ready" && !none && !by && <Wall source={source} picked={picked} label={t.photos} flat={flat} compact={compact} hideYears={hideYears} readonly={!can("albums") && !can("star")} onYearChange={onYearChange} onOpen={openPhoto} onPick={pick} onPickMany={compact ? undefined : pickMany} onFrame={setPicked} onStar={starOne} />}
+    {source.state === "ready" && !none && !by && <Wall source={source} picked={picked} label={t.photos} flat={flat} compact={compact} hideYears={hideYears} readonly={!canPick} onYearChange={onYearChange} onOpen={openPhoto} onPick={pick} onPickMany={compact ? undefined : pickMany} onFrame={setPicked} onStar={starOne} />}
     {source.state === "ready" && source.lessSimilar > 0 && <p className="less"><Button variant="secondary" onClick={() => source.showLessSimilar()}>{t.lessSimilar(source.lessSimilar)}</Button></p>}
-    {(can("star") || can("albums")) && picked.size > 0 && !photo && !play && <div className="bar" role="toolbar" aria-label={t.selected(picked.size)}><b>{t.selected(picked.size)}</b>
+    {showBar && <div ref={barRef} className="bar" role="toolbar" aria-label={t.selected(picked.size)}><b>{t.selected(picked.size)}</b>
       {can("star") && <Button variant="secondary" onClick={() => void star(ids, !allStarred)}>{allStarred ? <StarOff className="size-4" /> : <Star className="size-4" />}{allStarred ? t.unstar : t.star}</Button>}
       {!readonly && <Button variant="secondary" disabled={todoBusy} onClick={() => void toggleTodo(ids, !inTodoAlbum).then(tid => { if (tid) setPicked(new Set()); })}><ListTodo className="size-4" />{inTodoAlbum ? t.removeFromTodo : t.addToTodo}</Button>}
       {openRawlab && rawlabPhotos.length > 0 && <Button variant="secondary" onClick={() => openRawlab(rawlabPhotos)}><SquarePen className="size-4" />{t.openRawlab}</Button>}
       {can("albums") && <Button variant="secondary" onClick={() => act("choose")}><AlbumIcon className="size-4" />{t.addToAlbum}</Button>}
+      {can("info") && <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button ref={batchBtn} variant="secondary" disabled={batchBusy}><CalendarClock className="size-4" aria-hidden="true" />{t.batchEdit}<ChevronDown className="size-3.5" aria-hidden="true" /></Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent side="top" align="start" className="data-[state=closed]:animate-none">
+          <DropdownMenuItem className="gap-2 py-2 text-[14px]" onSelect={() => act("place")}><MapPin className="size-4" aria-hidden="true" />{t.batchPlace}</DropdownMenuItem>
+          <DropdownMenuItem className="gap-2 py-2 text-[14px]" onSelect={() => act("time")}><Clock className="size-4" aria-hidden="true" />{t.batchTime}</DropdownMenuItem>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem className="gap-2 py-2 text-[14px]" onSelect={() => void resetBatch(ids)}><RotateCcw className="size-4" aria-hidden="true" />{t.batchReset}</DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>}
       {can("download") && <Button variant="secondary" title={t.downloadPickedHint} onClick={() => ids.length > 500 ? say(t.downloadTooMany) : void downloadUrl(`/api/v1/photos/download?ids=${ids.join(",")}`)}><Download className="size-4" />{t.downloadPicked}</Button>}
       {!readonly && <Button variant="secondary" onClick={() => void tuckPhotos(ids, !allTucked).then(() => setPicked(new Set()))}>{allTucked ? <ArchiveRestore className="size-4" /> : <Archive className="size-4" />}{allTucked ? t.untuck : t.tuck}</Button>}
       {can("albums") && album && picked.size === 1 && <Button variant="secondary" onClick={() => void api.editAlbum(album.id, { cover_photo_id: ids[0]! }).then(a => { putAlbum(a); reloadAlbums(); setPicked(new Set()); say(t.coverSet); }, (e: Error) => say(e.message))}><ImageIcon className="size-4" />{t.setCover}</Button>}
@@ -921,6 +986,8 @@ function PhotoLibrary({ filters, playFilters, byMonth, by, flat, compact, hideYe
       <Button variant="ghost" size="icon" className="size-9 rounded-full" aria-label={t.cancelSelect} title={t.cancelSelect} onClick={() => setPicked(new Set())}><X className="size-[19px]" /></Button></div>}
     {doing === "choose" && <ChooseAlbum albums={(albums ?? []).filter(a => !a.filters)} onNo={() => act(null)} onNew={() => act("new")} onChoose={a => void put(a)} />}
     {doing === "new" && <NameAlbum title={t.newAlbum} yes={t.create} onNo={() => act(null)} onYes={name => { act(null); void api.createAlbum(name, ids).then(a => { putAlbum(a); say(t.addedTo(ids.length, a.title)); setPicked(new Set()); reloadAlbums(); }, (e: Error) => say(e.message)); }} />}
+    {doing === "place" && <BatchPlaceDialog ids={ids} onDone={res => void finishBatch(res)} onClose={() => act(null)} returnFocus={batchBtn.current} />}
+    {doing === "time" && <BatchTimeDialog ids={ids} times={ids.map(id => source.find(id)?.taken.at).filter((x): x is string => Boolean(x))} onDone={res => void finishBatch(res)} onClose={() => act(null)} returnFocus={batchBtn.current} />}
     {photo > 0 && <Suspense><Viewer id={photo} openRawlab={openRawlab} source={viewerSource ?? source} canFindSimilar={smart} singleFolder={singleFolder} todoAlbumId={todoAlbumId} readonly={readonly} onMove={id => setParams({ photo: String(id) }, true)} onClose={() => history.state?.inside ? history.back() : setParams({ photo: null, mem: null }, true)} onStar={p => void star([p.id], !p.starred)} onTodo={(pid, on) => toggleTodo([pid], on)} onTuck={(pid, next) => tuckPhotos([pid], next)} /></Suspense>}
     {!compact && play && <Suspense><Slideshow filters={playFilters ?? effectiveFilters} onClose={() => history.state?.inside ? history.back() : setParams({ play: null }, true)} /></Suspense>}
   </div>;
