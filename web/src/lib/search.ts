@@ -1,5 +1,29 @@
-import type { Filters, UnderstandPart, UnderstandResult } from "../types";
+import type { Filters, Library, UnderstandPart, UnderstandResult } from "../types";
 import { FILTER_KEYS } from "./filters";
+
+export type SemanticState = Library["features"]["semantic_search"];
+
+/** 搜索框提示语：图库状态未返回前留空，避免先闪出与实际能力不符的提示。 */
+export function searchPlaceholder(
+  scopeName: string | null,
+  semantic: SemanticState | undefined,
+  labels: { searchIn(n: string): string; searchHint: string; searchHintBasic: string },
+): string {
+  if (scopeName) return labels.searchIn(scopeName);
+  if (semantic === undefined) return "";
+  return semantic === "ready" ? labels.searchHint : labels.searchHintBasic;
+}
+
+/** 按文字没搜到时，决定是否给主人显示开启或准备“用一句话找图”的提示。 */
+export function emptySearchSemanticNotice(
+  semantic: SemanticState | undefined,
+  readonly: boolean | undefined,
+  hasRest: boolean,
+): "off" | "preparing" | null {
+  if (readonly || !hasRest) return null;
+  if (semantic === "off" || semantic === "preparing") return semantic;
+  return null;
+}
 
 export type SearchScope =
   | { kind: "person"; id: number }

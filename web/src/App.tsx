@@ -19,7 +19,7 @@ import { Guard } from "./Guard";
 import { t } from "./i18n";
 import { clearFilters, countActiveFilters, filtersFromQuery, FOCAL_OPTIONS, ISO_OPTIONS, queryFromFilters, readFocalPreset, readIsoPreset, readShutterPreset, SHUTTER_OPTIONS, type FilterKey } from "./lib/filters";
 import { go, setParams, useAlbums, useAsync, useLocation, useScan, useScrollRestore, useSource } from "./lib/hooks";
-import { buildSearch, exitSearchUrl, readScope, searchUrl, withoutScopeUrl, withPlainUrl, type SearchScope } from "./lib/search";
+import { buildSearch, emptySearchSemanticNotice, exitSearchUrl, readScope, searchPlaceholder, searchUrl, withoutScopeUrl, withPlainUrl, type SearchScope, type SemanticState } from "./lib/search";
 import { Permissions, useCan } from "./lib/permissions";
 import { canOpenRawlab, rawlabLink } from "./lib/rawlab";
 import { permissions } from "./types";
@@ -138,7 +138,8 @@ function Main({ mode, role, look, setLook, theme, now, palette, setTheme, setPal
       link.click();
       setTimeout(() => { if (!document.hidden && document.hasFocus()) toast(t.rawlabHelp); }, 2000);
     } : undefined;
-  const smart = library?.features.semantic_search === "ready";
+  const semanticState = library?.features.semantic_search;
+  const smart = semanticState === "ready";
   const rawScope = readScope(path, q);
   // 只有一个照片文件夹且在根目录时就是全库，不再多显示一层文件夹范围
   const scope = folders?.length === 1 && rawScope?.kind === "folder" && !rawScope.dir ? null : rawScope;
@@ -177,14 +178,14 @@ function Main({ mode, role, look, setLook, theme, now, palette, setTheme, setPal
         : <a href="/settings" aria-current={open === "settings" ? "page" : undefined} onClick={e => { e.preventDefault(); go("/settings"); }}><Gear size={19} strokeWidth={1.8} /><span>{t.settings}</span></a>}
     </nav>
     <main tabIndex={-1} className="outline-none">
-      <TopBar key={text} text={text} filterable={wall} scopeName={scopeName} tuckRev={tuckRev} libraryTucked={library?.tucked} endRef={setTopEnd} />
+      <TopBar key={text} text={text} filterable={wall} scopeName={scopeName} semanticState={semanticState} tuckRev={tuckRev} libraryTucked={library?.tucked} endRef={setTopEnd} />
       <Guard key={path}><Suspense>{path === "/map" ? <MapView theme={now} relief={readonly ? undefined : (scan ? scan.relief.top : lost === null ? undefined : 0)} reliefState={readonly ? null : (scan?.relief ?? null)} readonly={readonly} onReliefChange={changed} area={area} setArea={a => setParams({ area: a, photo: null })}>{area && <PhotoLibrary key={`${area}:${look}`} filters={{ bbox: area }} byMonth={spec.mapByMonth} flat={false} compact hideYears sort={spec.mapByMonth ? undefined : "newest"} {...{ photo, albums, albumsError, reloadAlbums, putAlbum, openRawlab, todoAlbumId, onTodoAlbumChange, onTuckChange: changed, scan, smart, singleFolder, readonly }} title={<h1>{t.here}</h1>} empty={["", ""]} />}</MapView>
         : !readonly && path === "/settings" ? <div className="scroll" data-scroll><Settings {...{ look, setLook, theme, setTheme, palette, setPalette, mode, library, changed, scan }} /></div>
         : !readonly && path === "/copies" ? <div className="scroll" data-scroll><Copies /></div>
         : !readonly && path === "/compare" ? <div className="scroll" data-scroll><Compare /></div>
         : path === "/people" ? <div className="scroll" data-scroll><People {...{ library, scan, readonly, changed }} /></div>
         : path === "/albums" ? <div className="scroll" data-scroll><AlbumsPage albums={albums} archived={library?.tucked} todoAlbumId={todoAlbumId} readonly={readonly} error={albumsError} reload={reloadAlbums} put={putAlbum} /></div>
-        : <div className="scroll" data-scroll><PhotoPage key={path} {...{ path, q, albumId, personId, similarId, text, smart, singleFolder, readonly, scope, scopeName, photo, play, folders, albums, albumsError, reloadAlbums, putAlbum, openRawlab, todoAlbumId, onTodoAlbumChange, onTuckChange: changed, scan, uploadRev: readonly ? tuckRev : undefined, canUpload: can("upload") && !!library?.inbox_folder_id, onYearChange: setActiveYear, onRailChange: setHasRail }} /></div>}</Suspense></Guard>
+        : <div className="scroll" data-scroll><PhotoPage key={path} {...{ path, q, albumId, personId, similarId, text, smart, semanticState, singleFolder, readonly, scope, scopeName, photo, play, folders, albums, albumsError, reloadAlbums, putAlbum, openRawlab, todoAlbumId, onTodoAlbumChange, onTuckChange: changed, scan, uploadRev: readonly ? tuckRev : undefined, canUpload: can("upload") && !!library?.inbox_folder_id, onYearChange: setActiveYear, onRailChange: setHasRail }} /></div>}</Suspense></Guard>
       <UploadBar onScan={changed} />
       <Shortcuts />
     </main>
@@ -216,7 +217,7 @@ function Status({ scan, lost }: { scan: Scan | null; lost: boolean | null }) {
   return <div className="status" role="status"><b>{label}</b>{!!p?.total && <><Progress value={pct} aria-label={label} className="my-1 h-1" /><span className="num">{say(p.done ?? 0)} / {say(p.total)}</span></>}<span>{t.usable}</span></div>;
 }
 
-function TopBar({ text, filterable, scopeName, tuckRev, libraryTucked, endRef }: { text: string; filterable: boolean; scopeName: string | null; tuckRev: number; libraryTucked?: number; endRef(el: HTMLElement | null): void }) {
+function TopBar({ text, filterable, scopeName, semanticState, tuckRev, libraryTucked, endRef }: { text: string; filterable: boolean; scopeName: string | null; semanticState?: SemanticState; tuckRev: number; libraryTucked?: number; endRef(el: HTMLElement | null): void }) {
   const [value, set] = useState(text), input = useRef<HTMLInputElement>(null);
   const { path, query: q } = useLocation();
   const n = countActiveFilters(q, path === "/trip");
@@ -231,7 +232,7 @@ function TopBar({ text, filterable, scopeName, tuckRev, libraryTucked, endRef }:
   }, []);
   return <div className="top">
     <form className="search" role="search" onSubmit={e => { e.preventDefault(); go(searchUrl(value, path, q)); input.current?.blur(); }}>
-      <Search size={19} aria-hidden="true" /><input ref={input} type="search" enterKeyHint="search" aria-label={t.searchLabel} placeholder={scopeName ? t.searchIn(scopeName) : t.searchHint} value={value} onChange={e => set(e.target.value)} />
+      <Search size={19} aria-hidden="true" /><input ref={input} type="search" enterKeyHint="search" aria-label={t.searchLabel} placeholder={searchPlaceholder(scopeName, semanticState, t)} value={value} onChange={e => set(e.target.value)} />
       {value && <Button type="button" variant="ghost" size="icon-sm" className="size-[30px] rounded-full text-muted-foreground hover:bg-well hover:text-foreground" aria-label={t.clear} title={t.clear} onClick={() => { set(""); if (text) go(exitSearchUrl(path, q)); else input.current?.focus(); }}><X className="size-[17px]" /></Button>}
     </form>
     {filterable && <Popover>
@@ -394,7 +395,7 @@ function FilterChips({ q, skipDates = false, readonlyLabels }: { q: URLSearchPar
   </div>;
 }
 
-interface Shared { openRawlab?(ids: number[]): void; uploadRev?: number; photo: number; play?: boolean; albums: Album[] | undefined; albumsError?: unknown; reloadAlbums(): void; putAlbum(a: Album): void; todoAlbumId: number | null; onTodoAlbumChange(id: number | null): void; onTuckChange?(): void; scan: Scan | null; smart: boolean; singleFolder?: boolean; readonly?: boolean; onYearChange?(year: string | null): void; onRailChange?(hasRail: boolean): void }
+interface Shared { openRawlab?(ids: number[]): void; uploadRev?: number; photo: number; play?: boolean; albums: Album[] | undefined; albumsError?: unknown; reloadAlbums(): void; putAlbum(a: Album): void; todoAlbumId: number | null; onTodoAlbumChange(id: number | null): void; onTuckChange?(): void; scan: Scan | null; smart: boolean; semanticState?: SemanticState; singleFolder?: boolean; readonly?: boolean; onYearChange?(year: string | null): void; onRailChange?(hasRail: boolean): void }
 function PhotoPage({ path, q, albumId, personId, similarId, text, scope, scopeName, folders, canUpload, ...shared }: Shared & { canUpload: boolean; path: string; q: URLSearchParams; albumId: number; personId: number; similarId: number; text: string; scope: SearchScope | null; scopeName: string | null; folders: Folder[] | undefined }) {
   const can = useCan();
   const narrowed = filtersFromQuery(q);
@@ -643,12 +644,19 @@ function SearchPage({ q, text, scope, scopeName, narrowed, any, by, zoom, ...sha
     </div>;
   }
 
+  const semanticNotice = emptySearchSemanticNotice(shared.semanticState, shared.readonly, Boolean(ready.rest.trim()));
+  const smartTip = semanticNotice === "off"
+    ? <p className="text-sm">{t.searchSmartOffPre}<Button asChild variant="link" className="h-auto p-0 text-sm font-normal align-baseline"><a href="/settings#set-smart" onClick={e => { if (e.metaKey || e.ctrlKey) return; e.preventDefault(); go("/settings#set-smart"); }}>{t.searchSmartOffLink}</a></Button>{t.searchSmartOffPost}</p>
+    : semanticNotice === "preparing"
+      ? <p className="text-sm">{t.searchSmartPreparing}</p>
+      : null;
+
   return <PhotoLibrary {...shared} key={JSON.stringify([plan.filters, plan.byMonth])} byMonth={plan.byMonth} filters={plan.filters}
     {...(plan.byMonth && { by, titleEnd: zoom, hideTitleEndWhenEmpty: true })}
     title={<><h1>{text}</h1>{smart && !plan.byMonth && <span className="soft">{t.pictureSearchNote}</span>}{can("albums") && plan.canKeepAlbum && <KeepAlbum title={text} filters={plan.filters} reload={shared.reloadAlbums} put={shared.putAlbum} />}</>}
     belowTitle={chips}
     empty={[t.emptySearch, any ? t.emptyFilterHint : t.emptySearchHint]}
-    emptyAction={scope ? <Button className="mt-2" onClick={clearScope}>{t.searchEverywhere}</Button> : undefined} />;
+    emptyAction={(smartTip || scope) ? <>{smartTip}{scope && <Button className="mt-2" onClick={clearScope}>{t.searchEverywhere}</Button>}</> : undefined} />;
 }
 
 const MANUAL_ALBUM_ORDERS = ["album", "newest", "oldest"] as const;

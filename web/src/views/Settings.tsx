@@ -254,7 +254,7 @@ export function Settings({ look, setLook, theme, setTheme, palette, setPalette, 
   const menuBtns = useRef<Record<number, HTMLButtonElement | null>>({});
   const [error, fail] = useState(""), [advError, failAdv] = useState(""), scanning = !!scan?.running;
   const [activeSection, setActiveSection] = useState<string>("set-folders");
-  const pageRef = useRef<HTMLDivElement>(null), lookSecRef = useRef<HTMLElement>(null), keepLookY = useRef<number | null>(null), lockTocUntil = useRef(0);
+  const pageRef = useRef<HTMLDivElement>(null), lookSecRef = useRef<HTMLElement>(null), keepLookY = useRef<number | null>(null), lockTocUntil = useRef(0), pendingHash = useRef(location.hash.slice(1));
   const again = () => { reload(); changed(); };
   const excluding = folders?.find(f => f.id === excludingId) ?? null;
   const runAdv = async (job: Promise<unknown>) => { try { await job; failAdv(""); again(); } catch (e) { failAdv((e as Error).message); } };
@@ -310,6 +310,25 @@ export function Settings({ look, setLook, theme, setTheme, palette, setPalette, 
     const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
     el.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "start" });
   };
+
+  // 从外部跳到 /settings#set-xxx 时滚到对应一节；文件夹与设置加载撑高页面后再对齐一次，用户手动滚动则取消
+  useEffect(() => {
+    if (!pendingHash.current) return;
+    const cancel = () => { pendingHash.current = ""; };
+    for (const ev of ["wheel", "touchstart", "pointerdown"] as const) window.addEventListener(ev, cancel, { capture: true, passive: true, once: true });
+    return () => { for (const ev of ["wheel", "touchstart", "pointerdown"] as const) window.removeEventListener(ev, cancel, { capture: true }); };
+  }, []);
+
+  useEffect(() => {
+    const id = pendingHash.current;
+    if (!id) return;
+    const el = document.getElementById(id);
+    if (!el) { pendingHash.current = ""; return; }
+    lockTocUntil.current = Date.now() + 400;
+    setActiveSection(id);
+    el.scrollIntoView({ behavior: "auto", block: "start" });
+    if (folders !== undefined && settings !== undefined) pendingHash.current = "";
+  }, [folders, settings]);
 
   const seen = scan?.progress.embed, sem = library?.features.semantic_search, got = scan?.insight.semantic_download, device = scan?.insight.semantic_device, auto = library?.features.auto_adjust, faces = library?.features.people;
   return <div ref={pageRef} className="page settings-page"><header className="title"><h1>{t.settings}</h1></header>
