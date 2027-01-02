@@ -107,6 +107,12 @@ function Main({ mode, role, look, setLook, theme, now, palette, setTheme, setPal
   useScrollRestore(loc);
   const { scan, lost, poke } = useScan(!readonly);
   useEffect(() => { folderCache.clear(); }, [role]);
+  useEffect(() => {
+    if (sessionStorage.getItem("pinejay_restored")) {
+      sessionStorage.removeItem("pinejay_restored");
+      toast(t.backupRestoreDone);
+    }
+  }, []);
   useEffect(() => { if (readonly && (path === "/settings" || path === "/copies" || path === "/compare")) go("/", true); }, [readonly, path]);
   const { data: library, reload: reloadLibrary } = useAsync(api.library, []);
   const { data: folders, reload: reloadFolders } = useAsync(api.folders, []);

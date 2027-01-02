@@ -1,18 +1,21 @@
-import { Download } from "lucide-react";
+import { Download, Loader2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { ErrorMsg } from "@/components/ErrorMsg";
 import { Button } from "@/components/ui/button";
+import { DialogFooter } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
 import { api, ApiError } from "../api";
-import { Ask } from "../Dialog";
+import { Ask, Dialog } from "../Dialog";
 import { lang, t } from "../i18n";
 import { copyText } from "../lib/copy";
 import { useAsync } from "../lib/hooks";
-import type { Library, Scan, SettingsData } from "../types";
+import { size } from "../lib/size";
+import type { Backups, Library, Scan, SettingsData } from "../types";
 import { SwitchRow } from "./Settings";
 
 interface Common { settings: SettingsData | undefined; reread(): void; changed(): void }
@@ -175,9 +178,121 @@ export function Clock({ settings, reread, changed }: Common) {
     <ErrorMsg>{error}</ErrorMsg></div></section>;
 }
 
+function formatBackupTime(name: string): string {
+  const m = name.match(/(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)(\d\d)/);
+  return m ? `${t.day(new Date(+m[1]!, +m[2]! - 1, +m[3]!))} ${m[4]}:${m[5]}:${m[6]}` : name;
+}
+
+const RESTORE_TIMEOUT_MS = 60_000;
+
+function RestoreBackupDialog({ backups, onDone, onClose, returnFocus }: { backups: Backups["backups"]; onDone(): void; onClose(): void; returnFocus?: HTMLElement | null }) {
+  const [selected, setSelected] = useState(backups[0]?.name ?? "");
+  const [step, setStep] = useState<"pick" | "confirm" | "working" | "timeout">("pick");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const cancelledRef = useRef(false);
+  useEffect(() => () => { cancelledRef.current = true; }, []);
+
+  const startRestore = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      const { id } = await api.restoreBackup(selected);
+      setStep("working");
+      const started = Date.now();
+      while (!cancelledRef.current) {
+        if (Date.now() - started >= RESTORE_TIMEOUT_MS) {
+          setStep("timeout");
+          setBusy(false);
+          return;
+        }
+        await new Promise(r => setTimeout(r, 500));
+        if (cancelledRef.current) return;
+        try {
+          const res = await api.backups(AbortSignal.timeout(3000));
+          const last = res.last_restore;
+          if (last && (id ? last.id === id : last.name === selected)) {
+            if (last.ok) {
+              sessionStorage.setItem("pinejay_restored", "1");
+              location.reload();
+              return;
+            }
+            setError(last.error || t.backupRestoreFailed);
+            setStep("confirm");
+            setBusy(false);
+            onDone();
+            return;
+          }
+        } catch {
+          // 服务重启过程中会短暂断连，继续等它起来
+        }
+      }
+    } catch (e) {
+      setError((e as Error).message || t.backupRestoreFailed);
+      setBusy(false);
+    }
+  };
+
+  const title = step === "confirm" ? t.backupRestoreConfirmTitle : t.backupRestore;
+  return (
+    <Dialog title={title} onClose={() => { if (step !== "working") onClose(); }} returnFocus={returnFocus}>
+      {step === "pick" && (
+        <>
+          <RadioGroup value={selected} onValueChange={v => { setSelected(v); setError(""); }} aria-label={t.backupRestorePick} className="max-h-64 overflow-y-auto gap-1.5 pr-1">
+            {backups.map(b => (
+              <label
+                key={b.name}
+                htmlFor={`bak-${b.name}`}
+                className="flex cursor-pointer items-center gap-3 rounded-lg border border-border px-3 py-2.5 text-sm transition-colors hover:bg-secondary/60 has-[[data-state=checked]]:border-primary has-[[data-state=checked]]:bg-accent has-[[data-state=checked]]:text-accent-foreground"
+              >
+                <RadioGroupItem id={`bak-${b.name}`} value={b.name} />
+                <span className="min-w-0 flex-1 num">{formatBackupTime(b.name)}</span>
+                <span className="shrink-0 text-xs text-muted-foreground num">{size(b.size)}</span>
+              </label>
+            ))}
+          </RadioGroup>
+          <ErrorMsg>{error}</ErrorMsg>
+          <DialogFooter className="mt-2">
+            <Button type="button" variant="secondary" onClick={onClose}>{t.cancel}</Button>
+            <Button type="button" disabled={!selected} onClick={() => { setError(""); setStep("confirm"); }}>{t.backupRestoreGo}</Button>
+          </DialogFooter>
+        </>
+      )}
+      {step === "confirm" && (
+        <>
+          <p className="text-[15px] leading-relaxed text-foreground">{t.backupRestoreAsk(formatBackupTime(selected))}</p>
+          <ErrorMsg>{error}</ErrorMsg>
+          <DialogFooter className="mt-2">
+            <Button type="button" variant="secondary" disabled={busy} onClick={() => { setError(""); setStep("pick"); }}>{t.back}</Button>
+            <Button type="button" variant="destructive" disabled={busy} onClick={() => void startRestore()}>{t.backupRestoreGo}</Button>
+          </DialogFooter>
+        </>
+      )}
+      {step === "working" && (
+        <div className="flex items-center gap-3 py-2" role="status" aria-live="polite">
+          <Loader2 className="size-5 shrink-0 animate-spin motion-reduce:animate-none text-primary" aria-hidden="true" />
+          <div className="grid gap-1">
+            <p className="text-[15px] font-medium text-foreground">{t.backupRestoreWorking}</p>
+            <p className="text-sm text-muted-foreground">{t.backupRestoreWorkingHint}</p>
+          </div>
+        </div>
+      )}
+      {step === "timeout" && (
+        <>
+          <ErrorMsg>{t.backupRestoreTimeout}</ErrorMsg>
+          <DialogFooter className="mt-2">
+            <Button type="button" variant="secondary" onClick={onClose}>{t.close}</Button>
+          </DialogFooter>
+        </>
+      )}
+    </Dialog>
+  );
+}
+
 export function Care({ scan, changed }: { scan: Scan | null; changed(): void }) {
   const failed = Object.values(scan?.progress ?? {}).reduce<number>((n, p) => n + (typeof p === "object" ? p.failed ?? 0 : 0), 0);
   const { data: problems, reload } = useAsync(() => failed ? api.problems() : Promise.resolve(undefined), [failed]), { data: backups, reload: again } = useAsync(api.backups, []), { error, run } = useRun();
+  const [restoring, setRestoring] = useState(false), [restoreReturn, setRestoreReturn] = useState<HTMLElement | null>(null);
   const last = backups?.backups[0]?.name.match(/(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)/);
   return <>{!!problems?.total && <><Separator /><section className="set"><h2>{t.problems}</h2><div className="set-body"><p className="soft">{t.problemsHint(problems.total)}</p>
     <ul className="lines short">{problems.problems.map(p => <li key={`${p.photo_id} ${p.stage}`}><div className="grow"><span className="path">{p.rel_path ?? p.photo_id}</span><span className="soft" title={p.message ?? ""}>{t[`failed_${p.stage}`]}</span></div></li>)}</ul>
@@ -187,10 +302,12 @@ export function Care({ scan, changed }: { scan: Scan | null; changed(): void }) 
       {backups && <p className="mt-2 num">{last ? t.backupLast(t.day(new Date(+last[1]!, +last[2]! - 1, +last[3]!)), `${last[4]}:${last[5]}`, backups.backups.length) : t.backupNone}</p>}{backups && <p className="soft path small">{backups.folder}</p>}
       <div className="acts">
         <Button variant="secondary" onClick={() => run(api.makeBackup(), again)}>{t.backupNow}</Button>
+        {!!backups?.backups.length && <Button variant="secondary" onClick={() => { setRestoreReturn(document.activeElement as HTMLElement | null); setRestoring(true); }}>{t.backupRestore}</Button>}
         <Button variant="secondary" asChild><a href="/api/v1/backups/export" download><Download className="size-4" />{t.exportResults}</a></Button>
       </div>
       <p className="soft small mt-2">{t.exportResultsHint}</p>
-      <ErrorMsg>{error}</ErrorMsg></div></section></>;
+      <ErrorMsg>{error}</ErrorMsg></div></section>
+    {restoring && backups && <RestoreBackupDialog backups={backups.backups} onDone={again} onClose={() => setRestoring(false)} returnFocus={restoreReturn} />}</>;
 }
 
 export function Connections() {

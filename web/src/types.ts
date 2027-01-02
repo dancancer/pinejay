@@ -177,7 +177,8 @@ export interface SettingsData {
 export interface ClockRule { model: string; offset_s: number; dir?: string; from?: string; to?: string; numbers?: [number, number][]; note?: string }
 export interface ClockScope { scope: "day" | "folder" | "camera"; photos: number }
 export interface Problems { problems: { photo_id: number; stage: Stage; message: string | null; rel_path: string | null }[]; total: number }
-export interface Backups { folder: string; backups: { name: string; size: number }[] }
+export interface LastRestore { id: string | null; name: string; ok: boolean; error: string | null; at: string }
+export interface Backups { folder: string; backups: { name: string; size: number }[]; last_restore?: LastRestore | null }
 export interface Token { id: number; name: string; created_at: string; seen_at: string }
 export interface MapPoint { count: number; lat: number; lon: number; inferred: boolean; photo_id: number; thumb_url?: string | null; bbox: string }
 export interface Facets { cameras: Facet[]; lenses: Facet[]; years: Facet[]; tucked?: number }
