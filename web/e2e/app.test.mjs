@@ -2729,7 +2729,7 @@ make_photo(root / "many-dirs/d_000/p.jpg", seed=922, taken="2024-08-03T10:00:00"
   await page.goto(`${address.url}/?photo=${rootPhoto.id}`);
   await page.locator('.details button[title="在文件夹里查看"]').click();
   await page.waitForURL(u => u.pathname === "/" && u.searchParams.get("view") === "folders" && !u.searchParams.has("folder"));
-  assert.equal(await page.getByLabel("搜索照片").getAttribute("placeholder"), "说说你要找的画面");
+  assert.equal(await page.getByLabel("搜索照片").getAttribute("placeholder"), "搜人名、地点、年份、相机或文件名");
 
   let bulkId = null;
   try {
@@ -6311,6 +6311,168 @@ Image.new("RGB", (320, 240), (180, 180, 180)).save(root / "05_no_exif_scan.png")
     srv?.stdin.end();
     await gone;
     rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test("搜索框提示按找图开关切换，无结果时按身份和状态提示", async () => {
+  let semantic = "off";
+  let releaseLibrary = null;
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: "zh-CN" });
+  const p = await ctx.newPage();
+  const errs = [];
+  p.on("pageerror", e => errs.push(e.message));
+  try {
+    await p.route("**/api/v1/library", async route => {
+      const res = await route.fetch();
+      const body = await res.json();
+      if (releaseLibrary) await releaseLibrary;
+      body.features.semantic_search = semantic;
+      await route.fulfill({ response: res, json: body });
+    });
+
+    // 1. 图库状态未回来前不先闪出“说说你要找的画面”
+    let unlock;
+    releaseLibrary = new Promise(resolve => { unlock = resolve; });
+    await p.goto(`${address.url}/open?token=${address.token}`);
+    const box = p.getByLabel("搜索照片");
+    await box.waitFor();
+    assert.equal(await box.getAttribute("placeholder"), "");
+    unlock();
+    releaseLibrary = null;
+    await p.waitForFunction(() => document.querySelector('input[aria-label="搜索照片"]')?.getAttribute("placeholder") === "搜人名、地点、年份、相机或文件名");
+
+    // 2. semantic_search=off 时，主人按文字没搜到，显示去设置开启的链接并跳到 set-smart
+    await box.fill("海边的日落");
+    await box.press("Enter");
+    await p.getByRole("heading", { name: "没有找到" }).waitFor();
+    const link = p.getByRole("link", { name: "打开“用一句话找图”" });
+    await link.waitFor();
+    assert.equal(await link.getAttribute("href"), "/settings#set-smart");
+    await link.click();
+    await p.waitForURL(u => u.pathname === "/settings" && u.hash === "#set-smart");
+    await p.locator("#set-smart").waitFor();
+    await p.waitForFunction(() => {
+      const el = document.getElementById("set-smart");
+      return el && el.getBoundingClientRect().top < window.innerHeight && el.getBoundingClientRect().bottom > 0;
+    });
+
+    // 3. semantic_search=preparing 时，说正在准备，不给链接
+    semantic = "preparing";
+    await p.goto(`${address.url}/search?q=${encodeURIComponent("海边的日落")}`);
+    await p.getByRole("heading", { name: "没有找到" }).waitFor();
+    assert.equal(await p.getByLabel("搜索照片").getAttribute("placeholder"), "搜人名、地点、年份、相机或文件名");
+    await p.getByText("“用一句话找图”正在准备，好了之后就能按画面找。").waitFor();
+    assert.equal(await p.getByRole("link", { name: "打开“用一句话找图”" }).count(), 0);
+
+    // 4. semantic_search=not_installed 时，不提一句话找图
+    semantic = "not_installed";
+    await p.goto(`${address.url}/search?q=${encodeURIComponent("海边的日落")}`);
+    await p.getByRole("heading", { name: "没有找到" }).waitFor();
+    assert.equal(await p.getByLabel("搜索照片").getAttribute("placeholder"), "搜人名、地点、年份、相机或文件名");
+    assert.equal(await p.locator(".empty", { hasText: "用一句话找图" }).count(), 0);
+
+    // 5. semantic_search=ready 时，搜索框恢复“说说你要找的画面”
+    semantic = "ready";
+    await p.goto(address.url);
+    await p.waitForFunction(() => document.querySelector('input[aria-label="搜索照片"]')?.getAttribute("placeholder") === "说说你要找的画面");
+
+    // 6. 家人（只读）按文字没找到时，不显示开启提示或设置链接
+    semantic = "off";
+    await p.route("**/api/v1/session", route => route.fulfill({ json: { authenticated: true, mode: "password", role: "family", can: [], role_name: "家人" } }));
+    await p.goto(`${address.url}/search?q=${encodeURIComponent("海边的日落")}`);
+    await p.getByRole("heading", { name: "没有找到" }).waitFor();
+    assert.equal(await p.getByLabel("搜索照片").getAttribute("placeholder"), "搜人名、地点、年份、相机或文件名");
+    assert.equal(await p.locator(".empty", { hasText: "用一句话找图" }).count(), 0);
+    assert.equal(await p.getByRole("link", { name: "打开“用一句话找图”" }).count(), 0);
+
+    assert.deepEqual(errs, []);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test("设置页关于一节：版本号、四种检查更新结果、桌面日志按钮与开源链接", async () => {
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: "zh-CN" });
+  const p = await ctx.newPage();
+  const errs = [];
+  p.on("pageerror", e => errs.push(e.message));
+  try {
+    let calls = 0;
+    let nextReply = { status: 200, json: { current: "0.1.0", status: "up_to_date", latest: "0.1.0", url: "https://github.com/dancancer/rawlab-photos/releases/tag/v0.1.0" } };
+    await p.route("**/api/v1/updates/check", route => {
+      calls += 1;
+      return route.fulfill(nextReply);
+    });
+
+    await p.goto(`${address.url}/open?token=${address.token}`);
+    await p.locator(".tile img").first().waitFor();
+    await p.goto(`${address.url}/settings`);
+
+    const tocBtn = p.locator(".settings-toc button", { hasText: "关于" });
+    await tocBtn.waitFor();
+    await tocBtn.click();
+
+    const sec = p.locator("#set-about");
+    await sec.waitFor();
+    await sec.getByText(/RawLab Photos.*0\.1\.0/).waitFor();
+    // 打开设置不自动联网检查更新
+    assert.equal(calls, 0);
+    // 非桌面版（没有 openLogs）不显示“打开日志文件夹”
+    assert.equal(await sec.getByRole("button", { name: "打开日志文件夹" }).count(), 0);
+
+    // 开源链接
+    const srcLink = sec.getByRole("link", { name: "源代码和许可证（GPL-3.0）" });
+    assert.equal(await srcLink.getAttribute("href"), "https://github.com/dancancer/rawlab-photos");
+    assert.equal(await srcLink.getAttribute("target"), "_blank");
+
+    const checkBtn = sec.getByRole("button", { name: "检查新版本" });
+
+    // 1. 已经是最新版
+    await checkBtn.click();
+    await sec.getByText("已经是最新版。").waitFor();
+    assert.equal(calls, 1);
+
+    // 2. 有新版本
+    nextReply = { status: 200, json: { current: "0.1.0", status: "update_available", latest: "0.2.0", url: "https://github.com/dancancer/rawlab-photos/releases/tag/v0.2.0" } };
+    await checkBtn.click();
+    await sec.getByText("有新版本 0.2.0").waitFor();
+    const dlLink = sec.getByRole("link", { name: "去下载" });
+    assert.equal(await dlLink.getAttribute("href"), "https://github.com/dancancer/rawlab-photos/releases/tag/v0.2.0");
+    assert.equal(await dlLink.getAttribute("target"), "_blank");
+
+    // 3. 还没有发布过安装包
+    nextReply = { status: 200, json: { current: "0.1.0", status: "no_releases", latest: null, url: null } };
+    await checkBtn.click();
+    await sec.getByText("还没有发布过安装包。").waitFor();
+
+    // 4. 连不上 GitHub（502）
+    nextReply = { status: 502, json: { error: { code: "update_check_failed", message: "连不上 GitHub，请过一会儿再试" } } };
+    await checkBtn.click();
+    await sec.getByText("连不上 GitHub，请过一会儿再试。").waitFor();
+    const relLink = sec.getByRole("link", { name: "打开发布页" });
+    assert.equal(await relLink.getAttribute("href"), "https://github.com/dancancer/rawlab-photos/releases");
+    assert.equal(await relLink.getAttribute("target"), "_blank");
+    assert.equal(calls, 4);
+
+    // 5. 桌面版有 openLogs 时显示“打开日志文件夹”并调用它
+    const deskPage = await ctx.newPage();
+    deskPage.on("pageerror", e => errs.push(e.message));
+    await deskPage.addInitScript(() => {
+      window.__logsOpened = 0;
+      window.pinejayDesktop = {
+        chooseFolder: async () => null,
+        openLogs: async () => { window.__logsOpened += 1; },
+      };
+    });
+    await deskPage.goto(`${address.url}/settings`);
+    const logBtn = deskPage.locator("#set-about").getByRole("button", { name: "打开日志文件夹" });
+    await logBtn.waitFor();
+    await logBtn.click();
+    assert.equal(await deskPage.evaluate(() => window.__logsOpened), 1);
+
+    assert.deepEqual(errs, []);
+  } finally {
+    await ctx.close();
   }
 });
 
