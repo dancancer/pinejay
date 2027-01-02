@@ -43,7 +43,7 @@
 | `download` | `GET /photos/download`、`GET /files/{id}/original`、`GET /files/{id}/edited` |
 | `star` | `POST /photos/star`、`PATCH /photos/{id}` 的 `starred` |
 | `albums` | `POST /albums`、`PATCH /albums/{id}`、`PUT /albums/order`、`POST /albums/{id}/photos` 及其 `/remove`、`/move`。家人新建时必须有可见照片，排序只传可见编号 |
-| `info` | `PATCH /photos/{id}` 的 `description`、`taken_at`、`place`，`GET /places` 和 `PATCH /people/{id}` 的 `name` |
+| `info` | `PATCH /photos/{id}` 的 `description`、`taken_at`、`place`，`POST /photos/correct`，`GET /places` 和 `PATCH /people/{id}` 的 `name` |
 
 星标和相册全家共用。混合修改逐字段检查，任何一项未授权都不写入。隐藏编号按不存在处理，混合相册排序保留不可见项的位置。其余管理、写入、扫描状态、人物合并、批量改时间、分享管理、RawLab 和 `/mcp` 等接口仅主人可用。分享链接只按独立的分享范围授权。
 
@@ -383,6 +383,7 @@
 | --- | --- |
 | `GET /places` | 查询参数 `q` 为地名关键词，中英文均可；为空时返回库里最常用的地点。返回 `{"places": [{"country", "province", "city", "name"}]}`，最多 8 条。结合照片库已有地点与附带地名数据；`country`、`province`、`city` 可直接传给 `PATCH /photos/{id}` 的 `place`，`name` 按 `Accept-Language` 返回展示用的地名 |
 | `POST /photos/star` | 传 `{"photo_ids": […], "starred": bool}`，最多 10000 张，全部成功或全部回滚 |
+| `POST /photos/correct` | 需要 `info` 权限，家人只能改自己看得到的照片。一次对最多 10000 个照片编号批量改地点或时间（自动展开整叠连拍与重复副本；家人不可见的文件夹不改也不返回），整批在一个事务里全部成功或全部回滚。支持五种互斥写法：`{"photo_ids": […], "place": {…}, "skip_gps"?: bool}`（`skip_gps: true` 时仅跳过地点来源为 `gps` 的照片）、`{"photo_ids": […], "shift_s": int}`（整体挪动秒数，超年份范围返回 400）、`{"photo_ids": […], "date": "YYYY-MM-DD"}`（改成同一天并保留各自时分秒）、`{"photo_ids": […], "reset": true}`（清除手动地点与时间，换回自动结果）和撤销 `{"before": [{"photo_id", "taken_at"?, "place"?}, …]}`（原样传回上次返回的 `before`，逐项检查格式与权限）。返回 `{"changed", "skipped", "before"}`，其中 `changed` 和 `skipped` 按传入的格子数计数；列表和详情立即可见新地点与时间，旅行、连拍和搜索词交由后台补算 |
 | `POST /photos/tuck` | 仅主人。传 `{"photo_ids": […], "tucked": bool}`，批量归档或取消归档（作用于整叠连拍与重复副本），最多 10000 张 |
 | `GET /photos/{id}/small` | 返回长边 320 像素的 WebP（旧图转换完成前可能临时返回旧版 JPEG）。可传 `view=original`、`view=adjusted` 或 `view=edited`，不传时按“手动修图成片 → 自动修图 → 原图”的顺序返回。传入正确的 `v` 参数时允许长期缓存（`immutable`），支持 `ETag` 和 304 |
 | `GET /photos/{id}/thumb` | 返回长边 480 像素的 WebP，参数和缓存行为同上 |
