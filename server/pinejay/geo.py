@@ -14,6 +14,7 @@ import logging
 import math
 import random
 import re
+from collections.abc import Iterable
 from datetime import datetime
 
 from . import places, settings, userdata, vocab
@@ -80,21 +81,39 @@ def _named(coords: tuple, names, day) -> tuple:
     return day["country"], None, None, 1
 
 
-def refresh(store, only: int | None = None) -> dict:
-    """重新计算照片的地点，只写有变化的。不调用模型。only 给出时只算这一张。"""
+def refresh(store, only: int | Iterable[int] | None = None) -> dict:
+    """重新计算照片的地点，只写有变化的。不调用模型。only 给出单张或一组编号时只算这些。"""
+    only_ids: list[int] | None = None
+    if only is not None:
+        only_ids = [only] if isinstance(only, int) and not isinstance(only, bool) else list(dict.fromkeys(only))
+        if not only_ids:
+            return {"changed": 0, "ids": []}
     with store.derive_lock:
         conn = store.conn
         names = places.load(store.cfg.places_file)
-        manual = {i: json.loads(v) for i, v in userdata.corrections(conn, "place").items()}
         hidden = {r[0] for r in conn.execute("SELECT id FROM u.folders WHERE removed_at IS NULL AND family_hidden=1")}
-        where, one = ("WHERE p.id=?", (only,)) if only is not None else ("", ())
-        shots = conn.execute(
-            f"""SELECT p.id, p.folder_id, p.taken_at, p.taken_src, m.utc_at, m.gps_lat, m.gps_lon, v.content_id IS NOT NULL AS seen, {PRIVATE} AS private
-                FROM photos p LEFT JOIN meta m ON m.photo_id=p.id LEFT JOIN vision v ON v.content_id=p.content_id
-                {where}""", one).fetchall()
+        if only_ids is None:
+            manual = {i: json.loads(v) for i, v in userdata.corrections(conn, "place").items()}
+            shots = conn.execute(
+                f"""SELECT p.id, p.folder_id, p.taken_at, p.taken_src, m.utc_at, m.gps_lat, m.gps_lon, v.content_id IS NOT NULL AS seen, {PRIVATE} AS private
+                    FROM photos p LEFT JOIN meta m ON m.photo_id=p.id LEFT JOIN vision v ON v.content_id=p.content_id""").fetchall()
+        else:
+            manual = {}
+            shots = []
+            for i in range(0, len(only_ids), 900):
+                chunk = only_ids[i:i + 900]
+                marks = ",".join("?" * len(chunk))
+                for pid, raw in conn.execute(
+                    f"""SELECT l.photo_id, k.place FROM u.marks k JOIN u.links l ON l.mark_id=k.id
+                        WHERE k.place IS NOT NULL AND l.photo_id IN ({marks}) ORDER BY k.id DESC""", chunk):
+                    manual[pid] = json.loads(raw)
+                shots.extend(conn.execute(
+                    f"""SELECT p.id, p.folder_id, p.taken_at, p.taken_src, m.utc_at, m.gps_lat, m.gps_lon, v.content_id IS NOT NULL AS seen, {PRIVATE} AS private
+                        FROM photos p LEFT JOIN meta m ON m.photo_id=p.id LEFT JOIN vision v ON v.content_id=p.content_id
+                        WHERE p.id IN ({marks})""", chunk).fetchall())
         days = {r["day"]: r for r in conn.execute("SELECT * FROM geo_days WHERE status='agreed'")}
         if days:
-            cand = days.keys() if only is None else ({r["taken_at"][:10] for r in shots if r["folder_id"] not in hidden} & days.keys())
+            cand = days.keys() if only_ids is None else ({r["taken_at"][:10] for r in shots if r["folder_id"] not in hidden} & days.keys())
             f_sql = f" AND folder_id NOT IN ({','.join('?' * len(hidden))})" if hidden else ""
             f_args = tuple(hidden)
             visible_days = {
@@ -107,28 +126,36 @@ def refresh(store, only: int | None = None) -> dict:
             }
         else:
             visible_days = days
-        near_by, args = "", ()
-        if only is not None and shots and shots[0]["utc_at"]:
-            near_by = "AND m.utc_at BETWEEN strftime('%Y-%m-%dT%H:%M:%S', ?, '-3 hours') AND strftime('%Y-%m-%dT%H:%M:%S', ?, '+3 hours')"
-            args = (shots[0]["utc_at"],) * 2
-        if hidden:
-            anchors = sorted(
-                (_seconds(r["utc_at"]), r["photo_id"], r["gps_lat"], r["gps_lon"], r["folder_id"] in hidden)
-                for r in conn.execute(
-                    f"""SELECT m.photo_id, m.utc_at, m.gps_lat, m.gps_lon, p.folder_id
-                        FROM meta m JOIN photos p ON p.id=m.photo_id
-                        WHERE m.utc_at IS NOT NULL AND m.gps_lat IS NOT NULL {near_by}""", args)
-            )
-            vis_anchors = [a for a in anchors if not a[4]]
-            times, vis_times = [a[0] for a in anchors], [a[0] for a in vis_anchors]
+        # 只有既无手动地点又无自带 GPS、且有世界时的非隐私照片，才需要查询附近 GPS 锚点
+        need_near = [r for r in shots if r["id"] not in manual and r["gps_lat"] is None and r["utc_at"] and not r["private"]]
+        if not need_near:
+            anchors = vis_anchors = []
+            times = vis_times = []
         else:
-            anchors = sorted(
-                (_seconds(r["utc_at"]), r["photo_id"], r["gps_lat"], r["gps_lon"])
-                for r in conn.execute(
-                    f"SELECT m.photo_id, m.utc_at, m.gps_lat, m.gps_lon FROM meta m WHERE m.utc_at IS NOT NULL AND m.gps_lat IS NOT NULL {near_by}", args)
-            )
-            vis_anchors = anchors
-            times = vis_times = [a[0] for a in anchors]
+            near_by, args = "", ()
+            if only_ids is not None:
+                lo = min(r["utc_at"] for r in need_near)
+                hi = max(r["utc_at"] for r in need_near)
+                near_by = "AND m.utc_at BETWEEN strftime('%Y-%m-%dT%H:%M:%S', ?, '-3 hours') AND strftime('%Y-%m-%dT%H:%M:%S', ?, '+3 hours')"
+                args = (lo, hi)
+            if hidden:
+                anchors = sorted(
+                    (_seconds(r["utc_at"]), r["photo_id"], r["gps_lat"], r["gps_lon"], r["folder_id"] in hidden)
+                    for r in conn.execute(
+                        f"""SELECT m.photo_id, m.utc_at, m.gps_lat, m.gps_lon, p.folder_id
+                            FROM meta m JOIN photos p ON p.id=m.photo_id
+                            WHERE m.utc_at IS NOT NULL AND m.gps_lat IS NOT NULL {near_by}""", args)
+                )
+                vis_anchors = [a for a in anchors if not a[4]]
+                times, vis_times = [a[0] for a in anchors], [a[0] for a in vis_anchors]
+            else:
+                anchors = sorted(
+                    (_seconds(r["utc_at"]), r["photo_id"], r["gps_lat"], r["gps_lon"])
+                    for r in conn.execute(
+                        f"SELECT m.photo_id, m.utc_at, m.gps_lat, m.gps_lon FROM meta m WHERE m.utc_at IS NOT NULL AND m.gps_lat IS NOT NULL {near_by}", args)
+                )
+                vis_anchors = anchors
+                times = vis_times = [a[0] for a in anchors]
 
         wanted = {}
         for r in shots:
@@ -154,8 +181,15 @@ def refresh(store, only: int | None = None) -> dict:
             elif r["seen"] and day:
                 wanted[r["id"]] = ("model", *(day[k] for k in ("lat", "lon", *LEVELS)), 1, day["day"], None)
 
-        current = {r[0]: tuple(r[1:]) for r in conn.execute(
-            f"SELECT photo_id, {', '.join(VALUES)} FROM places p {where.replace('p.id', 'p.photo_id')}", one)}
+        if only_ids is None:
+            current = {r[0]: tuple(r[1:]) for r in conn.execute(f"SELECT photo_id, {', '.join(VALUES)} FROM places")}
+        else:
+            current = {}
+            for i in range(0, len(only_ids), 900):
+                chunk = only_ids[i:i + 900]
+                marks = ",".join("?" * len(chunk))
+                for r in conn.execute(f"SELECT photo_id, {', '.join(VALUES)} FROM places WHERE photo_id IN ({marks})", chunk):
+                    current[r[0]] = tuple(r[1:])
         changed = [(i, *v) for i, v in wanted.items() if current.get(i) != v]
         gone = [(i,) for i in current if i not in wanted]
         if changed or gone:

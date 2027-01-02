@@ -163,6 +163,16 @@ def test_all_write_apis_respect_lock_order_and_behavior(library, tmp_path):
         assert r.status_code == 200
         assert check("update_photo_reset", lambda: c.patch(f"/api/v1/photos/{cam1}", json={"taken_at": None, "description": None, "starred": False})).status_code == 200
 
+        # 6b. 批量改地点和时间及撤销
+        r = check("correct_place", lambda: c.post("/api/v1/photos/correct", json={
+            "photo_ids": [cam1], "place": {"country": "中国", "city": "杭州"}, "skip_gps": True,
+        }))
+        assert r.status_code == 200
+        assert check("correct_undo", lambda: c.post("/api/v1/photos/correct", json={"before": r.json()["before"]})).status_code == 200
+        r = check("correct_shift", lambda: c.post("/api/v1/photos/correct", json={"photo_ids": [cam1], "shift_s": 3600}))
+        assert r.status_code == 200
+        assert check("correct_reset", lambda: c.post("/api/v1/photos/correct", json={"photo_ids": [cam1], "reset": True})).status_code == 200
+
         # 7. 收起与放回
         assert check("tuck_off", lambda: c.post("/api/v1/photos/tuck", json={"photo_ids": [shot1], "tucked": False})).status_code == 200
         assert _tucked(store, shot1) == 0

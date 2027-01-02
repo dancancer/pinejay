@@ -59,6 +59,7 @@ PERMISSION_ROUTES = {
     ("POST", "/scan"): ("upload",),
     ("POST", "/files/lookup"): ("upload",),
     ("POST", "/photos/star"): ("star",),
+    ("POST", "/photos/correct"): ("info",),
     ("PATCH", "/photos/{id:int}"): ("info", "star"),
     ("PATCH", "/people/{id:int}"): ("info",),
     ("GET", "/places"): ("info",),
