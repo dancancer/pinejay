@@ -53,6 +53,8 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
+          # 固定 0.9.5（与各开发机一致）：新版 uv 在 Windows 生成的 .exe 启动器不再内嵌 zip，tests/conftest.py 里的 _win_launcher 认不出来
+          version: "0.9.5"
           python-version: "3.12"
           enable-cache: true
           cache-dependency-glob: "server/uv.lock"
@@ -171,6 +173,8 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
+          # 固定 0.9.5（与各开发机一致）：新版 uv 在 Windows 生成的 .exe 启动器不再内嵌 zip，tests/conftest.py 里的 _win_launcher 认不出来
+          version: "0.9.5"
           python-version: "3.12"
           enable-cache: true
           cache-dependency-glob: "server/uv.lock"
@@ -248,6 +252,8 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
+          # 固定 0.9.5（与各开发机一致）：新版 uv 在 Windows 生成的 .exe 启动器不再内嵌 zip，tests/conftest.py 里的 _win_launcher 认不出来
+          version: "0.9.5"
           python-version: "3.12"
           enable-cache: true
           cache-dependency-glob: "server/uv.lock"
